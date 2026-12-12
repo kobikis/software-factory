@@ -3,13 +3,25 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, type DiffCheckRules } from "./diff-check.ts";
+import { checkDiff } from "./diff-check-patterns.ts";
+import { passDiffArgs, passHistoryArgs } from "./pass-diff.ts";
 import {
+  FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
-  FINISH_CHECK_HOOK,
+  FINISH_CHECK_CRITERIA_VAR,
+  FINISH_CHECK_DIFF_RULES_VAR,
+  FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_PASSED_AT_VAR,
+  FINISH_CHECK_PASSED_COMMAND_VAR,
+  FINISH_CHECK_PASSED_TREE_VAR,
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_TIMEOUT_VAR,
   parseFinishCheckReport,
 } from "./finish-check-hook.ts";
+import { finishCheckHookScript } from "./finish-check-hook-script.ts";
+
+const HOOK = finishCheckHookScript();
 
 const COMPLETE = "All done.\n\n<promise>COMPLETE</promise>";
 
@@ -21,7 +33,7 @@ let state: string;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "sf-finish-check-"));
   script = join(dir, "finish-check.mjs");
-  writeFileSync(script, FINISH_CHECK_HOOK);
+  writeFileSync(script, HOOK);
   repo = join(dir, "repo");
   state = join(dir, "state");
   mkdirSync(repo);
@@ -31,24 +43,57 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 /** Runs the hook as Claude Code would at a Stop: the input on stdin, the Run's test command in its environment. */
-function stop(options: { command?: string; timeoutSeconds?: number; message?: string; active?: boolean; session?: string } = {}) {
+interface StopOptions {
+  command?: string;
+  timeoutSeconds?: number;
+  /** The agent's final message, as Claude Code gives it in the Stop input; null: not given, so the hook reads the transcript. */
+  message?: string | null;
+  /** The session's transcript, as Claude Code writes it: one JSON entry a line. */
+  transcript?: readonly object[];
+  active?: boolean;
+  session?: string;
+  /** The Integration Branch the pass started from, as the runner passes it with the Diff check's rules. */
+  base?: string;
+  rules?: DiffCheckRules;
+  criteria?: number;
+  /** The Run Recipe's `## Test (failed first)` command. */
+  failedFirst?: string;
+  /** The tree an earlier pass's tests passed on, as the runner hands it over from the Foreman. */
+  passed?: { tree: string; command: string; at: string };
+}
+
+function stop(options: StopOptions = {}) {
+  let transcriptPath = "/dev/null";
+  if (options.transcript !== undefined) {
+    transcriptPath = join(dir, "transcript.jsonl");
+    writeFileSync(transcriptPath, options.transcript.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  }
   const input = {
     session_id: options.session ?? "session-1",
-    transcript_path: "/dev/null",
+    transcript_path: transcriptPath,
     cwd: repo,
     hook_event_name: "Stop",
     stop_hook_active: options.active ?? false,
-    last_assistant_message: options.message ?? COMPLETE,
+    ...(options.message !== null && { last_assistant_message: options.message ?? COMPLETE }),
   };
   const env: Record<string, string> = { PATH: process.env.PATH ?? "", FACTORY_FINISH_CHECK_STATE_DIR: state };
   if (options.command !== undefined) env[FINISH_CHECK_COMMAND_VAR] = options.command;
   if (options.timeoutSeconds !== undefined) env[FINISH_CHECK_TIMEOUT_VAR] = String(options.timeoutSeconds);
+  if (options.base !== undefined) env[FINISH_CHECK_BASE_BRANCH_VAR] = options.base;
+  if (options.rules !== undefined) env[FINISH_CHECK_DIFF_RULES_VAR] = JSON.stringify(options.rules);
+  if (options.criteria !== undefined) env[FINISH_CHECK_CRITERIA_VAR] = String(options.criteria);
+  if (options.failedFirst !== undefined) env[FINISH_CHECK_FAILED_FIRST_VAR] = options.failedFirst;
+  if (options.passed !== undefined) {
+    env[FINISH_CHECK_PASSED_TREE_VAR] = options.passed.tree;
+    env[FINISH_CHECK_PASSED_COMMAND_VAR] = options.passed.command;
+    env[FINISH_CHECK_PASSED_AT_VAR] = options.passed.at;
+  }
   const result = spawnSync(process.execPath, [script], { input: JSON.stringify(input), env, encoding: "utf8", timeout: 20_000 });
   const decision = result.stdout.trim() === "" ? undefined : (JSON.parse(result.stdout) as { decision?: string; reason?: string });
   return { status: result.status, decision, report: parseFinishCheckReport(result.stderr) };
 }
 
-describe("the finish-check Stop hook", () => {
+describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
   it("lets the Implementer finish when the tests pass, and reports the pass", () => {
     const outcome = stop({ command: "echo all 12 tests passed" });
 
@@ -152,5 +197,432 @@ describe("the finish-check Stop hook", () => {
     expect(hook.type).toBe("command");
     expect(hook.command).toMatch(/^node \/\S+finish-check\.mjs$/);
     expect(hook.timeout).toBeGreaterThan(15 * 60);
+  });
+});
+
+const BASE = "factory/order-0c9e4f7a/integration";
+/** What the scripted test command leaves behind, so a test can tell whether the tests ran. */
+const RAN = "tests-ran.txt";
+const TESTS = `echo ran >> ${RAN}`;
+
+function git(...args: string[]): string {
+  const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: repo, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+/** Writes the files and commits them on the Ticket branch; returns the commit's sha. */
+function commit(files: Readonly<Record<string, string | null>>, message = "Work"): string {
+  for (const [path, content] of Object.entries(files)) {
+    if (content === null) git("rm", "-q", path);
+    else {
+      mkdirSync(join(repo, path, ".."), { recursive: true });
+      writeFileSync(join(repo, path), content);
+      git("add", path);
+    }
+  }
+  git("commit", "-q", "-m", message);
+  return git("rev-parse", "HEAD");
+}
+
+/** A repo whose Integration Branch has `files`, with the Ticket branch checked out on it. */
+function ticketBranch(files: Readonly<Record<string, string>> = { "README.md": "# App\n" }): void {
+  git("init", "-q", "-b", "main");
+  commit(files, "Start");
+  git("branch", BASE);
+  git("checkout", "-q", "-b", "factory/order-0c9e4f7a/ticket-34");
+}
+
+const ran = () => spawnSync("test", ["-f", join(repo, RAN)]).status === 0;
+
+/** The agent's final message: its summary, an evidence map, and the completion signal. */
+function done(map: readonly string[] | undefined): string {
+  return ["Built it.", ...(map === undefined ? [] : ["", "```evidence-map", ...map, "```"]), "", "<promise>COMPLETE</promise>"].join("\n");
+}
+
+const checked = (options: StopOptions) => stop({ command: TESTS, base: BASE, rules: DEFAULT_DIFF_CHECK_RULES, ...options });
+
+describe("the finish-check hook's cheap checks, before the tests", { timeout: 30_000 }, () => {
+  it("continues the turn with a new `# noqa`'s Diff-check finding at its file and line, without running the tests", () => {
+    ticketBranch();
+    commit({ "app/main.py": "import os\nimport sys  # noqa\n" });
+
+    const outcome = checked({});
+
+    expect(outcome.decision?.decision).toBe("block");
+    expect(outcome.decision?.reason).toContain("`app/main.py` line 2: a new suppression (`# noqa`).");
+    expect(outcome.decision?.reason).toMatch(/continuation 1 of 2/);
+    expect(outcome.decision?.reason).toMatch(/tests didn't run/);
+    expect(ran()).toBe(false);
+    expect(outcome.report).toMatchObject({ outcome: "failed", command: TESTS, foundBeforeTests: ["diffCheck"], continuation: 1 });
+    expect(outcome.report?.output).toContain("`app/main.py` line 2");
+  });
+
+  it("continues the turn when the final message has no evidence map, without running the tests", () => {
+    ticketBranch();
+    commit({ "app/main.py": "print('hi')\n" });
+
+    const outcome = checked({ criteria: 2, message: done(undefined) });
+
+    expect(outcome.decision?.decision).toBe("block");
+    expect(outcome.decision?.reason).toContain("There is no evidence map");
+    expect(ran()).toBe(false);
+    expect(outcome.report).toMatchObject({ outcome: "failed", foundBeforeTests: ["evidenceMap"], continuation: 1 });
+  });
+
+  it("continues the turn when the evidence map cites a commit that isn't on the Ticket branch", () => {
+    ticketBranch();
+    const start = git("rev-parse", BASE);
+    const sha = commit({ "app/main.py": "print('hi')\n", "app/main_test.py": "def test_hi(): pass\n" });
+
+    const outcome = checked({ criteria: 2, message: done([`1. app/main_test.py @ ${sha.slice(0, 7)}`, `2. app/main_test.py @ ${start.slice(0, 7)}`]) });
+
+    expect(outcome.decision?.decision).toBe("block");
+    expect(outcome.decision?.reason).toContain(`Commit ${start.slice(0, 7)} (criterion 2) isn't on this Ticket's branch`);
+    expect(outcome.decision?.reason).not.toContain("criterion 1)");
+    expect(ran()).toBe(false);
+  });
+
+  it("runs the tests as before when the Diff check is clean and the evidence map holds up", () => {
+    ticketBranch();
+    const sha = commit({ "app/main.py": "print('hi')\n", "app/main_test.py": "def test_hi(): pass\n" });
+
+    const outcome = checked({ criteria: 1, message: done([`1. app/main_test.py @ ${sha.slice(0, 7)} — says hi`]) });
+
+    expect(outcome.decision).toBeUndefined();
+    expect(ran()).toBe(true);
+    expect(outcome.report).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+  });
+
+  it("reads the agent's final message from the transcript when the Stop input doesn't carry it", () => {
+    ticketBranch();
+    const sha = commit({ "app/main_test.py": "def test_hi(): pass\n" });
+    const assistant = (text: string) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } });
+    const transcript = [
+      { type: "user", message: { role: "user", content: "Implement it" } },
+      assistant(done(undefined)),
+      { type: "user", message: { role: "user", content: [{ type: "tool_result", content: "ok" }] } },
+      assistant(done([`1. app/main_test.py @ ${sha}`])),
+    ];
+
+    expect(checked({ criteria: 1, message: null, transcript }).report).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+    expect(checked({ criteria: 1, message: null, transcript: transcript.slice(0, 2) }).decision?.reason).toContain("There is no evidence map");
+  });
+
+  it("hands over the Diff check's findings and the evidence map's problems in one continuation", () => {
+    ticketBranch();
+    commit({ "app/main.py": "x = 1  # type: ignore\n" });
+
+    const outcome = checked({ criteria: 1, message: done(undefined) });
+
+    expect(outcome.decision?.reason).toContain("a new suppression (`# type: ignore`)");
+    expect(outcome.decision?.reason).toContain("There is no evidence map");
+    expect(outcome.report?.foundBeforeTests).toEqual(["diffCheck", "evidenceMap"]);
+  });
+
+  it("only warns, and runs the tests, for findings the rules make warnings", () => {
+    ticketBranch();
+    commit({ "app/big.py": "x = 1\n".repeat(30) });
+
+    const outcome = checked({ rules: { ...DEFAULT_DIFF_CHECK_RULES, maxNewFileLines: 10, sizeMode: "warn" } });
+
+    expect(outcome.decision).toBeUndefined();
+    expect(ran()).toBe(true);
+  });
+
+  it("counts its continuations against the turn's, and once they're spent runs the tests as before", () => {
+    ticketBranch();
+    commit({ "app/main.py": "import sys  # noqa\n" });
+
+    const first = checked({});
+    const second = checked({ active: true });
+    const third = checked({ active: true });
+
+    expect([first, second].map((outcome) => outcome.report?.continuation)).toEqual([1, 2]);
+    expect(third.decision).toBeUndefined();
+    expect(ran()).toBe(true);
+    expect(third.report).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+  });
+
+  it("skips the cheap checks it can't make, and runs the tests: no such Integration Branch, or rules it can't read", () => {
+    ticketBranch();
+    commit({ "app/main.py": "import sys  # noqa\n" });
+
+    expect(checked({ base: "factory/order-gone/integration" }).decision).toBeUndefined();
+    expect(stop({ command: TESTS, base: BASE }).decision).toBeUndefined();
+    expect(ran()).toBe(true);
+  });
+
+  it("checks a Run without a test command too, ending silently when clean", () => {
+    ticketBranch();
+    commit({ "app/main.py": "print('hi')\n" });
+    const clean = stop({ base: BASE, rules: DEFAULT_DIFF_CHECK_RULES });
+    commit({ "app/main.py": "import sys  # noqa\n" });
+    const found = stop({ base: BASE, rules: DEFAULT_DIFF_CHECK_RULES });
+
+    expect(clean.decision).toBeUndefined();
+    expect(clean.report).toBeUndefined();
+    expect(found.decision?.decision).toBe("block");
+    expect(found.report).toMatchObject({ outcome: "failed", foundBeforeTests: ["diffCheck"], continuation: 1 });
+    expect(found.report?.command).toBeUndefined();
+  });
+});
+
+/** A pass's commits on the Ticket branch, and the rules it is checked with: the same for the hook and the Foreman. */
+interface DiffFixture {
+  readonly name: string;
+  readonly start?: Readonly<Record<string, string>>;
+  readonly commits: readonly Readonly<Record<string, string | null>>[];
+  readonly rules?: DiffCheckRules;
+}
+
+/** Planted at run time, never a real one. */
+const awsKey = () => ["AKIA", "Q3EXAMPLE7KEY2ZZ"].join("");
+
+const DIFF_FIXTURES: readonly DiffFixture[] = [
+  { name: "a new # noqa", commits: [{ "app/main.py": "import os\nimport sys  # noqa\n" }] },
+  { name: "a focused test", commits: [{ "src/cart.test.ts": 'it.only("adds", () => {});\n' }] },
+  { name: "a deleted test file", start: { "src/old.test.ts": "it('works', () => {});\n" }, commits: [{ "src/old.test.ts": null }] },
+  {
+    name: "a test file the Ticket says to remove",
+    start: { "src/old.test.ts": "it('works', () => {});\n" },
+    commits: [{ "src/old.test.ts": null }],
+    rules: { ...DEFAULT_DIFF_CHECK_RULES, removableTests: ["src/old.test.ts"] },
+  },
+  { name: "a credential a later commit took out again", commits: [{ "config.py": `KEY = "${awsKey()}"\n` }, { "config.py": "KEY = None\n" }] },
+  {
+    name: "a Run Recipe's own pattern, and a too-long new file as a warning",
+    commits: [{ "src/log.ts": "console.log('x');\n", "src/big.ts": "export const x = 1;\n".repeat(12) }],
+    rules: { ...DEFAULT_DIFF_CHECK_RULES, maxNewFileLines: 10, sizeMode: "warn", patterns: [{ name: "no-console", regex: "console\\.log\\(", paths: ["src/**"] }] },
+  },
+  { name: "a clean change", commits: [{ "app/main.py": "print('hi')\n" }] },
+];
+
+describe("the hook and the Foreman, on the same pass", { timeout: 30_000 }, () => {
+  it.each(DIFF_FIXTURES)("find the same: $name", async (fixture) => {
+    ticketBranch({ "README.md": "# App\n", ...fixture.start });
+    fixture.commits.forEach((files, index) => commit(files, `Work ${index + 1}`));
+    const rules = fixture.rules ?? DEFAULT_DIFF_CHECK_RULES;
+    // The Foreman's Diff check, as the runner makes it on the host after the Run.
+    const work = { branch: git("rev-parse", "--abbrev-ref", "HEAD"), baseBranch: BASE };
+    const foreman = await checkDiff(`${git(...passDiffArgs(work))}\n`, rules, `${git(...passHistoryArgs(work))}\n`);
+
+    const hook = checked({ rules });
+
+    if (diffCheckFailed(foreman)) {
+      expect(hook.report?.foundBeforeTests).toEqual(["diffCheck"]);
+      expect(hook.report?.output).toBe(diffCheckText(foreman));
+      expect(ran()).toBe(false);
+    } else {
+      expect(hook.decision).toBeUndefined();
+      expect(ran()).toBe(true);
+    }
+  });
+});
+
+/** How many times the scripted test command ran: one line in RAN each time. */
+const runs = () => {
+  const result = spawnSync("cat", [join(repo, RAN)], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.split("\n").filter(Boolean).length : 0;
+};
+
+describe("the finish-check hook on a tree it already tested", { timeout: 30_000 }, () => {
+  it("runs no tests at a second stop with no file changed, and reports the earlier pass", () => {
+    ticketBranch();
+    commit({ "app/main.py": "print('hi')\n" });
+
+    const first = stop({ command: TESTS });
+    const second = stop({ command: TESTS });
+
+    expect(first.report).toEqual({ outcome: "passed", command: TESTS, tree: expect.stringMatching(/^[0-9a-f]{40}$/) });
+    expect(runs()).toBe(1);
+    expect(second.decision).toBeUndefined();
+    expect(second.report).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String), unchangedSince: expect.any(String) });
+    expect(Date.parse(second.report!.unchangedSince!)).not.toBeNaN();
+  });
+
+  it("counts what the tests leave in the worktree as no change, with or without it", () => {
+    ticketBranch();
+    stop({ command: TESTS });
+
+    const withLeftovers = stop({ command: TESTS });
+    rmSync(join(repo, RAN));
+    const without = stop({ command: TESTS });
+
+    expect(withLeftovers.report?.unchangedSince).toBeDefined();
+    expect(without.report?.unchangedSince).toBeDefined();
+    expect(spawnSync("test", ["-f", join(repo, RAN)]).status).not.toBe(0);
+  });
+
+  it.each([
+    ["an uncommitted change to a tracked file", () => writeFileSync(join(repo, "app/main.py"), "print('bye')\n")],
+    ["a new commit", () => commit({ "app/main.py": "print('bye')\n" })],
+    ["a deleted tracked file", () => rmSync(join(repo, "app/main.py"))],
+    ["a new untracked file", () => writeFileSync(join(repo, "app/new.py"), "x = 1\n")],
+    ["a change to an ignored file that is tracked", () => writeFileSync(join(repo, "build/keep.txt"), "changed\n")],
+  ])("runs the tests again after %s", (_, change) => {
+    ticketBranch({ "README.md": "# App\n", "app/main.py": "print('hi')\n", ".gitignore": "build/\n" });
+    mkdirSync(join(repo, "build"), { recursive: true });
+    writeFileSync(join(repo, "build/keep.txt"), "kept\n");
+    git("add", "-f", "build/keep.txt");
+    git("commit", "-q", "-m", "Keep a built file");
+    stop({ command: TESTS });
+
+    change();
+    const again = stop({ command: TESTS });
+
+    expect(runs()).toBe(2);
+    expect(again.report).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+  });
+
+  it("runs no tests after a change only to ignored files, and writes nothing into the repo's git objects", () => {
+    ticketBranch({ "README.md": "# App\n", ".gitignore": "node_modules/\n" });
+    stop({ command: TESTS });
+    const objects = git("count-objects");
+
+    mkdirSync(join(repo, "node_modules"));
+    writeFileSync(join(repo, "node_modules/cache.js"), "x\n");
+    const ignored = stop({ command: TESTS });
+    writeFileSync(join(repo, "notes.md"), "untracked and not ignored\n");
+    stop({ command: TESTS });
+
+    expect(ignored.report?.unchangedSince).toBeDefined();
+    expect(runs()).toBe(2);
+    expect(git("count-objects")).toBe(objects);
+  });
+
+  it("runs the tests again when the test command changed", () => {
+    ticketBranch();
+    stop({ command: TESTS });
+
+    const changed = stop({ command: `${TESTS} && true` });
+
+    expect(runs()).toBe(2);
+    expect(changed.report).toEqual({ outcome: "passed", command: `${TESTS} && true`, tree: expect.any(String) });
+  });
+
+  it("keeps each worktree's pass apart", () => {
+    ticketBranch();
+    stop({ command: TESTS });
+    const other = join(dir, "other");
+    git("worktree", "add", "-q", other, BASE);
+
+    const outcome = spawnSync(process.execPath, [script], {
+      input: JSON.stringify({ session_id: "session-1", cwd: other, hook_event_name: "Stop", last_assistant_message: COMPLETE }),
+      env: { PATH: process.env.PATH ?? "", FACTORY_FINISH_CHECK_STATE_DIR: state, [FINISH_CHECK_COMMAND_VAR]: TESTS },
+      encoding: "utf8",
+    });
+
+    expect(parseFinishCheckReport(outcome.stderr)).toEqual({ outcome: "passed", command: TESTS, tree: expect.any(String) });
+    expect(spawnSync("test", ["-f", join(other, RAN)]).status).toBe(0);
+  });
+
+  it("runs the tests again after they failed, even on the same tree", () => {
+    ticketBranch();
+    stop({ command: `${TESTS}; exit 1` });
+
+    stop({ command: `${TESTS}; exit 1`, active: true });
+
+    expect(runs()).toBe(2);
+  });
+});
+
+/** What a scripted command logs to `log.txt` (outside the repo) when it runs, then whether it passes. */
+const logged = (name: string, pass: boolean) => `echo ${name} >> ../log.txt; ${pass ? "true" : "exit 1"}`;
+const log = () => {
+  const result = spawnSync("cat", [join(dir, "log.txt")], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.split("\n").filter(Boolean) : [];
+};
+
+describe("the finish-check hook's failed tests first", { timeout: 30_000 }, () => {
+  it("runs the full test command at the first stop, without the failed-first one", () => {
+    ticketBranch();
+
+    stop({ command: logged("full", false), failedFirst: logged("failed-first", true) });
+
+    expect(log()).toEqual(["full"]);
+  });
+
+  it("after a failure, runs the failed tests first, and the full suite only once they pass", () => {
+    ticketBranch();
+    // Both pass once the agent has committed its fix.
+    const tests = { command: "echo full >> ../log.txt; test -f app/fix.py", failedFirst: "echo failed-first >> ../log.txt; test -f app/fix.py" };
+    stop(tests);
+
+    const stillFailing = stop({ ...tests, active: true });
+    commit({ "app/fix.py": "fixed = True\n" });
+    const fixed = stop({ ...tests, active: true });
+
+    expect(log()).toEqual(["full", "failed-first", "failed-first", "full"]);
+    expect(stillFailing.decision?.reason).toContain(JSON.stringify(tests.failedFirst));
+    expect(stillFailing.decision?.reason).toMatch(/the tests that failed before/);
+    expect(stillFailing.report).toMatchObject({ outcome: "failed", command: tests.failedFirst, continuation: 2 });
+    expect(fixed.report).toEqual({ outcome: "passed", command: tests.command, tree: expect.any(String) });
+  });
+
+  it("runs the full suite after the failed tests pass, and reports it when it fails", () => {
+    ticketBranch();
+    const tests = { command: "echo full >> ../log.txt; exit 1", failedFirst: logged("failed-first", true) };
+    stop(tests);
+
+    const outcome = stop({ ...tests, active: true });
+
+    expect(log()).toEqual(["full", "failed-first", "full"]);
+    expect(outcome.report).toMatchObject({ outcome: "failed", command: tests.command, continuation: 2 });
+  });
+
+  it("without a failed-first command, runs the full command after a failure as before", () => {
+    ticketBranch();
+    stop({ command: logged("full", false) });
+
+    stop({ command: logged("full", false), active: true });
+
+    expect(log()).toEqual(["full", "full"]);
+  });
+});
+
+describe("the finish-check hook on a tree an earlier pass tested", { timeout: 30_000 }, () => {
+  /** A pass in a fresh sandbox: its own temp folder, nothing recorded there. */
+  const freshSandbox = () => {
+    rmSync(state, { recursive: true, force: true });
+    mkdirSync(state);
+  };
+
+  it("reports the earlier pass's result without running the tests when the tree and the command match", () => {
+    ticketBranch();
+    commit({ "app/main.py": "print('hi')\n" });
+    const first = stop({ command: TESTS });
+    rmSync(join(repo, RAN));
+    freshSandbox();
+
+    const second = stop({ command: TESTS, passed: { tree: first.report!.tree!, command: TESTS, at: "2026-12-12T09:41:00.000Z" } });
+
+    expect(runs()).toBe(0);
+    expect(second.decision).toBeUndefined();
+    expect(second.report).toEqual({ outcome: "passed", command: TESTS, tree: first.report!.tree, unchangedSince: "2026-12-12T09:41:00.000Z" });
+  });
+
+  it("runs the tests when the tree differs from the earlier pass's", () => {
+    ticketBranch();
+    const first = stop({ command: TESTS });
+    rmSync(join(repo, RAN));
+    freshSandbox();
+    commit({ "app/main.py": "print('bye')\n" });
+
+    const second = stop({ command: TESTS, passed: { tree: first.report!.tree!, command: TESTS, at: "2026-12-12T09:41:00.000Z" } });
+
+    expect(runs()).toBe(1);
+    expect(second.report?.unchangedSince).toBeUndefined();
+  });
+
+  it("runs the tests when the earlier pass ran another command", () => {
+    ticketBranch();
+    const first = stop({ command: TESTS });
+    rmSync(join(repo, RAN));
+    freshSandbox();
+
+    stop({ command: TESTS, passed: { tree: first.report!.tree!, command: "npm test", at: "2026-12-12T09:41:00.000Z" } });
+
+    expect(runs()).toBe(1);
   });
 });

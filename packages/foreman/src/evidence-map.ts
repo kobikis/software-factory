@@ -69,7 +69,8 @@ export function acceptanceCriteria(body: string): string[] {
 }
 
 /**
- * Reads the last evidence map in an Implementer's summary and checks it:
+ * Reads the last evidence map in an Implementer's summary and checks it
+ * (criteria given only by count, as the finish-check hook has them, are empty texts):
  * every criterion has a proof, every cited criterion is the Ticket's, and every
  * cited file and commit is one the Ticket branch's work changed and made.
  */
@@ -105,7 +106,7 @@ export function checkEvidenceMap(summary: string, criteria: readonly string[], w
     proofs.set(criterion, [...(proofs.get(criterion) ?? []), { path: path!, commit: commit!, ...(note !== undefined && { note }) }]);
   });
   criteria.forEach((text, index) => {
-    if (!proofs.has(index + 1)) problems.push(`Acceptance criterion ${index + 1} (${JSON.stringify(text)}) has no proof in the evidence map.`);
+    if (!proofs.has(index + 1)) problems.push(`Acceptance criterion ${index + 1}${text === "" ? "" : ` (${JSON.stringify(text)})`} has no proof in the evidence map.`);
   });
   if (problems.length > 0) return { ok: false, rest, problems };
   return { ok: true, rest, map: { criteria: criteria.map((text, index) => ({ number: index + 1, text, proofs: proofs.get(index + 1)! })) } };

@@ -25,7 +25,7 @@ const PASSED: FinishCheck = { outcome: "passed", command: "npm ci && npm test" }
 const FAILING: FinishCheck = { outcome: "failed", command: "npm ci && npm test", output: "FAIL checkout.test.ts\n1 failed" };
 
 /** An Order whose Ticket's Implementer Run (run-4) is working; the Target Repo's default branch has `recipeText`. */
-async function building(recipeText = WITH_TESTS, roles = ["frontend"]) {
+async function building(recipeText = WITH_TESTS, roles = ["frontend"], body = "A card form.") {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   ports.repoHost.writeFile(REPO, RECIPE_PATH, recipeText);
   const foreman = createForeman(ports);
@@ -36,7 +36,7 @@ async function building(recipeText = WITH_TESTS, roles = ["frontend"]) {
   await ports.agentRunner.finish("run-1");
   await ports.agentRunner.finish("run-2", "# Payments\n\nTake card payments.");
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
-  const tickets = [{ key: "T1", title: "Checkout form", body: "A card form.", roles, risk: "low", blockedBy: [] }];
+  const tickets = [{ key: "T1", title: "Checkout form", body, roles, risk: "low", blockedBy: [] }];
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
   const orderId = started.orderId;
   const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
@@ -54,6 +54,48 @@ describe("the finish check", () => {
     const { request } = await building();
 
     expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720 });
+  });
+
+  it("gives an Implementer Run the Run Recipe's failed-first command too, when it has one", async () => {
+    const { request } = await building(`${WITH_TESTS}\n\n## Test (failed first)\n\n\`npm test -- --only-failures\``);
+
+    expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720, failedFirstCommand: "npm test -- --only-failures" });
+  });
+
+  it("says on the Ticket and to the Reviewers when the tests passed earlier on the same files and didn't run again", async () => {
+    const { ports, request, comments } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, unchangedSince: "2026-12-04T09:41:00.000Z" } });
+
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    expect(await comments()).toContainEqual(expect.stringMatching(/^Finish check passed.*npm ci && npm test.*unchanged since they passed at 09:41 UTC/s));
+    expect(request("run-5").prompt).toMatch(/finish check passed.*unchanged since they passed at 09:41 UTC/is);
+  });
+
+  it("hands the Ticket's next pass the tree its tests passed on, so the hook doesn't run them again on the same tree", async () => {
+    const { ports, request, run } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, tree: "3637603947" } });
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    await ports.agentRunner.finish("run-5", "1. The form has no labels.\n\n<verdict>changes</verdict>");
+
+    expect(request("run-4").finishCheck?.passedTree).toBeUndefined();
+    expect(run("run-4").passedTree).toEqual({ tree: "3637603947", command: "npm ci && npm test", at: "2026-12-04T10:00:00.000Z" });
+    expect(request("run-6").finishCheck).toEqual({
+      command: "npm ci && npm test",
+      timeoutSeconds: 720,
+      passedTree: { tree: "3637603947", command: "npm ci && npm test", at: "2026-12-04T10:00:00.000Z" },
+    });
+  });
+
+  it("keeps when the tests first passed on a tree that a later pass didn't test again", async () => {
+    const { ports, request } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, tree: "3637603947", unchangedSince: "2026-12-04T09:41:00.000Z" } });
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    await ports.agentRunner.finish("run-5", "1. The form has no labels.\n\n<verdict>changes</verdict>");
+
+    expect(request("run-6").finishCheck?.passedTree?.at).toBe("2026-12-04T09:41:00.000Z");
   });
 
   it("checks Implementers only: PM and Reviewer Runs get no test command", async () => {
@@ -74,6 +116,27 @@ describe("the finish check", () => {
 
     expect(request("run-6").readOnly).toBeUndefined();
     expect(request("run-6").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720 });
+  });
+
+  it("gives every Implementer pass its Ticket's acceptance criteria count, which the hook checks the evidence map against", async () => {
+    const body = "A card form.\n\n## Acceptance criteria\n\n- [ ] It takes a card number\n- [ ] It rejects an expired card";
+    const { ports, request, branch, integrationBranch } = await building(WITH_TESTS, ["frontend"], body);
+    const sha = await ports.repo.commit(REPO, branch, "Form", { "src/form.test.ts": "it('works')" }, integrationBranch);
+    const map = ["```evidence-map", `1. src/form.test.ts @ ${sha}`, `2. src/form.test.ts @ ${sha}`, "```"].join("\n");
+    await ports.agentRunner.finish("run-4", `Built the form.\n\n${map}`, { branch, commits: [sha] });
+
+    await ports.agentRunner.finish("run-5", "1. The form has no labels.\n\n<verdict>changes</verdict>");
+
+    expect(request("run-4").criteriaCount).toBe(2);
+    expect(request("run-5").criteriaCount).toBeUndefined();
+    expect(request("run-6").readOnly).toBeUndefined();
+    expect(request("run-6").criteriaCount).toBe(2);
+  });
+
+  it("gives a Ticket without acceptance criteria a count of 0: nothing to prove", async () => {
+    const { request } = await building();
+
+    expect(request("run-4").criteriaCount).toBe(0);
   });
 
   it("is skipped when the Run Recipe has no Test section, and the Run and the Ticket say so", async () => {
@@ -131,5 +194,32 @@ describe("the finish check", () => {
 
     expect(order().tickets.find((ticket) => ticket.id === ticketId)).toMatchObject({ state: "Retrying", failures: 1 });
     expect(order().runs.find((run) => run.id === "run-4")).toMatchObject({ status: "Failed", finishCheck: FAILING });
+  });
+});
+
+describe("replay of Order 0f3a6976: a `# noqa` found in the turn", () => {
+  const NOQA: FinishCheck = {
+    outcome: "failed",
+    command: "npm ci && npm test",
+    output: "Diff check: 1 finding.\n\n1. `app/main.py` line 2: a new suppression (`# noqa`).",
+    foundBeforeTests: ["diffCheck"],
+    continuation: 1,
+  };
+
+  it("lands the Ticket with one Implementer Run, not two, when the hook found the `# noqa` before the tests", async () => {
+    const { ports, order, ticketId, branch, integrationBranch, run, comments } = await building();
+    const sha = await ports.repo.commit(REPO, branch, "Add the form", { "app/main.py": "import os\nimport sys\n" }, integrationBranch);
+
+    // The hook found the `# noqa` before the tests; the agent took it out in the same turn, and then the tests passed.
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: NOQA });
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: PASSED });
+    await ports.agentRunner.finishReviewed("run-4", "Built the form.", { branch, commits: [sha], diffCheck: { files: 1, findings: [] } });
+
+    const implementers = order().runs.filter((candidate) => candidate.ticketId === ticketId && ports.agentRunner.runs.find((r) => r.runId === candidate.id)?.request.readOnly !== true);
+    expect(implementers.map((candidate) => candidate.id)).toEqual(["run-4"]);
+    expect(order().tickets.find((ticket) => ticket.id === ticketId)).toMatchObject({ state: "Done" });
+    expect(run("run-4").activity?.filter((entry) => entry.kind === "finishCheck")).toHaveLength(2);
+    // Only the turn's last check goes on the Ticket.
+    expect((await comments()).filter((body) => body.startsWith("Finish check"))).toEqual([expect.stringMatching(/^Finish check passed/)]);
   });
 });

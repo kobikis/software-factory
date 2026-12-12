@@ -185,6 +185,12 @@ export interface RunRequest {
    */
   readonly diffCheck?: DiffCheckRules;
   /**
+   * An Implementer Run's Ticket's acceptance criteria, counted. The sandbox's
+   * Stop hook checks the agent's evidence map covers them before the tests,
+   * as the Foreman checks it after the Run. None or 0: nothing to prove.
+   */
+  readonly criteriaCount?: number;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an
@@ -260,6 +266,17 @@ export interface FinishCheck {
   readonly command?: string;
   /** The bounded tail of a failing run's output. */
   readonly output?: string;
+  /**
+   * A pass's tree: `git write-tree` of the worktree the tests passed on (its
+   * tracked files and untracked ones that aren't ignored). The Foreman hands
+   * it to the Ticket's next pass, which then doesn't run the tests on the same tree.
+   */
+  readonly tree?: string;
+  /**
+   * A pass the hook didn't run again: no file in the worktree changed since
+   * the test command last passed there, at this time (ISO-8601).
+   */
+  readonly unchangedSince?: string;
   /** The tests ran past their time limit (in seconds), which counts as failing. */
   readonly timedOut?: boolean;
   readonly timeLimitSeconds?: number;
@@ -268,9 +285,18 @@ export interface FinishCheck {
    * working, on this continuation (1 or 2). A check without one is the turn's last.
    */
   readonly continuation?: number;
+  /**
+   * The cheap checks that found something before the tests, which then didn't
+   * run: the Diff check, the evidence map, or both. `output` has what they
+   * found. Always a continuation: once those are spent, the tests run as before.
+   */
+  readonly foundBeforeTests?: readonly FinishCheckStage[];
   /** Why a check was skipped. */
   readonly reason?: string;
 }
+
+/** A check the finish-check hook makes before the tests (finish-check-stop-hook.ts). */
+export type FinishCheckStage = "diffCheck" | "evidenceMap";
 
 /** How an Implementer Run's finish check runs its Target Repo's tests, from the Run Recipe's Test section. */
 export interface FinishCheckRequest {
@@ -278,6 +304,21 @@ export interface FinishCheckRequest {
   readonly command: string;
   /** Past this, the tests count as failing. */
   readonly timeoutSeconds: number;
+  /**
+   * The Run Recipe's `## Test (failed first)` command, which reruns only the
+   * tests that failed: after a failure the finish check runs it first, and
+   * `command` once it passes (both within the one time limit).
+   */
+  readonly failedFirstCommand?: string;
+  /** The tree an earlier pass of the Ticket passed these tests on: the finish check doesn't run them again on the same tree. */
+  readonly passedTree?: PassedTree;
+}
+
+/** A tree a Ticket's tests passed on, from its finish check's report, with the test command and when (ISO-8601). */
+export interface PassedTree {
+  readonly tree: string;
+  readonly command: string;
+  readonly at: string;
 }
 
 /** The owner's Claude plan refused more work until it resets. */

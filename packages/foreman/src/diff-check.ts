@@ -1,4 +1,4 @@
-import { pathMatchesAny } from "./roles.ts";
+import { pathMatchesAny } from "./path-globs.ts";
 import { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
 import { plural } from "./text.ts";
 
