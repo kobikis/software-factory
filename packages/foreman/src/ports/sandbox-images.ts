@@ -97,6 +97,20 @@ export interface RepoImageRequest {
   readonly baseImage: string;
   /** A Rebuild's mark (when it was asked), part of the tag's hash, so the rebuilt image is a new tag. None until the repo is rebuilt. */
   readonly revision?: string;
+  /**
+   * The Run Recipe's Warm step, read from the default branch, when it has one
+   * (spec #175, change 6): its script, and the files its Warm inputs list
+   * (a folder as every file in it), with their contents. Part of the tag's
+   * hash, so an input's change is a new tag; none leaves the tag as it was.
+   */
+  readonly warm?: RepoImageWarm;
+}
+
+/** A Repo image's Warm step: the script run as its last repo layer, and the only repo files copied in for it. */
+export interface RepoImageWarm {
+  readonly script: string;
+  /** Repo-relative file paths with their text, sorted by path. */
+  readonly inputs: readonly { readonly path: string; readonly content: string }[];
 }
 
 /** How ensuring an image went. */

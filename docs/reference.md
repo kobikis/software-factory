@@ -620,8 +620,9 @@ Every Run works in a sandbox image the factory builds itself (ADR-0018). The For
 
 - **The Base image.** Built from the factory's own definition, `packages/agent-runner-sandcastle/sandbox/Dockerfile`, tagged `software-factory-sandbox:<hash>`: the first 12 hex digits of a SHA-256 of the Dockerfile and the agent's uid and gid. When the Foreman starts, it looks for that tag (`docker image inspect`); if there is none, it builds it in the background. An unchanged definition reuses its image; a factory update that changes it builds a new one at the next start. There is no `make image` any more (it only says so).
 - **Each Target Repo runs in its own image.** Just before each Run of a repo (every kind: PM, Onboarding, Implementer, Reviewer, Verifier, Retro), and before its `local tests` Check, the Foreman reads `.sandcastle/Dockerfile` from the repo's **default branch** through the repo host (GitHub's API; for a Local repo, the default branch of the factory's clone of the owner's folder, as the Run Recipe is read), never from a Ticket's branch, so a Ticket can't change its own sandbox. (The one exception is Onboarding's check before its pull request, which builds the Onboarding branch's file to prove it and gives that image to no Run; see "Onboarding".) A repo without the file, or with an empty one, runs on the Base image. Otherwise it runs in its **Repo image**, `sandcastle:<owner>-<name>-<hash>` (the name lower-cased, anything Docker wouldn't take in a tag made `-`, so `local/tools/offline` is `local-tools-offline`): the first 12 hex digits of a SHA-256 of the Dockerfile, the Base image's id (`docker image inspect`) and the agent's uid and gid. An unchanged Dockerfile on an unchanged Base image reuses its image; a changed Dockerfile, or a new Base image (a factory update), is a new tag, built on the repo's next Run. The finish check runs inside the Run's own sandbox, so in the same image. A Run already working keeps the image it started in.
-- **How it builds.** `docker build --progress=plain -t <tag> --build-arg AGENT_UID=<uid> --build-arg AGENT_GID=<gid> -f <ctx>/Dockerfile <ctx>`, with BuildKit (`DOCKER_BUILDKIT=1`), in a temp context folder holding only the Dockerfile; a Repo image adds `--build-arg FACTORY_BASE_IMAGE=<the Base image's tag>`, and its context holds only the Dockerfile text read from the default branch, so `COPY` of the repo's files isn't possible. `docker` gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR` and the `DOCKER_*` connection variables from the factory's environment, so no factory secret (Claude credential, GitHub or Slack token, owner token) reaches a build. One build at a time, the Base image's and every repo's through one queue; a build past 20 minutes is killed and counts as failed. The last build's whole log is kept under `FACTORY_DATA_DIR/sandbox-images/`: `base.log` for the Base image, `<owner>-<name>.log` for each repo (`DockerSandboxImages.repoLogPath`).
+- **How it builds.** `docker build --progress=plain -t <tag> --build-arg AGENT_UID=<uid> --build-arg AGENT_GID=<gid> -f <ctx>/Dockerfile <ctx>`, with BuildKit (`DOCKER_BUILDKIT=1`), in a temp context folder holding only the Dockerfile; a Repo image adds `--build-arg FACTORY_BASE_IMAGE=<the Base image's tag>`, and its context holds only the Dockerfile text read from the default branch (and, for a repo with a Warm step, that step's script and Warm inputs; see "Warm" below), so `COPY` of the repo's own files isn't possible. `docker` gets only `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR` and the `DOCKER_*` connection variables from the factory's environment, so no factory secret (Claude credential, GitHub or Slack token, owner token) reaches a build. One build at a time, the Base image's and every repo's through one queue; a build past 20 minutes is killed and counts as failed. The last build's whole log is kept under `FACTORY_DATA_DIR/sandbox-images/`: `base.log` for the Base image, `<owner>-<name>.log` for each repo (`DockerSandboxImages.repoLogPath`).
 - **The factory's last stage.** A repo's Dockerfile can add tools but never weaken the sandbox, by mistake or by simple tampering: the factory puts its own `# syntax=docker/dockerfile:1` line first and appends its own steps after the repo's (`factoryLastStage` in the docker adapter), so every Repo image ends with them, whatever the repo's file does (it has one stage, so the steps are added to it; see the short form below). As `root`, they set `NODE_OPTIONS`, `LD_PRELOAD`, `LD_AUDIT` and `BASH_ENV` back to empty, as the Base image leaves them (each changes how node, Claude Code or a shell starts, and the factory's own commands, such as the finish-check hook's `node`, would otherwise start the repo's way; `FACTORY_RESET_ENV`), before any check runs; strip every setuid and setgid bit again (`find / -xdev -perm /6000 -type f -exec chmod a-s {} +`, and the build fails if one is left); and check against the Base image, bind-mounted for that one `RUN --mount=type=bind,from=<base tag>` step and never copied in: that `/opt/factory/finish-check.mjs` and `/etc/claude-code/managed-settings.json`, and the two folders, are the Base image's (by SHA-256, owner and mode); that there is no `/etc/ld.so.preload`; that `claude`, `node`, `setpriv` and `tini` are where `PATH` found them in the Base image, with the same SHA-256 (the Base image records them, as root after its last install, in `/opt/factory/commands`, so a repo can't replace one or put another first on `PATH`); and that the user `agent` still has the factory's uid and gid. They end with `USER ${AGENT_UID}:${AGENT_GID}`, so the agent runs as `agent` even when the repo's file ends as `root`. The file is on the default branch, so the owner reviewed it: the last stage guards against mistakes and simple tampering, not against an owner-level attacker (who could, say, replace a library every command loads); see ADR-0018. A check that fails fails the build, with the reason in the log ("The factory's last stage: /opt/factory/finish-check.mjs is not the sandbox base image's (its contents, owner or mode differ). …"), and that is a failed repo build like any other: its item has Retry and Use the base image. The stage opens with a `LABEL`, so a repo file whose last line ends in a `\` continuation swallows only that. The Repo image's tag hashes what is built, the last stage included, so a factory update that changes the stage builds every repo's image again on its next Run.
+- **Warm** (spec #175, change 6). A repo whose Run Recipe has a `## Warm` section gets its dependencies and a template database built into its Repo image, so a finish check starts testing within seconds instead of installing packages and migrating a database every time. Just before each of its Runs, with its `.sandcastle/Dockerfile`, the Foreman reads the Run Recipe from the default branch, and the files its `## Warm inputs` list from there too (one listing of the default branch, `RepoHost.listFiles`; an input is read again only when its git blob id changed). The Warm step is added after the repo's own Dockerfile and before the factory's last stage, and its script and a SHA-256 of its inputs' paths and contents are part of the Repo image's tag, so a lockfile or migration change builds the image again (only from the Warm step, as the layers before it are cached) and nothing else does. A Run Recipe without Warm is built exactly as before, under the same tag. A failing Warm is a failed repo build like any other: its Inbox item has Warm's output in the log's end, Retry and Use the base image. How to write it is under "Warm: dependencies and a template database in the image" below.
 - **Runs wait while it builds.** Until the Base image exists, no new Run starts anywhere: each Order says "The factory is building its sandbox base image, so the Order's next Run waits until it's built (a first build takes a few minutes)." and its Runs start once it is built. While a repo's image builds, that repo's Runs wait the same way ("The factory is building owner/name's Repo image from its .sandcastle/Dockerfile, so the Order's next Run waits until it's built."), its Ready Tickets stay Ready, and other repos' Runs go on. Waiting isn't a failed attempt. A `local tests` Check stays pending, saying why, while its repo's image builds or its build item is open, and runs once the image is there. If the Dockerfile can't be read (the host is down), the repo keeps the image its last Run was given, or after a restart the one the checkpoint remembers. With none at all, the repo's Runs wait: the Order says why once ("Couldn't read .sandcastle/Dockerfile from owner/name's default branch: … The Order's next Run waits; the factory reads it again every minute."), the factory reads the file again every minute (one timer per repo), and its Runs start once it can be read. A Run that reached its start meanwhile on a path that doesn't wait (a Reviewer or a later pass) shows as a sandbox start failure and starts again after the backoff, but is marked `RunView.waitedForImage`, so it never counts toward its slot's three sandbox start failures.
 - **A failed build.** A failed or timed-out build of the Base image opens one **Sandbox image failed** Inbox item (`SandboxBuildFailed`), in the UI and in Slack: why (docker's exit code, the time limit, or a docker the factory couldn't run), the last 60 lines of the build log, and **Retry** only. There is nothing to reject: Slack shows no reject button, the UI no Reject and no R key, and a reject sent anyway is refused. Meanwhile every Run waits ("The sandbox base image failed to build, so the Order's next Run waits until you retry it from the Inbox.") and no attempt is counted. Fix what stopped the build (Docker's disk space, a package mirror), then **Retry** builds it again; the Runs that waited start once it is built, and a failure opens the item again. The item is updated in place on both Surfaces, and it survives a restart: the factory then builds nothing until Retry.
 - **A failed repo build.** A failed or timed-out build of a repo's image opens one item for that repo (the same kind, with `targetRepo`, titled "owner/name's Repo image failed to build. Its Runs wait until you retry or use the base image."), with the end of the log and two buttons. Only that repo's Runs wait ("owner/name's Repo image failed to build, so the Order's next Run waits until you retry it or use the base image from the Inbox."), and no attempt is counted. **Retry** reads `.sandcastle/Dockerfile` from the default branch again (push your fix first) and builds it. **Use the base image** (the item's reject, asked to confirm in the UI) runs the repo's Runs on the Base image for as long as its Dockerfile is the one that failed: the choice is kept with that file's hash, so it ends by itself when the file changes on the default branch (or goes), and the next Run builds the new one. Slack shows both buttons and updates the message in place ("Retried", "Using the base image"). The item and the choice survive a restart (the choice in the checkpoint's `sandboxImages.overrides`); a repo build that was running when the factory stopped starts again on the repo's next Run.
@@ -663,10 +664,84 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12
 - **`USER root` before installing system packages.** The Base image ends as `agent`, so `apt-get` needs the switch.
 - **It ends with `USER agent`.** Anything the agent installs for itself, into `/home/agent` (uv and its Pythons, rustup), goes after that line, so `agent` owns it; `/home/agent/.local/bin` is already on `PATH`. The factory's last stage sets `USER agent` anyway, so a file that ends as `root` still runs as `agent`.
 - **Only the repo's own toolchain.** None of the factory's machinery: no hardening block, finish-check hook, managed settings, npm config, Claude Code, skills plugin, `agent` user or `ENTRYPOINT`. The Base image has them, and the last stage checks the hook and the settings weren't changed and strips setuid bits again. The file's last stage must build on the Base image, since the factory's steps are added to it.
-- **Nothing from the repo.** The build context holds only the Dockerfile, so `COPY` of the repo's files isn't possible; the build downloads what it installs, and sees none of the factory's secrets.
+- **Nothing from the repo.** The build context holds only the Dockerfile, so `COPY` of the repo's files isn't possible; the build downloads what it installs, and sees none of the factory's secrets. What the repo's dependencies need (its lockfile, its migrations) goes in the Run Recipe's Warm step instead, below.
 - **No `|| true` on an install.** A package that doesn't exist must fail the build (turncall's `postgresql-15-pgvector`, which bookworm doesn't have, was hidden that way); a failed build tells you in the Inbox.
 
 To convert a file in the old full-template form: keep only the steps the repo added (in the template, those after the `# This repo's own toolchain (language runtimes, system packages) goes here.` line, which ran as `root`, and any after its `USER ${AGENT_UID}:${AGENT_GID}` line, which ran as `agent`), and put them under the two lines above, the root ones after `USER root` and the agent ones after `USER agent`. Delete the rest. Push it to the default branch; the repo's next Run builds it (press **Check again** if its item is open).
+
+#### Warm: dependencies and a template database in the image
+
+Two optional Run Recipe sections (`warmStep` in `packages/foreman/src/run-recipe.ts`):
+
+- `## Warm`: a shell script, the section's first code block (or, without one, its text). It runs once per image build, not per Run. A section that says None is none.
+- `## Warm inputs`: the repo paths Warm needs, one per bullet, maybe in backticks: files (a lockfile) or folders (every file in it, recursively: a migrations folder). Paths are repo-relative; one that is absolute or climbs out with `..` is left out. A path that isn't on the default branch gives no files.
+
+What the factory builds (`warmStage` in the docker adapter), after the repo's own Dockerfile:
+
+```dockerfile
+LABEL software-factory.warm="1"
+ARG AGENT_UID
+ARG AGENT_GID
+COPY --chown=${AGENT_UID}:${AGENT_GID} warm-inputs/ /home/agent/warm/
+USER ${AGENT_UID}:${AGENT_GID}
+RUN --mount=type=bind,source=warm.sh,target=/tmp/factory-warm.sh cd /home/agent/warm && sh -e /tmp/factory-warm.sh
+```
+
+- Only the Warm inputs are copied in, at their repo paths under `/home/agent/warm`, owned by `agent`: the rest of the repo isn't there, so the image doesn't go stale with every commit. The script is bind-mounted for its one step and isn't left in the image.
+- It runs as `agent` (the sandbox user), with `sh -e`, so any failing command fails the build, in `/home/agent/warm`. Whatever it installs must live outside the repo's checkout (Runs work in their own worktree, which the image doesn't have), in `/home/agent`: a virtualenv, a database cluster, a cache.
+- The factory's last stage comes after it, so its checks (no setuid bits, the hook and settings, the commands the factory starts) cover what Warm did too.
+- Network: Warm, like the repo's own Dockerfile steps, runs on the image build's network, not through the sandbox gateway (BuildKit can't join the sandbox's `--internal` network). It is on the default branch, so the owner reviewed it, as the Dockerfile.
+- A repo needs a `.sandcastle/Dockerfile` for Warm: without one its Runs use the Base image, which is never built per repo. The two-line short form (`ARG FACTORY_BASE_IMAGE` and `FROM ${FACTORY_BASE_IMAGE}`) is enough.
+- Use the base image, chosen on a failed build, is kept with the Dockerfile's hash, so after fixing Warm press **Rebuild** on the Target Repo page (or Retry on the item) rather than waiting for the Dockerfile to change.
+
+A Python repo with Postgres: the virtualenv outside the worktree, and a migrated template database that each test run copies with `createdb -T`, which takes well under a second. Its `.sandcastle/Dockerfile` installs uv and Postgres:
+
+```dockerfile
+ARG FACTORY_BASE_IMAGE
+FROM ${FACTORY_BASE_IMAGE}
+USER root
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends postgresql \
+  && rm -rf /var/lib/apt/lists/*
+USER agent
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh && uv python install 3.12
+```
+
+and its Run Recipe:
+
+````md
+## Warm
+
+```sh
+export UV_PROJECT_ENVIRONMENT=/home/agent/venv
+uv sync --frozen
+export PATH=/usr/lib/postgresql/15/bin:$PATH PGDATA=/home/agent/pgdata PGHOST=/tmp
+initdb --auth=trust --username=agent
+pg_ctl start -w -o "-k /tmp"
+createdb app_template
+DATABASE_URL=postgresql:///app_template uv run alembic upgrade head
+pg_ctl stop -w
+```
+
+## Warm inputs
+
+- `pyproject.toml`
+- `uv.lock`
+- `alembic.ini`
+- `migrations/`
+- `app/models/`
+
+## Test
+
+```sh
+export UV_PROJECT_ENVIRONMENT=/home/agent/venv PATH=/usr/lib/postgresql/15/bin:$PATH PGDATA=/home/agent/pgdata PGHOST=/tmp
+pg_ctl status >/dev/null || pg_ctl start -w -o "-k /tmp"
+dropdb --if-exists app_test && createdb -T app_template app_test
+DATABASE_URL=postgresql:///app_test uv run pytest
+```
+````
+
+List everything Warm reads: here the migrations' `env.py` imports the models package, so it is an input too. The Test section no longer installs packages or migrates from scratch: `uv run` finds the virtualenv already synced (and syncs only what a Ticket's branch changed), and `createdb -T` copies the migrated database. A Ticket that adds a migration still runs it, against the copy; the image picks it up once it is on the default branch.
 
 ### Sandbox hardening
 

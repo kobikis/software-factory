@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, RepoFileEntry, RepoHost, RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -69,10 +69,35 @@ export class GitHubRepoHost implements RepoHost {
       throw new GhError(args, result);
     }
     const file = JSON.parse(result.stdout) as { type?: string; encoding?: string; content?: string };
+    if (file.type === "file" && file.encoding === "none") {
+      // Over 1 MB (a lockfile, say), the contents API gives no content in JSON; asked for raw, it gives up to 100 MB.
+      const rawArgs = ["api", "-H", "Accept: application/vnd.github.raw+json", args[1]!];
+      const raw = await this.#gh(rawArgs);
+      if (raw.code !== 0) throw new GhError(rawArgs, raw);
+      return raw.stdout;
+    }
     if (file.type !== "file" || file.encoding !== "base64" || file.content === undefined) {
       throw new Error(`${path} in ${targetRepo} is not a file GitHub returned the content of`);
     }
     return Buffer.from(file.content, "base64").toString("utf8");
+  }
+
+  /** One read of the default branch's whole tree (`git/trees/<branch>?recursive=1`), so a folder costs no more calls than a file. */
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    if (paths.length === 0) return [];
+    const repo = checkRepo(targetRepo);
+    const { default_branch: branch } = await this.#json<{ default_branch: string }>(["api", `repos/${repo}`]);
+    const tree = await this.#json<{ tree?: { path?: string; type?: string; sha?: string }[]; truncated?: boolean }>([
+      "api",
+      `repos/${repo}/git/trees/${branch.split("/").map(encodeURIComponent).join("/")}?recursive=1`,
+    ]);
+    if (tree.truncated) throw new Error(`${targetRepo}'s tree is too big for GitHub to list in one answer`);
+    const wanted = paths.map((path) => path.replace(/\/+$/, ""));
+    return (tree.tree ?? [])
+      .filter((entry): entry is { path: string; type: string; sha: string } => entry.type === "blob" && typeof entry.path === "string" && typeof entry.sha === "string")
+      .filter((entry) => wanted.some((path) => entry.path === path || entry.path.startsWith(`${path}/`)))
+      .map((entry) => ({ path: entry.path, blob: entry.sha }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   }
 
   async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {

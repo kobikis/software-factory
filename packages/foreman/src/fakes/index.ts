@@ -62,6 +62,7 @@ import type {
   RepoHost,
   TestRunRequest,
   TestRunResult,
+  RepoFileEntry,
   RepoPullRequest,
   ReattachedRun,
   ResumedTurn,
@@ -742,6 +743,11 @@ export class InMemoryRepoHost implements RepoHost {
     if (content !== undefined) return content;
     // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
     return path === ONBOARDING_FILES.runRecipe ? cannedRunRecipe(targetRepo) : "";
+  }
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    const files = [...(this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES)))];
+    const listed = files.filter((file) => paths.some((path) => file === path || file.startsWith(`${path.replace(/\/+$/, "")}/`))).sort();
+    return Promise.all(listed.map(async (path) => ({ path, blob: fakeHash((await this.readFile(targetRepo, path)) ?? "") })));
   }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
@@ -2375,7 +2381,9 @@ export class FakeSandboxImages implements SandboxImages {
   /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile, the Base image and a Rebuild's revision>`, as the real one makes it. */
   repoImage(request: RepoImageRequest, options: RepoImageBuildOptions = {}): string {
     const revision = request.revision === undefined ? "" : `\n${request.revision}`;
-    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}`)}`;
+    // A Warm step's script and inputs too, as the real one hashes them; none leaves the tag as it was.
+    const warm = request.warm === undefined ? "" : `\n${JSON.stringify(request.warm)}`;
+    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}${warm}`)}`;
   }
 
   async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
