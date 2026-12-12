@@ -10,7 +10,7 @@ import { LOCAL_TESTS, localTestsBlock, localTestsCheck, localTestsPhrase, localT
 import { duration } from "./retries.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import type { MergeGateView, OrderView, Surface, TicketView } from "./orders.ts";
-import type { ChangeSize, Check, FinishCheckRequest, ForemanPorts, RepoPullRequest, TestRunResult } from "./ports/index.ts";
+import type { ChangeSize, Check, FinishCheckRequest, ForemanPorts, PullRequestChecks, RepoPullRequest, TestRunResult } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { errorText, plural, usd } from "./text.ts";
 
@@ -51,6 +51,13 @@ export interface MergeGateDeps extends Pick<ForemanContext, "now" | "order" | "s
 export const CHECKS_POLL_MS = 30_000;
 /** After this long the Gate opens anyway, showing the Checks still pending. */
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
+/**
+ * How long after a push the Gate waits, on a host that registers CI late
+ * (GitHub), before it trusts the pushed commit's Checks as the whole set: an
+ * empty rollup, or one holding only a status that doesn't depend on the
+ * commit, isn't a pass.
+ */
+export const CHECKS_SETTLE_MS = 90_000;
 
 /** How long a refused delivery waits before each next try: 1, 2 and 5 minutes, then every 15. */
 export const DELIVERY_RETRY_MINUTES: readonly number[] = [1, 2, 5, 15];
@@ -170,6 +177,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       return;
     }
     let brought: number;
+    let head: string;
     try {
       const outcome = await ports.repo.mergeDefaultBranch(order.targetRepo, branch, `Merge main into ${branch}`);
       if (!outcome.merged) {
@@ -177,6 +185,7 @@ export function createMergeGate(deps: MergeGateDeps) {
         return;
       }
       brought = outcome.commits.length;
+      head = outcome.commit;
     } catch (error) {
       await sayOnce(orderId, `Couldn't merge main into the Integration Branch: ${errorText(error)}`);
       return;
@@ -202,7 +211,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       await delivered(orderId, generation, pullRequest, brought);
       return;
     }
-    const pushed = withGate(deps.order(orderId), { pullRequest, checks: [], checking: true });
+    const pushed = withGate(deps.order(orderId), { pullRequest, checks: [], checking: true, head });
     await deps.post(pushed, { author: "Factory", text: deliveryLead(order, pullRequest, brought) });
     startedChecking.set(orderId, ports.clock.now().getTime());
     await readChecks(orderId, generation);
@@ -364,21 +373,30 @@ export function createMergeGate(deps: MergeGateDeps) {
     return { ok: true, orderId: item.orderId };
   }
 
-  /** Reads the PR's Checks; while any is pending, reads them again later. Opens the Gate once they are done. */
+  /**
+   * Reads the PR's Checks; while any is pending, reads them again later. Opens
+   * the Gate once they are done. On a host that says which commit it read
+   * them on, they count only once it reads the pushed commit, and not before
+   * the settle window after the push has passed: right after a push GitHub
+   * may not have registered the commit's CI yet. A read that fails tells
+   * nothing, so it waits too.
+   */
   async function readChecks(orderId: string, generation: number): Promise<void> {
     const order = deps.order(orderId);
     const gate = order.mergeGate;
     if (generations.get(orderId) !== generation || order.phase !== "MergeGate" || !gate?.checking) return;
-    let checks: readonly Check[];
+    let read: PullRequestChecks | undefined;
     try {
-      checks = await ports.repoHost.checks(order.targetRepo, gate.pullRequest.number);
+      read = await ports.repoHost.checks(order.targetRepo, gate.pullRequest.number);
     } catch (error) {
       console.error(`Foreman could not read the Checks of Order ${orderId}`, error);
-      checks = gate.checks;
     }
-    const pending = checks.some((check) => check.state === "pending");
     const waited = ports.clock.now().getTime() - (startedChecking.get(orderId) ?? 0);
-    if (pending && waited < CHECKS_TIMEOUT_MS) {
+    const onHead = read !== undefined && (read.head === undefined || gate.head === undefined || read.head === gate.head);
+    const checks = onHead ? read!.checks : gate.checks;
+    const settling = read?.head !== undefined && waited < CHECKS_SETTLE_MS;
+    const waiting = !onHead || settling || checks.some((check) => check.state === "pending");
+    if (waiting && waited < CHECKS_TIMEOUT_MS) {
       withGate(deps.order(orderId), { ...gate, checks });
       deps.later(CHECKS_POLL_MS, () => readChecks(orderId, generation));
       return;
