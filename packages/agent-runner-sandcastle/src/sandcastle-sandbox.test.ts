@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
-import { factorySandboxes, sandcastleSandbox } from "./index.ts";
+import { DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
+import { conflictMergeCommand, factorySandboxes, sandcastleSandbox } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Sandcastle's `run()`, recorded instead of starting Docker. */
@@ -205,6 +206,57 @@ describe("sandcastleSandbox", () => {
     }
   });
 
+  it("hands the hook the Run Recipe's failed-first test command, when it has one", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "uv run pytest -q", timeoutSeconds: 600, failedFirstCommand: "uv run pytest -q --last-failed" } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND: "uv run pytest -q --last-failed",
+    });
+  });
+
+  it("hands the hook the tree an earlier pass of the Ticket passed its tests on, with its command and time", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const passedTree = { tree: "3637603947", command: "uv run pytest -q", at: "2026-12-12T09:41:00.000Z" };
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "uv run pytest -q", timeoutSeconds: 600, passedTree } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_PASSED_TREE: "3637603947",
+      FACTORY_FINISH_CHECK_PASSED_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_PASSED_AT: "2026-12-12T09:41:00.000Z",
+    });
+  });
+
+  it("hands the hook the Integration Branch, the Diff check's rules and the Ticket's criteria count, for its checks before the tests", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, maxChangeLines: 1200 };
+    const implementer = { baseBranch: "factory/order-1/integration", diffCheck: rules, finishCheck: { command: "npm test", timeoutSeconds: 600 } };
+
+    await sandbox.invoke(invocation({ ...implementer, criteriaCount: 3 }));
+    await sandbox.invoke(invocation({ ...implementer, criteriaCount: 0 }));
+    await sandbox.invoke(invocation({ baseBranch: "factory/order-1/integration" }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "npm test",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_BASE_BRANCH: "factory/order-1/integration",
+      FACTORY_FINISH_CHECK_DIFF_RULES: JSON.stringify(rules),
+      FACTORY_FINISH_CHECK_CRITERIA: "3",
+    });
+    expect(calls[1]!.agent.env).not.toHaveProperty("FACTORY_FINISH_CHECK_CRITERIA");
+    // A Reviewer's turn starts on the same branch, but has no Diff check: nothing for the hook.
+    expect(calls[2]!.agent.env ?? {}).toEqual({});
+  });
+
   it("forbids the agent to push or merge, so no Run can reach main", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
@@ -319,6 +371,39 @@ describe("sandcastleSandbox", () => {
     expect(asked).toEqual([{ cwd: "/repo", commits: ["a1", "b2"] }]);
     expect(result.changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
     expect((await sandbox.invoke(invocation())).changedFiles).toBeUndefined();
+  });
+});
+
+describe("sandcastleSandbox's conflict pass", () => {
+  it("starts the worktree with the branch's merge in progress, before the agent starts, and only then", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, git: async () => "abc\n" });
+
+    await sandbox.invoke(invocation({ branch: "factory/order-1/ticket-3", mergeAtStart: "factory/order-1/integration" }));
+    await sandbox.invoke(invocation({ branch: "factory/order-1/ticket-3" }));
+
+    expect(calls[0]!.hooks).toEqual({ host: { onWorktreeReady: [{ command: conflictMergeCommand("factory/order-1/integration") }] } });
+    expect(calls[1]!.hooks).toBeUndefined();
+  });
+
+  it("reports only the commits the merged branch didn't bring as the turn's", async () => {
+    const { run } = fakeRun({ commits: [{ sha: "a1" }, { sha: "i9" }, { sha: "m3" }] });
+    const asked: { cwd: string; args: readonly string[] }[] = [];
+    const changed: (readonly string[])[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      git: async (cwd, args) => (asked.push({ cwd, args }), "m3\na1\n"),
+      changedFiles: async (_cwd, commits) => (changed.push(commits), ["infra/main.tf"]),
+    });
+
+    const result = await sandbox.invoke(
+      invocation({ branch: "factory/order-1/ticket-3", mergeAtStart: "factory/order-1/integration", editablePaths: ["infra/**"] }),
+    );
+
+    expect(asked).toEqual([{ cwd: "/repo", args: ["rev-list", "refs/heads/factory/order-1/ticket-3", "--not", "refs/heads/factory/order-1/integration", "--"] }]);
+    expect(result.commits).toEqual(["a1", "m3"]);
+    expect(changed).toEqual([["a1", "m3"]]);
   });
 });
 

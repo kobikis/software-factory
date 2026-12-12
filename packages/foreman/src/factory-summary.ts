@@ -1,5 +1,6 @@
 import { codingHoursEnd } from "./coding-hours.ts";
 import type { CostReport } from "./costs.ts";
+import type { DrainView } from "./drain.ts";
 import { isOpenOrder } from "./order-summary.ts";
 import type { OrderView } from "./orders.ts";
 import type { Settings } from "./settings.ts";
@@ -40,12 +41,12 @@ export function workingRunCount(orders: readonly OrderView[]): number {
 
 /**
  * Whether new Runs may start factory-wide, and if not, what holds them, most
- * pressing first: the owner's own pause, the monthly ceiling (only the owner
+ * pressing first: a drain (the factory restarts when idle), the owner's own pause, the monthly ceiling (only the owner
  * lifts either), Claude's account refusing the work (until the owner
  * resumes), a plan limit, then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
  */
 export interface NewRunsStatus {
-  readonly state: "Open" | "Paused" | "Ceiling" | "ClaudeAccount" | "PlanLimit" | "CodingHours";
+  readonly state: "Open" | "Draining" | "Paused" | "Ceiling" | "ClaudeAccount" | "PlanLimit" | "CodingHours";
   /** "Coding Hours until 19:00" */
   readonly text: string;
 }
@@ -55,13 +56,17 @@ export function newRunsStatus({
   orders,
   costs,
   now,
+  drain,
 }: {
   readonly settings: Settings;
   readonly orders: readonly OrderView[];
   readonly costs: CostReport;
   readonly now: Date;
+  /** The restart the owner asked for when idle, if one is under way. */
+  readonly drain?: DrainView | undefined;
 }): NewRunsStatus {
   const timeZone = settings.codingHours.timeZone;
+  if (drain) return { state: "Draining", text: drain.restarting ? "Restarting" : "Draining: restarts when idle" };
   if (settings.newRunsPaused) return { state: "Paused", text: "Paused until you resume" };
   if (costs.newRunsPaused) return { state: "Ceiling", text: "Paused at the monthly ceiling" };
   if (orders.some((order) => order.hold?.reason === "ClaudeAccount")) return { state: "ClaudeAccount", text: "Held: Claude's account refused the work" };

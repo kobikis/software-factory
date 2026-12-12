@@ -239,7 +239,7 @@ describe("open Gates and Inbox items across a restart", () => {
     const { ports, orderId } = await orderBuilding(independent(1));
     await ports.agentRunner.fail("run-4", "Tests fail.");
     await ports.clock.advance(60_000);
-    await ports.agentRunner.fail("run-5", "Tests fail.");
+    await ports.agentRunner.fail("run-5", "The build breaks.");
     await ports.clock.advance(120_000);
     await ports.agentRunner.fail("run-6", "Tests fail.");
 

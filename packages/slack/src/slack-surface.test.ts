@@ -578,6 +578,17 @@ describe("the spec Gate in the Order's Slack thread", () => {
     });
   });
 
+  it("shows the Order's budget estimate above the spec; Approve sets no ceiling", async () => {
+    const { gateMessage } = await atSpecGate();
+
+    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    const detail = sections.find((text) => text.includes("A toggle in the header."));
+    expect(detail).toContain(
+      "_Estimate: none yet, kobikis/example-app has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies._",
+    );
+    expect(detail!.indexOf("Estimate:")).toBeLessThan(detail!.indexOf("A toggle in the header."));
+  });
+
   it("approves the spec when the owner clicks Approve, and replaces the buttons with the outcome", async () => {
     const { commands, foreman, slack, thread, item, gateMessage } = await atSpecGate();
 

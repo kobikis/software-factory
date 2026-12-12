@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { GhExec, GhResult } from "./gh.ts";
 
 /**
@@ -210,9 +211,17 @@ export class FakeGitHub {
     if (!path.startsWith(prefix)) return fail(`unexpected api path ${path}`);
     const route = path.slice(prefix.length).split("/");
 
+    if (method === "GET" && route[0] === "git" && route[1] === "trees" && route.slice(2).join("/") === "main?recursive=1") {
+      // The default branch's whole tree, each file with git's blob id of its content.
+      const tree = [...this.#files].map(([file, content]) => ({ path: file, mode: "100644", type: "blob", sha: gitBlobId(content) }));
+      return ok({ sha: "fake-tree", tree, truncated: false });
+    }
     if (method === "GET" && route[0] === "contents") {
       const file = route.slice(1).map(decodeURIComponent).join("/");
       if (!this.#files.has(file)) return fail("gh: Not Found (HTTP 404)");
+      // Like GitHub, a file over 1 MB has no content in JSON; it comes raw when asked for so.
+      if (command.flag("H") === "Accept: application/vnd.github.raw+json") return { code: 0, stdout: this.#files.get(file)!, stderr: "" };
+      if (Buffer.byteLength(this.#files.get(file)!) > 1_000_000) return ok({ type: "file", path: file, name: file.split("/").at(-1), encoding: "none", content: "" });
       // Like GitHub, the content comes base64-encoded with a line break every 60 characters.
       const content = Buffer.from(this.#files.get(file)!, "utf8").toString("base64").replace(/.{60}/g, "$&\n");
       return ok({ type: "file", path: file, name: file.split("/").at(-1), encoding: "base64", content });
@@ -409,6 +418,12 @@ function pick(source: Record<string, unknown>, fields: readonly string[]): Recor
 /** `gh api --paginate --slurp` output: an array of pages. */
 function pages(items: readonly unknown[]): unknown[][] {
   return [[...items]];
+}
+
+/** git's blob id of `content` (`git hash-object`). */
+function gitBlobId(content: string): string {
+  const bytes = Buffer.from(content, "utf8");
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
 function ok(value: unknown, json = true): GhResult {

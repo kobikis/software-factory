@@ -20,6 +20,7 @@ import type {
   DeleteOrder,
   ForemanCommand,
   LinkSlackThread,
+  ResolveConflict,
   ResolveInboxItem,
   SetOrderCap,
   StartAssistantTask,
@@ -28,7 +29,11 @@ import type {
   ChangeSchedule,
   StartOrder,
   UpdateSettings,
+  Drain,
+  CancelDrain,
 } from "./commands.ts";
+import { createDrain, DRAIN_TASK_REFUSAL, type DrainView } from "./drain.ts";
+import { createOrderBlockedNotices } from "./order-blocked.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -56,11 +61,13 @@ import {
   type SeamCheckItem,
   RUN_FAILED_ACTIVITY_KEPT,
   RUN_FAILED_STEP_WORDS,
+  offersConflictResolution,
+  RESOLVE_CONFLICT_COMMENT,
   CLAUDE_ACCOUNT_REFUSAL_WORDS,
 } from "./inbox.ts";
-import { landTicketRun } from "./integration.ts";
+import { createLanding } from "./landing.ts";
 import { createEvidenceChecks } from "./evidence-checks.ts";
-import { describeEvidenceMap } from "./evidence-map.ts";
+import { acceptanceCriteria, describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
@@ -69,6 +76,7 @@ import { createOnboarding } from "./onboarding.ts";
 import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
+import { orderStatusAnswer } from "./order-status.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -112,6 +120,8 @@ import {
   failedTicketTitle,
   failureMessage,
   gaveUpComment,
+  repeatedStopText,
+  type FailRunOptions,
   MAX_ATTEMPTS,
   retryBackoffMs,
   REVIEW_ENDED_REASON,
@@ -123,10 +133,12 @@ import { createDiffChecks, targetReposDiffCheckSettings, type TargetRepoDiffChec
 import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
+import { failureSignature, previousAttemptSignature, sameSignature, type RepeatedFailure } from "./failure-signatures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
+import { capEstimate } from "./cap-estimate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { chooseTargetRepo, type TargetRepoChoice } from "./target-repos.ts";
@@ -134,6 +146,7 @@ import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
+import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { createVerifying } from "./verifying.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
 import { telegramRefusal } from "./telegram-scope.ts";
@@ -205,8 +218,11 @@ function specPrompt(order: OrderView): string {
 const TICKET_FORMAT: readonly string[] = [
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
   `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses.`,
+  "Name the paths each Ticket will touch in \"touches\": repo-relative paths or globs (* stays within a folder, ** crosses folders). " +
+    "Tickets whose touches overlap are built one after another, in the order you list them, so they never conflict when they land; Tickets that touch nothing in common run side by side. " +
+    `Always list these shared files when a Ticket edits them: ${SHARED_FILES.join(", ")}.`,
   "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "blockedBy": ["keys of earlier Tickets"]}.',
+  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.',
 ];
 
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
@@ -276,6 +292,8 @@ export interface Foreman {
   search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
   /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
   costs(): CostReport;
+  /** The restart the owner asked for when idle (Drain), while it waits for the work in flight; undefined when none. */
+  drain(): DrainView | undefined;
   /**
    * What a typed Target Repo would resolve to if an Order started on it now
    * (`owner/name`, or a Local repo's `local/…`), or why StartOrder would
@@ -416,6 +434,12 @@ export interface ForemanOptions {
    * (ADR-0018). The factory then builds no image.
    */
   readonly sandboxImage?: string;
+  /**
+   * Exits the process for launchd to start it again (KeepAlive), once a
+   * drain finds nothing at work. Without it the factory can't restart
+   * itself, and Drain is refused.
+   */
+  readonly exitForRestart?: () => void;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -464,6 +488,32 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const watchdog = new RunWatchdog(ports.clock, (runId) => serially(() => stallRun(runId)));
 
+  /** Items that stop an Order and are still open a minute later are announced once (OrderBlocked). */
+  const orderBlocked = createOrderBlockedNotices({
+    clock: ports.clock,
+    openItem: (itemId) => inbox.get(itemId),
+    serially: (task) => serially(task),
+    emit: (event) => emit(event),
+  });
+
+  /** Restart when idle: no new Run or Assistant Task starts, and the factory exits once nothing is at work. */
+  const drain = createDrain({
+    now: () => now(),
+    emit: (event) => emit(event),
+    inFlight: () => ({
+      runs: [...orders.values()].reduce((count, order) => count + order.runs.filter((run) => run.status === "Running").length, 0),
+      assistantTasks: assistantTasks.tasks().filter((task) => task.status === "Working").length,
+      localTests: mergeGate.imagesInUse().length,
+      imageBuilds: sandboxImages.buildsInFlight(),
+      assistantActions: assistantTasks.carryingOut(),
+    }),
+    ...(options.exitForRestart !== undefined && { exitForRestart: options.exitForRestart }),
+    resume: async () => {
+      schedules.resume();
+      await budget.releaseHeld();
+    },
+  });
+
   const budget = createBudget(
     {
       ...context,
@@ -473,7 +523,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
-      newRunsWait: (order) => pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
+      newRunsWait: (order) => drain.newRunsWait() ?? pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
       prepareRun: (order) => sandboxImages.prepare(order.targetRepo),
       settingsChanged: () => pauses.settingsChanged(),
       released: (order) => pauses.joinClaudeAccountHold(order),
@@ -543,6 +593,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return await task();
       } finally {
         await checkpoint();
+        // Once a drain finds nothing at work, the factory exits, its state saved just above.
+        await drain.settle();
       }
     });
     queue = result.catch(() => {});
@@ -582,6 +634,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       deletedOrders: orderDeletion.snapshot(),
       mcpConnections: mcpConnections.snapshot(),
       sandboxImages: sandboxImages.snapshot(),
+      orderBlocked: orderBlocked.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -765,6 +818,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
     startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
+    estimateCap: (order) => capEstimate(orders.values(), order.targetRepo, budget.settings().orderCapUsd),
+    approveBudget: (order, estimate, capUsd, from) => budget.approveSpec(order, estimate, capUsd, from),
     regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
   });
 
@@ -778,12 +833,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox.set(item.id, item);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     await emit({ type: "InboxItemOpened", at, item, ...(order && { order }) });
+    orderBlocked.opened(item);
     return item;
   }
 
   async function closeInboxItem<F extends Omit<InboxResolution, "at">>(item: InboxItem, fields: F): Promise<F & { readonly at: string }> {
     const at = now();
     inbox.delete(item.id);
+    orderBlocked.resolved(item.id);
     const order = item.orderId === undefined ? undefined : orders.get(item.orderId);
     const resolution = { ...fields, at };
     resolvedInbox = withRecentlyResolved(resolvedInbox, { ...item, resolution });
@@ -841,6 +898,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     timeZone: options.timeZone ?? "UTC",
     // Called inside the Foreman's queue; the scheduled text is never read as a command.
     startTask: (request) => assistantTasks.startScheduled(request),
+    // While the factory drains, a run that falls due waits: it runs after the restart (late, if it is by then), or when the drain is cancelled.
+    mayStart: () => !drain.draining(),
   });
 
   const assistantHeartbeat =
@@ -849,6 +908,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
+  // The Assistant's order_status (spec #175): read-only, from the Orders and the Inbox as they are now.
+  ports.assistant.onOrderStatusAsked((orderId) =>
+    orderStatusAnswer(
+      [...orders.values()],
+      [...inbox.values()],
+      ports.clock.now(),
+      orderId,
+      newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
+    ),
+  );
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
   const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
   const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
@@ -873,7 +942,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function startImplementerPass(order: OrderView, tracked: Ticket, pass: ImplementerPass): Promise<string | undefined> {
     const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
     const request = implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch);
-    return startTicketPass(order, request, { role: request.role, ticketId: tracked.id }, tracked);
+    // A conflict pass starts with the Integration Branch's merge in progress (see landing.ts).
+    const conflict = pass.conflict;
+    return startTicketPass(
+      order,
+      { ...request, ...(conflict !== undefined && { mergeAtStart: conflict.integrationBranch }) },
+      { role: request.role, ticketId: tracked.id, ...(conflict !== undefined && { conflicts: conflict.paths, conflictsWith: conflict.tickets.map((other) => other.id) }) },
+      tracked,
+    );
   }
 
   /**
@@ -901,7 +977,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
     const implementer = implementing !== undefined;
     const secrets = implementer ? await runSecrets.devValues(order) : {};
-    const finishCheck = implementer ? await finishChecks.plan(order) : undefined;
+    const finishCheck = implementer ? await finishChecks.plan(order, request.ticketId) : undefined;
     const diffCheck = implementer ? await diffChecks.forPass(order, implementing) : undefined;
     const started = await launchRun(
       orders.get(order.id)!,
@@ -910,6 +986,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck?.request && { finishCheck: finishCheck.request }),
         ...(diffCheck !== undefined && { diffCheck: diffCheck.rules }),
+        ...(implementing !== undefined && { criteriaCount: acceptanceCriteria(implementing.body).length }),
       },
       {
         ...view,
@@ -935,7 +1012,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startPass: startImplementerPass,
     changeTicket,
     failRun,
-    land: landTicket,
+    land: (order, ticketId, implementerRunId, branch, summary) => landing.land(order, ticketId, implementerRunId, branch, summary),
+  });
+
+  const landing = createLanding({
+    ...context,
+    repo: ports.repo,
+    trackerOf,
+    startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    startPass: startImplementerPass,
+    changeTicket,
+    failRun,
+    complete: completeTicket,
   });
 
   const evidenceChecks = createEvidenceChecks({
@@ -960,6 +1048,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     async clean(order, runId, ticketId, branch, summary, again) {
       const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary, again);
       if (proven === undefined) return;
+      // Reviewers see the work as it would land: refreshed on the Integration Branch, or a conflict pass first.
+      if (!(await landing.beforeReview(orders.get(order.id)!, ticketId, runId, branch))) return;
       await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);
     },
   });
@@ -1457,27 +1547,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * The Ticket's Reviewers passed: its branch lands on the Order's Integration
-   * Branch, and then the Ticket is done. If the branch can't land, its
-   * Implementer Run fails instead.
-   */
-  async function landTicket(
-    order: OrderView,
-    ticketId: string,
-    implementerRunId: string,
-    branch: string | undefined,
-    summary: string,
-  ): Promise<void> {
-    const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    const landing = await landTicketRun(ports.repo, order, ticket, branch);
-    if (!landing.landed) {
-      await failRun(implementerRunId, landing.reason);
-      return;
-    }
-    await completeTicket(orders.get(order.id)!, ticketId, summary, landing.commits);
-  }
-
-  /**
    * Marks a Run failed and tells the owner in the Order's conversation. A
    * failed Ticket Run fails its attempt at the Ticket, and so does work that
    * couldn't land or that its Reviewers still reject after the last review
@@ -1487,15 +1556,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * ready-for-human and goes to the Inbox. `retry: false` hands a failed
    * Ticket straight to the owner, for a failure a retry can't fix, such as the
    * owner denying the Run real credentials, saying why in `options.reason`.
+   *
+   * A failed Ticket Run keeps its failure signature (failure-signatures.ts),
+   * `options.signature` or the one its failure shows. An attempt that fails
+   * with the same signature as the attempt before it, or one the caller says
+   * repeated (`options.repeated`: a conflict pass left the same conflict),
+   * stops the Ticket at once, its remaining attempts unused (spec #175, change 2).
    */
-  async function failRun(
-    runId: string,
-    reason: string,
-    options: { readonly retry?: boolean; readonly reason?: string } = {},
-  ): Promise<void> {
+  async function failRun(runId: string, reason: string, options: FailRunOptions = {}): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
-    const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
+    const before = order.runs.find((candidate) => candidate.id === runId);
+    const signature =
+      before?.ticketId === undefined ? undefined : (options.signature ?? failureSignature(before, reason));
+    const failed = save(
+      withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason, ...(signature !== undefined && { failureSignature: signature }) }),
+    );
     await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
     const run = failed.runs.find((candidate) => candidate.id === runId)!;
     const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
@@ -1521,10 +1597,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
+    // A stall is exempt (owner's decision on #177): a Ticket that stalls keeps all its attempts.
+    const previous =
+      (ticket.failures ?? 0) > 0 && reason !== STALLED_REASON ? previousAttemptSignature(failed.runs, ticket.id, run.attempt ?? 1) : undefined;
+    const repeated =
+      signature !== undefined && (options.repeated === true || (previous !== undefined && sameSignature(previous, signature))) ? { ...signature, reason, ...(options.times !== undefined && { times: options.times }) } : undefined;
     if (options.retry === false) {
       const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.reason ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    } else if (repeated !== undefined) {
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} ${repeatedStopText(ticket.id, repeated)}`;
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id, repeated);
     } else if (failures < MAX_ATTEMPTS) {
       const backoff = retryBackoffMs(failures);
       const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
@@ -1632,7 +1717,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** Every attempt failed: the Ticket is handed to the owner as ready-for-human, with an Inbox item to retry it. */
-  async function handOver(order: OrderView, ticketId: string): Promise<void> {
+  async function handOver(order: OrderView, ticketId: string, repeated?: RepeatedFailure): Promise<void> {
     // One FailedTicket item per Ticket: a Ticket already waiting for the owner isn't handed over again.
     if (openFailedTicketItems(order.id, ticketId).length > 0) return;
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
@@ -1640,11 +1725,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     try {
       await trackerOf(order).removeLabels(ticketId, [READY_FOR_AGENT]);
       await trackerOf(order).addLabels(ticketId, [READY_FOR_HUMAN]);
-      await trackerOf(order).comment(ticketId, gaveUpComment(attempts));
+      await trackerOf(order).comment(ticketId, gaveUpComment(attempts, repeated));
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${ticketId} ready-for-human`, error);
     }
-    await openInboxItem({ kind: "FailedTicket", title: failedTicketTitle(ticket), orderId: order.id, ticketId, attempts });
+    await openInboxItem({
+      kind: "FailedTicket",
+      title: failedTicketTitle(ticket, repeated),
+      orderId: order.id,
+      ticketId,
+      attempts,
+      ...(repeated !== undefined && { repeated }),
+    });
   }
 
   /**
@@ -1718,9 +1810,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
+    const derived = derivedEdges(proposal.tickets);
     try {
       for (const proposed of proposal.tickets) {
-        const blockedBy = proposed.blockedBy.map((key) => ids.get(key)!);
+        const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
+        const blockedBy = [...proposed.blockedBy.map((key) => ids.get(key)!), ...sequencedAfter.map((edge) => edge.ticketId)];
         const ticket = await trackerOf(order).createTicket({
           title: proposed.title,
           body: proposed.body,
@@ -1735,7 +1829,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           roles: proposed.roles,
           risk: proposed.risk,
           areas: proposed.areas,
+          ...(proposed.touches.length > 0 ? { touches: proposed.touches } : {}),
           blockedBy,
+          ...(sequencedAfter.length > 0 ? { sequencedAfter } : {}),
           state: "Blocked",
         });
       }
@@ -1752,6 +1848,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       author: "Factory",
       text: more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`,
     });
+    await budget.ticketsCut(order.id, tickets.length);
     await reconcile();
   }
 
@@ -1868,7 +1965,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const baseBranch = await ensureIntegrationBranch(order);
     if (baseBranch === undefined) return false;
     const secrets = await runSecrets.devValues(order);
-    const finishCheck = await finishChecks.plan(order);
+    const finishCheck = await finishChecks.plan(order, ticket.id);
     const diffCheck = await diffChecks.forPass(order, published);
     const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
     const started = await launchRun(
@@ -1878,6 +1975,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
         diffCheck: diffCheck.rules,
+        criteriaCount: acceptanceCriteria(published.body).length,
       },
       { ticketId: ticket.id, attempt, ...(diffCheck.problem !== undefined && { diffCheckProblem: diffCheck.problem }) },
       "implementer",
@@ -1968,6 +2066,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
     sandboxImages.restore(checkpoint.sandboxImages);
+    orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 
@@ -2118,11 +2217,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * went down, held (an Order cap, the monthly ceiling) or about to start: its
    * latest Run finished and nothing has started since. An Implementer pass's
    * finish (the Diff check, evidence check and Reviewers that follow it), or
-   * its review round's (a contradicted Reviewer asked again, the round's end).
+   * its review round's (a contradicted Reviewer asked again, the round's end),
+   * or its due conflict pass (see landing.ts).
    * Undefined when there is none, or the Foreman can't take it again.
    */
-  function heldStep(order: OrderView, ticket: TicketView): { readonly kind: "pass"; readonly run: RunView; readonly summary: string } | { readonly kind: "review" } | undefined {
+  function heldStep(
+    order: OrderView,
+    ticket: TicketView,
+  ): { readonly kind: "pass"; readonly run: RunView; readonly summary: string } | { readonly kind: "review" } | { readonly kind: "conflict" } | undefined {
     if (ticket.state !== "Running" && ticket.state !== "InReview") return undefined;
+    if (ticket.conflict !== undefined) return { kind: "conflict" };
     const runs = order.runs.filter((run) => run.ticketId === ticket.id);
     if (runs.some((run) => run.status === "Running" || run.status === "WaitingOnOwner")) return undefined;
     const latest = runs.at(-1);
@@ -2146,6 +2250,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         continue;
       }
       const step = heldStep(order, ticket);
+      if (step?.kind === "conflict") await landing.resume(orderId, ticket.id);
       if (step?.kind === "pass") await diffChecks.finished(order, step.run, step.run.branch, step.summary, true);
     }
   }
@@ -2478,20 +2583,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * longer Failed, or has a Run in flight (it was already retried), is
    * withdrawn and starts nothing: at most one attempt of a Ticket runs at a time.
    */
-  async function resolveFailedTicket(
-    item: FailedTicketItem,
-    decision: InboxDecision,
-    comment: string,
-    from: Surface,
-  ): Promise<CommandResult> {
-    const stale = staleFailedTicket(item);
-    if (stale !== undefined) {
-      await closeInboxItem(item, { outcome: "Withdrawn", from, comment: stale });
-      return { ok: false, error: stale };
-    }
-    for (const other of openFailedTicketItems(item.orderId, item.ticketId)) {
-      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket #${item.ticketId} was decided in another item.` });
-    }
+  async function resolveFailedTicket(item: FailedTicketItem, decision: InboxDecision, comment: string, from: Surface): Promise<CommandResult> {
+    const stale = await decidingFailedTicket(item, from);
+    if (stale !== undefined) return { ok: false, error: stale };
     if (decision === "reject") {
       await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
       if (comment !== "") {
@@ -2504,15 +2598,58 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return { ok: true, orderId: item.orderId };
     }
     await closeInboxItem(item, { outcome: "Approved", from });
+    await readyForAgentAgain(item);
+    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
+    await reconcile();
+    return { ok: true, orderId: item.orderId };
+  }
+
+  /**
+   * Resolve the conflict, on a Ticket stopped because conflict passes kept
+   * leaving the same conflict: the Ticket is ready-for-agent again and gets
+   * one more conflict pass, with a fresh prompt, instead of a fresh round of
+   * attempts. Refused on any other item.
+   */
+  async function resolveConflict(command: ResolveConflict): Promise<CommandResult<ResolveConflict>> {
+    if (!isSurface(command.from)) return { ok: false, error: "A decision must say which Surface it came from." };
+    const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
+    if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
+    if (!offersConflictResolution(item)) {
+      const ticket = item.kind === "FailedTicket" ? `Ticket #${item.ticketId}` : "This item";
+      return { ok: false, error: `${ticket} didn't stop on a repeated conflict, so there is no conflict to resolve: Retry or take it over.` };
+    }
+    const stale = await decidingFailedTicket(item, command.from);
+    if (stale !== undefined) return { ok: false, error: stale };
+    await closeInboxItem(item, { outcome: "Approved", from: command.from, comment: RESOLVE_CONFLICT_COMMENT });
+    await readyForAgentAgain(item);
+    await landing.resolveAgain(item.orderId, item.ticketId);
+    return { ok: true, orderId: item.orderId };
+  }
+
+  /**
+   * The first steps of any decision on a FailedTicket item: a stale item is
+   * withdrawn (and why is returned), else the Ticket's other open items are.
+   */
+  async function decidingFailedTicket(item: FailedTicketItem, from: Surface): Promise<string | undefined> {
+    const stale = staleFailedTicket(item);
+    if (stale !== undefined) {
+      await closeInboxItem(item, { outcome: "Withdrawn", from, comment: stale });
+      return stale;
+    }
+    for (const other of openFailedTicketItems(item.orderId, item.ticketId)) {
+      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket #${item.ticketId} was decided in another item.` });
+    }
+    return undefined;
+  }
+
+  /** Marks a failed Ticket ready-for-agent again on its tracker. */
+  async function readyForAgentAgain(item: FailedTicketItem): Promise<void> {
     try {
       await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
       await trackerOf(orders.get(item.orderId)!).addLabels(item.ticketId, [READY_FOR_AGENT]);
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
     }
-    await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
-    await reconcile();
-    return { ok: true, orderId: item.orderId };
   }
 
   /** Why a FailedTicket item no longer stands, if it doesn't: its Ticket isn't Failed any more, or has a Run in flight. */
@@ -2696,6 +2833,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return orderDeletion.delete(command as DeleteOrder);
           case "ResolveInboxItem":
             return resolveInboxItem(command as ResolveInboxItem);
+          case "ResolveConflict":
+            return resolveConflict(command as ResolveConflict);
           case "AnswerQuestion":
             return answerQuestion(command as AnswerQuestion);
           case "SetOrderCap":
@@ -2711,7 +2850,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               return result;
             });
           case "StartAssistantTask":
+            if (drain.draining()) return { ok: false, error: DRAIN_TASK_REFUSAL };
             return assistantTasks.start(command as StartAssistantTask, skills);
+          case "Drain":
+            return drain.start(command as Drain);
+          case "CancelDrain":
+            return drain.cancel(command as CancelDrain);
           case "CreateSchedule":
             return schedules.create(command as CreateSchedule);
           case "ScheduleFromChat":
@@ -2753,7 +2897,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orders: open.filter((order) => order.phase === phase),
         })).filter((group) => group.orders.length > 0),
         inboxCount: inbox.size,
-        newRuns: newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now() }),
+        newRuns: newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
       };
     },
     inbox() {
@@ -2765,6 +2909,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     search,
     costs() {
       return budget.report();
+    },
+    drain() {
+      return drain.view();
     },
     sandboxImage(targetRepo) {
       return recovered.then(() => sandboxImages.view(targetRepo));

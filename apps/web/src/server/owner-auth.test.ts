@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, ownerSessionValue, returnPath } from "./owner-auth";
+import { ownerSessionValue } from "@software-factory/foreman/owner-session";
+import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, returnPath } from "./owner-auth";
 
 const TOKEN = "a".repeat(64);
 

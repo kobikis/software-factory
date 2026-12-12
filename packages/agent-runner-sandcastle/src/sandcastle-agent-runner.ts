@@ -8,7 +8,7 @@ import {
   errorText,
   runBranch,
   MAX_FINISH_CHECK_CONTINUATIONS,
-  plural,
+  timeLimitWords,
   pathMatchesAny,
   usd,
   LIBRARY_PLUGIN,
@@ -491,6 +491,8 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.request.readOnly === true && { readOnly: true }),
         ...(run.request.editablePaths !== undefined && { editablePaths: run.request.editablePaths }),
         ...(run.request.finishCheck !== undefined && { finishCheck: run.request.finishCheck }),
+        ...(run.request.diffCheck !== undefined && { diffCheck: run.request.diffCheck }),
+        ...(run.request.criteriaCount !== undefined && { criteriaCount: run.request.criteriaCount }),
         model: run.model,
         prompt,
         appendSystemPrompt:
@@ -501,6 +503,8 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.pluginDir !== undefined && { pluginDir: run.pluginDir }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
+        // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
+        ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });
@@ -774,7 +778,7 @@ function stillFailing(check: FinishCheck): string {
   const limit = check.timeLimitSeconds;
   const how =
     check.timedOut === true
-      ? `ran past their time limit${limit === undefined ? "" : ` of ${limit % 60 === 0 ? plural(limit / 60, "minute") : plural(limit, "second")}`}`
+      ? `ran past their time limit${limit === undefined ? "" : ` of ${timeLimitWords(limit)}`}`
       : "fail";
   const command = check.command === undefined ? "" : ` (\`${check.command}\`)`;
   const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n${check.output}`;

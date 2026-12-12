@@ -1,4 +1,4 @@
-import type { FinishCheckRequest } from "@software-factory/foreman";
+import type { DiffCheckRules, FinishCheckRequest } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -127,6 +127,14 @@ export interface SandboxInvocation {
    */
   readonly finishCheck?: FinishCheckRequest;
   /**
+   * An Implementer's Diff check rules, which the Stop hook checks the branch
+   * against `baseBranch` with before the tests, as the runner does after the
+   * turn. None: the hook makes no checks before the tests.
+   */
+  readonly diffCheck?: DiffCheckRules;
+  /** How many acceptance criteria the Ticket has: the hook checks the evidence map covers them. None or 0: no evidence check. */
+  readonly criteriaCount?: number;
+  /**
    * The host folder where the agent keeps evidence files, e.g. a Verifier's
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
    */
@@ -137,6 +145,13 @@ export interface SandboxInvocation {
    * Claude Code with `--plugin-dir`. None: the Run has no library Skills.
    */
   readonly pluginDir?: string;
+  /**
+   * A conflict pass's first turn: the branch merged into the Run's branch with
+   * `git merge --no-commit` once the worktree is made, before the agent
+   * starts, conflicts left in place. Commits only that branch brings aren't
+   * reported as the turn's.
+   */
+  readonly mergeAtStart?: string;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */

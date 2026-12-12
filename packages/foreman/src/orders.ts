@@ -1,6 +1,7 @@
 import type { OrderCost } from "./costs.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
-import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
+import type { FailureSignature } from "./failure-signatures.ts";
+import type { Cost, FinishCheck, PassedTree, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { EvidenceMap } from "./evidence-map.ts";
 import type { CommitSummary } from "./ports/repo.ts";
@@ -81,6 +82,18 @@ export interface OrderView {
   readonly cost: OrderCost;
   /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
   readonly costCapUsd: number;
+  /** True once the owner set the cap themselves (SetOrderCap): the spec Gate's estimate then leaves it alone. */
+  readonly capSetByOwner?: true;
+  /**
+   * Set when the spec Gate was approved without a ceiling and the repo has
+   * history (cap-estimate.ts): when the Tickets are cut, the cap becomes
+   * 1.5 × their count × `perLandedTicketUsd` (`applied` from then on), and
+   * each later cut of feedback Tickets raises it by 1.5 × their count × the
+   * same. The owner setting the cap themselves removes it.
+   */
+  readonly capFromTickets?: { readonly perLandedTicketUsd: number; readonly orders: number; readonly applied?: true };
+  /** ISO-8601: when the Order closed. Orders closed before it was kept have none. */
+  readonly closedAt?: string;
   /**
    * Set while the Order is on hold: it starts no new Runs, in whatever phase
    * it is in, and its working Runs finish. Unlike the Paused phase (every
@@ -227,8 +240,12 @@ export interface TicketView {
   readonly areas?: readonly TicketArea[];
   /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
   readonly lenses?: readonly RoutedLens[];
-  /** Ids of the Tickets that block this one. */
+  /** Repo-relative paths or globs the PM expects it to touch (see touches.ts). */
+  readonly touches?: readonly string[];
+  /** Ids of the Tickets that block this one: the PM's blockers and the ones its touches added. */
   readonly blockedBy: readonly string[];
+  /** The blockers its touches added, each with why, e.g. "both touch CLAUDE.md". */
+  readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
   readonly state: TicketProgress;
   /**
    * The Ticket's latest Implementer Run, once it has been dispatched. Each
@@ -247,6 +264,21 @@ export interface TicketView {
   readonly cost?: Cost;
   /** The latest Implementer pass's checked evidence map: each acceptance criterion and the committed files that prove it. */
   readonly evidenceMap?: EvidenceMap;
+  /**
+   * A conflict pass that is due but hasn't started (held while the Order may
+   * not start Runs): the paths where the Ticket's branch conflicts with the
+   * Integration Branch, and the Implementer Run whose work it is. Cleared when
+   * the pass starts. Kept in the checkpoint, so a restart starts it.
+   */
+  readonly conflict?: PendingConflict;
+}
+
+/** A Ticket's conflict pass, due to start (see landing.ts). */
+export interface PendingConflict {
+  readonly paths: readonly string[];
+  readonly implementerRunId: string;
+  /** The owner asked for it after an earlier pass left the same conflict ("Resolve the conflict"). */
+  readonly again?: true;
 }
 
 /** A spec as published to the tracker. */
@@ -333,6 +365,8 @@ export interface RunView {
   readonly attempt?: number;
   /** Why a failed Run failed, e.g. that it stalled. */
   readonly failure?: string;
+  /** A failed Ticket Run's failure signature (failure-signatures.ts): the same one twice in a row stops its Ticket. */
+  readonly failureSignature?: FailureSignature;
   /** ISO-8601, when the Run last did something. */
   readonly lastActivityAt?: string;
   /** What the agent did lately, oldest first; only the latest few are kept. */
@@ -352,12 +386,18 @@ export interface RunView {
   readonly supervision?: RunSupervision;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
+  /** The tree an Implementer Run's tests passed on, which the Ticket's next pass gets (`FinishCheckRequest.passedTree`). */
+  readonly passedTree?: PassedTree;
   /** A finished Implementer Run's Diff check: its findings by file and line, never what matched. */
   readonly diffCheck?: DiffCheckResult;
   /** Why an Implementer pass was checked with the default Diff check: its Run Recipe's Diff check section, or the recipe, couldn't be read. */
   readonly diffCheckProblem?: string;
   /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
   readonly evidenceProblems?: readonly string[];
+  /** A conflict pass's: the paths where the Ticket's branch conflicted with the Integration Branch, which it started with the merge in progress to resolve. */
+  readonly conflicts?: readonly string[];
+  /** A conflict pass's: the Tickets whose landed work it conflicted with, by id. The same paths and Tickets again mean the pass didn't resolve it. */
+  readonly conflictsWith?: readonly string[];
   /**
    * The Skill Library's Skills the Run was given, by name, at the versions it
    * started with (it keeps them for all its turns), sorted by name. None: it

@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
-  FINISH_CHECK_HOOK,
   FINISH_CHECK_HOOK_PATH,
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_SETTINGS_PATH,
@@ -15,7 +14,7 @@ import {
   SKILLS_PLUGIN,
 } from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
-import { factoryLastStage } from "./sandbox-images.ts";
+import { BASE_CONTEXT_HOOK, factoryLastStage } from "./sandbox-images.ts";
 
 /** The factory's own sandbox definition: the Base image every Target Repo's image is built on (ADR-0018). */
 const BASE = readFileSync(new URL("../sandbox/Dockerfile", import.meta.url), "utf8");
@@ -75,7 +74,7 @@ describe("the factory's last stage and the Base image", () => {
 
     expect(checked).toEqual(["/opt/factory", FINISH_CHECK_HOOK_PATH, "/etc/claude-code", FINISH_CHECK_SETTINGS_PATH]);
     for (const path of [FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS_PATH]) {
-      expect(baseLines.some((line) => new RegExp(`^COPY <<'\\w+' ${path}$`).test(line))).toBe(true);
+      expect(baseLines.some((line) => new RegExp(`^COPY (?:<<'\\w+'|--chmod=644 \\S+) ${path}$`).test(line))).toBe(true);
       expect(checked).toContain(path.slice(0, path.lastIndexOf("/")));
     }
   });
@@ -203,15 +202,17 @@ describe("the factory's sandbox base image", () => {
       return { start, body: `${lines.slice(start + 1, end).join("\n")}\n` };
     };
 
-    const hook = heredoc(FINISH_CHECK_HOOK_PATH);
+    // The hook is no copy kept in this file: the factory bundles it from the Foreman's source into the build context.
+    const hook = lines.findIndex((line) => line === `COPY --chmod=644 ${BASE_CONTEXT_HOOK} ${FINISH_CHECK_HOOK_PATH}`);
     const settings = heredoc(FINISH_CHECK_SETTINGS_PATH);
 
     expect(BASE.split("\n")[0]).toBe("# syntax=docker/dockerfile:1");
-    expect(hook.body).toBe(FINISH_CHECK_HOOK);
+    expect(heredoc(FINISH_CHECK_HOOK_PATH).start).toBe(-1);
+    expect(BASE).not.toContain("Bundled from packages/foreman/src/");
     expect(settings.body).toBe(FINISH_CHECK_SETTINGS);
     expect(FINISH_CHECK_SETTINGS_PATH).toBe("/etc/claude-code/managed-settings.json");
-    expect(hook.start).toBeGreaterThan(-1);
-    expect(hook.start).toBeLessThan(user);
+    expect(hook).toBeGreaterThan(-1);
+    expect(hook).toBeLessThan(user);
     expect(settings.start).toBeGreaterThan(-1);
     expect(settings.start).toBeLessThan(user);
   });

@@ -24,8 +24,9 @@ async function grillToSpecGate(page: Page) {
   await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 }
 
+/** A Ticket's card on the Tickets tab (not its line in the status at the top). */
 function ticket(page: Page, title: string) {
-  return page.getByRole("listitem").filter({ hasText: title });
+  return page.getByRole("listitem", { name: /^Ticket #\d+$/ }).filter({ hasText: title });
 }
 
 test("approving the spec cuts Tickets, and the Order detail shows them built across the Frontier, live", async ({
@@ -52,7 +53,11 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   await expect(firstWave.getByRole("listitem")).toHaveCount(1);
   await expect(page.getByRole("list", { name: "Wave 2" }).getByRole("listitem")).toHaveCount(2);
   await expect(lastWave).toContainText("End-to-end test");
-  await expect(lastWave).toContainText(/Blocked by #\d+, #\d+/);
+  await expect(lastWave).toContainText(/Blocked by #\d+/);
+  // Its other blocker comes from the paths both Tickets touch.
+  const settingsId = (await ticket(page, "Saved settings").getAttribute("aria-label"))!.replace("Ticket #", "");
+  await expect(ticket(page, "End-to-end test").getByTestId("ticket-touches")).toHaveText("Touches e2e/**, CLAUDE.md");
+  await expect(ticket(page, "End-to-end test").getByTestId("ticket-sequenced-after")).toHaveText(`After #${settingsId}: both touch CLAUDE.md`);
   await expect(ticket(page, "Saved settings")).toContainText("backend");
   await expect(ticket(page, "Saved settings")).toContainText("data");
 

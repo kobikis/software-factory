@@ -13,6 +13,8 @@ export {
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
+  offersConflictResolution,
+  RESOLVE_CONFLICT_LABEL,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_KIND_LABELS,
@@ -220,6 +222,8 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { orderStatus, orderStatusText } from "./order-status.ts";
+export type { OrderStatus, StatusRun, StatusTicket, StatusWait } from "./order-status.ts";
 export { diffCheckFailed, diffCheckFindingText, diffCheckText } from "./diff-check.ts";
 export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
 export { diffCheckSettingsView } from "./diff-check-settings.ts";
@@ -228,6 +232,9 @@ export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
 export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText } from "./agent-mode-view.ts";
 export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
+export { ticketSequence } from "./touches.ts";
+export { capEstimateText } from "./cap-estimate.ts";
+export type { CapEstimate } from "./cap-estimate.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,
@@ -252,3 +259,8 @@ export {
   type McpToolInput,
 } from "./mcp-connection-words.ts";
 export { MCP_CONNECTION_NAME_LIMIT, MCP_HEADER_NAME_LIMIT } from "./mcp-connections.ts";
+
+export { drainText } from "./drain.ts";
+export type { DrainView } from "./drain.ts";
+export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
+export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

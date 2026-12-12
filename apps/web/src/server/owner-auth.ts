@@ -1,4 +1,5 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
+import { ownerSessionValue } from "@software-factory/foreman/owner-session";
 import { fakeGitHubAssistantOn } from "./fake-github-flag";
 import { fakeGoogleAssistantOn } from "./fake-google-flag";
 import { fakeMcpOn } from "./fake-mcp-flag";
@@ -62,10 +63,6 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   return { mode: "open" };
 }
 
-/** The session cookie's value: an HMAC keyed by the token, so the cookie never holds the token itself. */
-export function ownerSessionValue(token: string): string {
-  return createHmac("sha256", token).update("software-factory owner session v1").digest("hex");
-}
 
 /** Whether the browser reached this server over https (directly, or through `tailscale serve`). */
 export function isHttps(request: Request): boolean {

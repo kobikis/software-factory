@@ -1,11 +1,13 @@
 import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+import { clockTime } from "./text.ts";
 
 /**
  * One Order at a glance, as a Surface shows it on the Order's own page: where
@@ -54,7 +56,7 @@ const stepLabel = (step: Step): string => (step === "Done" ? "Done" : ORDER_PHAS
  * Verifying, Merge Gate, then Done or Abandoned. Ticketing and a pause for
  * answers count as Building, the Retro as Done. The current step says what
  * holds the Order: its own hold, its queue, or what holds every new Run
- * (`newRuns`, from `newRunsStatus`: Coding Hours, a plan limit, the monthly ceiling).
+ * (`newRuns`, from `newRunsStatus`: a drain, Coding Hours, a plan limit, the monthly ceiling).
  */
 export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): PhaseStep[] {
   const onboarded = order.phase === "Onboarding" || order.runs.some((run) => run.role === ONBOARDING_ROLE && run.ticketId === undefined);
@@ -87,8 +89,11 @@ function furthestStep(order: OrderView): Step {
   return "Intake";
 }
 
-function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
+/** What keeps the Order from going on, in a few words, as its phase stepper says it (and Order status's Next). */
+export function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
   if (order.phase === "Retro") return "Retro";
+  // The factory restarts when idle: every Order says so first, whatever else holds it.
+  if (newRuns?.state === "Draining") return newRuns.text;
   if (order.hold?.reason === "OrderCap") return "On hold at its cap";
   if (order.hold?.reason === "PlanLimit") return "On hold: plan limit";
   if (order.hold?.reason === "ClaudeAccount") return "On hold: Claude account";
@@ -266,13 +271,16 @@ export function finishCheckText(check: FinishCheck): string {
   const command = check.command === undefined ? "" : ` (${check.command})`;
   switch (check.outcome) {
     case "passed":
-      return `Finish check passed: the tests pass${command}.`;
+      return `Finish check passed: the tests pass${command}${check.unchangedSince === undefined ? "" : `, unchanged since ${clockTime(check.unchangedSince)}`}.`;
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
-      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       const next =
         check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
+        return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems, so the tests didn't run. ${next}`;
+      }
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       return `Finish check failed: the tests ${how}${command}. ${next}`;
     }
   }

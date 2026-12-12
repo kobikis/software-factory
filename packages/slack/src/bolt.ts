@@ -9,6 +9,7 @@ import {
   REJECT_BACK_TO,
   REJECT_COMMENT,
   REJECT_MODAL,
+  RESOLVE_CONFLICT_ACTION,
   REWRITE_ACTION,
   REWRITE_MODAL,
   REWRITE_REQUEST,
@@ -27,7 +28,7 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
     await surface.onMessage(message as MessageEvent, context.botUserId);
   });
   app.action<BlockAction<ButtonAction>>(
-    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION})$`) },
+    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION}|${RESOLVE_CONFLICT_ACTION})$`) },
     async ({ ack, action, body }) => {
       // Slack wants an ack within 3 s; the Foreman's answer arrives as an event.
       await ack();

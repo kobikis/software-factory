@@ -110,6 +110,8 @@ async function expectLocked(scope: Locator, { except }: { readonly except?: stri
 }
 
 test("a card set in the env file is read-only and looks it, on every card, the Assistant's model's controls included", async ({ page }) => {
+  // Axe in both themes, twice, over several Settings pages: 20–29 s on CI's two workers before, past 30 s when its shard ran the other connection tests beside it.
+  test.slow();
   const fromEnv: Record<string, unknown>[] = STATES.map((connection) => ({ ...connection, state: "from-env", envVariables: ["SOME_VARIABLE"] }));
   // On Claude, so its model and budget show too.
   fromEnv[2] = { ...fromEnv[2], details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2 } };
@@ -180,6 +182,8 @@ test("a model or budget the env file sets is read-only on its own and names its 
 });
 
 test("on Claude, the Assistant's model card keeps Canned in a closed For testing fold, which opens and picks Canned by keyboard", async ({ page }) => {
+  // Axe in both themes, twice: up to 29 s on CI's two workers beside the other connection tests.
+  test.slow();
   const states: unknown[] = [...STATES];
   states[2] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
   await openStubbed(page, "/settings/assistant", snapshot(states));

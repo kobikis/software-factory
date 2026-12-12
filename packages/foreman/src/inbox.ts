@@ -1,4 +1,6 @@
+import type { CapEstimate } from "./cap-estimate.ts";
 import type { DiffLine } from "./line-diff.ts";
+import type { RepeatedFailure } from "./failure-signatures.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
@@ -119,6 +121,8 @@ export interface SpecGateItem extends InboxItemBase {
   readonly kind: "SpecGate";
   readonly orderId: string;
   readonly spec: SpecView;
+  /** What the Order's budget will be, from the Target Repo's closed Orders (cap-estimate.ts). Items opened before it was kept have none. */
+  readonly estimate?: CapEstimate;
 }
 
 /**
@@ -290,6 +294,13 @@ export interface FailedTicketItem extends InboxItemBase {
   readonly ticketId: string;
   /** The failed attempts, oldest first. */
   readonly attempts: readonly { readonly runId: string; readonly attempt: number; readonly reason: string }[];
+  /**
+   * Set when the Ticket stopped early because two attempts in a row failed
+   * with the same signature (failure-signatures.ts): what repeated. Retry is
+   * then "Retry anyway", and a repeated conflict also offers "Resolve the
+   * conflict" (the `ResolveConflict` command).
+   */
+  readonly repeated?: RepeatedFailure;
 }
 
 /**
@@ -892,10 +903,26 @@ export function isDeliveredItem(item: InboxItem): item is DeliveredItem {
   return (item.kind === "Onboarding" || item.kind === "MergeGate") && item.pullRequest?.delivered !== undefined;
 }
 
-/** What the owner's two choices on this item are called: its kind's, except that a Delivered branch's approval is Done. */
+/**
+ * What the owner's two choices on this item are called: its kind's, except
+ * that a Delivered branch's approval is Done, and a Ticket stopped on the same
+ * failure twice in a row is retried anyway.
+ */
 export function decisionLabels(item: InboxItem & { readonly kind: DecisionItemKind }): Readonly<Record<InboxDecision, string>> {
   const labels = INBOX_DECISION_LABELS[item.kind];
+  if (item.kind === "FailedTicket" && item.repeated !== undefined) return { ...labels, approve: "Retry anyway" };
   return isDeliveredItem(item) ? { ...labels, approve: "Done" } : labels;
+}
+
+/** The third choice on a FailedTicket item that stopped on a repeated conflict: the `ResolveConflict` command. */
+export const RESOLVE_CONFLICT_LABEL = "Resolve the conflict";
+
+/** How the item reads once the owner chose Resolve the conflict. */
+export const RESOLVE_CONFLICT_COMMENT = "Resolve the conflict: one more conflict pass, with a fresh prompt.";
+
+/** Whether this item offers Resolve the conflict: a Ticket stopped because a conflict pass left the same conflict. */
+export function offersConflictResolution(item: InboxItem): item is FailedTicketItem & { readonly repeated: RepeatedFailure & { readonly kind: "conflict" } } {
+  return item.kind === "FailedTicket" && item.repeated?.kind === "conflict";
 }
 
 /** Whether this is the Base image's failed build item (no `targetRepo`), which every Run waits on, rather than a repo's. */
@@ -924,6 +951,10 @@ export function rejectIsAWayOn(item: InboxItem): boolean {
 /** What each choice on this item does, in the words every Surface shows next to its controls. */
 export function choiceText(item: InboxItem): string {
   if (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) return REPO_BUILD_FAILED_CHOICE_TEXT;
+  if (item.kind === "FailedTicket" && item.repeated !== undefined) {
+    const anyway = "Retry anyway starts a fresh round of attempts; Take over leaves it to you.";
+    return offersConflictResolution(item) ? `Resolve the conflict starts one more conflict pass with a fresh prompt; ${anyway}` : anyway;
+  }
   if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
   const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
   return item.kind === "MergeGate"

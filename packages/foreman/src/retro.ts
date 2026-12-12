@@ -17,6 +17,7 @@ import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts
 import { testCommand, testSection, withTestSection } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { errorText, plural, usd } from "./text.ts";
+import { orderTimeReport, timeReportLines } from "./time-report.ts";
 
 import { RETRO_ROLE } from "./phase-roles.ts";
 
@@ -351,13 +352,13 @@ export function createRetro(deps: RetroDeps) {
         ? "Closed"
         : `Merged into main from ${pullRequestName(pullRequest, "parenthesized")}; closed`,
     );
-    const closed = deps.save({ ...deps.order(orderId), phase: "Closed" });
+    const closed = deps.save({ ...deps.order(orderId), phase: "Closed", closedAt: deps.now() });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
     const suite = joined > 0 ? ` ${plural(joined, "Holdout Scenario")} joined the Holdout Suite of ${order.targetRepo}.` : "";
     await deps.post(closed, { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });
   }
 
-  /** Appends the Dossier's final sections in one commit: Tickets, decisions, Run outcomes, Verifying evidence, Cost and the retro. */
+  /** Appends the Dossier's final sections in one commit: Tickets, decisions, Run outcomes, Verifying evidence, Cost, where the time went and the retro. */
   async function finishDossier(order: OrderView, retro: string, scenarios: readonly HoldoutScenario[]): Promise<void> {
     if (order.dossier === undefined) return;
     try {
@@ -383,6 +384,10 @@ export function createRetro(deps: RetroDeps) {
         "",
         ...costLines(order),
         "",
+        "## Where the time went",
+        "",
+        ...(await timeLines(order)),
+        "",
         "## Retro",
         "",
         // An agent's words can't quote a Holdout Scenario into a page agents can search.
@@ -395,6 +400,15 @@ export function createRetro(deps: RetroDeps) {
       });
     } catch (error) {
       await deps.post(order, { author: "Factory", text: `Couldn't finish the Order's Dossier: ${errorText(error)}` });
+    }
+  }
+
+  /** The Order's time report, from the event log (time-report.ts); a log that can't be read says so rather than failing the Dossier. */
+  async function timeLines(order: OrderView): Promise<string[]> {
+    try {
+      return timeReportLines(orderTimeReport(order, await ports.eventLog.read(), deps.now()));
+    } catch (error) {
+      return [`Couldn't read the event log: ${errorText(error)}`];
     }
   }
 

@@ -120,6 +120,7 @@ describe("the Inbox", () => {
       openedAt: "2026-12-04T10:00:00.000Z",
       title: "Approve the spec: Dark mode toggle",
       spec: order().spec,
+      estimate: { targetRepo: "kobikis/example-app", orders: 0, defaultCapUsd: 20 },
     };
     expect(foreman.inbox()).toEqual([item]);
     expect(events.at(-1)).toEqual({ type: "InboxItemOpened", at: "2026-12-04T10:00:00.000Z", item, order: order() });

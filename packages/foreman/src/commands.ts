@@ -2,6 +2,7 @@ import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
 import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
 import type { SlackThread, Surface } from "./orders.ts";
+import type { DrainView } from "./drain.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { SettingsChange } from "./settings.ts";
 
@@ -16,6 +17,7 @@ export type ForemanCommand =
   | AbandonOrder
   | DeleteOrder
   | ResolveInboxItem
+  | ResolveConflict
   | AnswerQuestion
   | SetOrderCap
   | UpdateSettings
@@ -28,7 +30,9 @@ export type ForemanCommand =
   | PauseAssistantMemory
   | ClearAssistantActivity
   | RebuildSandboxImage
-  | McpConnectionCommand;
+  | McpConnectionCommand
+  | Drain
+  | CancelDrain;
 
 /**
  * The owner's MCP connection commands (ADR-0017). Only the UI's Assistant
@@ -251,6 +255,19 @@ export interface AnswerQuestion {
 }
 
 /**
+ * "Resolve the conflict", the owner's third choice on a FailedTicket item
+ * whose Ticket stopped because conflict passes kept leaving the same
+ * conflict: one more conflict pass, with a fresh prompt, instead of a fresh
+ * round of attempts (Retry anyway) or taking it over. Refused on any other
+ * item, and from Telegram.
+ */
+export interface ResolveConflict {
+  readonly type: "ResolveConflict";
+  readonly itemId: string;
+  readonly from: Surface;
+}
+
+/**
  * The owner's decision on an open Inbox item. Approving the spec Gate moves the
  * Order to Ticketing; rejecting it needs a comment and resumes grilling with it.
  * For a cap item, approve means continue and reject means stop.
@@ -271,6 +288,11 @@ export interface ResolveInboxItem {
   readonly audience?: readonly LessonAudience[];
   /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */
   readonly areas?: readonly LessonArea[];
+  /**
+   * Approving the spec Gate only: the Order's cap from now on, as the owner set it.
+   * Without one, the cap is set from the estimate when the Tickets are cut.
+   */
+  readonly capUsd?: number;
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }
@@ -341,6 +363,30 @@ export interface UpdateSettings {
   readonly from: Surface;
 }
 
+/**
+ * Where a restart may be asked for: the web UI (Factory settings → Restart),
+ * or `cli`, the owner's `npm run restart:drain` on the factory's Mac, which
+ * posts to the local API logged in with the owner's session. Never Slack or
+ * Telegram.
+ */
+export type DrainOrigin = Surface | "cli";
+
+/**
+ * Restart when idle (spec #175 change 9): no new Run or Assistant Task
+ * starts, and once none is at work the factory exits for launchd to start it
+ * again. Only the web UI and the CLI send it.
+ */
+export interface Drain {
+  readonly type: "Drain";
+  readonly from: DrainOrigin;
+}
+
+/** Lifts a drain that hasn't restarted yet: work starts again. Only the web UI and the CLI send it. */
+export interface CancelDrain {
+  readonly type: "CancelDrain";
+  readonly from: DrainOrigin;
+}
+
 export interface CommandRefusal {
   readonly ok: false;
   readonly error: string;
@@ -351,10 +397,14 @@ export interface CommandRefusal {
  * factory-wide; an Inbox item may or may not belong to an Order.
  */
 export type CommandResult<C extends ForemanCommand = ForemanCommand> =
-  | (C extends UpdateSettings | RebuildSandboxImage
+  | (C extends UpdateSettings | RebuildSandboxImage | CancelDrain
       ? { readonly ok: true }
+      : C extends Drain
+        ? { readonly ok: true; readonly drain: DrainView }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }
+      : C extends ResolveConflict
+        ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string }
           : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule

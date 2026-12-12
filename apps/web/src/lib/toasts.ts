@@ -16,6 +16,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   Answer: { done: "Answer sent", doing: "send the answer" },
   AnswerQuestion: { done: "Answer sent", doing: "send the answer" },
   ResolveInboxItem: { done: "Decision sent", doing: "send the decision" },
+  ResolveConflict: { done: "Conflict pass started", doing: "resolve the conflict" },
   SetOrderCap: { done: "Cap changed", doing: "change the cap" },
   UpdateSettings: { done: "Settings saved", doing: "save the Settings" },
   StartAssistantTask: { done: "Sent to the Assistant", doing: "send it to the Assistant" },
@@ -36,6 +37,8 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   CheckMcpConnection: { done: "Tools listed again", doing: "check the MCP connection" },
   SetMcpToolSwitch: { done: "Tool switch set", doing: "set the tool's switch" },
   ReviewMcpTool: { done: "Tool reviewed", doing: "review the tool" },
+  Drain: { done: "The factory restarts when idle", doing: "restart the factory" },
+  CancelDrain: { done: "Restart cancelled", doing: "cancel the restart" },
 };
 
 /** The toast for a command the UI posted, once the Foreman answered. */

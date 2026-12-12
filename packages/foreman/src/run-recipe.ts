@@ -115,27 +115,89 @@ export const MAX_TEST_TIME_LIMIT_SECONDS = 15 * 60;
 
 const TIME_LIMIT = /time limit\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i;
 
+/** A section's command: its first code block, else its first inline code, else its first line. Undefined if empty or None. */
+function sectionCommand(text: string): string | undefined {
+  const command = codeBlock(text) ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
+  return saysNone(command) ? undefined : command;
+}
+
+/** A section's first fenced code block (``` or ~~~), trimmed; undefined when it has none. */
+function codeBlock(text: string): string | undefined {
+  const lines = text.split("\n");
+  const fence = lines.findIndex((line) => /^\s*(```|~~~)/.test(line));
+  if (fence === -1) return undefined;
+  const close = lines.findIndex((line, index) => index > fence && /^\s*(```|~~~)/.test(line));
+  return lines.slice(fence + 1, close === -1 ? undefined : close).join("\n").trim();
+}
+
+/** Whether a section's command or script is empty, or says None. */
+function saysNone(command: string): boolean {
+  return command === "" || /^none\.?$/i.test(command);
+}
+
 /**
  * The Run Recipe's test command: its Test section's first code block, else its
  * first inline code, else its first line; with the section's "Time limit: N
  * minutes" (or seconds), 10 minutes by default and 15 at most. Undefined when
- * the recipe has no Test section, or it says None.
+ * the recipe has no Test section, or it says None. An optional `## Test
+ * (failed first)` section, read the same way, gives the command the finish
+ * check runs first after a failure (rerunning only the tests that failed).
  */
 export function testCommand(recipe: string): FinishCheckRequest | undefined {
   const text = section(recipe, "Test");
   if (text === undefined) return undefined;
-  const lines = text.split("\n");
-  const fence = lines.findIndex((line) => /^\s*(```|~~~)/.test(line));
-  let command: string | undefined;
-  if (fence !== -1) {
-    const close = lines.findIndex((line, index) => index > fence && /^\s*(```|~~~)/.test(line));
-    command = lines.slice(fence + 1, close === -1 ? undefined : close).join("\n").trim();
-  } else {
-    const inline = /`([^`]+)`/.exec(text)?.[1];
-    command = (inline ?? lines.find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
-  }
-  if (command === "" || /^none\.?$/i.test(command)) return undefined;
+  const command = sectionCommand(text);
+  if (command === undefined) return undefined;
   const limit = TIME_LIMIT.exec(text);
   const seconds = limit ? Number(limit[1]) * (limit[2]!.toLowerCase().startsWith("m") ? 60 : 1) : DEFAULT_TEST_TIME_LIMIT_SECONDS;
-  return { command, timeoutSeconds: Math.min(Math.max(seconds, 1), MAX_TEST_TIME_LIMIT_SECONDS) };
+  const failedFirstText = section(recipe, "Test (failed first)");
+  const failedFirstCommand = failedFirstText === undefined ? undefined : sectionCommand(failedFirstText);
+  return { command, timeoutSeconds: Math.min(Math.max(seconds, 1), MAX_TEST_TIME_LIMIT_SECONDS), ...(failedFirstCommand !== undefined && { failedFirstCommand }) };
+}
+
+/**
+ * What a Repo image runs warm (spec #175, change 6): the Run Recipe's
+ * `## Warm` script, run as the image's last repo layer, as the sandbox user,
+ * with only the repo paths its `## Warm inputs` section lists copied in.
+ */
+export interface WarmStep {
+  /** The Warm section's first code block, else its whole text. */
+  readonly script: string;
+  /** Repo-relative paths (files or folders, without a trailing `/`), in the order listed, each once. */
+  readonly inputs: readonly string[];
+}
+
+/** A list item's path, maybe in backticks. */
+const INPUT_ITEM = /^\s*[-*+]\s+`?([^`\s]+)`?/;
+
+/**
+ * A Warm input as a clean repo-relative path (no `./`, no trailing `/`), or
+ * undefined for one that isn't inside the repo (absolute, or climbing out
+ * with `..`).
+ */
+export function warmInputPath(raw: string): string | undefined {
+  if (raw.startsWith("/") || raw.startsWith("\\")) return undefined;
+  const parts = raw.split("/").filter((part) => part !== "" && part !== ".");
+  if (parts.length === 0 || parts.some((part) => part === "..")) return undefined;
+  return parts.join("/");
+}
+
+/**
+ * The Run Recipe's Warm step: its `## Warm` section's first code block (else
+ * the section's text) and the paths its `## Warm inputs` section lists, one
+ * per bullet. Undefined without a Warm section, or one that says None. An
+ * input outside the repo is left out.
+ */
+export function warmStep(recipe: string): WarmStep | undefined {
+  const text = section(recipe, "Warm");
+  if (text === undefined) return undefined;
+  const script = codeBlock(text) ?? text;
+  if (saysNone(script)) return undefined;
+  const inputs: string[] = [];
+  for (const line of (section(recipe, "Warm inputs") ?? "").split("\n")) {
+    const raw = INPUT_ITEM.exec(line)?.[1];
+    const path = raw === undefined ? undefined : warmInputPath(raw);
+    if (path !== undefined && !inputs.includes(path)) inputs.push(path);
+  }
+  return { script, inputs };
 }
