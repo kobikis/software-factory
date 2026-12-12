@@ -252,3 +252,5 @@ export {
   type McpToolInput,
 } from "./mcp-connection-words.ts";
 export { MCP_CONNECTION_NAME_LIMIT, MCP_HEADER_NAME_LIMIT } from "./mcp-connections.ts";
+
+export { drainText } from "./drain.ts";

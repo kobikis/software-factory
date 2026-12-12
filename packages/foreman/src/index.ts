@@ -379,6 +379,8 @@ export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
 export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export type { MonthCost, NewRunsStatus, NewRunsToggle, TargetRepoSummary } from "./factory-summary.ts";
+export { DRAIN_TASK_REFUSAL, DRAIN_UNAVAILABLE, DRAIN_WAIT, drainText } from "./drain.ts";
+export type { DrainView } from "./drain.ts";
 export {
   brainChangeDestination,
   changeSize,

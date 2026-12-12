@@ -4,6 +4,7 @@ import { agentModeView } from "@/server/agent-mode-connection";
 import { getForeman } from "@/server/foreman";
 import { sandboxNetworkView } from "@/server/sandbox-network";
 import { AgentsSection } from "../agents-section";
+import { RestartWhenIdle } from "../restart-when-idle";
 import { Connections } from "../connections/connections";
 import { SecretsNote } from "../connections/secrets-note";
 import { DiffCheckSettings } from "../diff-check-settings";
@@ -18,11 +19,12 @@ export const dynamic = "force-dynamic";
 
 /**
  * Factory settings: the factory's own. Agents and Claude for the factory
- * (how its agents run, and on what), the Limits, Models, Coding Hours,
+ * (how its agents run, and on what), Restart (when idle), the Limits, Models, Coding Hours,
  * Supervisor and Lessons, Sandboxes, Diff check, and the Factory skills with
  * the Built-in skills.
  */
 export default async function FactorySettingsPage() {
+  const agentMode = agentModeView();
   const foreman = getForeman();
   await foreman.ready();
   const diffChecks = await foreman.diffCheckSettings();
@@ -30,7 +32,8 @@ export default async function FactorySettingsPage() {
   return (
     <Page title={SETTINGS_PAGES.factory.title} summary="Saved for the whole factory" className="redesigned">
       <div className="flex max-w-[880px] flex-col gap-5">
-        <AgentsSection {...agentModeView()} />
+        <AgentsSection {...agentMode} />
+        <RestartWhenIdle underService={agentMode.underService} />
         <SecretsNote />
         <Connections on="factory" />
         <SettingsForm />

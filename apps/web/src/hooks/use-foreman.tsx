@@ -6,6 +6,7 @@ import type {
   AssistantTaskView,
   ConnectionView,
   CostReport,
+  DrainView,
   ForemanEvent,
   InboxItem,
   McpConnectionView,
@@ -37,6 +38,8 @@ interface Snapshot {
   readonly mcpConnections?: McpConnectionView[];
   /** Missing until the Assistant has said. */
   readonly assistantConnectors?: AssistantConnectorState;
+  /** Missing unless the factory drains (restart when idle). */
+  readonly drain?: DrainView;
 }
 
 /** The Foreman's state as the UI sees it, live. */
@@ -64,6 +67,8 @@ export interface ForemanState {
   readonly assistantActivityClearedAt?: string;
   /** The latest change to a Target Repo's sandbox image (or the base image's), if since this page loaded: its page reads it again. */
   readonly sandboxImageChanged?: SandboxImageChanged;
+  /** The restart the owner asked for when idle, while it waits for the work in flight; undefined when none. */
+  readonly drain?: DrainView | undefined;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -188,6 +193,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "McpConnectionRemoved") change.mcpConnections = current.mcpConnections.filter((connection) => connection.name !== event.name);
   if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
   if (event.type === "SandboxImageChanged") change.sandboxImageChanged = event;
+  if (event.type === "DrainChanged") change.drain = event.drain;
   if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped") {
     const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
     change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);

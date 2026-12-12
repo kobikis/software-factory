@@ -28,7 +28,10 @@ import type {
   ChangeSchedule,
   StartOrder,
   UpdateSettings,
+  Drain,
+  CancelDrain,
 } from "./commands.ts";
+import { createDrain, DRAIN_TASK_REFUSAL, type DrainView } from "./drain.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -276,6 +279,8 @@ export interface Foreman {
   search(query: string, options?: SearchOptions): Promise<readonly SearchHit[]>;
   /** The factory's Cost today, this month and all time, and whether new Runs are paused. */
   costs(): CostReport;
+  /** The restart the owner asked for when idle (Drain), while it waits for the work in flight; undefined when none. */
+  drain(): DrainView | undefined;
   /**
    * What a typed Target Repo would resolve to if an Order started on it now
    * (`owner/name`, or a Local repo's `local/…`), or why StartOrder would
@@ -416,6 +421,12 @@ export interface ForemanOptions {
    * (ADR-0018). The factory then builds no image.
    */
   readonly sandboxImage?: string;
+  /**
+   * Exits the process for launchd to start it again (KeepAlive), once a
+   * drain finds nothing at work. Without it the factory can't restart
+   * itself, and Drain is refused.
+   */
+  readonly exitForRestart?: () => void;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -464,6 +475,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const watchdog = new RunWatchdog(ports.clock, (runId) => serially(() => stallRun(runId)));
 
+  /** Restart when idle: no new Run or Assistant Task starts, and the factory exits once nothing is at work. */
+  const drain = createDrain({
+    now: () => now(),
+    emit: (event) => emit(event),
+    inFlight: () => ({
+      runs: [...orders.values()].reduce((count, order) => count + order.runs.filter((run) => run.status === "Running").length, 0),
+      assistantTasks: assistantTasks.tasks().filter((task) => task.status === "Working").length,
+      localTests: mergeGate.imagesInUse().length,
+    }),
+    ...(options.exitForRestart !== undefined && { exitForRestart: options.exitForRestart }),
+    resume: async () => {
+      schedules.resume();
+      await budget.releaseHeld();
+    },
+  });
+
   const budget = createBudget(
     {
       ...context,
@@ -473,7 +500,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
-      newRunsWait: (order) => pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
+      newRunsWait: (order) => drain.newRunsWait() ?? pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
       prepareRun: (order) => sandboxImages.prepare(order.targetRepo),
       settingsChanged: () => pauses.settingsChanged(),
       released: (order) => pauses.joinClaudeAccountHold(order),
@@ -543,6 +570,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return await task();
       } finally {
         await checkpoint();
+        // Once a drain finds nothing at work, the factory exits, its state saved just above.
+        await drain.settle();
       }
     });
     queue = result.catch(() => {});
@@ -841,6 +870,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     timeZone: options.timeZone ?? "UTC",
     // Called inside the Foreman's queue; the scheduled text is never read as a command.
     startTask: (request) => assistantTasks.startScheduled(request),
+    // While the factory drains, a run that falls due waits: it runs after the restart (late, if it is by then), or when the drain is cancelled.
+    mayStart: () => !drain.draining(),
   });
 
   const assistantHeartbeat =
@@ -2713,7 +2744,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               return result;
             });
           case "StartAssistantTask":
+            if (drain.draining()) return { ok: false, error: DRAIN_TASK_REFUSAL };
             return assistantTasks.start(command as StartAssistantTask, skills);
+          case "Drain":
+            return drain.start(command as Drain);
+          case "CancelDrain":
+            return drain.cancel(command as CancelDrain);
           case "CreateSchedule":
             return schedules.create(command as CreateSchedule);
           case "ScheduleFromChat":
@@ -2755,7 +2791,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           orders: open.filter((order) => order.phase === phase),
         })).filter((group) => group.orders.length > 0),
         inboxCount: inbox.size,
-        newRuns: newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now() }),
+        newRuns: newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
       };
     },
     inbox() {
@@ -2767,6 +2803,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     search,
     costs() {
       return budget.report();
+    },
+    drain() {
+      return drain.view();
     },
     sandboxImage(targetRepo) {
       return recovered.then(() => sandboxImages.view(targetRepo));
