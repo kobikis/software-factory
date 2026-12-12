@@ -13,6 +13,7 @@ import {
   type SettledApprovalStatus,
   type AssistantActionItem,
   type AssistantNotice,
+  type OrderBlockedNotice,
   type AssistantTaskView,
   skillListings,
   skillsUsedText,
@@ -113,6 +114,20 @@ export function renderSkillsRefusal(error: string): string {
  */
 export function renderNotice(notice: AssistantNotice): string {
   return notice.kind === "Digest" ? `Assistant digest\n${notice.text}` : `Urgent, from the Assistant: ${notice.text}`;
+}
+
+/** The longest item title a notice carries, so the message always fits. */
+const NOTICE_TITLE_LIMIT = 1_000;
+
+/**
+ * An Inbox item that stops an Order: its title, why the Order waits, and the
+ * item's address in the factory UI (`uiUrl`; the path alone without one).
+ * A notice only: the owner decides the item in the UI or Slack.
+ */
+export function renderOrderBlocked(notice: OrderBlockedNotice, uiUrl?: string): string {
+  const title = notice.title.length <= NOTICE_TITLE_LIMIT ? notice.title : `${notice.title.slice(0, NOTICE_TITLE_LIMIT - 1)}…`;
+  const path = `/inbox?${new URLSearchParams({ item: notice.itemId })}`;
+  return `${title}\n${notice.reason}.\n${uiUrl === undefined ? path : `${uiUrl.replace(/\/+$/, "")}${path}`}`;
 }
 
 /** Said after an approval's detail (an MCP tool's answer, say) cut to fit one message. */
