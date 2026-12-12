@@ -28,19 +28,24 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**). 
 ```text
  1. Grilling     A PM agent asks you rounds of questions, each with a suggested answer.
  2. Spec         The PM writes a spec.                          → you approve it   ✋
- 3. Tickets      The spec is cut into small Tickets, in order.
+ 3. Tickets      The spec is cut into small Tickets, in order. Tickets that
+                 change the same files are built one after another.
  4. Building     For each Ticket:
-                   an Implementer writes the code and tests,
+                   an Implementer writes the code and tests, and can't stop
+                   until the repo's tests pass,
                    automatic checks look at the change (the Diff check),
                    Reviewers read it and send it back if needed,
-                   then it joins the Order's branch.
+                   then it joins the Order's branch. If it clashes with work
+                   that landed meanwhile, an agent resolves the conflict.
  5. Verifying    A Verifier runs the app and tries secret test scenarios
                  that the builders never saw.
  6. Merge        One pull request, with evidence and cost.      → you approve it   ✋
  7. Retro        The factory notes what it learned, for next time.
 ```
 
-Everything that needs you lands in the **Inbox**: approvals (✋), agents' questions, and anything that went wrong. You can answer from the web page or from Slack.
+Everything that needs you lands in the **Inbox**: approvals (✋), agents' questions, and anything that went wrong. You can answer from the web page or from Slack. If something stops an Order on you for more than a minute, Telegram tells your phone.
+
+Each Order's page shows, at a glance, what is happening **now**, what is **waiting on you**, and what comes **next**.
 
 Agents work inside locked-down Docker containers on your Mac. They can't see your real passwords, can only reach the internet through a gateway that allows a short list of places, and can never merge to main. Only you can.
 
@@ -123,8 +128,11 @@ make service-status     # is it running, and where
 make logs               # follow its log
 make build && make service-restart   # after updating the factory
 make service-restart    # after editing the settings file
+npm run restart:drain   # restart once the agents at work have finished
 make service-uninstall  # remove it (keeps your settings and logs)
 ```
+
+`make service-restart` stops whatever is running; agents cut off mid-step start that step again. To avoid that, use **Restart when idle** (**Factory settings → Restart**) or `npm run restart:drain`: no new work starts, and the factory restarts by itself when the work in flight is done.
 
 To use it from your phone, install [Tailscale](https://tailscale.com) on both and run `tailscale serve --bg 3000`. Only your own devices can reach it.
 
@@ -137,12 +145,16 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 The sidebar keeps the factory and the Assistant apart: the **Inbox** at the top, then a **Factory** group (Orders, Brain, Factory settings, your Target Repos and the month's Cost), an **Assistant** group (Assistant, Assistant settings), and **General settings** at the bottom.
 
 - **Orders**: every Order, with its step and cost. Press **N** for a new one.
-- **An Order's page**: the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one.
+- **An Order's page**: what's happening now, what waits on you and what's next; then the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one.
 - **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
 - **Inbox**: everything waiting on you, from both sides. **All / Factory / Assistant** narrows it to one side; your browser remembers the choice.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules and what it looked up. What it remembers is in **Memory**, on **Assistant settings**.
-- **Factory skills** (on **Factory settings**) and **Assistant skills** (on **Assistant settings**): the Skill Library, in two libraries that share nothing: **Factory skills** reach factory Runs and **Assistant skills** reach Assistant Tasks. Add a Skill from a GitHub link or upload a folder or a zip into one of them, review every file (scripts are flagged "runs code"; a Skill that runs code can't be an Assistant skill), then enable it, and for a Factory skill choose which agents it's for. A new Skill stays off until you do. To use a Skill on both sides, add it to both: each copy has its own version, switch and updates. Updates are by hand: Check for update (GitHub) or Upload new version shows what changed, file by file, and only Approve update saves it. Remove asks first. The Built-in skills are listed, locked. Each change is one commit in the Brain. Each Run's page and each Assistant Task show the Skills it used, with their versions.
+- **Skills**: extra know-how you give the agents, in two separate libraries. **Factory skills** (on **Factory settings**) are for the coding agents; **Assistant skills** (on **Assistant settings**) are for the Assistant.
+  - Add one from a GitHub link, a folder or a zip, read every file, then switch it on. For a Factory skill, choose which agents get it. A new Skill stays off until you switch it on.
+  - Files that run code are flagged. A Skill that runs code can't be an Assistant skill.
+  - Updates never arrive by themselves: you see what changed, file by file, and approve it.
+  - Each Run and each Assistant Task shows the Skills it used, with their versions.
 - **Factory settings**: pretend or real agents and their sandbox image (**Agents**), spending limits, which model each agent uses, working hours, Claude for the factory, sandboxes, Diff check and the Factory skills. **Assistant settings**: the Assistant's model, Google, GitHub, the Assistant skills and its Memory. **General settings**: Slack, Telegram and Appearance, which both use. Choices that exist for trying the factory and for tests (**Pretend agents**, and the Assistant's **Canned** runtime) wait in a closed **For testing** fold. It opens by itself, and says so, while one of them is in use.
 
 Press **⌘K** for the command menu and **?** for keyboard shortcuts.
@@ -158,7 +170,7 @@ Connect it under **General settings → Slack**: the page walks you through maki
 
 ### Telegram
 
-Telegram is for the Assistant only: your Orders stay in the web page and Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
+Telegram is mostly for the Assistant. For your Orders it only sends a short notice, with a link, when one has been stopped on you for a minute (a question, a cost cap, a failed Ticket); you answer on the web page or in Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 
@@ -171,6 +183,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
 - **Skills:** add a Skill to **Assistant skills** on **Assistant settings**, enable it, and ask for it in plain words, such as "use the trip-planner skill". Each Task gets the Skills that were on when it started, read-only, and may read their files but nothing else on disk. Skills with scripts never reach it, since it has no shell. They are written next to its data folder (`<data folder>-skills`), and its container mounts that folder read-only.
+- **MCP connections:** link it to other apps that offer an MCP server (a notes or task app, say) on **Assistant settings**. You see each tool the app offers and set it to off, ask first, or on.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Assistant settings → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
 
 It's kept apart from the coding agents and the factory's tokens. Its own tokens are held by a small **Assistant gateway** on your Mac, which makes every Google, GitHub, Claude and web request for it, so the Assistant never sees them.
@@ -193,9 +206,25 @@ Each Target Repo gets a **Run Recipe** at `docs/agents/run-recipe.md`, written f
 | Section | What it tells the agents |
 | --- | --- |
 | `## Boot`, `## Seed`, `## Health check` | How to start the app, fill it with test data, and know it's up. The Verifier needs these. |
-| `## Test` | The command that runs the tests. An Implementer can't finish while they fail. |
+| `## Test` | The command that runs the tests, and its time limit. An Implementer can't finish while they fail. |
+| `## Test (failed first)` | Optional: a command that reruns only the tests that failed last time, so a fix is checked quickly before the full run. |
+| `## Warm`, `## Warm inputs` | Optional: a script that installs the dependencies (or builds a test database) once, into the repo's sandbox image, and the files it needs. Then each test run starts in seconds instead of installing everything again. |
 | `## Diff check` | Limits and forbidden patterns, checked automatically before review. |
 | `## Required secrets` | The settings the app needs (like an API key). Agents get test values; a real value only when you approve it, for one step. |
+
+The factory always reads these from your main branch, so a Ticket can't loosen its own checks.
+
+**The repo's sandbox.** If your repo needs tools the factory's sandbox lacks (a database, a language version), add them in `.sandcastle/Dockerfile`, starting from the factory's own image:
+
+```dockerfile
+ARG FACTORY_BASE_IMAGE
+FROM ${FACTORY_BASE_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends postgresql
+USER agent
+```
+
+The factory builds the image itself and rebuilds it when the file or the Warm step changes, and it adds its own safety steps at the end, which the file can't undo. **Rebuild** is on the repo's page in the Brain (Brain → Target Repos). If a build fails, the Inbox shows its log.
 
 You can also type a **folder on your Mac** instead of `owner/name` once `FACTORY_LOCAL_REPOS_ROOT` is set in the settings file. If the folder isn't on GitHub, the factory works offline and hands you finished work as a branch in that folder to merge yourself.
 
@@ -206,7 +235,7 @@ You can also type a **folder on your Mac** instead of `owner/name` once `FACTORY
 Every Run reports what it cost, and you see totals per Order, per day and per month.
 
 - **Per Run:** a Run that reaches **$5** is stopped.
-- **Per Order:** an Order that reaches **$20** pauses and asks whether to continue.
+- **Per Order:** an Order that reaches its cap pauses and asks whether to continue. When you approve the spec, the Inbox shows what a Ticket has cost on this repo lately. Type a cap there, or leave it empty and the factory sets one when the Tickets are cut (1.5 × the number of Tickets × that cost). With no history, or if you set a cap yourself, the cap stays as it is (**$20** by default).
 - **Per month:** at **$300** no new work starts until you say so.
 - **Working hours:** by default, no new Runs start on weekdays 09:00–19:00, so agents don't compete with you. Change or turn this off in Factory settings.
 - **Your pause:** **Pause new Runs** in the command menu stops new work until you resume.
@@ -242,7 +271,17 @@ All of these are in **Factory settings**.
 | The factory came back with pretend agents | Nothing chose real agents: no saved choice on **Factory settings → Agents** and nothing in the settings file. | Choose **Real agents** there, then **Restart now**. Your real Orders come back. |
 | The Assistant's card says **Needs attention** about Docker | It's set to run in its container, but Docker isn't running or the image isn't built. | Start Docker Desktop, or run `make assistant-image`. Or choose **A process on this Mac**. |
 | A Ticket failed 3 times | The agents couldn't get it right. | The Inbox offers **Retry** or **Take over**. |
+| A Ticket "stopped early" | Two attempts in a row failed the same way (the same tests, the same conflict), so a third would too. | Read the reason in the Inbox, then **Retry anyway**, **Resolve the conflict** or **Take over**. |
+| A sandbox image build failed | Your repo's `.sandcastle/Dockerfile` or its Warm step didn't build. | The Inbox item has the build log. Fix the file on main and press **Retry**, or use the base image for now. |
 | `make real` says Docker isn't running | | Start Docker Desktop. |
+
+---
+
+## How it compares to the Open Factory Spec
+
+Warp's [Open Factory Spec](https://www.warp.dev/open-source/open-factory-spec) is a file format for describing a software factory: its agents, a graph of stages with human gates, triggers, runners, scorers and benchmarks, all in version control. This factory is something else: a runtime with one fixed pipeline, set up through Settings and files in each repo. So it doesn't read or write that format.
+
+Much of the same ground is covered under other names: one foreman starts all the work, human gates, secrets by name only, network limits, Skills and LLM judges. The factory goes further on cost limits, checks before review and recovery after a crash. It has no declarable pipeline, no event triggers, no webhooks, no Orders that span several repos, and no benchmarks. The point-by-point comparison is in [docs/open-factory-spec.md](docs/open-factory-spec.md).
 
 ---
 
@@ -279,10 +318,10 @@ The details behind each topic, from how a step works to every setting, are in [d
 - **Getting in:** [Owner login](docs/reference.md#owner-login) · [Sign in with Google](docs/reference.md#sign-in-with-google-optional)
 - **Development:** [Development](docs/reference.md#development) · [Supply-chain guards](docs/reference.md#supply-chain-guards)
 - **The UI:** [The UI shell](docs/reference.md#the-ui-shell) · [The command menu and keyboard shortcuts](docs/reference.md#the-command-menu-and-keyboard-shortcuts) · [The Orders page](docs/reference.md#the-orders-page) · [The Order page](docs/reference.md#the-order-page) · [Brain](docs/reference.md#brain) · [The Inbox](docs/reference.md#the-inbox)
-- **Running Orders:** [Restarts](docs/reference.md#restarts) · [Real agent runner](docs/reference.md#real-agent-runner) · [Local repos](docs/reference.md#local-repos) · [Onboarding](docs/reference.md#onboarding) · [Repos that don't exist yet](docs/reference.md#repos-that-dont-exist-yet)
-- **Checks before review:** [Finish check](docs/reference.md#finish-check) · [Diff check](docs/reference.md#diff-check) · [Lenses](docs/reference.md#lenses) · [Evidence maps](docs/reference.md#evidence-maps)
+- **Running Orders:** [Restarts](docs/reference.md#restarts) · [Real agent runner](docs/reference.md#real-agent-runner) · [Landing, refresh and conflict passes](docs/reference.md#landing-refresh-and-conflict-passes) · [Failure signatures](docs/reference.md#failure-signatures) · [Local repos](docs/reference.md#local-repos) · [Onboarding](docs/reference.md#onboarding) · [Repos that don't exist yet](docs/reference.md#repos-that-dont-exist-yet)
+- **Checks before review:** [Finish check](docs/reference.md#finish-check) · [Diff check](docs/reference.md#diff-check) · [Touches](docs/reference.md#touches) · [Lenses](docs/reference.md#lenses) · [Evidence maps](docs/reference.md#evidence-maps)
 - **Learning and watching:** [Retro](docs/reference.md#retro) · [Supervisor](docs/reference.md#supervisor)
-- **Money and safety:** [Cost, caps and Settings](docs/reference.md#cost-caps-and-settings) · [Secrets per Run](docs/reference.md#secrets-per-run) · [Sandbox hardening](docs/reference.md#sandbox-hardening) · [Sandbox network](docs/reference.md#sandbox-network)
+- **Money and safety:** [Cost, caps and Settings](docs/reference.md#cost-caps-and-settings) · [Secrets per Run](docs/reference.md#secrets-per-run) · [Sandbox images](docs/reference.md#sandbox-images) · [Warm](docs/reference.md#warm-dependencies-and-a-template-database-in-the-image) · [Sandbox hardening](docs/reference.md#sandbox-hardening) · [Sandbox network](docs/reference.md#sandbox-network)
 - **Connections:** [Connections](docs/reference.md#connections) · [Slack](docs/reference.md#slack) · [Telegram](docs/reference.md#telegram)
-- **The Assistant:** [Assistant](docs/reference.md#assistant) · [Scheduled Assistant Tasks](docs/reference.md#scheduled-assistant-tasks) · [Assistant memory](docs/reference.md#assistant-memory)
+- **The Assistant:** [Assistant](docs/reference.md#assistant) · [MCP connections](docs/reference.md#mcp-connections) · [Scheduled Assistant Tasks](docs/reference.md#scheduled-assistant-tasks) · [Assistant memory](docs/reference.md#assistant-memory)
 - **Always on:** [Always-on service](docs/reference.md#always-on-service)
