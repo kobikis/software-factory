@@ -359,13 +359,13 @@ export {
 } from "./lesson-tags.ts";
 export type { LessonArea, LessonAudience, LessonTags } from "./lesson-tags.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
+export { pathMatchesAny } from "./path-globs.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";
 export {
   IMPLEMENTER_SKILL,
   implementerPermissions,
   INFRA_PATHS,
   mayChange,
-  pathMatchesAny,
   REVIEWER_PERMISSIONS,
   REVIEWER_SKILL,
   LENS_PACKS,

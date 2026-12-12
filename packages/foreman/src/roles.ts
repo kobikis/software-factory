@@ -157,8 +157,6 @@ export function mayChange(profile: PermissionProfile, path: string): boolean {
   return profile.editablePaths === undefined || pathMatchesAny(path, profile.editablePaths);
 }
 
-export { pathMatchesAny };
-
 function packOf(role: string): RolePack | undefined {
   return Object.hasOwn(ROLE_PACKS, role) ? ROLE_PACKS[role as TicketRole] : undefined;
 }

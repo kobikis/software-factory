@@ -1,4 +1,5 @@
-import { INFRA_PATHS, pathMatchesAny } from "./roles.ts";
+import { pathMatchesAny } from "./path-globs.ts";
+import { INFRA_PATHS } from "./roles.ts";
 import { LOCKFILE_GLOBS } from "./diff-check.ts";
 import { diffCheckAreaLines } from "./diff-check-settings.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";

@@ -54,7 +54,7 @@ describe("Tickets whose touches overlap", () => {
     ["a glob and a path under it", ["src/a/**"], ["src/a/b.py"]],
     ["two globs some path matches both of", ["src/*/models.py"], ["src/billing/*.py"]],
     ["a directory and a file in it", ["src/a/"], ["src/a/deep/c.py"]],
-    ["two docs indexes, a shared kind", ["docs/api/index.md"], ["docs/ui/index.md"]],
+    ["all docs indexes and one of them", ["docs/**/index.md"], ["docs/ui/index.md"]],
   ])("wait for the earlier one: %s", async (_, first, second) => {
     const { ticket } = await cut([proposed("T1", first), proposed("T2", second)]);
 
@@ -66,6 +66,7 @@ describe("Tickets whose touches overlap", () => {
     ["a glob that stays in its segment", ["src/*.py"], ["src/a/b.py"]],
     ["a different case", ["src/Models.py"], ["src/models.py"]],
     ["different shared files", ["CLAUDE.md"], ["README.md"]],
+    ["two different docs indexes", ["docs/api/index.md"], ["docs/ui/index.md"]],
   ])("build side by side when they don't: %s", async (_, first, second) => {
     const { ticket } = await cut([proposed("T1", first), proposed("T2", second)]);
 
@@ -94,6 +95,23 @@ describe("the edges touches add", () => {
     const { ticket } = await cut([proposed("T1", ["src/a.py", "CLAUDE.md"]), proposed("T2", ["CLAUDE.md"])]);
 
     expect(ticket("T2").sequencedAfter).toEqual([{ ticketId: ticket("T1").id, reason: "both touch CLAUDE.md" }]);
+  });
+
+  it("sequence two Tickets on a docs index only when both list the same index file", async () => {
+    const { ticket } = await cut([
+      proposed("T1", ["docs/guide/index.md"]),
+      proposed("T2", ["docs/api/index.md"]),
+      proposed("T3", ["docs/guide/index.md"]),
+    ]);
+
+    expect(ticket("T2").sequencedAfter ?? []).toEqual([]);
+    expect(ticket("T3").sequencedAfter).toEqual([{ ticketId: ticket("T1").id, reason: "both touch docs/guide/index.md" }]);
+  });
+
+  it("sequence two Tickets that both touch the ADR index under docs/adr", async () => {
+    const { ticket } = await cut([proposed("T1", ["docs/adr/README.md", "docs/adr/0019-a.md"]), proposed("T2", ["docs/adr/README.md", "docs/adr/0020-b.md"])]);
+
+    expect(ticket("T2").sequencedAfter).toEqual([{ ticketId: ticket("T1").id, reason: "both touch docs/adr/README.md" }]);
   });
 
   it("only point back in plan order, so they never make a cycle", async () => {

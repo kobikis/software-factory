@@ -39,31 +39,76 @@ import * as node_worker_threads from "node:worker_threads";
 // --- path-globs.ts ---
 const module_path_globs = (() => {
 /**
- * Repo-relative path globs, shared by the permission profiles (roles.ts) and
- * the Diff check, which the finish-check hook bundles (finish-check-hook-script.ts).
+ * Repo-relative path globs: the one glob rule the factory reads everywhere,
+ * in the permission profiles (roles.ts), the Diff check (which the
+ * finish-check hook bundles, finish-check-hook-script.ts), Lens areas and a
+ * Ticket's touches (touches.ts).
+ *
+ * - A leading `./` is dropped, and a trailing `/` means everything under it.
+ * - `*` matches any characters within one folder, `?` exactly one.
+ * - `**` as a whole segment (`**`, `src/**`, `**\/x.py`) spans folders;
+ *   anywhere else it is a `*`.
+ * - Every other character is literal, and matching is case-sensitive.
  */
 
-/** Whether `path` matches any of the globs: a double star spans folders, a single star stays within one folder. */
+/** One piece of a glob, as `globTokens` reads it. */
+
+/** A glob as the rule reads it: no leading "./", and a trailing "/" means everything under it. */
+function normalizeGlob(glob) {
+  let path = glob.trim().replace(/^(\.\/)+/, "");
+  if (path.endsWith("/")) path = `${path}**`;
+  return path;
+}
+
+/** The glob's pieces, normalized. */
+function globTokens(glob) {
+  const pattern = normalizeGlob(glob);
+  const tokens = [];
+  let index = 0;
+  while (index < pattern.length) {
+    const atSegmentStart = index === 0 || pattern[index - 1] === "/";
+    if (pattern.startsWith("**", index) && atSegmentStart && (index + 2 === pattern.length || pattern[index + 2] === "/")) {
+      tokens.push(index + 2 === pattern.length ? { kind: "rest" } : { kind: "folders" });
+      index += index + 2 === pattern.length ? 2 : 3;
+      continue;
+    }
+    const char = pattern[index];
+    if (char === "*") {
+      while (pattern[index + 1] === "*") index += 1;
+      tokens.push({ kind: "star" });
+    } else tokens.push(char === "?" ? { kind: "one" } : { kind: "char", char });
+    index += 1;
+  }
+  return tokens;
+}
+
+const REGEX_SPECIAL = /[.*+?^${}()|[\]\\]/g;
+
+function globPattern(glob) {
+  const source = globTokens(glob)
+    .map((token) => {
+      switch (token.kind) {
+        case "char":
+          return token.char.replace(REGEX_SPECIAL, "\\$&");
+        case "star":
+          return "[^/]*";
+        case "one":
+          return "[^/]";
+        case "rest":
+          return ".*";
+        case "folders":
+          return "(?:[^/]+/)*";
+      }
+    })
+    .join("");
+  return new RegExp(`^${source}$`);
+}
+
+/** Whether `path` matches any of the globs. */
 function pathMatchesAny(path, globs) {
   return globs.some((glob) => globPattern(glob).test(path));
 }
-
-function globPattern(glob) {
-  let pattern = "";
-  for (let index = 0; index < glob.length; index++) {
-    const char = glob[index];
-    if (glob.startsWith("**/", index)) {
-      pattern += "(?:.*/)?";
-      index += 2;
-    } else if (glob.startsWith("**", index)) {
-      pattern += ".*";
-      index += 1;
-    } else if (char === "*") pattern += "[^/]*";
-    else pattern += char.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${pattern}$`);
-}
-return { pathMatchesAny };
+return { normalizeGlob, globTokens, pathMatchesAny };
 })();
 
 // --- telegram-bot.ts ---

@@ -1,3 +1,5 @@
+import { globTokens, normalizeGlob } from "./path-globs.ts";
+
 /**
  * The paths a Ticket touches, as the PM names them (repo-relative paths or
  * globs), and the build order they imply: a Ticket waits for every earlier
@@ -5,11 +7,12 @@
  */
 
 /**
- * Shared files: two Tickets that both list one of these always build one
- * after another, even when they name different files of the kind (two docs
- * indexes, say). They are where parallel Tickets conflict when they land.
+ * Shared files: where parallel Tickets conflict when they land. Two Tickets
+ * that both list the same one always build one after another, and the reason
+ * names it. A glob among them (`docs/**\/index.md`) stands for each file it
+ * matches: two Tickets listing different docs indexes don't overlap.
  */
-export const SHARED_FILES: readonly string[] = ["CLAUDE.md", "AGENTS.md", "README.md", "docs/**/index.md", "adr/README.md"];
+export const SHARED_FILES: readonly string[] = ["CLAUDE.md", "AGENTS.md", "README.md", "docs/**/index.md", "adr/README.md", "docs/adr/README.md", "docs/adr/index.md"];
 
 /** Why a Ticket waits for an earlier one, e.g. "both touch CLAUDE.md". */
 export interface TouchEdge {
@@ -22,16 +25,10 @@ export interface TouchEdge {
 export function touchProblem(touch: string): string | undefined {
   if (touch.trim() === "") return "is empty";
   if (touch.startsWith("/")) return "isn't repo-relative";
-  if (normalize(touch).split("/").includes("..")) return "leaves the repo";
+  if (normalizeGlob(touch).split("/").includes("..")) return "leaves the repo";
   return undefined;
 }
 
-/** A touch as the overlap check reads it: no leading "./", and a trailing "/" means everything under it. */
-function normalize(touch: string): string {
-  let path = touch.trim().replace(/^(\.\/)+/, "");
-  if (path.endsWith("/")) path = `${path}**`;
-  return path;
-}
 
 /**
  * Why two Tickets' touches make them build in sequence, or undefined when
@@ -42,10 +39,10 @@ export function touchOverlap(earlier: readonly string[], later: readonly string[
   for (const shared of SHARED_FILES) {
     const mine = earlier.filter((touch) => globsIntersect(touch, shared));
     const theirs = later.filter((touch) => globsIntersect(touch, shared));
-    if (mine.length > 0 && theirs.length > 0) {
-      const same = mine.find((touch) => theirs.includes(touch));
-      return `both touch ${same ?? shared}`;
-    }
+    const same = mine.find((touch) => theirs.includes(touch));
+    if (same !== undefined) return `both touch ${same}`;
+    // The same file of the kind, listed differently (`*.md` and `CLAUDE.md`, say).
+    if (mine.some((a) => theirs.some((b) => globsIntersect(a, b)))) return `both touch ${shared}`;
   }
   for (const a of earlier) {
     for (const b of later) {
@@ -102,10 +99,9 @@ export function ticketSequence(ticket: {
 }
 
 // --- Glob intersection -------------------------------------------------------
-// Each glob compiles to a small NFA over characters; two globs intersect when
-// the product of their NFAs reaches a pair of accepting states. `*` and `?`
-// stay within a path segment, `**` as a whole segment crosses them, and every
-// other character is literal.
+// Each glob compiles, from the factory's one glob rule (path-globs.ts), to a
+// small NFA over characters; two globs intersect when the product of their
+// NFAs reaches a pair of accepting states.
 
 /** One character a transition consumes. */
 type Label = { readonly kind: "char"; readonly char: string } | { readonly kind: "segment" } | { readonly kind: "any" };
@@ -121,45 +117,38 @@ interface Nfa {
 }
 
 function compile(glob: string): Nfa {
-  const pattern = normalize(glob);
   const states: State[] = [{ moves: [], skips: [] }];
   const add = (): number => states.push({ moves: [], skips: [] }) - 1;
   let current = 0;
-  let index = 0;
-  while (index < pattern.length) {
-    const atSegmentStart = index === 0 || pattern[index - 1] === "/";
-    if (pattern.startsWith("**", index) && atSegmentStart && (index + 2 === pattern.length || pattern[index + 2] === "/")) {
-      const next = add();
-      if (index + 2 === pattern.length) {
-        // A trailing "**": anything at all, including nothing.
+  for (const token of globTokens(glob)) {
+    const next = add();
+    switch (token.kind) {
+      case "rest":
+        // Anything at all, including nothing.
         states[current]!.moves.push({ label: { kind: "any" }, to: current });
         states[current]!.skips.push(next);
-        index += 2;
-      } else {
-        // "**/": nothing, or any path ending in "/".
+        break;
+      case "folders": {
+        // Nothing, or any path ending in "/".
         const inside = add();
         states[current]!.skips.push(next);
         states[current]!.moves.push({ label: { kind: "any" }, to: inside });
         states[inside]!.moves.push({ label: { kind: "any" }, to: inside });
         states[inside]!.moves.push({ label: { kind: "char", char: "/" }, to: next });
-        index += 3;
+        break;
       }
-      current = next;
-      continue;
+      case "star":
+        states[current]!.moves.push({ label: { kind: "segment" }, to: current });
+        states[current]!.skips.push(next);
+        break;
+      case "one":
+        states[current]!.moves.push({ label: { kind: "segment" }, to: next });
+        break;
+      case "char":
+        states[current]!.moves.push({ label: { kind: "char", char: token.char }, to: next });
+        break;
     }
-    const char = pattern[index]!;
-    if (char === "*") {
-      while (pattern[index + 1] === "*") index += 1;
-      const next = add();
-      states[current]!.moves.push({ label: { kind: "segment" }, to: current });
-      states[current]!.skips.push(next);
-      current = next;
-    } else {
-      const next = add();
-      states[current]!.moves.push({ label: char === "?" ? { kind: "segment" } : { kind: "char", char }, to: next });
-      current = next;
-    }
-    index += 1;
+    current = next;
   }
   return { states, accept: current };
 }
