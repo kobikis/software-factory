@@ -5,7 +5,7 @@ import type { OrderView, RunView } from "./orders.ts";
 import type { FinishCheck, FinishCheckRequest, ForemanPorts, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
-import { errorText, plural } from "./text.ts";
+import { clockTime, errorText, plural } from "./text.ts";
 
 /** What the finish checks need from the Foreman. */
 export interface FinishChecksContext extends Pick<ForemanContext, "now" | "save" | "emit"> {
@@ -29,8 +29,11 @@ export function timeLimit(seconds: number | undefined): string {
 /** One line on how a finish check went, for a Ticket comment or a Reviewer's prompt. */
 export function describeFinishCheck(check: FinishCheck): string {
   switch (check.outcome) {
-    case "passed":
-      return `Finish check passed: the repo's tests (\`${check.command ?? "the test command"}\`) pass.`;
+    case "passed": {
+      const unchanged =
+        check.unchangedSince === undefined ? "" : `, unchanged since they passed at ${clockTime(check.unchangedSince, { timeZone: "UTC" })} UTC, so they didn't run again`;
+      return `Finish check passed: the repo's tests (\`${check.command ?? "the test command"}\`) pass${unchanged}.`;
+    }
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {

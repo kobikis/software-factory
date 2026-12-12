@@ -12,7 +12,8 @@ import type { FinishCheck, FinishCheckStage } from "./ports/index.ts";
  * writes to the repo or commits. Before the tests it makes the cheap checks
  * the Foreman makes after the Run, the Diff check and the evidence-map check,
  * so a one-line finding is fixed in the same turn. It keeps its continuation
- * count in a temp folder outside the repo. Each result goes to stderr as one
+ * count, and the tree hash the tests last passed on (so it doesn't run them
+ * again on an unchanged tree), in a temp folder outside the repo. Each result goes to stderr as one
  * report line, which Claude Code's stream-json carries out as a
  * `hook_response` event.
  *
@@ -31,6 +32,12 @@ export const FINISH_CHECK_BASE_BRANCH_VAR = "FACTORY_FINISH_CHECK_BASE_BRANCH";
 export const FINISH_CHECK_DIFF_RULES_VAR = "FACTORY_FINISH_CHECK_DIFF_RULES";
 /** The environment variable that carries how many acceptance criteria the Ticket has, which its evidence map must cover. */
 export const FINISH_CHECK_CRITERIA_VAR = "FACTORY_FINISH_CHECK_CRITERIA";
+/**
+ * The environment variable that carries the Run Recipe's `## Test (failed
+ * first)` command, which reruns only the tests that failed: after a failure
+ * the hook runs it first, and the full test command only once it passes.
+ */
+export const FINISH_CHECK_FAILED_FIRST_VAR = "FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND";
 /** How many times one turn may be continued because the tests fail, before the turn ends with them failing. */
 export const MAX_FINISH_CHECK_CONTINUATIONS = 2;
 /** Where the sandbox image installs the hook script, root-owned, out of the agent's reach. */

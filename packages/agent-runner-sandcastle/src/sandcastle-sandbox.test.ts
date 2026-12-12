@@ -206,6 +206,19 @@ describe("sandcastleSandbox", () => {
     }
   });
 
+  it("hands the hook the Run Recipe's failed-first test command, when it has one", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "uv run pytest -q", timeoutSeconds: 600, failedFirstCommand: "uv run pytest -q --last-failed" } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND: "uv run pytest -q --last-failed",
+    });
+  });
+
   it("hands the hook the Integration Branch, the Diff check's rules and the Ticket's criteria count, for its checks before the tests", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

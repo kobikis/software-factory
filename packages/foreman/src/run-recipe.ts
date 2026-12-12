@@ -115,15 +115,8 @@ export const MAX_TEST_TIME_LIMIT_SECONDS = 15 * 60;
 
 const TIME_LIMIT = /time limit\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i;
 
-/**
- * The Run Recipe's test command: its Test section's first code block, else its
- * first inline code, else its first line; with the section's "Time limit: N
- * minutes" (or seconds), 10 minutes by default and 15 at most. Undefined when
- * the recipe has no Test section, or it says None.
- */
-export function testCommand(recipe: string): FinishCheckRequest | undefined {
-  const text = section(recipe, "Test");
-  if (text === undefined) return undefined;
+/** A section's command: its first code block, else its first inline code, else its first line. Undefined if empty or None. */
+function sectionCommand(text: string): string | undefined {
   const lines = text.split("\n");
   const fence = lines.findIndex((line) => /^\s*(```|~~~)/.test(line));
   let command: string | undefined;
@@ -134,8 +127,25 @@ export function testCommand(recipe: string): FinishCheckRequest | undefined {
     const inline = /`([^`]+)`/.exec(text)?.[1];
     command = (inline ?? lines.find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
   }
-  if (command === "" || /^none\.?$/i.test(command)) return undefined;
+  return command === "" || /^none\.?$/i.test(command) ? undefined : command;
+}
+
+/**
+ * The Run Recipe's test command: its Test section's first code block, else its
+ * first inline code, else its first line; with the section's "Time limit: N
+ * minutes" (or seconds), 10 minutes by default and 15 at most. Undefined when
+ * the recipe has no Test section, or it says None. An optional `## Test
+ * (failed first)` section, read the same way, gives the command the finish
+ * check runs first after a failure (rerunning only the tests that failed).
+ */
+export function testCommand(recipe: string): FinishCheckRequest | undefined {
+  const text = section(recipe, "Test");
+  if (text === undefined) return undefined;
+  const command = sectionCommand(text);
+  if (command === undefined) return undefined;
   const limit = TIME_LIMIT.exec(text);
   const seconds = limit ? Number(limit[1]) * (limit[2]!.toLowerCase().startsWith("m") ? 60 : 1) : DEFAULT_TEST_TIME_LIMIT_SECONDS;
-  return { command, timeoutSeconds: Math.min(Math.max(seconds, 1), MAX_TEST_TIME_LIMIT_SECONDS) };
+  const failedFirstText = section(recipe, "Test (failed first)");
+  const failedFirstCommand = failedFirstText === undefined ? undefined : sectionCommand(failedFirstText);
+  return { command, timeoutSeconds: Math.min(Math.max(seconds, 1), MAX_TEST_TIME_LIMIT_SECONDS), ...(failedFirstCommand !== undefined && { failedFirstCommand }) };
 }

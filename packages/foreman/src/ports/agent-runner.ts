@@ -266,6 +266,11 @@ export interface FinishCheck {
   readonly command?: string;
   /** The bounded tail of a failing run's output. */
   readonly output?: string;
+  /**
+   * A pass the hook didn't run again: no file in the worktree changed since
+   * the test command last passed there, at this time (ISO-8601).
+   */
+  readonly unchangedSince?: string;
   /** The tests ran past their time limit (in seconds), which counts as failing. */
   readonly timedOut?: boolean;
   readonly timeLimitSeconds?: number;
@@ -293,6 +298,12 @@ export interface FinishCheckRequest {
   readonly command: string;
   /** Past this, the tests count as failing. */
   readonly timeoutSeconds: number;
+  /**
+   * The Run Recipe's `## Test (failed first)` command, which reruns only the
+   * tests that failed: after a failure the finish check runs it first, and
+   * `command` once it passes (both within the one time limit).
+   */
+  readonly failedFirstCommand?: string;
 }
 
 /** The owner's Claude plan refused more work until it resets. */

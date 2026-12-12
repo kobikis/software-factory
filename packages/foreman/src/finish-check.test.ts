@@ -56,6 +56,22 @@ describe("the finish check", () => {
     expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720 });
   });
 
+  it("gives an Implementer Run the Run Recipe's failed-first command too, when it has one", async () => {
+    const { request } = await building(`${WITH_TESTS}\n\n## Test (failed first)\n\n\`npm test -- --only-failures\``);
+
+    expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720, failedFirstCommand: "npm test -- --only-failures" });
+  });
+
+  it("says on the Ticket and to the Reviewers when the tests passed earlier on the same files and didn't run again", async () => {
+    const { ports, request, comments } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "finishCheck", check: { ...PASSED, unchangedSince: "2026-12-04T09:41:00.000Z" } });
+
+    await ports.agentRunner.finish("run-4", "Built the form.");
+
+    expect(await comments()).toContainEqual(expect.stringMatching(/^Finish check passed.*npm ci && npm test.*unchanged since they passed at 09:41 UTC/s));
+    expect(request("run-5").prompt).toMatch(/finish check passed.*unchanged since they passed at 09:41 UTC/is);
+  });
+
   it("checks Implementers only: PM and Reviewer Runs get no test command", async () => {
     const { ports, request } = await building();
 
