@@ -51,7 +51,12 @@ export interface AssistantOptions {
   readonly send: (message: FromAssistant) => void;
   /** Carries out actions the owner approved. By default none can be: the connectors are read-only. */
   readonly performer?: ActionPerformer;
+  /** How long `order_status` waits for the factory's answer. By default 15 seconds. */
+  readonly orderStatusTimeoutMs?: number;
 }
+
+/** How long `order_status` waits for the factory's answer by default. */
+const ORDER_STATUS_TIMEOUT_MS = 15_000;
 
 /**
  * A Task's lookups that call `readExternal` whenever the Task reads untrusted
@@ -150,10 +155,35 @@ export function createAssistant({
   now,
   send,
   performer = noConnectorPerformer,
+  orderStatusTimeoutMs = ORDER_STATUS_TIMEOUT_MS,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
   const lookups: Lookups = { connectors, github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
-  const watched = (context: AccessContext) => watchLookups(lookups, accessLog, context, now);
+  const watched = (context: AccessContext, extra: Partial<Lookups> = {}) => watchLookups({ ...lookups, ...extra }, accessLog, context, now);
+
+  // The factory's answers to order_status, by request id: text only (protocol.ts, OrderStatusAnswered).
+  const statusAsks = new Map<string, (text: string) => void>();
+  let statusAskCount = 0;
+  /** A Task's `order_status`: asks the factory, which only reads, and waits for its text. */
+  const orderStatusFor =
+    (taskId: string) =>
+    (orderId?: string): Promise<string> => {
+      statusAskCount += 1;
+      const requestId = `${taskId}:status:${statusAskCount}`;
+      return new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          statusAsks.delete(requestId);
+          resolve("The factory didn't answer with the Order's status in time.");
+        }, orderStatusTimeoutMs);
+        statusAsks.set(requestId, (text) => {
+          clearTimeout(timer);
+          statusAsks.delete(requestId);
+          resolve(text);
+        });
+        const wanted = orderId?.trim();
+        send({ type: "OrderStatusAsked", taskId, requestId, ...(wanted !== undefined && wanted !== "" && { orderId: wanted }) });
+      });
+    };
 
   // One heartbeat at a time: each reads what earlier ones reported before it remembers its own, so overlapping
   // heartbeats (the factory doesn't wait for one before the next) would report the same urgent news twice.
@@ -240,6 +270,7 @@ export function createAssistant({
     async handle(message: unknown): Promise<void> {
       const task = parseToAssistant(message);
       if (!task) return;
+      if (task.type === "OrderStatusAnswered") return void statusAsks.get(task.requestId)?.(task.text);
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
       if (task.type === "RecordApprovedMcpCall") return recordApprovedMcpCall(accessLog, task.taskId, task.call, task.outcome, now);
@@ -263,7 +294,7 @@ export function createAssistant({
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads mail, the calendar, Drive or the web.
         const lookups = {
-          ...readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal),
+          ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),

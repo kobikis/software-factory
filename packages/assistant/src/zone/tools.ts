@@ -56,10 +56,11 @@ async function lookup(run: () => Promise<unknown>) {
 
 /**
  * The tools the Assistant's model may call beyond web research: read-only
- * lookups in the owner's Gmail, Calendar, Drive and GitHub, and recall from its own
- * private memory. None of them sends, creates or changes anything.
+ * lookups in the owner's Gmail, Calendar, Drive and GitHub, an Order's status
+ * from the factory, and recall from its own private memory. None of them
+ * sends, creates or changes anything.
  */
-export function assistantTools({ connectors, github, githubNotifications, recall, web }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ connectors, github, githubNotifications, recall, web, orderStatus }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -180,6 +181,22 @@ export function assistantTools({ connectors, github, githubNotifications, recall
             "List the owner's unread GitHub notifications (read-only): why each reached them (review_requested, mention, assign, comment…), the repo, the title and a link, newest first. It never marks anything read.",
             { limit: z.number().int().min(1).max(50).optional() },
             (args) => lookup(() => githubNotifications.unread(args.limit)),
+          ),
+        ]),
+    ...(orderStatus === undefined
+      ? []
+      : [
+          lookupTool(
+            "order_status",
+            "Read the status of one of the owner's factory Orders (read-only): what works now, what waits on the owner (with how long and where to answer), and which Tickets come next and what each waits for. Give an Order's id, or its first 8 characters; leave it out for the latest open Order. It can't decide or change anything.",
+            { order_id: z.string().optional().describe("The Order's id, or its first characters; the latest open Order when left out.") },
+            async (args) => {
+              try {
+                return { content: [{ type: "text" as const, text: await orderStatus(args.order_id) }] };
+              } catch (error) {
+                return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
+              }
+            },
           ),
         ]),
     lookupTool(

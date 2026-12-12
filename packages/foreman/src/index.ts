@@ -414,6 +414,7 @@ export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.
 export { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
+export * from "./order-status.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export { isTelegramDecidable, TELEGRAM_ASSISTANT_ONLY } from "./telegram-scope.ts";
 export { ORDER_BLOCKED_DELAY_MS, orderBlockedNotice } from "./order-blocked.ts";

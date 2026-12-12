@@ -7,7 +7,7 @@ import type { DeliveredSkill } from "../skill-library.ts";
  * hears back the result, its Cost, and proposals: actions it would take and
  * Orders it suggests, each of which waits for the owner in the Inbox. The
  * Assistant can't reach the Foreman, the Brain, a Target Repo or a factory
- * sandbox.
+ * sandbox; it may only ask for an Order's status as text (`onOrderStatusAsked`).
  */
 export interface AssistantPort {
   /** Hands the Assistant a Task. It reports back through `onReport`, which resolves once the Foreman has handled the report. */
@@ -43,6 +43,14 @@ export interface AssistantPort {
    * comes in time it resolves `unknown`, and a later answer goes to `onLate`.
    */
   callMcpTool(request: AssistantMcpCallRequest, onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome>;
+  /**
+   * Answers a working Task's `order_status` lookup (spec #175) with
+   * `answer`: the status of the Order with this id (or its first
+   * characters), or of the latest open Order. The answer only reads; only an
+   * Order id crosses in and only text crosses back, so nothing the Assistant
+   * sends this way can decide or change anything.
+   */
+  onOrderStatusAsked(answer: (orderId: string | undefined) => string): void;
   /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
   connectors(): Promise<AssistantConnectorState>;
   /**
@@ -289,6 +297,8 @@ export type AssistantLookupTool =
   | "web_fetch"
   | "web_search"
   | "memory_recall"
+  /** An Order's status, which the factory told it (spec #175). */
+  | "order_status"
   /** A call to one of the owner's MCP connections' tools (ADR-0017): `mcp` names which. */
   | "mcp_call";
 

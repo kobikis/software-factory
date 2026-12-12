@@ -32,8 +32,8 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 const WITH_TOOLS = [
-  "Use the tools you're given to look things up, and memory_recall for earlier Tasks. There is no web search.",
-  "You can read a public web page with web_fetch only until you read anything private (mail, the calendar, Drive, GitHub or your memory):",
+  "Use the tools you're given to look things up, memory_recall for earlier Tasks, and order_status for a factory Order's status. There is no web search.",
+  "You can read a public web page with web_fetch only until you read anything private (mail, the calendar, Drive, GitHub, your memory or an Order's status):",
   "after that the web is closed for the rest of the Task, so nothing private leaves this machine.",
 ].join(" ");
 

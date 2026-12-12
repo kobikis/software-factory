@@ -21,6 +21,12 @@ export interface Lookups {
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
   /**
+   * An Order's status as the factory tells it (spec #175): the Order with this
+   * id (or its first characters), or the latest open one. Text only; it asks
+   * the factory, which only reads. Without it, no `order_status` tool.
+   */
+  readonly orderStatus?: ((orderId?: string) => Promise<string>) | undefined;
+  /**
    * The owner's MCP connections this Task may use, each with its pinned On
    * tools, as the factory sent them with the Task (ADR-0017). Only the Claude
    * runtime offers them (tools.ts, `mcpTools`). Without them, no MCP tools.

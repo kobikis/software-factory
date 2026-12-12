@@ -74,6 +74,7 @@ import { createOnboarding } from "./onboarding.ts";
 import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
+import { orderStatusAnswer } from "./order-status.ts";
 import { createPauses } from "./pauses.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -889,6 +890,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
+  // The Assistant's order_status (spec #175): read-only, from the Orders and the Inbox as they are now.
+  ports.assistant.onOrderStatusAsked((orderId) =>
+    orderStatusAnswer(
+      [...orders.values()],
+      [...inbox.values()],
+      ports.clock.now(),
+      orderId,
+      newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
+    ),
+  );
   const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
   const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
   const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });

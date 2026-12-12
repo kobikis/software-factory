@@ -222,6 +222,8 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { orderStatus, orderStatusText } from "./order-status.ts";
+export type { OrderStatus, StatusRun, StatusTicket, StatusWait } from "./order-status.ts";
 export { diffCheckFailed, diffCheckFindingText, diffCheckText } from "./diff-check.ts";
 export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
 export { diffCheckSettingsView } from "./diff-check-settings.ts";
