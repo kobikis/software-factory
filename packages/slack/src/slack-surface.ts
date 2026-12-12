@@ -40,6 +40,7 @@ import {
   renderScheduleRefusal,
   renderSchedules,
   REWRITE_ACTION,
+  RESOLVE_CONFLICT_ACTION,
   rewriteModal,
   ANSWER_ACTION,
   answerModal,
@@ -375,6 +376,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     comment?: string,
     backTo?: string,
     rewrite?: { readonly request: string; readonly targetRepo: string },
+    resolveConflict = false,
   ): Promise<void> {
     const kind = [...foreman.inbox(), ...foreman.resolvedInbox()].find((item) => item.id === itemId)?.kind;
     const result = await foreman.execute({
@@ -385,6 +387,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       // The Foreman judges the choice; Slack passes on whatever the owner picked.
       ...(backTo !== undefined && { backTo: backTo as MergeGateReturn }),
       ...rewrite,
+      ...(resolveConflict && { resolveConflict: true }),
       from: "slack",
     });
     if (result.ok || where.channel === undefined) return;
@@ -698,6 +701,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       if (!(await fromOwner(click.userId, "change", click))) return;
       if (click.actionId === APPROVE_ACTION) {
         await decide("approve", click.value, click);
+        return;
+      }
+      if (click.actionId === RESOLVE_CONFLICT_ACTION) {
+        await decide("approve", click.value, click, undefined, undefined, undefined, true);
         return;
       }
       const context: RejectContext = {

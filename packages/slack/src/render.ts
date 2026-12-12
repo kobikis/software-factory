@@ -39,7 +39,10 @@ import {
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
+  offersConflictResolution,
   offersReject,
+  RESOLVE_CONFLICT_LABEL,
+  repeatedFailureText,
   rejectIsAWayOn,
   sandboxBuildFailedText,
   sandboxDockerfileOldFormText,
@@ -411,6 +414,8 @@ export const ANSWER_MODAL = "inbox_answer";
 export const ANSWER_INPUT = "answer";
 /** The button on an Order suggestion that opens the rewrite modal, and that modal's callback id. */
 export const REWRITE_ACTION = "inbox_rewrite";
+/** The button on a Ticket stopped on a repeated conflict that starts one more conflict pass ("Resolve the conflict"). */
+export const RESOLVE_CONFLICT_ACTION = "inbox_resolve_conflict";
 export const REWRITE_MODAL = "inbox_rewrite";
 /** The block and action ids of the rewrite modal's request and Target Repo fields. */
 export const REWRITE_REQUEST = "request";
@@ -537,7 +542,8 @@ function inboxDetail(item: InboxItem): string {
     }
     case "FailedTicket": {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
-      return truncate(lines.join("\n"), SECTION_LIMIT);
+      const repeated = item.repeated === undefined ? [] : [escapeMrkdwn(repeatedFailureText(item.repeated)), ""];
+      return truncate([...repeated, ...lines].join("\n"), SECTION_LIMIT);
     }
     case "MergeGate":
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
@@ -672,9 +678,11 @@ function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: 
   if (rejectIsAWayOn(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject)) };
   // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
   const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
+  // A Ticket stopped on a repeated conflict has a third choice: one more conflict pass.
+  const resolve = offersConflictResolution(item) ? [button(RESOLVE_CONFLICT_ACTION, RESOLVE_CONFLICT_LABEL)] : [];
   return {
     prompt,
-    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger", confirm)),
+    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), ...resolve, button(REJECT_ACTION, labels.reject, "danger", confirm)),
   };
 }
 

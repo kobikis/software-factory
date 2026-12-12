@@ -1,4 +1,5 @@
 import type { InboxItem } from "./inbox.ts";
+import { FAILURE_KIND_WORDS } from "./failure-signatures.ts";
 import { plural, usd } from "./text.ts";
 
 /**
@@ -10,7 +11,8 @@ export const ORDER_BLOCKED_DELAY_MS = 60_000;
 /**
  * The phone notice for an Inbox item that stops an Order (README
  * "Telegram"): its title and one line on why it blocks. A notice only; the
- * item is decided where it always is.
+ * item is decided where it always is. A Ticket stopped early on the same
+ * failure twice in a row says so instead of counting its attempts.
  */
 export interface OrderBlockedNotice {
   readonly itemId: string;
@@ -36,6 +38,7 @@ function blockingReason(item: InboxItem): string | undefined {
     case "OrderCap":
       return `Order held at its ${usd(item.capUsd)} cap`;
     case "FailedTicket":
+      if (item.repeated !== undefined) return `Ticket #${item.ticketId} stopped after the same ${FAILURE_KIND_WORDS[item.repeated.kind]} twice in a row`;
       return `Ticket #${item.ticketId} stopped after ${plural(item.attempts.length, "attempt")}`;
     default:
       return undefined;

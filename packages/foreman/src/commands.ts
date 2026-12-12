@@ -266,6 +266,12 @@ export interface ResolveInboxItem {
   readonly comment?: string;
   /** Required to reject the merge Gate: back to Building (the comment becomes Tickets) or to Grilling. */
   readonly backTo?: MergeGateReturn;
+  /**
+   * Approving a FailedTicket item that stopped on a repeated conflict only
+   * ("Resolve the conflict"): one more conflict pass, with a fresh prompt,
+   * instead of a fresh round of attempts.
+   */
+  readonly resolveConflict?: boolean;
   /** Approving an Order suggestion only: the owner's rewrite of its request, used instead of the Assistant's. */
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */

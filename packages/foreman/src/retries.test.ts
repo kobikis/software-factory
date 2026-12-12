@@ -247,7 +247,8 @@ describe("a stalled Run", () => {
 
     await ports.clock.advance(20 * MINUTE);
     expect(ports.agentRunner.state(retry)).toBe("Stopped");
-    expect(ticket()).toMatchObject({ state: "Retrying", failures: 2 });
+    // Stalled twice in a row: the same failure, so the Ticket stops rather than retrying a third time.
+    expect(ticket()).toMatchObject({ state: "Failed", failures: 2 });
   });
 
   it("doesn't count a Run waiting on the owner's answer, however long it waits; it is watched again once resumed", async () => {

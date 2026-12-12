@@ -8,7 +8,9 @@ import {
   isAnswerItem,
   lessonTags,
   MERGE_GATE_RETURN_LABELS,
+  offersConflictResolution,
   offersReject,
+  RESOLVE_CONFLICT_LABEL,
   rejectIsAWayOn,
   MERGE_GATE_RETURNS,
   rejectionComment,
@@ -200,6 +202,12 @@ function Decision({
     });
   }
 
+  /** Resolve the conflict, on a Ticket stopped because its conflict pass left the same conflict: one more conflict pass. */
+  function resolveConflict() {
+    if (sending) return;
+    void send({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "ui" });
+  }
+
   function approveFromKey() {
     if (armed) return approve();
     setArmed(true);
@@ -311,6 +319,11 @@ function Decision({
             >
               {labels.approve} <KeyHint keys={SHORTCUTS.inboxApprove.keys} />
             </Button>
+            {offersConflictResolution(item) && (
+              <Button type="button" variant="outline" onClick={resolveConflict} disabled={sending}>
+                {RESOLVE_CONFLICT_LABEL}
+              </Button>
+            )}
             {rejectable && (
               <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
                 {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />

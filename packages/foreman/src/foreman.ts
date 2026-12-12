@@ -59,6 +59,8 @@ import {
   type SeamCheckItem,
   RUN_FAILED_ACTIVITY_KEPT,
   RUN_FAILED_STEP_WORDS,
+  offersConflictResolution,
+  RESOLVE_CONFLICT_COMMENT,
   CLAUDE_ACCOUNT_REFUSAL_WORDS,
 } from "./inbox.ts";
 import { createLanding } from "./landing.ts";
@@ -116,6 +118,8 @@ import {
   failedTicketTitle,
   failureMessage,
   gaveUpComment,
+  repeatedStopText,
+  type FailRunOptions,
   MAX_ATTEMPTS,
   retryBackoffMs,
   REVIEW_ENDED_REASON,
@@ -127,6 +131,7 @@ import { createDiffChecks, targetReposDiffCheckSettings, type TargetRepoDiffChec
 import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
+import { failureSignature, previousAttemptSignature, sameSignature, type RepeatedFailure } from "./failure-signatures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
@@ -927,7 +932,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return startTicketPass(
       order,
       { ...request, ...(conflict !== undefined && { mergeAtStart: conflict.integrationBranch }) },
-      { role: request.role, ticketId: tracked.id, ...(conflict !== undefined && { conflicts: conflict.paths }) },
+      { role: request.role, ticketId: tracked.id, ...(conflict !== undefined && { conflicts: conflict.paths, conflictsWith: conflict.tickets.map((other) => other.id) }) },
       tracked,
     );
   }
@@ -1536,15 +1541,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * ready-for-human and goes to the Inbox. `retry: false` hands a failed
    * Ticket straight to the owner, for a failure a retry can't fix, such as the
    * owner denying the Run real credentials, saying why in `options.reason`.
+   *
+   * A failed Ticket Run keeps its failure signature (failure-signatures.ts),
+   * `options.signature` or the one its failure shows. An attempt that fails
+   * with the same signature as the attempt before it, or one the caller says
+   * repeated (`options.repeated`: a conflict pass left the same conflict),
+   * stops the Ticket at once, its remaining attempts unused (spec #175, change 2).
    */
-  async function failRun(
-    runId: string,
-    reason: string,
-    options: { readonly retry?: boolean; readonly reason?: string } = {},
-  ): Promise<void> {
+  async function failRun(runId: string, reason: string, options: FailRunOptions = {}): Promise<void> {
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
-    const failed = save(withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason }));
+    const before = order.runs.find((candidate) => candidate.id === runId);
+    const signature =
+      before?.ticketId === undefined ? undefined : (options.signature ?? failureSignature(before, reason));
+    const failed = save(
+      withRun({ ...order, awaitingAnswer: false }, runId, { status: "Failed", failure: reason, ...(signature !== undefined && { failureSignature: signature }) }),
+    );
     await emit({ type: "RunFailed", at: now(), order: failed, runId, reason });
     const run = failed.runs.find((candidate) => candidate.id === runId)!;
     const ticket = failed.tickets.find((candidate) => candidate.id === run.ticketId);
@@ -1570,10 +1582,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await endReview(order.id, ticket.id);
     const failures = (ticket.failures ?? 0) + 1;
+    const previous = (ticket.failures ?? 0) > 0 ? previousAttemptSignature(failed.runs, ticket.id, run.attempt ?? 1) : undefined;
+    const repeated =
+      signature !== undefined && (options.repeated === true || (previous !== undefined && sameSignature(previous, signature))) ? { ...signature, reason } : undefined;
     if (options.retry === false) {
       const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.reason ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
+    } else if (repeated !== undefined) {
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} ${repeatedStopText(ticket.id, repeated)}`;
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text });
+      await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id, repeated);
     } else if (failures < MAX_ATTEMPTS) {
       const backoff = retryBackoffMs(failures);
       const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
@@ -1681,7 +1700,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** Every attempt failed: the Ticket is handed to the owner as ready-for-human, with an Inbox item to retry it. */
-  async function handOver(order: OrderView, ticketId: string): Promise<void> {
+  async function handOver(order: OrderView, ticketId: string, repeated?: RepeatedFailure): Promise<void> {
     // One FailedTicket item per Ticket: a Ticket already waiting for the owner isn't handed over again.
     if (openFailedTicketItems(order.id, ticketId).length > 0) return;
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
@@ -1689,11 +1708,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     try {
       await trackerOf(order).removeLabels(ticketId, [READY_FOR_AGENT]);
       await trackerOf(order).addLabels(ticketId, [READY_FOR_HUMAN]);
-      await trackerOf(order).comment(ticketId, gaveUpComment(attempts));
+      await trackerOf(order).comment(ticketId, gaveUpComment(attempts, repeated));
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${ticketId} ready-for-human`, error);
     }
-    await openInboxItem({ kind: "FailedTicket", title: failedTicketTitle(ticket), orderId: order.id, ticketId, attempts });
+    await openInboxItem({
+      kind: "FailedTicket",
+      title: failedTicketTitle(ticket, repeated),
+      orderId: order.id,
+      ticketId,
+      attempts,
+      ...(repeated !== undefined && { repeated }),
+    });
   }
 
   /**
@@ -2500,7 +2526,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
-    FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from),
+    FailedTicket: (item, command, comment) => resolveFailedTicket(item, command.decision, comment, command.from, command.resolveConflict === true),
     PlanLimit: async (item, command) => {
       await pauses.resolve(item, command.decision, command.from);
       return { ok: true };
@@ -2538,13 +2564,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * FailedTicket items, if any, are withdrawn. An item whose Ticket is no
    * longer Failed, or has a Run in flight (it was already retried), is
    * withdrawn and starts nothing: at most one attempt of a Ticket runs at a time.
+   * Approving with `resolveConflict`, on a Ticket stopped on a repeated
+   * conflict only, starts one more conflict pass with a fresh prompt instead.
    */
   async function resolveFailedTicket(
     item: FailedTicketItem,
     decision: InboxDecision,
     comment: string,
     from: Surface,
+    resolveConflict = false,
   ): Promise<CommandResult> {
+    if (resolveConflict && (decision !== "approve" || !offersConflictResolution(item))) {
+      return { ok: false, error: `Ticket #${item.ticketId} didn't stop on a repeated conflict, so there is no conflict to resolve: Retry or take it over.` };
+    }
     const stale = staleFailedTicket(item);
     if (stale !== undefined) {
       await closeInboxItem(item, { outcome: "Withdrawn", from, comment: stale });
@@ -2564,12 +2596,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
       return { ok: true, orderId: item.orderId };
     }
-    await closeInboxItem(item, { outcome: "Approved", from });
+    await closeInboxItem(item, { outcome: "Approved", from, ...(resolveConflict && { comment: RESOLVE_CONFLICT_COMMENT }) });
     try {
       await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
       await trackerOf(orders.get(item.orderId)!).addLabels(item.ticketId, [READY_FOR_AGENT]);
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
+    }
+    if (resolveConflict) {
+      await landing.resolveAgain(item.orderId, item.ticketId);
+      return { ok: true, orderId: item.orderId };
     }
     await changeTicket(orders.get(item.orderId)!, item.ticketId, { state: "Ready", failures: 0 });
     await reconcile();
