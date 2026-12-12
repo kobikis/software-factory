@@ -38,6 +38,15 @@ export const FINISH_CHECK_CRITERIA_VAR = "FACTORY_FINISH_CHECK_CRITERIA";
  * the hook runs it first, and the full test command only once it passes.
  */
 export const FINISH_CHECK_FAILED_FIRST_VAR = "FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND";
+/**
+ * The environment variables that carry the tree an earlier pass of the Ticket
+ * passed its tests on (`git write-tree` of its worktree), with the test
+ * command it ran and when (ISO-8601). Kept by the Foreman, outside the
+ * sandbox; the hook skips the tests when the worktree's tree and the command match.
+ */
+export const FINISH_CHECK_PASSED_TREE_VAR = "FACTORY_FINISH_CHECK_PASSED_TREE";
+export const FINISH_CHECK_PASSED_COMMAND_VAR = "FACTORY_FINISH_CHECK_PASSED_COMMAND";
+export const FINISH_CHECK_PASSED_AT_VAR = "FACTORY_FINISH_CHECK_PASSED_AT";
 /** How many times one turn may be continued because the tests fail, before the turn ends with them failing. */
 export const MAX_FINISH_CHECK_CONTINUATIONS = 2;
 /** Where the sandbox image installs the hook script, root-owned, out of the agent's reach. */

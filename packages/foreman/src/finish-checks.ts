@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView } from "./orders.ts";
-import type { FinishCheck, FinishCheckRequest, ForemanPorts, RepoHost, Tracker } from "./ports/index.ts";
+import type { FinishCheck, FinishCheckRequest, ForemanPorts, PassedTree, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
 import { clockTime, errorText, plural } from "./text.ts";
@@ -47,6 +47,12 @@ export function describeFinishCheck(check: FinishCheck): string {
   }
 }
 
+/** The tree a passing check's tests passed on, and since when: a check that didn't run them again keeps the first time. */
+function passedTreeOf(check: FinishCheck, at: string): { passedTree: PassedTree } | Record<string, never> {
+  if (check.outcome !== "passed" || check.tree === undefined || check.command === undefined) return {};
+  return { passedTree: { tree: check.tree, command: check.command, at: check.unchangedSince ?? at } };
+}
+
 /** The Target Repo's test command, or why there is none: its Run Recipe couldn't be read, or has no runnable Test section. */
 export type TestCommand =
   | { readonly request: FinishCheckRequest; readonly unreadable?: undefined }
@@ -85,10 +91,16 @@ export function createFinishChecks(context: FinishChecksContext) {
   }
 
   return {
-    /** The finish check for an Implementer Run of the Order's Target Repo. */
-    async plan(order: OrderView): Promise<FinishCheckPlan> {
+    /**
+     * The finish check for an Implementer Run of the Order's Target Repo; for a
+     * Ticket's pass, with the tree its tests last passed on in an earlier pass.
+     */
+    async plan(order: OrderView, ticketId?: string): Promise<FinishCheckPlan> {
       const test = await readTestCommand(context.ports.repoHost, order.targetRepo);
-      if (test.request) return { request: test.request };
+      if (test.request) {
+        const passedTree = ticketId === undefined ? undefined : order.runs.findLast((run) => run.ticketId === ticketId && run.passedTree !== undefined)?.passedTree;
+        return { request: { ...test.request, ...(passedTree !== undefined && { passedTree }) } };
+      }
       const reason = test.unreadable === undefined ? NO_TEST_SECTION : `The Run Recipe couldn't be read: ${test.unreadable}`;
       return { skipped: { outcome: "skipped", reason } };
     },
@@ -105,7 +117,7 @@ export function createFinishChecks(context: FinishChecksContext) {
       const updated = context.save({
         ...order,
         runs: order.runs.map((candidate) =>
-          candidate.id === run.id ? { ...candidate, ...withActivity(candidate, { kind: "finishCheck", check }, at), finishCheck: check } : candidate,
+          candidate.id === run.id ? { ...candidate, ...withActivity(candidate, { kind: "finishCheck", check }, at), finishCheck: check, ...passedTreeOf(check, at) } : candidate,
         ),
       });
       await context.emit({ type: "RunProgressed", at, order: updated, runId: run.id });

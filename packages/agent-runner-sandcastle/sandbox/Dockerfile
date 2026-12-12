@@ -800,6 +800,15 @@ const FINISH_CHECK_CRITERIA_VAR = "FACTORY_FINISH_CHECK_CRITERIA";
  * the hook runs it first, and the full test command only once it passes.
  */
 const FINISH_CHECK_FAILED_FIRST_VAR = "FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND";
+/**
+ * The environment variables that carry the tree an earlier pass of the Ticket
+ * passed its tests on (`git write-tree` of its worktree), with the test
+ * command it ran and when (ISO-8601). Kept by the Foreman, outside the
+ * sandbox; the hook skips the tests when the worktree's tree and the command match.
+ */
+const FINISH_CHECK_PASSED_TREE_VAR = "FACTORY_FINISH_CHECK_PASSED_TREE";
+const FINISH_CHECK_PASSED_COMMAND_VAR = "FACTORY_FINISH_CHECK_PASSED_COMMAND";
+const FINISH_CHECK_PASSED_AT_VAR = "FACTORY_FINISH_CHECK_PASSED_AT";
 /** How many times one turn may be continued because the tests fail, before the turn ends with them failing. */
 const MAX_FINISH_CHECK_CONTINUATIONS = 2;
 /** Where the sandbox image installs the hook script, root-owned, out of the agent's reach. */
@@ -842,7 +851,7 @@ function parseFinishCheckReport(stderr) {
     return undefined;
   }
 }
-return { FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR, FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_FAILED_FIRST_VAR, MAX_FINISH_CHECK_CONTINUATIONS, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS_PATH, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_SETTINGS, foundBeforeTestsText, parseFinishCheckReport };
+return { FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR, FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_FAILED_FIRST_VAR, FINISH_CHECK_PASSED_TREE_VAR, FINISH_CHECK_PASSED_COMMAND_VAR, FINISH_CHECK_PASSED_AT_VAR, MAX_FINISH_CHECK_CONTINUATIONS, FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS_PATH, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_SETTINGS, foundBeforeTestsText, parseFinishCheckReport };
 })();
 
 // --- pass-diff.ts ---
@@ -897,7 +906,7 @@ const { join, resolve } = node_path;
 const { checkDiff } = module_diff_check_patterns;
 const { diffCheckFailed, diffCheckText } = module_diff_check;
 const { checkEvidenceMap } = module_evidence_map;
-const { FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_FAILED_FIRST_VAR, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_TIMEOUT_VAR, foundBeforeTestsText, MAX_FINISH_CHECK_CONTINUATIONS } = module_finish_check_hook;
+const { FINISH_CHECK_BASE_BRANCH_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_CRITERIA_VAR, FINISH_CHECK_DIFF_RULES_VAR, FINISH_CHECK_FAILED_FIRST_VAR, FINISH_CHECK_PASSED_AT_VAR, FINISH_CHECK_PASSED_COMMAND_VAR, FINISH_CHECK_PASSED_TREE_VAR, FINISH_CHECK_REPORT_PREFIX, FINISH_CHECK_TIMEOUT_VAR, foundBeforeTestsText, MAX_FINISH_CHECK_CONTINUATIONS } = module_finish_check_hook;
 const { passDiffArgs, passHistoryArgs } = module_pass_diff;
 
 /**
@@ -914,7 +923,9 @@ const { passDiffArgs, passHistoryArgs } = module_pass_diff;
  *    bounded tail of their output. Tests that already passed on the same tree
  *    (the worktree's tracked files and its untracked ones that aren't
  *    ignored, by its tree hash) with the same command don't run again: the
- *    hook reports the earlier pass. After a failure, the Run Recipe's
+ *    hook reports the earlier pass. An earlier pass of the Ticket, in another
+ *    sandbox, counts too: the runner passes the tree it reported (which the
+ *    Foreman keeps) in the environment. After a failure, the Run Recipe's
  *    `## Test (failed first)` command, if it has one, runs first, and the
  *    full test command only once it passes.
  *
@@ -1069,6 +1080,19 @@ function writeRecord(tests, record) {
     mkdirSync(STATE_DIR, { recursive: true });
     writeFileSync(tests.file + ".json", JSON.stringify(record));
   } catch {}
+}
+
+/**
+ * When the tests last passed on `tree` with `command`, if they did: in an
+ * earlier pass of the Ticket, as the Foreman keeps it and the runner passes it
+ * in the environment, else earlier in this sandbox, as its temp folder keeps it.
+ */
+function passedOn(tree, command, record) {
+  if (process.env[FINISH_CHECK_PASSED_TREE_VAR] === tree && process.env[FINISH_CHECK_PASSED_COMMAND_VAR] === command) {
+    return process.env[FINISH_CHECK_PASSED_AT_VAR] || new Date().toISOString();
+  }
+  const passed = record?.passed;
+  return passed !== undefined && Array.isArray(passed.trees) && passed.trees.includes(tree) ? passed.at : undefined;
 }
 
 /**
@@ -1258,9 +1282,9 @@ async function main() {
   // 2. The tests, unless they already passed on this very tree.
   const tests = tested(cwd, command);
   const before = tests === undefined ? undefined : worktreeTree(tests);
-  const passed = tests?.record.passed;
-  if (before !== undefined && passed !== undefined && Array.isArray(passed.trees) && passed.trees.includes(before)) {
-    report({ outcome: "passed", command, unchangedSince: passed.at });
+  const unchangedSince = before === undefined ? undefined : passedOn(before, command, tests?.record);
+  if (before !== undefined && unchangedSince !== undefined) {
+    report({ outcome: "passed", command, tree: before, unchangedSince });
     return;
   }
   const timeoutSeconds = Number(process.env[FINISH_CHECK_TIMEOUT_VAR]) || 600;
@@ -1270,7 +1294,7 @@ async function main() {
     const after = tests === undefined ? undefined : worktreeTree(tests);
     const trees = [...new Set([before, after].filter((tree) => tree !== undefined))];
     if (tests !== undefined && trees.length > 0) writeRecord(tests, { passed: { trees, at: new Date().toISOString() } });
-    report({ outcome: "passed", command });
+    report({ outcome: "passed", command, ...(before !== undefined && { tree: before }) });
     return;
   }
   if (tests !== undefined) writeRecord(tests, { failed: true });

@@ -14,6 +14,9 @@ import {
   FINISH_CHECK_CRITERIA_VAR,
   FINISH_CHECK_DIFF_RULES_VAR,
   FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_PASSED_AT_VAR,
+  FINISH_CHECK_PASSED_COMMAND_VAR,
+  FINISH_CHECK_PASSED_TREE_VAR,
   FINISH_CHECK_REPORT_PREFIX,
   FINISH_CHECK_TIMEOUT_VAR,
   foundBeforeTestsText,
@@ -36,7 +39,9 @@ import type { FinishCheck, FinishCheckStage } from "./ports/agent-runner.ts";
  *    bounded tail of their output. Tests that already passed on the same tree
  *    (the worktree's tracked files and its untracked ones that aren't
  *    ignored, by its tree hash) with the same command don't run again: the
- *    hook reports the earlier pass. After a failure, the Run Recipe's
+ *    hook reports the earlier pass. An earlier pass of the Ticket, in another
+ *    sandbox, counts too: the runner passes the tree it reported (which the
+ *    Foreman keeps) in the environment. After a failure, the Run Recipe's
  *    `## Test (failed first)` command, if it has one, runs first, and the
  *    full test command only once it passes.
  *
@@ -217,6 +222,19 @@ function writeRecord(tests: Tested, record: TestRecord): void {
     mkdirSync(STATE_DIR, { recursive: true });
     writeFileSync(tests.file + ".json", JSON.stringify(record));
   } catch {}
+}
+
+/**
+ * When the tests last passed on `tree` with `command`, if they did: in an
+ * earlier pass of the Ticket, as the Foreman keeps it and the runner passes it
+ * in the environment, else earlier in this sandbox, as its temp folder keeps it.
+ */
+function passedOn(tree: string, command: string, record: TestRecord | undefined): string | undefined {
+  if (process.env[FINISH_CHECK_PASSED_TREE_VAR] === tree && process.env[FINISH_CHECK_PASSED_COMMAND_VAR] === command) {
+    return process.env[FINISH_CHECK_PASSED_AT_VAR] || new Date().toISOString();
+  }
+  const passed = record?.passed;
+  return passed !== undefined && Array.isArray(passed.trees) && passed.trees.includes(tree) ? passed.at : undefined;
 }
 
 /**
@@ -406,9 +424,9 @@ async function main(): Promise<void> {
   // 2. The tests, unless they already passed on this very tree.
   const tests = tested(cwd, command);
   const before = tests === undefined ? undefined : worktreeTree(tests);
-  const passed = tests?.record.passed;
-  if (before !== undefined && passed !== undefined && Array.isArray(passed.trees) && passed.trees.includes(before)) {
-    report({ outcome: "passed", command, unchangedSince: passed.at });
+  const unchangedSince = before === undefined ? undefined : passedOn(before, command, tests?.record);
+  if (before !== undefined && unchangedSince !== undefined) {
+    report({ outcome: "passed", command, tree: before, unchangedSince });
     return;
   }
   const timeoutSeconds = Number(process.env[FINISH_CHECK_TIMEOUT_VAR]) || 600;
@@ -418,7 +436,7 @@ async function main(): Promise<void> {
     const after = tests === undefined ? undefined : worktreeTree(tests);
     const trees = [...new Set([before, after].filter((tree): tree is string => tree !== undefined))];
     if (tests !== undefined && trees.length > 0) writeRecord(tests, { passed: { trees, at: new Date().toISOString() } });
-    report({ outcome: "passed", command });
+    report({ outcome: "passed", command, ...(before !== undefined && { tree: before }) });
     return;
   }
   if (tests !== undefined) writeRecord(tests, { failed: true });

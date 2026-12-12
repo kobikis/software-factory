@@ -219,6 +219,22 @@ describe("sandcastleSandbox", () => {
     });
   });
 
+  it("hands the hook the tree an earlier pass of the Ticket passed its tests on, with its command and time", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const passedTree = { tree: "3637603947", command: "uv run pytest -q", at: "2026-12-12T09:41:00.000Z" };
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "uv run pytest -q", timeoutSeconds: 600, passedTree } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_PASSED_TREE: "3637603947",
+      FACTORY_FINISH_CHECK_PASSED_COMMAND: "uv run pytest -q",
+      FACTORY_FINISH_CHECK_PASSED_AT: "2026-12-12T09:41:00.000Z",
+    });
+  });
+
   it("hands the hook the Integration Branch, the Diff check's rules and the Ticket's criteria count, for its checks before the tests", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

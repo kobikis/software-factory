@@ -267,6 +267,12 @@ export interface FinishCheck {
   /** The bounded tail of a failing run's output. */
   readonly output?: string;
   /**
+   * A pass's tree: `git write-tree` of the worktree the tests passed on (its
+   * tracked files and untracked ones that aren't ignored). The Foreman hands
+   * it to the Ticket's next pass, which then doesn't run the tests on the same tree.
+   */
+  readonly tree?: string;
+  /**
    * A pass the hook didn't run again: no file in the worktree changed since
    * the test command last passed there, at this time (ISO-8601).
    */
@@ -304,6 +310,15 @@ export interface FinishCheckRequest {
    * `command` once it passes (both within the one time limit).
    */
   readonly failedFirstCommand?: string;
+  /** The tree an earlier pass of the Ticket passed these tests on: the finish check doesn't run them again on the same tree. */
+  readonly passedTree?: PassedTree;
+}
+
+/** A tree a Ticket's tests passed on, from its finish check's report, with the test command and when (ISO-8601). */
+export interface PassedTree {
+  readonly tree: string;
+  readonly command: string;
+  readonly at: string;
 }
 
 /** The owner's Claude plan refused more work until it resets. */
