@@ -55,7 +55,8 @@ async function lastAttemptInReview(context: Building) {
   const { ports, ticket, implement } = context;
   await ports.agentRunner.fail(ticket().runId!, "Tests still failing.");
   await ports.clock.advance(MINUTE);
-  await ports.agentRunner.fail(ticket().runId!, "Tests still failing.");
+  // Another reason: the same one twice in a row would stop the Ticket there (failure signatures).
+  await ports.agentRunner.fail(ticket().runId!, "The build broke.");
   await ports.clock.advance(2 * MINUTE);
   await implement("Pinned pipecat 1.18.");
   expect(Object.keys(context.liveReviewers()).sort()).toEqual(["backend", "devops", "doubt", "security"]);
@@ -94,7 +95,7 @@ describe("a review round that fails on a Ticket's last attempt", () => {
     expect(failedTicketItems()[0]).toMatchObject({
       attempts: [
         { attempt: 1, reason: "Tests still failing." },
-        { attempt: 2, reason: "Tests still failing." },
+        { attempt: 2, reason: "The build broke." },
         { attempt: 3, reason: "The backend Reviewer finished without a verdict." },
       ],
     });

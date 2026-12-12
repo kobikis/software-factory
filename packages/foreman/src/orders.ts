@@ -1,5 +1,6 @@
 import type { OrderCost } from "./costs.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
+import type { FailureSignature } from "./failure-signatures.ts";
 import type { Cost, FinishCheck, PassedTree, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { EvidenceMap } from "./evidence-map.ts";
@@ -264,6 +265,8 @@ export interface TicketView {
 export interface PendingConflict {
   readonly paths: readonly string[];
   readonly implementerRunId: string;
+  /** The owner asked for it after an earlier pass left the same conflict ("Resolve the conflict"). */
+  readonly again?: true;
 }
 
 /** A spec as published to the tracker. */
@@ -350,6 +353,8 @@ export interface RunView {
   readonly attempt?: number;
   /** Why a failed Run failed, e.g. that it stalled. */
   readonly failure?: string;
+  /** A failed Ticket Run's failure signature (failure-signatures.ts): the same one twice in a row stops its Ticket. */
+  readonly failureSignature?: FailureSignature;
   /** ISO-8601, when the Run last did something. */
   readonly lastActivityAt?: string;
   /** What the agent did lately, oldest first; only the latest few are kept. */
@@ -379,6 +384,8 @@ export interface RunView {
   readonly evidenceProblems?: readonly string[];
   /** A conflict pass's: the paths where the Ticket's branch conflicted with the Integration Branch, which it started with the merge in progress to resolve. */
   readonly conflicts?: readonly string[];
+  /** A conflict pass's: the Tickets whose landed work it conflicted with, by id. The same paths and Tickets again mean the pass didn't resolve it. */
+  readonly conflictsWith?: readonly string[];
   /**
    * The Skill Library's Skills the Run was given, by name, at the versions it
    * started with (it keeps them for all its turns), sorted by name. None: it

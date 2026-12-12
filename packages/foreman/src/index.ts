@@ -158,6 +158,8 @@ export {
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
+  offersConflictResolution,
+  RESOLVE_CONFLICT_LABEL,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_KIND_LABELS,
@@ -441,3 +443,5 @@ export {
   mcpToolInputs,
   type McpToolInput,
 } from "./mcp-connection-words.ts";
+export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
+export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

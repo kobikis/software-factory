@@ -154,20 +154,72 @@ describe("a conflict pass", () => {
     for (const title of titles) expect(merged).toContain(title);
   });
 
-  it("starts again when a pass finishes with the conflict unresolved, still without a failed attempt", async () => {
-    const { ports, ticket, branchOf, commitWork, implement, passReviews } = await building();
+  it("stops the Ticket when its conflict pass ends with the same paths still conflicted: one FailedTicket item, no third Run", async () => {
+    const { foreman, ports, order, ticket, branchOf, commitWork, implement, passReviews } = await building();
     const persist = await commitWork("Persist the choice", { "src/theme.ts": "light\n" });
     await implement("Theme tokens", { "src/theme.ts": "dark\n" });
     await passReviews("Theme tokens");
     await persist.finish();
     const passId = ticket("Persist the choice").runId!;
+    const runsBefore = ports.agentRunner.runs.length;
 
     await ports.agentRunner.finish(passId, "Gave up resolving.", { branch: branchOf("Persist the choice"), commits: [] });
 
-    // Unresolved, the branch still conflicts: another conflict pass, still no failed attempt.
+    expect(ports.agentRunner.runs.length).toBe(runsBefore);
+    expect(ticket("Persist the choice")).toMatchObject({ state: "Failed", runId: passId });
+    const items = foreman.inbox().filter((item) => item.kind === "FailedTicket");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ ticketId: ticket("Persist the choice").id, repeated: { kind: "conflict", subject: ["src/theme.ts"] } });
+    expect(order().runs.find((run) => run.id === passId)).toMatchObject({ status: "Failed", failureSignature: { kind: "conflict", subject: ["src/theme.ts"] } });
+  });
+});
+
+describe("Resolve the conflict on a Ticket stopped on a repeated conflict", () => {
+  async function stoppedOnAConflict() {
+    const context = await building();
+    const { ports, ticket, branchOf, commitWork, implement, passReviews } = context;
+    const persist = await commitWork("Persist the choice", { "src/theme.ts": "light\n" });
+    await implement("Theme tokens", { "src/theme.ts": "dark\n" });
+    await passReviews("Theme tokens");
+    await persist.finish();
+    const passId = ticket("Persist the choice").runId!;
+    await ports.agentRunner.finish(passId, "Gave up resolving.", { branch: branchOf("Persist the choice"), commits: [] });
+    const item = context.foreman.inbox().find((candidate) => candidate.kind === "FailedTicket")!;
+    return { ...context, item, passId };
+  }
+
+  it("starts exactly one conflict pass, with a fresh prompt saying an earlier pass left the conflict", async () => {
+    const { foreman, ports, ticket, integration, item, passId, request } = await stoppedOnAConflict();
+    const runs = ports.agentRunner.runs.length;
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "ui" });
+    const again = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "slack" });
+
+    expect(result.ok).toBe(true);
+    expect(again.ok).toBe(false);
+    expect(ports.agentRunner.runs).toHaveLength(runs + 1);
     const next = ticket("Persist the choice").runId!;
     expect(next).not.toBe(passId);
-    expect(ports.agentRunner.runs.find((run) => run.runId === next)?.request.mergeAtStart).toBeDefined();
-    expect(ticket("Persist the choice").failures ?? 0).toBe(0);
+    expect(ticket("Persist the choice")).toMatchObject({ state: "Running", failures: 0 });
+    expect(ticket("Persist the choice").conflict).toBeUndefined();
+    expect(request(next)).toMatchObject({ mergeAtStart: integration() });
+    expect(request(next).prompt).toContain("Resolve the merge conflict on Ticket");
+    expect(request(next).prompt).toContain("An earlier conflict pass on this Ticket ended with these same paths still conflicted");
+    expect(foreman.inbox().filter((candidate) => candidate.kind === "FailedTicket")).toEqual([]);
+    expect((await ports.tracker.getTicket(ticket("Persist the choice").id))?.labels).toContain("ready-for-agent");
+  });
+
+  it("stops the Ticket again, with a new item, if that pass leaves the same conflict too", async () => {
+    const { foreman, ports, ticket, branchOf, item } = await stoppedOnAConflict();
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", resolveConflict: true, from: "ui" });
+    const runs = ports.agentRunner.runs.length;
+
+    await ports.agentRunner.finish(ticket("Persist the choice").runId!, "Still stuck.", { branch: branchOf("Persist the choice"), commits: [] });
+
+    expect(ports.agentRunner.runs).toHaveLength(runs);
+    expect(ticket("Persist the choice").state).toBe("Failed");
+    const items = foreman.inbox().filter((candidate) => candidate.kind === "FailedTicket");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.id).not.toBe(item.id);
   });
 });

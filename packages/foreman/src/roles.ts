@@ -220,10 +220,12 @@ export interface ConflictPass {
   readonly paths: readonly string[];
   /** The Tickets whose landed work changed those paths, each with the conflicted paths it changed. */
   readonly tickets: readonly { readonly id: string; readonly title: string; readonly paths: readonly string[] }[];
+  /** The owner asked for this pass after an earlier one left the same conflict ("Resolve the conflict"). */
+  readonly again?: boolean;
 }
 
 /** A conflict pass's instructions: the merge in progress, each conflicted path with the Tickets that changed it, and how to resolve. */
-export function conflictPassInstructions({ integrationBranch, paths, tickets }: ConflictPass): readonly string[] {
+export function conflictPassInstructions({ integrationBranch, paths, tickets, again }: ConflictPass): readonly string[] {
   const changedBy = (path: string) => {
     const by = tickets.filter((ticket) => ticket.paths.includes(path)).map((ticket) => `Ticket #${ticket.id}: ${ticket.title}`);
     return by.length === 0 ? "" : ` (changed by ${by.join("; ")})`;
@@ -235,6 +237,12 @@ export function conflictPassInstructions({ integrationBranch, paths, tickets }: 
     "",
     "Resolve every conflict so that this Ticket's intent and the other Tickets' intent both hold: keep what they landed, and fit your change around it. Don't abort the merge, rebase or reset. Run the tests, then `git add` the resolved files and `git commit` to conclude the merge.",
     "",
+    ...(again === true
+      ? [
+          "An earlier conflict pass on this Ticket ended with these same paths still conflicted, and the owner asked for one more. Before you finish, check that no conflict marker is left and that `git status` shows the merge concluded.",
+          "",
+        ]
+      : []),
   ];
 }
 

@@ -4,6 +4,8 @@ import type { OrderView, TicketView } from "./orders.ts";
 import type { CommitSummary, Repo, Ticket, Tracker } from "./ports/index.ts";
 import type { ConflictPass, ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
+import { conflictSignature, sameSignature } from "./failure-signatures.ts";
+import type { FailRunOptions } from "./retries.ts";
 
 export interface LandingDeps extends Pick<ForemanContext, "order" | "post"> {
   readonly repo: Repo;
@@ -15,7 +17,7 @@ export interface LandingDeps extends Pick<ForemanContext, "order" | "post"> {
   readonly startPass: (order: OrderView, ticket: Ticket, pass: ImplementerPass) => Promise<string | undefined>;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
   /** Fails the Run, and with it the Ticket's attempt, which the Foreman retries or hands to the owner. */
-  readonly failRun: (runId: string, reason: string) => Promise<void>;
+  readonly failRun: (runId: string, reason: string, options?: FailRunOptions) => Promise<void>;
   /** The Ticket's work landed: it is done, with the commits that landed. */
   readonly complete: (order: OrderView, ticketId: string, summary: string, commits: readonly CommitSummary[]) => Promise<void>;
 }
@@ -91,7 +93,13 @@ export function createLanding(deps: LandingDeps) {
    * Runs. The entry point for anything that wants a conflict resolved.
    */
   async function conflictFound(order: OrderView, ticketId: string, implementerRunId: string, paths: readonly string[]): Promise<void> {
-    const sorted = [...new Set(paths)].sort();
+    const signature = conflictSignature(paths);
+    const sorted = signature.subject;
+    if (await unresolved(order, ticketId, implementerRunId, sorted)) {
+      const reason = `Its conflict pass ended with Ticket #${ticketId}'s branch still conflicting with the Integration Branch in ${sorted.join(", ")}.`;
+      await deps.failRun(implementerRunId, reason, { signature, repeated: true });
+      return;
+    }
     const ticket = ticketOf(order, ticketId);
     const text = `Ticket #${ticketId}'s branch conflicts with the Integration Branch in ${sorted.join(", ")}. A conflict pass resolves it, with the merge in progress; that isn't a failed attempt.`;
     const posted = await deps.post(order, { author: "Factory", text });
@@ -102,6 +110,21 @@ export function createLanding(deps: LandingDeps) {
     }
     const due = await deps.changeTicket(posted, ticket.id, { conflict: { paths: sorted, implementerRunId } });
     await deps.startWhenAllowed(due, () => startConflictPass(order.id, ticketId));
+  }
+
+  /**
+   * Whether a conflict pass's work conflicts again as it did before: in the
+   * same paths, with the same Tickets' landed work, so the Integration Branch
+   * brought nothing new and the pass didn't resolve it. Another pass with the
+   * same prompt would end the same way (spec #175, change 2).
+   */
+  async function unresolved(order: OrderView, ticketId: string, implementerRunId: string, paths: readonly string[]): Promise<boolean> {
+    const run = order.runs.find((candidate) => candidate.id === implementerRunId);
+    const into = order.integrationBranch;
+    if (run?.conflicts === undefined || into === undefined || !sameSignature(conflictSignature(run.conflicts), conflictSignature(paths))) return false;
+    const now = run.branch === undefined ? [] : (await changedBy(order, ticketId, run.branch, into, paths)).map((other) => other.id);
+    const before = run.conflictsWith ?? [];
+    return now.length === before.length && now.every((id) => before.includes(id));
   }
 
   /** The Tickets whose landed work, on the Integration Branch but not yet on `branch`, changed any of `paths`. */
@@ -142,7 +165,7 @@ export function createLanding(deps: LandingDeps) {
       console.error(`Foreman could not read Ticket ${ticketId} for its conflict pass`, error);
     }
     const tickets = run?.branch === undefined ? [] : await changedBy(order, ticketId, run.branch, into, due.paths);
-    const passId = tracked && (await deps.startPass(deps.order(orderId), tracked, { conflict: { integrationBranch: into, paths: due.paths, tickets } }));
+    const passId = tracked && (await deps.startPass(deps.order(orderId), tracked, { conflict: { integrationBranch: into, paths: due.paths, tickets, ...(due.again === true && { again: true }) } }));
     if (!passId) {
       await withoutConflict(orderId, ticketId);
       await deps.failRun(due.implementerRunId, `Couldn't start a conflict pass on Ticket #${ticketId}.`);
@@ -176,6 +199,23 @@ export function createLanding(deps: LandingDeps) {
     },
 
     conflictFound,
+
+    /**
+     * The owner chose Resolve the conflict on a Ticket stopped because its
+     * conflict pass left the same conflict: it gets one more conflict pass,
+     * with a fresh prompt saying so, once the Order may start Runs.
+     */
+    async resolveAgain(orderId: string, ticketId: string): Promise<void> {
+      const order = deps.order(orderId);
+      const stopped = order.runs.findLast((run) => run.ticketId === ticketId && run.conflicts !== undefined);
+      if (stopped?.conflicts === undefined) return;
+      const due = await deps.changeTicket(order, ticketId, {
+        state: "Running",
+        failures: 0,
+        conflict: { paths: stopped.conflicts, implementerRunId: stopped.id, again: true },
+      });
+      await deps.startWhenAllowed(due, () => startConflictPass(orderId, ticketId));
+    },
 
     /** After a restart: a Ticket whose conflict pass was due starts it, once the Order may start Runs. */
     async resume(orderId: string, ticketId: string): Promise<void> {

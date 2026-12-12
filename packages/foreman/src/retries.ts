@@ -2,6 +2,20 @@ import { READY_FOR_HUMAN } from "./labels.ts";
 import type { FailedTicketItem } from "./inbox.ts";
 import type { RunView, StreamedActivity, TicketView } from "./orders.ts";
 import type { Clock, Timer } from "./ports/index.ts";
+import { FAILURE_KIND_WORDS, repeatedFailureText, type FailureSignature, type RepeatedFailure } from "./failure-signatures.ts";
+
+/**
+ * How a Run is failed: `retry: false` hands its Ticket straight to the owner
+ * (saying why in `reason`); `signature` is the failure's signature when the
+ * caller knows it better than the Run shows (a conflict); `repeated` says it
+ * failed the same way as before, which stops the Ticket at once.
+ */
+export interface FailRunOptions {
+  readonly retry?: boolean;
+  readonly reason?: string;
+  readonly signature?: FailureSignature;
+  readonly repeated?: true;
+}
 
 /**
  * Retries and stalled Runs. A Ticket gets this many attempts (Implementer
@@ -46,9 +60,15 @@ export function duration(ms: number): string {
   return seconds === 1 ? "1 second" : `${seconds} seconds`;
 }
 
-/** The Inbox headline for a Ticket that failed every attempt. */
-export function failedTicketTitle(ticket: TicketView): string {
+/** The Inbox headline for a Ticket that failed every attempt, or stopped on the same failure twice in a row. */
+export function failedTicketTitle(ticket: TicketView, repeated?: RepeatedFailure): string {
+  if (repeated !== undefined) return `Ticket #${ticket.id} stopped: ${ticket.title} (the same ${FAILURE_KIND_WORDS[repeated.kind]} twice in a row)`;
   return `Retry or take over Ticket #${ticket.id}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
+}
+
+/** What the owner is told in the Order's conversation when a Ticket stops on the same failure twice in a row. */
+export function repeatedStopText(ticketId: string, repeated: RepeatedFailure): string {
+  return `Ticket #${ticketId} hit the same ${FAILURE_KIND_WORDS[repeated.kind]} twice in a row, so a retry wouldn't help: it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
 }
 
 /**
@@ -68,9 +88,10 @@ export function failedAttempts(runs: readonly RunView[], ticketId: string): Fail
 }
 
 /** The tracker comment that hands a Ticket to the owner. */
-export function gaveUpComment(attempts: FailedTicketItem["attempts"]): string {
+export function gaveUpComment(attempts: FailedTicketItem["attempts"], repeated?: RepeatedFailure): string {
   return [
-    `**The factory gave up on this Ticket after ${attempts.length} failed attempts:**`,
+    ...(repeated === undefined ? [] : [`**The factory stopped this Ticket early.** ${repeatedFailureText(repeated)}`, ""]),
+    `**The factory gave up on this Ticket after ${attempts.length} failed ${attempts.length === 1 ? "attempt" : "attempts"}:**`,
     "",
     ...attempts.map(({ attempt, reason }) => `${attempt}. ${reason}`),
     "",

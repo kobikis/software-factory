@@ -16,6 +16,7 @@ import {
   lessonTags,
   lessonTagsText,
   plural,
+  repeatedFailureText,
   resolutionSummary,
   runActivityLine,
   runFailedRetryText,
@@ -222,13 +223,16 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       return <MergeGateDetail item={item} />;
     case "FailedTicket":
       return (
-        <ol aria-label="Failed attempts" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
-          {item.attempts.map(({ runId, attempt, reason }) => (
-            <li key={runId} className="border-b border-border-subtle px-4 py-2.5 last:border-b-0">
-              <strong>Attempt {attempt}:</strong> {reason}
-            </li>
-          ))}
-        </ol>
+        <div className="flex flex-col gap-3">
+          {item.repeated && <Para testId="failed-ticket-repeated">{repeatedFailureText(item.repeated)}</Para>}
+          <ol aria-label="Failed attempts" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
+            {item.attempts.map(({ runId, attempt, reason }) => (
+              <li key={runId} className="border-b border-border-subtle px-4 py-2.5 last:border-b-0">
+                <strong>Attempt {attempt}:</strong> {reason}
+              </li>
+            ))}
+          </ol>
+        </div>
       );
     case "VerifyingEscalation":
       return (

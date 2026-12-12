@@ -24,7 +24,10 @@ const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cac
 
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
 const SAMPLES: Readonly<
-  Record<InboxItemKind | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)", { item: InboxItem; shows: string[]; controls: string[] }>
+  Record<
+    InboxItemKind | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
+    { item: InboxItem; shows: string[]; controls: string[] }
+  >
 > = {
   SpecGate: {
     item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
@@ -65,6 +68,35 @@ const SAMPLES: Readonly<
     item: { ...base, id: "i8", kind: "FailedTicket", title: "Ticket #4 failed", ticketId: "4", attempts: [{ runId: "r4", attempt: 1, reason: "Tests failed." }] },
     shows: ["Attempt 1:", "Tests failed."],
     controls: ["Retry", "Take over…"],
+  },
+  "FailedTicket (a repeated conflict)": {
+    item: {
+      ...base,
+      id: "i8c",
+      kind: "FailedTicket",
+      title: "Ticket #4 stopped: Persist the choice (the same conflict twice in a row)",
+      ticketId: "4",
+      attempts: [{ runId: "r4", attempt: 1, reason: "Its conflict pass ended with the branch still conflicting." }],
+      repeated: { kind: "conflict", subject: ["src/theme.ts"], reason: "Its conflict pass ended with the branch still conflicting." },
+    },
+    shows: ["Two conflict passes in a row left the branch conflicting with the Integration Branch in the same files: src/theme.ts.", "Attempt 1:"],
+    controls: ["Retry anyway", "Resolve the conflict", "Take over…"],
+  },
+  "FailedTicket (the same failing tests)": {
+    item: {
+      ...base,
+      id: "i8t",
+      kind: "FailedTicket",
+      title: "Ticket #4 stopped: Persist the choice (the same failing tests twice in a row)",
+      ticketId: "4",
+      attempts: [
+        { runId: "r4", attempt: 1, reason: "Tests still failing." },
+        { runId: "r5", attempt: 2, reason: "Tests still failing." },
+      ],
+      repeated: { kind: "tests", subject: ["tests/test_a.py::test_b"], reason: "Tests still failing." },
+    },
+    shows: ["Two attempts in a row ended with the same tests failing: tests/test_a.py::test_b.", "Attempt 2:"],
+    controls: ["Retry anyway", "Take over…"],
   },
   VerifyingEscalation: {
     item: { ...base, id: "i9", kind: "VerifyingEscalation", title: "Verifying keeps failing", failedRounds: 3, passed: 1, scenarioCount: 3 },

@@ -95,8 +95,9 @@ describe("an Inbox item that stops an Order sends the owner one Telegram notice"
 
     await foreman.execute({ type: "ResolveInboxItem", itemId: cap.id, decision: "approve", from: "ui" });
     const ticket = order().tickets[0]!;
-    for (const wait of [60, 120]) {
-      await ports.agentRunner.fail(order().tickets[0]!.runId!, "Tests still failing.");
+    // Each attempt fails another way: the same failure twice in a row would stop the Ticket after two.
+    for (const [wait, reason] of [[60, "Tests still failing."], [120, "The build broke."]] as const) {
+      await ports.agentRunner.fail(order().tickets[0]!.runId!, reason);
       await ports.clock.advance(wait * SECOND);
     }
     await ports.agentRunner.fail(order().tickets[0]!.runId!, "Tests still failing.");
@@ -110,13 +111,30 @@ describe("an Inbox item that stops an Order sends the owner one Telegram notice"
     );
   });
 
+  it("says a Ticket stopped on the same failure twice in a row stopped for that, not after how many attempts", async () => {
+    const { ports, items, notices, order } = await building();
+    const ticket = order().tickets[0]!;
+    await ports.agentRunner.fail(ticket.runId!, "Tests still failing.");
+    await ports.clock.advance(60 * SECOND);
+    await ports.agentRunner.fail(order().tickets[0]!.runId!, "Tests still failing.");
+    const failed = items("FailedTicket")[0]!;
+    await ports.clock.advance(3_600 * SECOND);
+
+    await vi.waitFor(async () =>
+      expect(await notices()).toEqual([
+        `${failed.title}\nTicket #${ticket.id} stopped after the same failure twice in a row.\nhttps://factory.tail1234.ts.net/inbox?item=${failed.id}`,
+      ]),
+    );
+  });
+
   it("sends nothing for an item resolved within the minute", async () => {
     const { ports, foreman, items, notices, order } = await building();
     await ports.agentRunner.ask(order().tickets[0]!.runId!, [{ question: "Pin 1.18.0 or 1.18.x?" }]);
     await ports.clock.advance(45 * SECOND);
 
     await foreman.execute({ type: "AnswerQuestion", itemId: items("Question")[0]!.id, text: "1.18.x", from: "ui" });
-    await ports.clock.advance(3_600 * SECOND);
+    // Well past the minute, short of the resumed Run stalling (twice, it would stop its Ticket and open an item).
+    await ports.clock.advance(10 * 60 * SECOND);
 
     expect(await notices()).toEqual([]);
   });
