@@ -4,6 +4,7 @@ import type { OrderView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { BootSteps } from "./run-recipe.ts";
+import type { DocsSection } from "./run-recipe-docs.ts";
 import { isTicketRole, TICKET_ROLES, type TicketRole } from "./tickets.ts";
 
 /**
@@ -107,6 +108,7 @@ export function verifierPrompt(
   scenarios: readonly HoldoutScenario[],
   round: number,
   recipe: BootSteps,
+  docs?: DocsSection,
 ): string {
   return [
     `You are the Verifier for the Order "${order.request}" on ${order.targetRepo}, Verifying round ${round}.`,
@@ -136,6 +138,7 @@ export function verifierPrompt(
     `3. Keep real evidence as files in the folder named by the ${EVIDENCE_DIR_VAR} environment variable, never in the checkout:`,
     `   ${BOOT_ENTRY}/ for the Boot, Seed and health-check output and the app's log;`,
     `   one folder per scenario, named by its id (${scenarios[0]?.id ?? "H1"}/, …), with the script you ran, its output, and the screenshots (.png) or HTTP responses (.json, .txt) it captured.`,
+    ...(docs === undefined ? [] : docsCheck(docs)),
     "",
     "End with your verdict as your final message: a JSON array in a ```json block. First an entry for booting,",
     `{"scenario": "${BOOT_ENTRY}", "passed": true, "evidence": "how you booted it and when the health check passed"},`,
@@ -145,6 +148,25 @@ export function verifierPrompt(
     `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`,
     "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
   ].join("\n");
+}
+
+/**
+ * The Verifier's standing docs check, for a repo whose Run Recipe has a Docs
+ * section (#196): the user docs and the Order's changelog entry must describe
+ * what the Order built. A gap fails the scenario whose behaviour it leaves
+ * out or gets wrong, with a fix that says what the docs must say, so it goes
+ * through the same fix Tickets as any other failure.
+ */
+function docsCheck(docs: DocsSection): string[] {
+  const where = [
+    ...(docs.docs.length === 0 ? [] : [`the user docs (${docs.docs.join(", ")})`]),
+    ...(docs.changelog === undefined ? [] : [`the Order's changelog entry in ${docs.changelog.path}`]),
+  ];
+  if (where.length === 0) return [];
+  return [
+    "",
+    `4. One standing check: read ${where.join(" and ")} and judge whether they describe what this Order built, as you observed it: every user-visible change explained, accurately, where a reader would look. If they leave out or get wrong a behaviour a scenario exercises, fail that scenario even though the app behaves, with "evidence" saying what the docs get wrong and a "fix" whose body says what they must say instead.`,
+  ];
 }
 
 /** Reads the scenarios back from their Brain page, in order. */

@@ -67,6 +67,10 @@ export const LENS_PACKS: Readonly<Record<Lens, LensPack>> = {
     reviewFocus:
       "every claim in the Implementer's summary (and its evidence map, if it gave one): take each claim in turn and try to prove it false from the code and the tests, and list each claim you disproved or that nothing proves",
   },
+  docs: {
+    reviewFocus:
+      "the repo's user docs, the paths the `docs` line of the Run Recipe's `## Docs` section names: is every user-visible change in this Ticket (new or changed config fields and their defaults, warnings, errors, events, provider options, endpoints and screens) explained there, accurately and where a reader would look for it? Request changes for anything missing or wrong. Don't ask for a changelog entry: the Order writes that once, before Verifying",
+  },
 };
 
 /**

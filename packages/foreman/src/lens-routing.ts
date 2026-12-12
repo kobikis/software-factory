@@ -4,6 +4,7 @@ import { attemptPasses, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, RepoHost, Tracker } from "./ports/index.ts";
 import { DEFAULT_TICKET_RISK } from "./tickets.ts";
 import { errorText } from "./text.ts";
+import { docsSection, type DocsSection } from "./run-recipe-docs.ts";
 
 export interface LensRoutingDeps {
   readonly repoHost: RepoHost;
@@ -16,18 +17,25 @@ export interface LensRoutingDeps {
  * Chooses a Ticket's Lenses when its Implementer's pass is about to be
  * reviewed: from the PM's risk and areas, and from the files the attempt's
  * commits changed so far (`Repo.changedFiles`), mapped to areas by the Run
- * Recipe's paths on the default branch (else the defaults). A Lens once
+ * Recipe's paths on the default branch (else the defaults), and to the docs
+ * Lens by its Docs section's surface. A Docs line that can't be read is said
+ * on the Ticket at its first review, beside the Diff check's area problems. A Lens once
  * chosen stays for the Ticket's later rounds. The Ticket keeps them with
  * their reasons, and its tracker Ticket is told of each Lens the changed
  * files added.
  */
 export function createLensRouting(deps: LensRoutingDeps) {
-  async function areaGlobsOf(order: OrderView) {
+  /** The area paths, and the Docs section, from the Run Recipe on the default branch, and what in them couldn't be read. */
+  async function routingOf(order: OrderView): Promise<ReturnType<typeof lensAreaGlobs> & { readonly docs?: DocsSection }> {
+    let recipe: string | undefined;
     try {
-      return lensAreaGlobs(await deps.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe));
+      recipe = await deps.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
     } catch (error) {
       return { ...lensAreaGlobs(undefined), problems: [`The Run Recipe couldn't be read, so Lenses use the default area paths: ${errorText(error)}`] };
     }
+    const { areaGlobs, problems } = lensAreaGlobs(recipe);
+    const docs = docsSection(recipe);
+    return { areaGlobs, problems: [...problems, ...(docs.problem === undefined ? [] : [docs.problem])], ...(docs.docs !== undefined && { docs: docs.docs }) };
   }
 
   /** Every file the commits of the Implementer Run's attempt changed, its finished passes' and its own. */
@@ -54,9 +62,9 @@ export function createLensRouting(deps: LensRoutingDeps) {
     /** The Lenses the Implementer Run's pass on the Ticket goes through, in LENSES order. */
     async lensesFor(order: OrderView, ticketId: string, implementerRunId: string): Promise<readonly Lens[]> {
       const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-      const { areaGlobs, problems } = await areaGlobsOf(order);
+      const { areaGlobs, problems, docs } = await routingOf(order);
       const changed = await changedPathsOf(order, implementerRunId);
-      const routed = routeLenses({ risk: ticket.risk ?? DEFAULT_TICKET_RISK, areas: ticket.areas ?? [], changedPaths: changed.paths, areaGlobs });
+      const routed = routeLenses({ risk: ticket.risk ?? DEFAULT_TICKET_RISK, areas: ticket.areas ?? [], changedPaths: changed.paths, areaGlobs, ...(docs !== undefined && { docs }) });
       const kept: readonly RoutedLens[] = ticket.lenses ?? [];
       const added = routed.filter((candidate) => !kept.some((lens) => lens.lens === candidate.lens));
       const lenses = [...kept, ...added].sort((a, b) => LENSES.indexOf(a.lens) - LENSES.indexOf(b.lens));

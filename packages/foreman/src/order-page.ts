@@ -5,7 +5,7 @@ import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
-import { ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
+import { CHANGELOG_ROLE, ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
 import { clockTime } from "./text.ts";
 
@@ -131,6 +131,7 @@ const PHASE_RUN_NAMES: Readonly<Record<string, string>> = {
   [ONBOARDING_ROLE]: "Onboarding",
   [VERIFIER_ROLE]: "Verifier",
   [RETRO_ROLE]: "Retro",
+  [CHANGELOG_ROLE]: "Changelog",
 };
 
 /** Every Run the Order started, newest first. */
@@ -360,6 +361,7 @@ function working(runs: readonly RunView[]): string {
   const ticketRuns = running.filter((run) => run.ticketId !== undefined).length;
   if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working.`;
   if (running.some((run) => run.role === VERIFIER_ROLE)) return "The Verifier is working.";
+  if (running.some((run) => run.role === CHANGELOG_ROLE)) return "The changelog Run is working.";
   if (running.some((run) => run.role === RETRO_ROLE)) return "The Retro is working.";
   if (running.some((run) => run.role === ONBOARDING_ROLE)) return "The Onboarding Run is working.";
   if (running.length > 0) return "The PM is working.";

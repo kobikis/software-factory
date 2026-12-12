@@ -328,7 +328,7 @@ describe("aimed lessons: who a lesson is for and where it applies", () => {
 
     expect(foreman.inbox()).toEqual([]);
     expect(order().conversation.map((message) => message.text).filter((text) => text.startsWith("Ignored a Brain change"))).toEqual([
-      'Ignored a Brain change from the PM Run: a lesson can\'t be for "wizard"; its audience is any of pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, everyone.',
+      'Ignored a Brain change from the PM Run: a lesson can\'t be for "wizard"; its audience is any of pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, docs, everyone.',
       'Ignored a Brain change from the PM Run: a lesson can\'t apply to "moon"; its areas are any of auth, data, api, infra, deps, ui, all.',
     ]);
   });

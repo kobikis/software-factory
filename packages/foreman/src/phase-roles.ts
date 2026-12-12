@@ -15,3 +15,6 @@ export const VERIFIER_ROLE = "verifier";
 
 /** A Retro Run. It runs on the PM's model. */
 export const RETRO_ROLE = "retro";
+
+/** The Order's changelog Run: one Implementer-kind Run, before Verifying, that may change only the changelog. */
+export const CHANGELOG_ROLE = "changelog";

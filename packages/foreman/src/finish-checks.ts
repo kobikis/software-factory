@@ -5,6 +5,7 @@ import type { OrderView, RunView } from "./orders.ts";
 import type { FinishCheck, FinishCheckRequest, ForemanPorts, PassedTree, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
+import { finishCheckCommand } from "./run-recipe-docs.ts";
 import { clockTime, errorText, timeLimitWords } from "./text.ts";
 
 /** What the finish checks need from the Foreman. */
@@ -60,24 +61,30 @@ export type TestCommand =
 
 /**
  * The Target Repo's test command, from the Run Recipe's Test section on its
- * default branch, so no branch's own changes can alter or disable it.
+ * default branch, so no branch's own changes can alter or disable it. `read`
+ * picks the command from the recipe: the Test section's by default.
  */
-export async function readTestCommand(repoHost: RepoHost, targetRepo: string): Promise<TestCommand> {
+export async function readTestCommand(
+  repoHost: RepoHost,
+  targetRepo: string,
+  read: (recipe: string) => FinishCheckRequest | undefined = testCommand,
+): Promise<TestCommand> {
   let recipe: string | undefined;
   try {
     recipe = await repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
   } catch (error) {
     return { unreadable: errorText(error) };
   }
-  const request = recipe === undefined ? undefined : testCommand(recipe);
+  const request = recipe === undefined ? undefined : read(recipe);
   return request ? { request } : {};
 }
 
 /**
  * The finish check (the sandbox's side is finish-check-hook.ts): an
  * Implementer Run gets its Target Repo's test command from the Run Recipe's
- * Test section, read on the default branch so a Ticket's own changes can
- * never alter or disable it. The runner reports each check as Run activity;
+ * Test section, then its Docs section's generated-doc checks
+ * (`finishCheckCommand`), read on the default branch so a Ticket's own
+ * changes can never alter or disable it. The runner reports each check as Run activity;
  * the turn's last one is kept on the Run, commented on the Ticket and shown
  * to the Reviewers.
  */
@@ -96,7 +103,7 @@ export function createFinishChecks(context: FinishChecksContext) {
      * Ticket's pass, with the tree its tests last passed on in an earlier pass.
      */
     async plan(order: OrderView, ticketId?: string): Promise<FinishCheckPlan> {
-      const test = await readTestCommand(context.ports.repoHost, order.targetRepo);
+      const test = await readTestCommand(context.ports.repoHost, order.targetRepo, finishCheckCommand);
       if (test.request) {
         const passedTree = ticketId === undefined ? undefined : order.runs.findLast((run) => run.ticketId === ticketId && run.passedTree !== undefined)?.passedTree;
         return { request: { ...test.request, ...(passedTree !== undefined && { passedTree }) } };

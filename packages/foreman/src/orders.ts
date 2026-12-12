@@ -102,6 +102,11 @@ export interface OrderView {
   readonly hold?: OrderHold;
   /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
   readonly holdout?: HoldoutView;
+  /**
+   * The Order's one changelog entry, once its last Ticket landed in a repo
+   * whose Run Recipe names a changelog (changelog.ts): written before Verifying.
+   */
+  readonly changelog?: ChangelogView;
   /** The Order's one PR from its Integration Branch to main and its Checks, once Verifying first passed. */
   readonly mergeGate?: MergeGateView;
   /**
@@ -110,6 +115,17 @@ export interface OrderView {
    * one of them merges or is abandoned.
    */
   readonly queued?: { readonly since: string };
+}
+
+/** How the Order's changelog entry went: its Run writing it, the entry on the Integration Branch, or missing and why. */
+export interface ChangelogView {
+  /** The changelog file, from the Run Recipe's Docs section. */
+  readonly path: string;
+  /** The changelog Run, once it started. */
+  readonly runId?: string;
+  readonly state: "writing" | "written" | "missing";
+  /** Why a missing entry is missing. */
+  readonly reason?: string;
 }
 
 /**
