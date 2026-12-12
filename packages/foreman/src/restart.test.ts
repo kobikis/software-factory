@@ -97,6 +97,38 @@ describe("restarting the factory mid-Building", () => {
     expect(ports.agentRunner.runs).toHaveLength(7);
   });
 
+  it("stops the sandboxes the killed factory left at work before any Run is reattached or its work starts again", async () => {
+    const { ports } = await orderBuilding(independent(3), { maxConcurrentRuns: 2 });
+    ports.agentRunner.restart();
+    ports.agentRunner.leftoverStops = 0;
+    let stopped!: () => void;
+    ports.agentRunner.leftoverSandboxes = () => new Promise<void>((resolve) => (stopped = resolve));
+
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() }, { maxConcurrentRuns: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(ports.agentRunner.leftoverStops).toBe(1);
+    expect(ports.agentRunner.reattached).toEqual([]);
+    expect(ports.agentRunner.runs).toHaveLength(5);
+
+    stopped();
+    await foreman.ready();
+    expect(ports.agentRunner.runs).toHaveLength(7);
+  });
+
+  it("recovers all the same when stopping the leftover sandboxes fails", async () => {
+    const { ports } = await orderBuilding(independent(3), { maxConcurrentRuns: 2 });
+    ports.agentRunner.leftoverSandboxes = async () => {
+      throw new Error("Cannot connect to the Docker daemon");
+    };
+    ports.agentRunner.leftoverStops = 0;
+
+    await restart(ports, { maxConcurrentRuns: 2 });
+
+    expect(ports.agentRunner.leftoverStops).toBe(1);
+    expect(ports.agentRunner.runs).toHaveLength(7);
+  });
+
   it("carries on with Runs the agent runner still has, starting nothing new for them", async () => {
     const { ports, orderId } = await orderBuilding(independent(2));
 

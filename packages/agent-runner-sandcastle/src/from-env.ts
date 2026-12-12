@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
+import { factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
@@ -237,6 +238,9 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
  * gives when it starts (by default the env file's): the factory passes the
  * connection env's, so a key saved on the Claude for the factory card reaches
  * the Runs that start after, without a restart. It starts without any.
+ * Its sandbox containers are marked as this factory's (by its clones
+ * folder), removed when the factory is told to stop, and those an earlier
+ * process left are stopped at the next start (factory-sandboxes.ts).
  */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -263,6 +267,7 @@ export function sandcastleAgentRunnerFromEnv(
       brainMcpUrl,
       limits,
       ...(brainMcpToken !== undefined && { brainMcpToken }),
+      sandboxes: factorySandboxes({ instance: config.reposDir }),
     }),
   });
 }

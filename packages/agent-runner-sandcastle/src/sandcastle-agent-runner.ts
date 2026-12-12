@@ -178,6 +178,16 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 
   /**
+   * At the factory's start, before recovery starts any Run's work again: the
+   * sandbox containers an earlier factory process left running (killed with
+   * its Runs at work, their agents still going) are stopped and removed, so
+   * they no longer work on the Runs' branches beside the new ones.
+   */
+  async stopLeftoverSandboxes(): Promise<void> {
+    await this.#sandbox.stopLeftovers?.();
+  }
+
+  /**
    * After a restart of the factory: a Run this runner still has goes on
    * reporting to `onEvent`. A Run that was waiting on the owner is resumed
    * from its saved session, with `turn.secrets` (its dev values) in its
@@ -473,6 +483,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     let failure: unknown;
     try {
       result = await this.#sandbox.invoke({
+        runId: run.id,
         targetRepo: run.request.targetRepo,
         image: run.request.image,
         branch: run.branch,

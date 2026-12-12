@@ -29,6 +29,13 @@ export interface Sandbox {
    * couldn't run it. Without it, the runner can't run tests.
    */
   runCommand?(command: SandboxCommand): Promise<SandboxCommandResult>;
+  /**
+   * At the factory's start, before any Run works again: stops and removes
+   * the sandboxes an earlier process of this factory left running (it was
+   * killed with its Runs at work), and only those. Never rejects. Without it,
+   * nothing is stopped.
+   */
+  stopLeftovers?(): Promise<void>;
 }
 
 /** A shell command to run in a sandbox, such as a Target Repo's tests. */
@@ -82,6 +89,8 @@ export interface ClaudeCredential {
 }
 
 export interface SandboxInvocation {
+  /** The Run the turn is for, which its sandbox container is marked with. */
+  readonly runId?: string;
   /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
   readonly targetRepo: string;
   /** The Docker image the sandbox runs: the one the Run started in, every turn (ADR-0018). */

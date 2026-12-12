@@ -2,9 +2,9 @@ import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle } from "@ai-hero/sandcastle";
+import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
-import { sandcastleSandbox } from "./index.ts";
+import { factorySandboxes, sandcastleSandbox } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Sandcastle's `run()`, recorded instead of starting Docker. */
@@ -394,5 +394,80 @@ describe("sandcastleSandbox's commands", () => {
 
     await expect(sandbox.runCommand!(COMMAND)).rejects.toThrow(/sandbox failed to start.*no such image/);
     expect(discarded).toEqual([["/repo", COMMAND.branch, undefined]]);
+  });
+});
+
+describe("sandcastleSandbox's containers, which the factory marks as its own", () => {
+  /** Sandcastle's Docker provider without Docker: its sandbox gets a container name, as Sandcastle's does. */
+  function namingDocker() {
+    const dockers: DockerOptions[] = [];
+    let count = 0;
+    const provider = (options: DockerOptions): SandboxProvider => {
+      dockers.push(options);
+      return {
+        ...docker(options),
+        create: async () => ({ worktreePath: "/home/agent/workspace", sandboxId: `sandcastle-${++count}`, close: async () => {} }),
+      } as unknown as SandboxProvider;
+    };
+    return { provider, dockers };
+  }
+
+  /** Sandcastle's `run()` as far as the container goes: starts it, calls `during`, then closes it. */
+  const runStartingTheSandbox =
+    (during: () => void = () => {}, before: () => void = () => {}) =>
+    async (options: RunOptions): Promise<RunResult> => {
+      before();
+      const handle = await (options.sandbox as unknown as { create(o: unknown): Promise<{ close(): Promise<void> }> }).create({});
+      during();
+      await handle.close();
+      return { iterations: [{ sessionId: "s" }], stdout: "", commits: [], branch: "b" };
+    };
+
+  it("marks a Run's container with the factory, its process and the Run, beside the network's env", async () => {
+    const { provider, dockers } = namingDocker();
+    const sandboxes = factorySandboxes({ instance: "/repos", onShutdown: () => {} });
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run: runStartingTheSandbox(), docker: provider, sandboxes });
+
+    await sandbox.invoke(invocation({ runId: "run-42" }));
+
+    expect(dockers[0]!.env).toEqual(sandboxes.env("run-42"));
+    expect(dockers[0]!.env).toMatchObject({ SOFTWARE_FACTORY_RUN: "run-42" });
+  });
+
+  it("removes the containers of turns still at work when the factory is told to stop, and not those that closed", async () => {
+    const { provider } = namingDocker();
+    let stop: (() => void) | undefined;
+    // Sandcastle's own shutdown hook, from the worktree it makes before the sandbox, removes sandboxes one at a time
+    // and then exits: the factory's listens first.
+    let listeningBeforeSandcastle = false;
+    const removed: string[][] = [];
+    const sandboxes = factorySandboxes({ instance: "/repos", onShutdown: (handler) => (stop = handler), dockerSync: (args) => void removed.push([...args]) });
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run: runStartingTheSandbox(
+        () => stop!(),
+        () => (listeningBeforeSandcastle = stop !== undefined),
+      ),
+      docker: provider,
+      sandboxes,
+    });
+
+    await sandbox.invoke(invocation());
+    stop!();
+
+    expect(listeningBeforeSandcastle).toBe(true);
+    expect(removed).toEqual([["rm", "-f", "sandcastle-1"]]);
+  });
+
+  it("stops the sandboxes an earlier factory process left, through the factory's own", async () => {
+    let stopped = 0;
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      sandboxes: { ...factorySandboxes({ instance: "/repos" }), stopLeftovers: async () => void stopped++ },
+    });
+
+    await sandbox.stopLeftovers!();
+
+    expect(stopped).toBe(1);
   });
 });

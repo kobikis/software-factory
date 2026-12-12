@@ -17,6 +17,7 @@ import {
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { errorText, EVIDENCE_DIR_VAR, FINISH_CHECK_COMMAND_VAR, FINISH_CHECK_TIMEOUT_VAR } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
+import type { FactorySandboxes } from "./factory-sandboxes.ts";
 import {
   DEFAULT_SANDBOX_LIMITS,
   hardenedDockerOptions,
@@ -88,6 +89,13 @@ export interface SandcastleSandboxOptions {
    * and `git branch -D`.
    */
   readonly discardBranch?: (cwd: string, branch: string, worktree: string | undefined) => Promise<void>;
+  /**
+   * The factory's sandbox containers: each one is marked as this factory's,
+   * this process's and its Run's when it starts, removed when the factory is
+   * told to stop, and `stopLeftovers` stops those an earlier process left.
+   * Without it, containers are unmarked and nothing is stopped.
+   */
+  readonly sandboxes?: FactorySandboxes;
 }
 
 /** The most of a Run's diff the Supervisor is ever handed; its own budget trims it further. */
@@ -262,21 +270,29 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
    * the owner's home, credentials or the Docker socket, and when it starts if
    * Sandcastle's own mounts would. `refusal` is that refusal, however Sandcastle reports it.
    */
-  async function hardenedDocker(imageName: string, mounts: NonNullable<DockerOptions["mounts"]> = []) {
+  async function hardenedDocker(imageName: string, mounts: NonNullable<DockerOptions["mounts"]> = [], runId?: string) {
     const hardening = hardenedDockerOptions(options.limits ?? DEFAULT_SANDBOX_LIMITS, options.agentUser ?? hostAgentUser());
     await refuseForbiddenMounts(
       mounts.map((mount) => mount.hostPath),
       home,
     );
+    // Listens for the factory being told to stop before Sandcastle's own hook (which its run() adds with the
+    // worktree, before the sandbox, and which ends the process once it has removed sandboxes one at a time).
+    options.sandboxes?.starting();
     let refusal: SandboxRefused | undefined;
+    // `docker run -e`, which `docker inspect` shows, so nothing secret: where each tool reaches the outside when
+    // locked, and the marks that say the container is this factory's (factory-sandboxes.ts).
+    const env = { ...options.network?.env, ...options.sandboxes?.env(runId) };
     const provider = dockerProvider({
       imageName,
       ...(mounts.length > 0 && { mounts }),
       ...hardening,
-      // Locked: the internal network, and where each tool reaches the outside (nothing secret: `docker inspect` shows it).
-      ...(options.network !== undefined && { network: options.network.name, env: { ...options.network.env } }),
+      // Locked: the internal network.
+      ...(options.network !== undefined && { network: options.network.name }),
+      ...(Object.keys(env).length > 0 && { env }),
     });
-    return { provider: refusingForbiddenMounts(provider, home, (refused) => (refusal = refused)), refusal: () => refusal };
+    const refusing = refusingForbiddenMounts(provider, home, (refused) => (refusal = refused));
+    return { provider: options.sandboxes === undefined ? refusing : trackedBy(refusing, options.sandboxes), refusal: () => refusal };
   }
   return {
     async invoke(invocation) {
@@ -313,6 +329,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       const cwd = await options.repoDir(work.targetRepo);
       const [diff, history] = await Promise.all([git(cwd, passDiffArgs(work)), git(cwd, passHistoryArgs(work))]);
       return { diff, history };
+    },
+    async stopLeftovers() {
+      await options.sandboxes?.stopLeftovers();
     },
     async runCommand(command) {
       await options.network?.ready();
@@ -378,7 +397,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
       ...(invocation.pluginDir !== undefined ? [{ hostPath: invocation.pluginDir, sandboxPath: SANDBOX_LIBRARY_DIR, readonly: true }] : []),
     ];
-    const sandbox = await hardenedDocker(invocation.image, mounts);
+    const sandbox = await hardenedDocker(invocation.image, mounts, invocation.runId);
     const claude = claudeCode(invocation.model, {
       ...(Object.keys(env).length > 0 && { env }),
       ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
@@ -627,6 +646,35 @@ function holdingCloneLock(provider: SandboxProvider, lock: HeldCloneLock): Sandb
             await lock.take();
           }
           await lock.sandboxClosed((createOptions as { worktreePath?: string } | undefined)?.worktreePath);
+        },
+      };
+    },
+  };
+  return wrapped as unknown as SandboxProvider;
+}
+
+/**
+ * The sandbox provider, telling the factory's sandboxes about each container
+ * it starts and closes, by the name Sandcastle gave it (its `sandboxId`).
+ */
+function trackedBy(provider: SandboxProvider, sandboxes: FactorySandboxes): SandboxProvider {
+  type Handle = { readonly sandboxId?: string; close(): Promise<void> };
+  const inner = provider as unknown as { create(options: unknown): Promise<Handle> };
+  const wrapped = {
+    ...provider,
+    async create(createOptions: unknown): Promise<Handle> {
+      const handle = await inner.create(createOptions);
+      const name = handle.sandboxId;
+      if (name === undefined) return handle;
+      sandboxes.started(name);
+      return {
+        ...handle,
+        async close() {
+          try {
+            await handle.close();
+          } finally {
+            sandboxes.closed(name);
+          }
         },
       };
     },
