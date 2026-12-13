@@ -190,7 +190,12 @@ describe("A multi-repo Order's merge Gates in its Slack thread", () => {
     for (;;) {
       const running = order().tickets.filter((ticket) => ticket.state === "Running");
       if (running.length === 0) break;
-      for (const ticket of running) await ports.agentRunner.finishReviewed(ticket.runId!, "Built it.");
+      for (const ticket of running) {
+        // Each Ticket lands a commit in its repo: a repo whose Tickets landed nothing gets no Gate.
+        const branch = `factory/work-${ticket.title.replaceAll(" ", "-")}`;
+        const sha = await ports.repo.commit(ticket.targetRepo, branch, ticket.title, { [`src/${ticket.title.replaceAll(" ", "-")}.ts`]: "done\n" }, order().integrationBranch);
+        await ports.agentRunner.finishReviewed(ticket.runId!, "Built it.", { branch, commits: [sha] });
+      }
     }
     const verifier = latestRun();
     await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
