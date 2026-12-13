@@ -23,10 +23,10 @@ test("a multi-repo Order's spec Gate estimates each repo, and its Order page bre
   const conversation = page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
   for (const [round, answer] of [[1, "1 yes, 2 yes"], [2, "1 an e2e test"]] as const) {
     await expect(conversation.filter({ hasText: `Grilling round ${round}` })).toHaveCount(1);
+    // The box clears once the last answer is sent: an answer typed before then would be cleared with it.
+    await expect(page.getByLabel("Your answer")).toHaveValue("");
     await page.getByLabel("Your answer").fill(answer);
     await page.getByRole("button", { name: "Send answer" }).click();
-    // The box clears once the answer is sent: an answer typed before then would be cleared with it.
-    await expect(page.getByLabel("Your answer")).toHaveValue("");
   }
   await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
