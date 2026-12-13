@@ -528,6 +528,12 @@ export type BrainProposal =
       readonly title: string;
       readonly text: string;
       readonly corrects?: string;
+      /**
+       * The Order's Target Repos the decision is about, two or more: a
+       * contract between them (an endpoint and its caller, the merge order).
+       * Only a multi-repo Order's Runs name them.
+       */
+      readonly repos?: readonly string[];
     }
   | {
       /** A new line for the owner's working preferences. */
@@ -546,6 +552,12 @@ export type BrainProposal =
       readonly text: string;
       readonly scope?: LessonScope;
       readonly path?: string;
+      /**
+       * The Target Repo a repo lesson is about. A multi-repo Order's repo
+       * lesson must name one of its repos; a one-repo Order's defaults to its
+       * repo, and the Foreman leaves the field out then.
+       */
+      readonly repo?: string;
       /** Who a Brain lesson is for; untagged means everyone. A repo lesson has none: every agent reads the repo's instructions. */
       readonly audience?: readonly LessonAudience[];
       /** Which areas of code a Brain lesson applies to; untagged means all. */

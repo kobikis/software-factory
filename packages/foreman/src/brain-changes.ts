@@ -1,4 +1,5 @@
 import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
+import { repoOutcomeLines, repoPagePath } from "./dossier.ts";
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
 import { brainChangeDestination, isAimedLesson } from "./inbox-view.ts";
 import { lessonTags, lessonTagsText, parseLessonTags } from "./lesson-tags.ts";
@@ -6,7 +7,7 @@ import { isLessonId, lessonFrontMatter, lessonPagePath, readLessonPage, withLess
 import { lineDiff } from "./line-diff.ts";
 import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
-import { errorText } from "./text.ts";
+import { errorText, listed } from "./text.ts";
 
 /**
  * How agents' Brain proposals become Brain commits (ADR-0003). Agents never
@@ -27,10 +28,14 @@ export function isDossierClosed(content: string | undefined): boolean {
   return content !== undefined && content.includes(CLOSED_MARK);
 }
 
-/** The closed form of a Dossier: a final section saying how the Order ended, and the closed mark. */
-export function closeDossier(content: string, outcome: string, at: string): string {
+/**
+ * The closed form of a Dossier: a final section saying how the Order ended
+ * (and, for a multi-repo Order, how each repo ended), and the closed mark.
+ */
+export function closeDossier(content: string, outcome: string, at: string, repoLines: readonly string[] = []): string {
   if (isDossierClosed(content)) return content;
-  return `${content.trimEnd()}\n\n## Closed\n\n${outcome} ${at}.\n\n${CLOSED_MARK}\n`;
+  const repos = repoLines.length > 0 ? `${repoLines.join("\n")}\n\n` : "";
+  return `${content.trimEnd()}\n\n## Closed\n\n${outcome} ${at}.\n\n${repos}${CLOSED_MARK}\n`;
 }
 
 function isDossierPage(path: string): boolean {
@@ -100,7 +105,14 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
       const corrects = path("corrects");
       if (!title) return { ok: false, error: "a decision needs a title" };
       if (corrects === false) return { ok: false, error: "a correction must name a Brain page" };
-      return { ok: true, proposal: { kind: "decision", title, text, ...(corrects && { corrects }) } };
+      const repos = fields.repos;
+      if (repos === undefined) return { ok: true, proposal: { kind: "decision", title, text, ...(corrects && { corrects }) } };
+      if (!Array.isArray(repos) || repos.length > 20 || !repos.every((repo) => typeof repo === "string" && isRepoName(repo))) {
+        return { ok: false, error: 'a decision\'s "repos" is a list of Target Repos, like ["owner/api", "owner/web"]' };
+      }
+      const named = [...new Set(repos as string[])];
+      if (named.length < 2) return { ok: false, error: 'a decision\'s "repos" names two or more repos whose contract it is about' };
+      return { ok: true, proposal: { kind: "decision", title, text, ...(corrects && { corrects }), repos: named } };
     }
     case "preference":
       return { ok: true, proposal: { kind: "preference", text: text.replace(/\s+/g, " ") } };
@@ -117,6 +129,7 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
       if (scope !== "factory" && scope !== "repo") return { ok: false, error: 'a lesson\'s scope must be "factory" or "repo"' };
       if (scope === "factory") {
         if (fields.path !== undefined) return { ok: false, error: "only a repo lesson names a file in the repo" };
+        if (fields.repo !== undefined) return { ok: false, error: "only a repo lesson names a repo" };
         const tags = parseLessonTags(fields);
         if (!tags.ok) return tags;
         return { ok: true, proposal: { kind: "lesson", title, text, ...tags.tags } };
@@ -124,8 +137,12 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
       if (fields.path !== undefined && !isRepoMarkdownPath(fields.path)) {
         return { ok: false, error: "a repo lesson's path must be a markdown file in the repo, like CODING_STANDARDS.md" };
       }
+      if (fields.repo !== undefined && !(typeof fields.repo === "string" && isRepoName(fields.repo))) {
+        return { ok: false, error: 'a repo lesson\'s "repo" is one of the Order\'s Target Repos, like "owner/name"' };
+      }
       const repoPath = fields.path as string | undefined;
-      return { ok: true, proposal: { kind: "lesson", title, text, scope, ...(repoPath !== undefined && { path: repoPath }) } };
+      const repo = fields.repo as string | undefined;
+      return { ok: true, proposal: { kind: "lesson", title, text, scope, ...(repoPath !== undefined && { path: repoPath }), ...(repo !== undefined && { repo }) } };
     }
     default:
       return { ok: false, error: `there is no kind of Brain change called ${JSON.stringify(fields.kind)}` };
@@ -233,6 +250,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
           `- Accepted: ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
           ...(order ? [`- Order: ${orderLink(order, path)}`] : []),
           ...(proposal.corrects ? [`- Corrects: [${proposal.corrects}](${relative(path, proposal.corrects)})`] : []),
+          ...(proposal.repos ? [`- Repos: ${proposal.repos.map((repo) => `[${repo}](${relative(path, repoPagePath(repo))})`).join(", ")}`] : []),
           `- Proposed by: the ${item.proposedBy.role.toUpperCase()} Run ${item.proposedBy.runId}`,
           "",
           proposal.text,
@@ -295,6 +313,8 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
       if (!parsed.ok) return refuse(order, run, parsed.error);
       const { proposal } = parsed;
       if (proposal.kind === "dossier") return addDossierSection(order, run, proposal);
+      const outside = reposOutside(order, proposal);
+      if (outside !== undefined) return refuse(order, run, outside);
       if (proposal.kind === "decision" && proposal.corrects && (await brain.read(proposal.corrects)) === undefined) {
         return refuse(order, run, `the page it corrects, ${proposal.corrects}, isn't in the Brain`);
       }
@@ -304,7 +324,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
         if (page === undefined) return refuse(order, run, `the Brain has no lesson ${proposal.repeats}`);
         return queue(order, run, { ...proposal, title: readLessonPage(path, page).title });
       }
-      return queue(order, run, proposal);
+      return queue(order, run, withoutOwnRepo(order, proposal));
     },
 
     async commitApproved(item, approval) {
@@ -324,7 +344,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
         if (page === undefined || isDossierClosed(page)) return;
         await brain.commit({
           message: `Close the Dossier for "${dossierSubject(page, order.dossier)}": ${outcome}`,
-          pages: [{ path: order.dossier, content: closeDossier(page, outcome, deps.now()) }],
+          pages: [{ path: order.dossier, content: closeDossier(page, outcome, deps.now(), repoOutcomeLines(order)) }],
         });
       } catch (error) {
         console.error(`Foreman could not close the Dossier ${order.dossier}`, error);
@@ -371,16 +391,50 @@ export function isRepoLesson(
 }
 
 /** One line saying what the owner is asked to approve. */
+/** A Target Repo as a lesson or decision names it: `owner/name`, or a Local repo's `local/…`. */
+function isRepoName(value: string): boolean {
+  return value.length <= 200 && /^[\w.-]+\/[\w./-]+$/.test(value) && !value.includes("..");
+}
+
+/**
+ * Why the proposal can't be filed against the repos it names, if it can't:
+ * a repo lesson goes to one of the Order's Target Repos (a multi-repo
+ * Order's must say which), and a decision's repos are all the Order's.
+ */
+function reposOutside(order: OrderView, proposal: ApprovableBrainProposal): string | undefined {
+  const repos = listed(order.targetRepos);
+  const named = proposal.kind === "lesson" ? (proposal.repo === undefined ? [] : [proposal.repo]) : proposal.kind === "decision" ? (proposal.repos ?? []) : [];
+  const stranger = named.find((repo) => !order.targetRepos.includes(repo));
+  if (stranger !== undefined) return `the ${proposal.kind} names ${stranger}, which isn't one of the Order's Target Repos (${repos})`;
+  const multiRepo = order.targetRepos.length > 1;
+  if (proposal.kind === "lesson" && proposal.scope === "repo" && proposal.enforces === undefined && proposal.repo === undefined && multiRepo) {
+    return `a repo lesson of a multi-repo Order must name its "repo", one of ${repos}`;
+  }
+  return undefined;
+}
+
+/** A one-repo Order's repo lesson keeps the shape it always had: its repo goes without saying. */
+function withoutOwnRepo(order: OrderView, proposal: ApprovableBrainProposal): ApprovableBrainProposal {
+  if (proposal.kind !== "lesson" || proposal.repo === undefined || order.targetRepos.length > 1) return proposal;
+  const { repo: _repo, ...rest } = proposal;
+  return rest;
+}
+
+/** The Target Repo a repo lesson goes to: the one it names, else the Order's (first) repo. */
+export function lessonRepo(proposal: { readonly repo?: string }, order: Pick<OrderView, "targetRepo">): string {
+  return proposal.repo ?? order.targetRepo;
+}
+
 function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string {
   switch (proposal.kind) {
     case "decision":
-      return truncate(`Approve a new decision: ${proposal.title}`, TITLE_LIMIT);
+      return truncate(`Approve a new ${proposal.repos ? "cross-repo " : ""}decision: ${proposal.title}`, TITLE_LIMIT);
     case "preference":
       return truncate(`Approve a preference change: ${proposal.text}`, TITLE_LIMIT);
     case "lesson":
       if (proposal.repeats !== undefined) return truncate(`Approve a repeat of the lesson: ${proposal.title}`, TITLE_LIMIT);
       if (proposal.enforces !== undefined) return truncate(`Approve a Diff check rule for ${order.targetRepo}: ${proposal.title}`, TITLE_LIMIT);
-      return truncate(`Approve a lesson${proposal.scope === "repo" ? ` for ${order.targetRepo}` : ""}: ${proposal.title}`, TITLE_LIMIT);
+      return truncate(`Approve a lesson${proposal.scope === "repo" ? ` for ${lessonRepo(proposal, order)}` : ""}: ${proposal.title}`, TITLE_LIMIT);
   }
 }
 
