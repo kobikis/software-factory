@@ -257,7 +257,7 @@ export class GitHubTracker implements Tracker {
   /** A blocker in this repo is known by its number; one elsewhere by owner/name#number. */
   #blockerId(url: string, number: number): string {
     const match = /github\.com\/([^/]+\/[^/]+)\/(?:issues|pull)\/\d+/.exec(url);
-    return match && match[1] !== this.#repo ? `${match[1]}#${number}` : String(number);
+    return match && match[1]!.toLowerCase() !== this.#repo.toLowerCase() ? `${match[1]}#${number}` : String(number);
   }
 
   async #api<T = unknown>(method: "POST" | "PATCH", path: string, input: unknown): Promise<T> {

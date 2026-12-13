@@ -12,9 +12,22 @@ import type { NewTicket, Ticket, Tracker } from "./ports/index.ts";
  * carry; only a repo's tracker sees its own bare ids (`orderTracker`).
  */
 
+/** An Order's repos as these helpers need them: its first, and (to spell the others as it does) the rest. */
+type OrderRepos = Pick<OrderView, "targetRepo"> & { readonly targetRepos?: readonly string[] };
+
+/** True if `a` and `b` name the same repo: GitHub's owner and repo names ignore case. */
+export function sameRepo(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+/** `repo` as the Order spells it, if it is one of its Target Repos however cased; else as it is. */
+function asOrderSpells(order: OrderRepos, repo: string): string {
+  return [order.targetRepo, ...(order.targetRepos ?? [])].find((candidate) => sameRepo(candidate, repo)) ?? repo;
+}
+
 /** The Order's id for the Ticket `trackerId` of its Target Repo `targetRepo`. */
-export function orderTicketId(order: Pick<OrderView, "targetRepo">, targetRepo: string, trackerId: string): string {
-  return targetRepo === order.targetRepo ? trackerId : `${targetRepo}#${trackerId}`;
+export function orderTicketId(order: OrderRepos, targetRepo: string, trackerId: string): string {
+  return sameRepo(targetRepo, order.targetRepo) ? trackerId : `${asOrderSpells(order, targetRepo)}#${trackerId}`;
 }
 
 /**
@@ -29,10 +42,10 @@ export function ticketName(order: Pick<OrderView, "targetRepo" | "targetRepos">,
 }
 
 /** The Target Repo an Order's Ticket id names, and that repo's tracker's own id for it. */
-export function ticketRef(order: Pick<OrderView, "targetRepo">, ticketId: string): { readonly targetRepo: string; readonly trackerId: string } {
+export function ticketRef(order: OrderRepos, ticketId: string): { readonly targetRepo: string; readonly trackerId: string } {
   const at = ticketId.lastIndexOf("#");
   if (at <= 0) return { targetRepo: order.targetRepo, trackerId: ticketId };
-  return { targetRepo: ticketId.slice(0, at), trackerId: ticketId.slice(at + 1) };
+  return { targetRepo: asOrderSpells(order, ticketId.slice(0, at)), trackerId: ticketId.slice(at + 1) };
 }
 
 /** The Ticket's id in its own repo's tracker: `n` of `owner/name#n`, a bare id as it is. Unique within that repo, e.g. for its branch there. */
@@ -58,12 +71,12 @@ export function crossRepoTicket(id: string): { readonly repo: string; readonly i
  * another repo, `owner/name#n`. The Order's first repo's tracker is returned
  * as it is, since its ids are already the Order's.
  */
-export function orderTracker(order: Pick<OrderView, "targetRepo">, targetRepo: string, tracker: Tracker): Tracker {
-  if (targetRepo === order.targetRepo) return tracker;
+export function orderTracker(order: OrderRepos, targetRepo: string, tracker: Tracker): Tracker {
+  if (sameRepo(targetRepo, order.targetRepo)) return tracker;
   /** An id as this repo's tracker writes it: its own bare, another repo's qualified. */
   const toTracker = (id: string): string => {
     const ref = ticketRef(order, id);
-    return ref.targetRepo === targetRepo ? ref.trackerId : `${ref.targetRepo}#${ref.trackerId}`;
+    return sameRepo(ref.targetRepo, targetRepo) ? ref.trackerId : `${ref.targetRepo}#${ref.trackerId}`;
   };
   /** An id this repo's tracker wrote, as the Order names it. */
   const toOrder = (id: string): string => {

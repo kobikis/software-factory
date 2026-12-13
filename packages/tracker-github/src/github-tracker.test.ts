@@ -49,6 +49,19 @@ trackerContract("GitHubTracker beside another repo, without issue dependencies",
   return { tracker, prepareBranch: async (name) => ({ head: name, base: "main" }), otherRepo: { repo: OTHER, tracker: otherTracker } };
 });
 
+describe("GitHubTracker on a repo named with other casing than GitHub's", () => {
+  it("reads a native blocker in its own repo as a bare number, however GitHub cases the repo in its URL", async () => {
+    const github = new FakeGitHub(REPO);
+    const tracker = new GitHubTracker({ repo: "Octo/Target-App", gh: github.gh });
+    const schema = await tracker.createTicket({ title: "Schema", body: "s" });
+
+    const table = await tracker.createTicket({ title: "Table", body: "t", blockedBy: [schema.id] });
+
+    expect((await tracker.getTicket(table.id))?.blockedBy).toEqual([schema.id]);
+    expect(await tracker.frontier()).toEqual([expect.objectContaining({ id: schema.id })]);
+  });
+});
+
 describe("GitHubTracker's blockers in another repo", () => {
   it("are native issue dependencies where GitHub takes them, read back as owner/name#n", async () => {
     const { github, tracker, otherTracker } = twoRepos();

@@ -117,6 +117,11 @@ export class FakeGitHub {
   }
 
   /** The stored issue, for assertions about what reached GitHub. */
+  /** True if `repo` names this repo: GitHub's owner and repo names ignore case. */
+  #isMine(repo: string | undefined): boolean {
+    return repo !== undefined && repo.toLowerCase() === this.#repo.toLowerCase();
+  }
+
   issue(number: number): Readonly<FakeIssue> | undefined {
     return this.#issues.get(number);
   }
@@ -125,10 +130,10 @@ export class FakeGitHub {
     const command = parse(args);
     const [group, verb] = command.positional;
     const repo = group === "api" ? /^repos\/([^/]+\/[^/?]+)/.exec(command.positional[1] ?? "")?.[1] : command.flag("repo");
-    const other = repo === undefined || repo === this.#repo ? undefined : this.#options.others?.(repo);
+    const other = repo === undefined || this.#isMine(repo) ? undefined : this.#options.others?.(repo);
     if (other) return other.gh(args, options);
     if (group === "api") return this.#api(command, options.stdin ?? "");
-    if (command.flag("repo") !== this.#repo) return fail(`unexpected repo in: gh ${args.join(" ")}`);
+    if (!this.#isMine(command.flag("repo"))) return fail(`unexpected repo in: gh ${args.join(" ")}`);
     if (group === "issue" && verb === "list") return this.#issueList(command);
     if (group === "issue" && verb === "view") return this.#issueView(command);
     if (group === "issue" && verb === "edit") return this.#issueEdit(command);
@@ -195,7 +200,7 @@ export class FakeGitHub {
         const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(reference);
         const repo = url?.[1] ?? this.#repo;
         const blocker = Number(url?.[2] ?? reference);
-        const github = repo === this.#repo ? this : this.#options.others?.(repo);
+        const github = this.#isMine(repo) ? this : this.#options.others?.(repo);
         if (github === undefined || !github.#issues.has(blocker)) return fail(`GraphQL: Could not resolve to an issue with the number of ${blocker}`);
         if (github === this) {
           if (!issue.blockedBy.includes(blocker)) issue.blockedBy.push(blocker);
@@ -249,11 +254,11 @@ export class FakeGitHub {
     const path = command.positional[1] ?? "";
     const method = command.flag("method") ?? "GET";
     const input = stdin ? (JSON.parse(stdin) as Record<string, unknown>) : {};
-    if (method === "GET" && path === `repos/${this.#repo}`) {
+    if (method === "GET" && path.toLowerCase() === `repos/${this.#repo}`.toLowerCase()) {
       return ok({ full_name: this.#repo, default_branch: "main" });
     }
     const prefix = `repos/${this.#repo}/`;
-    if (!path.startsWith(prefix)) return fail(`unexpected api path ${path}`);
+    if (!path.toLowerCase().startsWith(prefix.toLowerCase())) return fail(`unexpected api path ${path}`);
     const route = path.slice(prefix.length).split("/");
 
     if (method === "GET" && route[0] === "git" && route[1] === "trees" && route.slice(2).join("/") === "main?recursive=1") {

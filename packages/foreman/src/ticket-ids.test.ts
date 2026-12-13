@@ -37,4 +37,20 @@ describe("an Order's Ticket ids", () => {
     expect((await tracker.getTicket(`${OTHER}#1`))?.state).toBe("closed");
     expect((await tracker.frontier({ labels: ["order:1"], state: "open" })).map((ticket) => ticket.id)).toEqual([`${OTHER}#2`]);
   });
+
+  it("matches a repo however its name is cased, as GitHub does, and names it as the Order spells it", async () => {
+    const order = { targetRepo: "Kobikis/Example-API", targetRepos: ["Kobikis/Example-API", "Kobikis/Example-Web"] };
+    expect(orderTicketId(order, "kobikis/example-api", "12")).toBe("12");
+    expect(orderTicketId(order, "kobikis/example-web", "12")).toBe("Kobikis/Example-Web#12");
+    expect(ticketRef(order, "kobikis/EXAMPLE-web#12")).toEqual({ targetRepo: "Kobikis/Example-Web", trackerId: "12" });
+
+    const raw = new InMemoryTracker();
+    expect(orderTracker(order, "kobikis/example-api", raw)).toBe(raw);
+    const web = orderTracker(order, "Kobikis/Example-Web", raw);
+    const button = await web.createTicket({ title: "Export button", body: "A button." });
+    // A blocker another repo's tracker wrote with GitHub's casing is this repo's own Ticket.
+    expect((await web.getTicket("kobikis/example-web#1"))?.id).toBe(button.id);
+    const later = await web.createTicket({ title: "Spinner", body: "s", blockedBy: ["kobikis/example-web#1"] });
+    expect((await raw.getTicket(later.id.split("#")[1]!))?.blockedBy).toEqual(["1"]);
+  });
 });
