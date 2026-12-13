@@ -216,6 +216,70 @@ describe("a multi-repo Order's Retro", () => {
 });
 
 
+describe("a multi-repo Order's Retro, for each repo's Run Recipe", () => {
+  const RECIPE_PATH = "docs/agents/run-recipe.md";
+  const LESSON_ID = "2026-11-01-log-through-the-logger";
+  const LESSON_TITLE = "Log through the logger";
+  const recipe = (test?: string) =>
+    ["# Run Recipe", "", "## Boot", "", "`npm run dev` on port 3000", ...(test === undefined ? [] : ["", "## Test", "", test]), "", "## Health check", "", "`curl -f http://localhost:3000/health`", ""].join("\n");
+
+  /** The Order with both repos merged and its Retro Run at work, the api's Run Recipe with a Test section and web's without, and a lesson that recurred 3 times. */
+  async function inRetro() {
+    const context = await multiRepoOrder();
+    const { ports } = context;
+    ports.repoHost.writeFile(API, RECIPE_PATH, recipe("`npm test`"));
+    ports.repoHost.writeFile(WEB, RECIPE_PATH, recipe());
+    await ports.brainStore.commit({
+      message: "Seed a lesson",
+      pages: [
+        { path: `lessons/${LESSON_ID}.md`, content: ["---", "audience: everyone", "areas: all", "recurrences: 3", `enforced: ${API}`, "---", `# ${LESSON_TITLE}`, "", "Log through src/log.ts.", ""].join("\n") },
+        { path: "lessons/index.md", content: `# Lessons\n\n- [2026-11-01 ${LESSON_TITLE}](${LESSON_ID}.md) · For everyone · Areas: all\n` },
+      ],
+    });
+    await context.atMergeGates();
+    await context.approve(context.gateOf(API));
+    await context.approve(context.gateOf(WEB));
+    const retro = context.latestRun();
+    expect(retro.request.role).toBe("retro");
+    return { ...context, retro };
+  }
+  const items = (foreman: { inbox(): readonly InboxItem[] }, orderId: string) =>
+    foreman.inbox().filter((item): item is Extract<InboxItem, { kind: "BrainChange" }> => item.kind === "BrainChange" && item.orderId === orderId);
+
+  it("asks for a Test section for the repo whose Run Recipe has none, and proposes it in that repo", async () => {
+    const { ports, foreman, orderId, retro } = await inRetro();
+    expect(retro.request.prompt).toContain(`<test-command repo="${WEB}">`);
+    expect(retro.request.prompt).toContain(`The Run Recipe (\`${RECIPE_PATH}\`) of ${WEB} on main has no Test section`);
+
+    await ports.agentRunner.finish(retro.runId, `## Retro\n\nFine.\n\n<test-command repo="${WEB}">npm ci && npm test</test-command>`);
+
+    const [item] = items(foreman, orderId);
+    expect(item).toMatchObject({ title: `Approve a lesson for ${WEB}: Add a Test section to the Run Recipe`, proposal: { repo: WEB, path: RECIPE_PATH } });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === "Lesson: Add a Test section to the Run Recipe")!;
+    expect(pr.targetRepo).toBe(WEB);
+    expect(ports.repo.fileAt(WEB, pr.branch, RECIPE_PATH)).toContain("## Test\n\n```sh\nnpm ci && npm test\n```");
+  });
+
+  it("asks for a Diff check rule only where the lesson isn't enforced yet, and delivers it to that repo", async () => {
+    const { ports, foreman, orderId, retro } = await inRetro();
+    const { prompt } = retro.request;
+    expect(prompt).toContain(`## Lessons to enforce in ${WEB}`);
+    expect(prompt).not.toContain(`## Lessons to enforce in ${API}`);
+    expect(prompt).toContain(`<diff-check-rule lesson="<lesson id>" repo="${WEB}">`);
+
+    await ports.agentRunner.finish(retro.runId, `## Retro\n\nFine.\n\n<diff-check-rule lesson="${LESSON_ID}" repo="${WEB}">pattern no-console-log: /console\\.log\\(/ in src/**</diff-check-rule>`);
+
+    const [item] = items(foreman, orderId);
+    expect(item).toMatchObject({ title: `Approve a Diff check rule for ${WEB}: ${LESSON_TITLE}`, proposal: { repo: WEB, enforces: LESSON_ID } });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Diff check rule: ${LESSON_TITLE}`)!;
+    expect(pr.targetRepo).toBe(WEB);
+    expect(ports.repo.fileAt(WEB, pr.branch, RECIPE_PATH)).toContain("## Diff check\n\n- pattern no-console-log");
+    expect(await ports.brainStore.read(`lessons/${LESSON_ID}.md`)).toMatch(new RegExp(`enforced: .*${WEB}`));
+  });
+});
+
 describe("a multi-repo Order's Dossier", () => {
   it("names every Target Repo, and is listed on each repo's Brain page", async () => {
     const { ports, order, dossier } = await multiRepoOrder();

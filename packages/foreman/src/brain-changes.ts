@@ -433,7 +433,7 @@ function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string 
       return truncate(`Approve a preference change: ${proposal.text}`, TITLE_LIMIT);
     case "lesson":
       if (proposal.repeats !== undefined) return truncate(`Approve a repeat of the lesson: ${proposal.title}`, TITLE_LIMIT);
-      if (proposal.enforces !== undefined) return truncate(`Approve a Diff check rule for ${order.targetRepo}: ${proposal.title}`, TITLE_LIMIT);
+      if (proposal.enforces !== undefined) return truncate(`Approve a Diff check rule for ${lessonRepo(proposal, order)}: ${proposal.title}`, TITLE_LIMIT);
       return truncate(`Approve a lesson${proposal.scope === "repo" ? ` for ${lessonRepo(proposal, order)}` : ""}: ${proposal.title}`, TITLE_LIMIT);
   }
 }
