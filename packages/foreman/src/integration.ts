@@ -1,5 +1,6 @@
 import type { OrderView, TicketView } from "./orders.ts";
 import type { CommitSummary, Repo } from "./ports/index.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export type Landing =
   | { readonly landed: true; readonly commits: readonly CommitSummary[] }
@@ -28,7 +29,7 @@ export async function landTicketRun(
     const outcome = await repo.merge(ticket.targetRepo, {
       from: branch,
       into,
-      message: `Merge Ticket #${ticket.id}: ${ticket.title}\n\nFrom ${branch}.`,
+      message: `Merge Ticket ${ticketName(order, ticket.id)}: ${ticket.title}\n\nFrom ${branch}.`,
     });
     if (outcome.merged) return { landed: true, commits: outcome.commits };
     return {

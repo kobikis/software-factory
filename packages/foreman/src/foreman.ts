@@ -555,6 +555,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const orderBlocked = createOrderBlockedNotices({
     clock: ports.clock,
     openItem: (itemId) => inbox.get(itemId),
+    orderOf: (orderId) => orders.get(orderId),
     serially: (task) => serially(task),
     emit: (event) => emit(event),
   });
@@ -1744,7 +1745,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // A Run of an attempt that already failed (a sibling Reviewer, say) is noted, not counted as another failure.
     const over = ["Failed", "Stopped", "Done"].includes(ticket.state) || (run.attempt ?? 1) < latestAttempt(failed, ticket.id);
     if (over) {
-      await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason} Its attempt at Ticket #${ticket.id} had already failed, so this isn't counted again.` });
+      await post(failed, { author: "Factory", text: `The ${roleOf(failed, runId)} Run failed: ${reason} Its attempt at Ticket ${ticketName(failed, ticket.id)} had already failed, so this isn't counted again.` });
       return;
     }
     await endReview(order.id, ticket.id);
@@ -1755,21 +1756,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const repeated =
       signature !== undefined && (options.repeated === true || (previous !== undefined && sameSignature(previous, signature))) ? { ...signature, reason, ...(options.times !== undefined && { times: options.times }) } : undefined;
     if (options.retry === false) {
-      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket #${ticket.id} ${options.reason ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} Ticket ${ticketName(failed, ticket.id)} ${options.reason ?? "isn't retried"}, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     } else if (repeated !== undefined) {
-      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} ${repeatedStopText(ticket.id, repeated)}`;
+      const text = `The ${roleOf(failed, runId)} Run failed: ${reason} ${repeatedStopText(ticket.id, repeated, ticketName(failed, ticket.id))}`;
       const posted = await post(orders.get(order.id)!, { author: "Factory", text });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id, repeated);
     } else if (failures < MAX_ATTEMPTS) {
       const backoff = retryBackoffMs(failures);
-      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff) });
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, backoff, ticketName(failed, ticket.id)) });
       const retryAt = new Date(ports.clock.now().getTime() + backoff).toISOString();
       await changeTicket(posted, ticket.id, { state: "Retrying", failures, retryAt });
       ports.clock.setTimer(backoff, () => serially(() => retryTicket(order.id, ticket.id)));
     } else {
-      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket) });
+      const posted = await post(orders.get(order.id)!, { author: "Factory", text: failureMessage(run, reason, ticket, undefined, ticketName(failed, ticket.id)) });
       await handOver(await changeTicket(posted, ticket.id, { state: "Failed", failures }), ticket.id);
     }
     await resumeUnlessWaitingOnQuestions(order.id);
@@ -2053,7 +2054,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } catch (error) {
       const posted = await post(order, {
         author: "Factory",
-        text: `Couldn't close Ticket #${ticketId} on the tracker: ${errorText(error)}`,
+        text: `Couldn't close Ticket ${ticketName(order, ticketId)} on the tracker: ${errorText(error)}`,
       });
       await changeTicket(posted, ticketId, { state: "Failed" });
       await reconcile();
@@ -2896,7 +2897,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const item = typeof command.itemId === "string" ? inbox.get(command.itemId) : undefined;
     if (!item) return { ok: false, error: "That Inbox item is already resolved, or there is no such item." };
     if (!offersConflictResolution(item)) {
-      const ticket = item.kind === "FailedTicket" ? `Ticket #${item.ticketId}` : "This item";
+      const ticket = item.kind === "FailedTicket" ? `Ticket ${failedTicketName(item)}` : "This item";
       return { ok: false, error: `${ticket} didn't stop on a repeated conflict, so there is no conflict to resolve: Retry or take it over.` };
     }
     const stale = await decidingFailedTicket(item, command.from);
@@ -2918,9 +2919,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return stale;
     }
     for (const other of openFailedTicketItems(item.orderId, item.ticketId)) {
-      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket #${item.ticketId} was decided in another item.` });
+      if (other.id !== item.id) await closeInboxItem(other, { outcome: "Withdrawn", from, comment: `Ticket ${failedTicketName(item)} was decided in another item.` });
     }
     return undefined;
+  }
+
+  /** A FailedTicket item's Ticket as the owner reads it: "#3", or with its repo on a multi-repo Order. */
+  function failedTicketName(item: FailedTicketItem): string {
+    const order = orders.get(item.orderId);
+    return order === undefined ? `#${item.ticketId}` : ticketName(order, item.ticketId);
   }
 
   /** Marks a failed Ticket ready-for-agent again on its tracker. */
@@ -2937,10 +2944,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   function staleFailedTicket(item: FailedTicketItem): string | undefined {
     const order = orders.get(item.orderId);
     const ticket = order?.tickets.find((candidate) => candidate.id === item.ticketId);
-    if (!order || !ticket) return `Ticket #${item.ticketId} is no longer part of its Order, so nothing starts.`;
+    if (!order || !ticket) return `Ticket ${failedTicketName(item)} is no longer part of its Order, so nothing starts.`;
     const inFlight = order.runs.some((run) => run.ticketId === ticket.id && (run.status === "Running" || run.status === "WaitingOnOwner"));
-    if (inFlight) return `Ticket #${ticket.id} already has a Run in flight, so nothing new starts.`;
-    if (ticket.state !== "Failed") return `Ticket #${ticket.id} was already retried (it is ${ticket.state}), so nothing new starts.`;
+    if (inFlight) return `Ticket ${ticketName(order, ticket.id)} already has a Run in flight, so nothing new starts.`;
+    if (ticket.state !== "Failed") return `Ticket ${ticketName(order, ticket.id)} was already retried (it is ${ticket.state}), so nothing new starts.`;
     return undefined;
   }
 

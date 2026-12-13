@@ -994,6 +994,10 @@ export function choiceText(item: InboxItem): string {
     const anyway = "Retry anyway starts a fresh round of attempts; Take over leaves it to you.";
     return offersConflictResolution(item) ? `Resolve the conflict starts one more conflict pass with a fresh prompt; ${anyway}` : anyway;
   }
+  // A multi-repo Order's Gate merges into its own repo's main.
+  if (item.kind === "MergeGate" && item.targetRepo !== undefined && !isDeliveredItem(item)) {
+    return `Merge it into ${item.targetRepo}'s main, or reject it back to Building or Grilling with a comment.`;
+  }
   if (!isDeliveredItem(item)) return INBOX_CHOICE_TEXT[item.kind];
   const merge = `Merge the branch in your repo yourself; the factory notices, or press Done once you have.`;
   return item.kind === "MergeGate"

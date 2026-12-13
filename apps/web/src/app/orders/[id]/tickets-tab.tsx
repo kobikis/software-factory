@@ -62,7 +62,7 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
   const commits = ticket.commits?.length ?? 0;
   const { risk, areas } = ticketRating(ticket);
   const lenses = lensVerdicts(order, ticket);
-  const sequence = ticketSequence(ticket);
+  const sequence = ticketSequence(ticket, (id) => ticketName(order, id));
   return (
     <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
       <span className="flex justify-between gap-2 text-xs text-muted-foreground">

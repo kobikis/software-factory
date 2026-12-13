@@ -28,6 +28,7 @@ import {
   scheduleWhen,
   usd,
   SETTINGS_PAGES,
+  ticketName,
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
@@ -82,7 +83,8 @@ export function ItemDetail({
           {order && (
             <>
               <span aria-hidden>·</span>
-              <span className="font-mono text-foreground/80">{order.targetRepo}</span>
+              {/* A multi-repo Order's merge Gate is about one of its repos. */}
+              <span className="font-mono text-foreground/80">{item.kind === "MergeGate" && item.targetRepo !== undefined ? item.targetRepo : order.targetRepo}</span>
             </>
           )}
           <span aria-hidden>·</span>
@@ -192,7 +194,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         <div className="flex flex-col gap-3">
           {item.kind === "Question" && (
             <Para>
-              Ticket #{item.ticketId} · the Run waits for your answer.
+              Ticket {order ? ticketName(order, item.ticketId) : `#${item.ticketId}`} · the Run waits for your answer.
             </Para>
           )}
           {item.preamble && <Prose source={item.preamble} />}

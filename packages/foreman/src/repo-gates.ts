@@ -1,5 +1,7 @@
+import { isDelivered } from "./delivered-branches.ts";
 import { repoDependencies } from "./merge-order.ts";
-import type { MergeGateView, OrderView, RepoMergeGateView } from "./orders.ts";
+import type { AfterMergeView, MergeGateView, OrderView, RepoMergeGateView } from "./orders.ts";
+import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import { isLocalRepo } from "./target-repos.ts";
 
 /**
@@ -62,4 +64,73 @@ export function gateWaitsFor(order: Pick<OrderView, "tickets" | "mergeGates" | "
  */
 export function waitsForText(repos: readonly string[]): string {
   return repos.map((repo) => (isLocalRepo(repo) ? `${repo}'s merge` : `${repo}'s merge and its Checks`)).join(", and ");
+}
+
+/**
+ * One Target Repo's merge state as the owner reads it (#213): on the Order
+ * page side by side, in Order status and the Assistant's `order_status`.
+ */
+export interface RepoGateRow {
+  readonly targetRepo: string;
+  /** The Order's Integration Branch, by the same name in every repo, once it is cut. */
+  readonly integrationBranch?: string;
+  /** notDue: the Order hasn't passed Verifying yet, so the repo has no Gate yet. The rest as RepoMergeGateView says. */
+  readonly state: RepoMergeGateView["state"] | "notDue";
+  /** A word or two: "Not due yet", "Waiting", "Open", "Merged", "Unchanged", or "Not merged" on an abandoned Order. */
+  readonly label: string;
+  /** One or two sentences: what it waits for, or how it went. */
+  readonly text: string;
+  readonly waitsFor?: readonly string[];
+  /** Its PR (or Delivered branch), once pushed. */
+  readonly pullRequest?: RepoPullRequest;
+  /** The Checks on its PR's latest push, as last read. */
+  readonly checks: readonly Check[];
+  /** True while the PR's Checks run before its Gate opens. */
+  readonly checking: boolean;
+  /** Its Checks on main after its merge, when another repo's Gate waits for them. */
+  readonly afterMerge?: AfterMergeView;
+}
+
+/** Each Target Repo's merge state, first repo first. None for a one-repo Order, whose page shows its one Gate. */
+export function orderRepoGates(order: Pick<OrderView, "targetRepos" | "mergeGates" | "integrationBranch" | "phase">): RepoGateRow[] {
+  if (!hasRepoGates(order)) return [];
+  return order.targetRepos.map((targetRepo) => {
+    const gate = repoGateOf(order, targetRepo);
+    const mergeGate = gate?.mergeGate;
+    return {
+      targetRepo,
+      ...(order.integrationBranch !== undefined && { integrationBranch: order.integrationBranch }),
+      state: gate?.state ?? "notDue",
+      ...repoGateWords(gate, order.phase === "Abandoned"),
+      ...(gate?.waitsFor !== undefined && gate.waitsFor.length > 0 && { waitsFor: gate.waitsFor }),
+      ...(mergeGate !== undefined && { pullRequest: mergeGate.pullRequest }),
+      checks: mergeGate?.checks ?? [],
+      checking: gate?.state === "open" && mergeGate?.checking === true,
+      ...(gate?.afterMerge !== undefined && { afterMerge: gate.afterMerge }),
+    };
+  });
+}
+
+const AFTER_MERGE_WORDS: Readonly<Record<AfterMergeView["state"], string>> = {
+  checking: "Its Checks on main are being read.",
+  passed: "Its Checks on main passed.",
+  failed: "Its Checks on main failed.",
+  overridden: "Its Checks on main failed, and you went on.",
+};
+
+function repoGateWords(gate: RepoMergeGateView | undefined, abandoned: boolean): { label: string; text: string } {
+  if (gate?.state === "merged") {
+    const after = gate.afterMerge === undefined ? "" : ` ${AFTER_MERGE_WORDS[gate.afterMerge.state]}`;
+    return { label: "Merged", text: `Merged into main.${after}` };
+  }
+  if (gate?.state === "unchanged") return { label: "Unchanged", text: "The Order changed nothing here, so it has no merge Gate." };
+  if (abandoned) return { label: "Not merged", text: gate === undefined ? "The Order was abandoned before its Gate was due." : "The Order was abandoned before it merged." };
+  if (gate === undefined) return { label: "Not due yet", text: "Opens once the Order passes Verifying." };
+  if (gate.state === "waiting") {
+    return { label: "Waiting", text: gate.waitsFor?.length ? `Waits for ${waitsForText(gate.waitsFor)}.` : "Waits for the Order to pass Verifying again." };
+  }
+  if (gate.mergeGate === undefined) return { label: "Open", text: "Its pull request is being prepared." };
+  if (gate.mergeGate.checking) return { label: "Open", text: "Its Checks are running. It waits for you once they finish." };
+  if (isDelivered(gate.mergeGate.pullRequest)) return { label: "Open", text: "Delivered: waits for you to merge it." };
+  return { label: "Open", text: "Waits for your approval in the Inbox." };
 }

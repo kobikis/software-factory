@@ -147,3 +147,60 @@ test("a multi-repo Order's page names each Ticket's repo, and its Integration Br
   await page.getByRole("tab", { name: /^Runs/ }).click();
   await expect(page.getByRole("list", { name: "Runs" }).getByRole("link", { name: new RegExp(`^Ticket ${api}#\\d+ · `) }).first()).toBeVisible({ timeout: 15_000 });
 });
+
+test("a multi-repo Order's page shows each repo's Integration Branch, PR, Checks and merge Gate side by side, and what a waiting Gate waits for", async ({
+  page,
+  context,
+}) => {
+  const { id, api, web } = twoRepos();
+  const request = `Export orders as CSV ${id}`;
+  await page.goto("/");
+  const dialog = await fillNewOrder(page, { request, targetRepo: api });
+  await dialog.getByRole("button", { name: "Add a Target Repo" }).click();
+  await dialog.getByLabel("Target Repo 2", { exact: true }).fill(web);
+  await dialog.getByRole("button", { name: "Start Order" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
+  const orderPage = page.url().split("?")[0]!;
+  const conversation = page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  for (const [round, answer] of [[1, "1 yes, 2 yes"], [2, "1 an e2e test"]] as const) {
+    await expect(conversation.filter({ hasText: `Grilling round ${round}` })).toHaveCount(1);
+    await page.getByLabel("Your answer").fill(answer);
+    await page.getByRole("button", { name: "Send answer" }).click();
+  }
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
+
+  const inbox = await context.newPage();
+  await inbox.goto("/inbox");
+  await (await openInboxItem(inbox, request, { kind: "Spec Gate" })).getByRole("button", { name: "Approve" }).click();
+
+  // While the Order builds, each repo has its Integration Branch and its Gate opens after Verifying.
+  await page.goto(`${orderPage}?tab=overview`);
+  const gates = page.getByRole("list", { name: "Merge Gates" });
+  const apiGate = gates.getByRole("listitem", { name: api, exact: true });
+  const webGate = gates.getByRole("listitem", { name: web, exact: true });
+  await expect(apiGate.getByTestId("repo-gate-state")).toHaveText("Not due yet", { timeout: 15_000 });
+  await expect(apiGate).toContainText(/factory\/order-[0-9a-f]+\/integration/);
+  await expect(webGate.getByTestId("repo-gate-text")).toHaveText("Opens once the Order passes Verifying.");
+
+  const question = await openInboxItem(inbox, request, { kind: "Question", timeout: 15_000 });
+  await question.getByLabel("Your answer").fill("Local storage.");
+  await question.getByRole("button", { name: "Send answer" }).click();
+  await expect(page.getByTestId("order-phase")).toHaveText("Merge Gate", { timeout: 20_000 });
+
+  // The web Ticket waits for the api Ticket, so the api's Gate opens first and web's waits for it.
+  await expect(apiGate.getByTestId("repo-gate-state")).toHaveText("Open");
+  await expect(apiGate.getByTestId("repo-gate-pr")).toHaveText(/^PR #\d+$/);
+  await expect(apiGate.getByTestId("checks")).toHaveText("No Checks on this repo.");
+  await expect(webGate.getByTestId("repo-gate-state")).toHaveText("Waiting");
+  await expect(webGate.getByTestId("repo-gate-text")).toHaveText(`Waits for ${api}'s merge and its Checks.`);
+  await expect(webGate.getByTestId("repo-gate-pr")).toHaveText("None yet");
+
+  const apiItem = await openInboxItem(inbox, `into ${api}`, { kind: "Merge Gate" });
+  await expect(apiItem).toContainText(`Merge it into ${api}'s main`);
+  await apiItem.getByRole("button", { name: "Merge" }).click();
+
+  // Once the api merged (its fake repo has no Checks on main), web's Gate opens.
+  await expect(apiGate.getByTestId("repo-gate-state")).toHaveText("Merged");
+  await expect(webGate.getByTestId("repo-gate-state")).toHaveText("Open", { timeout: 15_000 });
+  await expect(webGate.getByTestId("repo-gate-pr")).toHaveText(/^PR #\d+$/);
+});

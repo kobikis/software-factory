@@ -672,7 +672,7 @@ function mergeGateDetail(item: MergeGateItem): string {
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
-      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to ${item.targetRepo === undefined ? "main" : `\`${escapeMrkdwn(item.targetRepo)}\`'s main`}.`,
     ...(size ? [`*Change:* ${changeSizeText(size)}`] : []),
     checks.length === 0
       ? "*Checks:* none on this repo."

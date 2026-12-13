@@ -1,7 +1,17 @@
 "use client";
 
-import type { Check, ConversationMessage, OrderView, ProposedRepo, ProposedRepoDecision, SeamCheckItem } from "@software-factory/foreman";
-import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, proposedRepoOf, pullRequestName, specSummary } from "@software-factory/foreman/client";
+import type { Check, ConversationMessage, OrderView, ProposedRepo, ProposedRepoDecision, RepoGateRow, SeamCheckItem } from "@software-factory/foreman";
+import {
+  deliveredBranchText,
+  isOpenOrder,
+  mergeGateDeliveredText,
+  ORIGIN_NAMES,
+  orderRepoGates,
+  orderWaitingOn,
+  proposedRepoOf,
+  pullRequestName,
+  specSummary,
+} from "@software-factory/foreman/client";
 import { useId, useState, type FormEvent } from "react";
 import { Markdown, webLink } from "@/components/markdown";
 import { SendKeysHint } from "@/components/send-keys-hint";
@@ -9,18 +19,24 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { submitOnEnter } from "@/lib/field-submit";
-import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
+import { GLANCE_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../../inbox-words";
 import { sendCommand } from "../../send-command";
 import { Card, useNow, whenText } from "./parts";
 
-/** The spec, the merge Gate's PR once there is one, and the conversation with the PM and its reply box. */
+/**
+ * The spec, the merge Gate's PR once there is one (a multi-repo Order's
+ * Gates side by side, one per Target Repo, once Building starts), and the
+ * conversation with the PM and its reply box.
+ */
 export function OverviewTab({ order }: { order: OrderView }) {
+  const repoGates = orderRepoGates(order);
   return (
     <div className="flex flex-col gap-4">
       {order.spec ? <SpecCard order={order} spec={order.spec} /> : null}
       {order.mergeGate && <MergeGateCard order={order} mergeGate={order.mergeGate} />}
+      {repoGates.length > 0 && (order.integrationBranch !== undefined || order.mergeGates !== undefined) && <RepoGatesCard gates={repoGates} />}
       <Conversation order={order} />
     </div>
   );
@@ -76,6 +92,79 @@ function MergeGateCard({ order, mergeGate }: { order: OrderView; mergeGate: NonN
         <ChecksList checks={mergeGate.checks} />
       </section>
     </Card>
+  );
+}
+
+/** How a repo's Gate state looks: merged done, open working, an abandoned one failed, the rest muted. */
+const REPO_GATE_TONES: Readonly<Record<RepoGateRow["state"], Tone>> = {
+  notDue: "muted",
+  waiting: "muted",
+  open: "working",
+  merged: "done",
+  unchanged: "muted",
+};
+
+/** A multi-repo Order's merge Gates side by side: each repo's Integration Branch, PR, Checks and Gate state. */
+function RepoGatesCard({ gates }: { gates: readonly RepoGateRow[] }) {
+  return (
+    <Card className="px-[18px] py-4">
+      <section aria-labelledby="repo-gates-heading" className="flex flex-col gap-2.5 [&_code]:font-mono [&_code]:text-xs">
+        <h2 id="repo-gates-heading" className="m-0 text-sm font-semibold text-muted-foreground">
+          Merge Gates
+        </h2>
+        <ul aria-label="Merge Gates" className="m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2">
+          {gates.map((gate) => (
+            <RepoGate key={gate.targetRepo} gate={gate} />
+          ))}
+        </ul>
+      </section>
+    </Card>
+  );
+}
+
+function RepoGate({ gate }: { gate: RepoGateRow }) {
+  const tone = TONE_CLASSES[gate.label === "Not merged" ? "failed" : REPO_GATE_TONES[gate.state]];
+  const delivered = gate.pullRequest?.delivered;
+  return (
+    <li aria-label={gate.targetRepo} className="flex min-w-0 flex-col gap-2 rounded-[10px] border border-border-subtle p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 font-mono text-xs break-all">{gate.targetRepo}</span>
+        <span data-testid="repo-gate-state" className={cn("rounded-full px-2 py-0.5 text-2xs font-medium", tone.text, tone.tint)}>
+          {gate.label}
+        </span>
+      </div>
+      <p data-testid="repo-gate-text" className="m-0 leading-relaxed">
+        {gate.text}
+      </p>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+        <dt className="text-muted-foreground">Integration Branch</dt>
+        <dd className="m-0 min-w-0 break-all">{gate.integrationBranch ? <code>{gate.integrationBranch}</code> : "Not cut yet"}</dd>
+        <dt className="text-muted-foreground">{delivered ? "Delivered branch" : "PR"}</dt>
+        <dd className="m-0 min-w-0 break-all" data-testid="repo-gate-pr">
+          {gate.pullRequest === undefined ? (
+            "None yet"
+          ) : delivered ? (
+            <code>{delivered.branch}</code>
+          ) : (
+            <a href={gate.pullRequest.url} target="_blank" rel="noreferrer" className="text-link">
+              {pullRequestName(gate.pullRequest)}
+            </a>
+          )}
+        </dd>
+      </dl>
+      {gate.pullRequest !== undefined && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">{gate.checking ? "Checks (running)" : "Checks"}</span>
+          <ChecksList checks={gate.checks} />
+        </div>
+      )}
+      {gate.afterMerge !== undefined && gate.afterMerge.checks.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Checks on main after its merge</span>
+          <ChecksList checks={gate.afterMerge.checks} />
+        </div>
+      )}
+    </li>
   );
 }
 

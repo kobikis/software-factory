@@ -88,16 +88,20 @@ export interface TicketSequence {
 }
 
 /** What a Ticket touches and what it waits for: the PM's blockers apart from the ones its touches added, which say why. */
-export function ticketSequence(ticket: {
-  readonly touches?: readonly string[];
-  readonly blockedBy: readonly string[];
-  readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
-}): TicketSequence {
+export function ticketSequence(
+  ticket: {
+    readonly touches?: readonly string[];
+    readonly blockedBy: readonly string[];
+    readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
+  },
+  /** Names a Ticket: "#554", or with its repo on a multi-repo Order (ticketName). */
+  name: (ticketId: string) => string = (ticketId) => `#${ticketId}`,
+): TicketSequence {
   const derived = ticket.sequencedAfter ?? [];
   return {
     touches: ticket.touches ?? [],
     blockedBy: ticket.blockedBy.filter((id) => !derived.some((edge) => edge.ticketId === id)),
-    after: derived.map((edge) => `After #${edge.ticketId}: ${edge.reason}`),
+    after: derived.map((edge) => `After ${name(edge.ticketId)}: ${edge.reason}`),
   };
 }
 

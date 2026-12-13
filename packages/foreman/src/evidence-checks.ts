@@ -5,6 +5,7 @@ import { attemptPasses, ticketRepo, withRun, type OrderView, type TicketView } f
 import type { Repo, Ticket, Tracker } from "./ports/index.ts";
 import type { ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save"> {
   readonly repo: Repo;
@@ -47,7 +48,7 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
     const passId = await deps.startPass(order, tracked, { evidenceProblems: problems });
     if (passId === undefined) {
-      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its evidence map.`);
+      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket ${ticketName(order, ticketId)} to fix its evidence map.`);
       return;
     }
     await deps.changeTicket(deps.order(orderId), ticketId, { state: "Running", runId: passId });
@@ -68,7 +69,7 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
         console.error(`Foreman could not read Ticket ${ticketId} to check its evidence map`, error);
       }
       if (!tracked) {
-        await deps.failRun(runId, `Couldn't read Ticket #${ticketId} from the tracker to check its evidence map.`);
+        await deps.failRun(runId, `Couldn't read Ticket ${ticketName(order, ticketId)} from the tracker to check its evidence map.`);
         return undefined;
       }
       const criteria = acceptanceCriteria(tracked.body);

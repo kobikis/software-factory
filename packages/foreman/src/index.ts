@@ -189,7 +189,8 @@ export {
 export { ORDER_PHASES, ORIGIN_NAMES, ticketRepo } from "./orders.ts";
 export { proposedRepoOf } from "./proposed-repo.ts";
 export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
-export { gateWaitsFor, hasRepoGates, mergeGateIn, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
+export { gateWaitsFor, hasRepoGates, mergeGateIn, orderRepoGates, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
+export type { RepoGateRow } from "./repo-gates.ts";
 export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
 export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
 export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";

@@ -8,6 +8,7 @@ import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { CHANGELOG_ROLE, ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+import { orderRepoGates, waitsForText } from "./repo-gates.ts";
 import { clockTime } from "./text.ts";
 import { ticketName } from "./ticket-ids.ts";
 
@@ -82,7 +83,7 @@ export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): Phas
 
 /** How far an abandoned Order got, from what it left behind. */
 function furthestStep(order: OrderView): Step {
-  if (order.mergeGate) return "MergeGate";
+  if (order.mergeGate || order.mergeGates?.some((gate) => gate.mergeGate !== undefined || gate.state === "merged")) return "MergeGate";
   if (order.runs.some((run) => run.role === VERIFIER_ROLE)) return "Verifying";
   if (order.tickets.length > 0) return "Building";
   if (order.spec) return "SpecGate";
@@ -359,7 +360,21 @@ function factoryReason(order: OrderView): string {
   }
   if (order.hold?.reason === "OrderCap") return "It reached its cap and starts no new Runs until you continue it or raise the cap.";
   if (order.mergeGate?.checking) return "The PR's Checks are running. The Merge Gate opens when they finish.";
+  const gates = order.phase === "MergeGate" ? repoGatesReason(order) : "";
+  if (gates !== "") return gates;
   return [working(order.runs), nextDecision(order)].filter((part) => part !== "").join(" ");
+}
+
+/** What a multi-repo Order's Gates wait for that isn't the owner: a PR's Checks, Checks on main after a merge, an earlier repo. */
+function repoGatesReason(order: OrderView): string {
+  return orderRepoGates(order)
+    .flatMap((gate) => {
+      if (gate.checking) return [`${gate.targetRepo}'s PR Checks are running. Its Merge Gate opens when they finish.`];
+      if (gate.afterMerge?.state === "checking") return [`Reading ${gate.targetRepo}'s Checks on main.`];
+      if (gate.state === "waiting" && gate.waitsFor) return [`${gate.targetRepo}'s merge Gate waits for ${waitsForText(gate.waitsFor)}.`];
+      return [];
+    })
+    .join(" ");
 }
 
 function working(runs: readonly RunView[]): string {

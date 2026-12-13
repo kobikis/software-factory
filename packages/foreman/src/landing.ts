@@ -6,6 +6,7 @@ import type { ConflictPass, ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
 import { conflictSignature, sameSignature } from "./failure-signatures.ts";
 import type { FailRunOptions } from "./retries.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export interface LandingDeps extends Pick<ForemanContext, "order" | "post"> {
   readonly repo: Repo;
@@ -77,7 +78,7 @@ export function createLanding(deps: LandingDeps) {
         ticket.targetRepo,
         branch,
         into,
-        `Merge the Integration Branch into Ticket #${ticket.id}'s branch\n\nFrom ${into}, before ${ticket.title} lands.`,
+        `Merge the Integration Branch into Ticket ${ticketName(order, ticket.id)}'s branch\n\nFrom ${into}, before ${ticket.title} lands.`,
       );
     } catch (error) {
       const reason = `Couldn't merge the Integration Branch ${into} into ${branch}: ${errorText(error)}`;
@@ -103,12 +104,12 @@ export function createLanding(deps: LandingDeps) {
     const sorted = signature.subject;
     const inARow = conflictPassesInARow(order, ticketId, implementerRunId, sorted);
     if (inARow >= MAX_CONFLICT_PASSES_IN_A_ROW || (await unresolved(order, ticketId, implementerRunId, sorted))) {
-      const reason = `Its conflict pass ended with Ticket #${ticketId}'s branch still conflicting with the Integration Branch in ${sorted.join(", ")}.`;
+      const reason = `Its conflict pass ended with Ticket ${ticketName(order, ticketId)}'s branch still conflicting with the Integration Branch in ${sorted.join(", ")}.`;
       await deps.failRun(implementerRunId, reason, { signature, repeated: true, ...(inARow > 2 && { times: inARow }) });
       return;
     }
     const ticket = ticketOf(order, ticketId);
-    const text = `Ticket #${ticketId}'s branch conflicts with the Integration Branch in ${sorted.join(", ")}. A conflict pass resolves it, with the merge in progress; that isn't a failed attempt.`;
+    const text = `Ticket ${ticketName(order, ticketId)}'s branch conflicts with the Integration Branch in ${sorted.join(", ")}. A conflict pass resolves it, with the merge in progress; that isn't a failed attempt.`;
     const posted = await deps.post(order, { author: "Factory", text });
     try {
       await deps.ticketTracker(posted, ticketId).comment(ticketId, text);
@@ -193,7 +194,7 @@ export function createLanding(deps: LandingDeps) {
     const passId = tracked && (await deps.startPass(deps.order(orderId), tracked, { conflict: { integrationBranch: into, paths: due.paths, tickets, ...(due.again === true && { again: true }) } }));
     if (!passId) {
       await withoutConflict(orderId, ticketId);
-      await deps.failRun(due.implementerRunId, `Couldn't start a conflict pass on Ticket #${ticketId}.`);
+      await deps.failRun(due.implementerRunId, `Couldn't start a conflict pass on Ticket ${ticketName(order, ticketId)}.`);
       return;
     }
     await withoutConflict(orderId, ticketId, { state: "Running", runId: passId });

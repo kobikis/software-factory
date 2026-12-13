@@ -6,6 +6,7 @@ import { attemptPasses, ticketRepo, type OrderView, type RunView, type TicketVie
 import type { RepoHost, Ticket, Tracker } from "./ports/index.ts";
 import type { ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /** How many times one attempt's Diff check may send a pass back before the attempt fails. */
 export const MAX_DIFF_CHECK_SEND_BACKS = 3;
@@ -108,7 +109,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
     const next = await deps.startPass(deps.order(orderId), tracked, { findings: diffCheckText(result), from: "diffCheck" });
     if (next === undefined) {
-      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its Diff check.`);
+      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket ${ticketName(deps.order(orderId), ticketId)} to fix its Diff check.`);
       return;
     }
     await deps.changeTicket(deps.order(orderId), ticketId, { state: "Running", runId: next });
@@ -158,7 +159,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
       }
       const tracked = await published(order, ticketId);
       if (!tracked) {
-        await deps.failRun(run.id, `Couldn't read Ticket #${ticketId} to send its Diff check findings back.`);
+        await deps.failRun(run.id, `Couldn't read Ticket ${ticketName(order, ticketId)} to send its Diff check findings back.`);
         return;
       }
       await deps.startWhenAllowed(deps.order(order.id), () => sendBack(order.id, ticketId, run.id, tracked, result));

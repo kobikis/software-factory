@@ -5,6 +5,8 @@ import type { NewRunsStatus } from "./factory-summary.ts";
 import { isOpenOrder, ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { durationText, holdNote, orderRuns } from "./order-page.ts";
 import type { OrderView, TicketProgress, TicketView } from "./orders.ts";
+import { pullRequestName } from "./delivered-branches.ts";
+import { orderRepoGates } from "./repo-gates.ts";
 import { ticketName } from "./ticket-ids.ts";
 
 /**
@@ -107,7 +109,7 @@ export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: 
     if (message?.round) waits.push({ kind: "Grilling", title: `Answer the PM's grilling round ${message.round.number}`, ...since(message.at) });
   }
   for (const item of orderInboxItems(order, inbox)) {
-    const blocks = orderBlockedNotice(item)?.reason;
+    const blocks = orderBlockedNotice(item, order)?.reason;
     waits.push({ itemId: item.id, kind: INBOX_KIND_LABELS[item.kind], title: item.title, ...(blocks !== undefined && { blocks }), ...since(item.openedAt) });
   }
   const next = order.tickets
@@ -160,6 +162,12 @@ export function orderStatusText(order: OrderView, status: OrderStatus): string {
   );
   lines.push("", "Next:");
   lines.push(...listed(status.next.map((ticket) => `${ticketName(order, ticket.ticketId)} ${ticket.title}: ${ticket.blockedOn}`), "No Ticket waits to start."));
+  // A multi-repo Order has a merge Gate per Target Repo (#210): each one's state.
+  const gates = orderRepoGates(order);
+  if (gates.length > 0) {
+    lines.push("", "Merge Gates:");
+    lines.push(...listed(gates.map((gate) => `${gate.targetRepo}: ${gate.label}. ${gate.text}${gate.pullRequest ? ` ${pullRequestName(gate.pullRequest, "parenthesized")}` : ""}`), ""));
+  }
   return lines.join("\n");
 }
 

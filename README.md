@@ -52,7 +52,9 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
  6. Merge        One pull request, with evidence and cost.      → you approve it   ✋
                  On several repos, one per repo, each approved on its own.
                  A repo that depends on another opens its Gate only after
-                 that one merged and its checks on main passed.
+                 that one merged and its checks on main passed. The
+                 Order's page shows each repo's branch, pull request,
+                 checks and Gate side by side, and what a Gate waits for.
  7. Retro        The factory notes what it learned, for next time.
 ```
 
