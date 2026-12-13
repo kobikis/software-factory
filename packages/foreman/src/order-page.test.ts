@@ -5,6 +5,7 @@ import {
   durationText,
   finishCheckText,
   orderCapUse,
+  orderCostByRepo,
   orderCostByRole,
   orderOrigin,
   orderPhaseSteps,
@@ -107,6 +108,46 @@ describe("an Order's Cost by Role", () => {
       { role: "supervisor", runs: 0, share: 0 },
     ]);
     expect(orderCostByRole(order())).toEqual([]);
+  });
+
+  it("is broken down by Target Repo for a multi-repo Order, with the whole Order's Runs apart", () => {
+    const usd = (estimatedUsd: number) => ({ ...NO_COST, estimatedUsd });
+    const api = "kobikis/api";
+    const web = "kobikis/web";
+    const view = order({
+      targetRepo: api,
+      targetRepos: [api, web],
+      tickets: [
+        { id: "1", targetRepo: api, title: "Endpoint", roles: ["backend"], blockedBy: [], state: "Done" },
+        { id: `${web}#1`, targetRepo: web, title: "Button", roles: ["frontend"], blockedBy: ["1"], state: "Running" },
+      ],
+      runs: [
+        run({ role: "onboarding", targetRepo: web }),
+        run({ role: "pm" }),
+        run({ role: "backend", ticketId: "1" }),
+        run({ role: "frontend", ticketId: `${web}#1` }),
+        run({ role: "frontend", ticketId: `${web}#1`, reviewer: true }),
+      ],
+      cost: {
+        total: usd(8),
+        byRole: [],
+        byRepo: [
+          { targetRepo: api, cost: usd(2) },
+          { targetRepo: web, cost: usd(4) },
+        ],
+        orderWide: usd(2),
+      },
+    });
+
+    expect(orderCostByRepo(view).map(({ targetRepo, runs, cost, share }) => ({ targetRepo, runs, usd: cost.estimatedUsd, share }))).toEqual([
+      { targetRepo: api, runs: 1, usd: 2, share: 0.25 },
+      { targetRepo: web, runs: 3, usd: 4, share: 0.5 },
+      { targetRepo: undefined, runs: 1, usd: 2, share: 0.25 },
+    ]);
+  });
+
+  it("isn't broken down by repo for an Order of one repo", () => {
+    expect(orderCostByRepo(order({ runs: [run({ role: "pm" })] }))).toEqual([]);
   });
 
   it("says how much of its cap the Order's Cost uses, and whether it reached it", () => {

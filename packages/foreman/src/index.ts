@@ -450,7 +450,7 @@ export {
   mcpToolInputs,
   type McpToolInput,
 } from "./mcp-connection-words.ts";
-export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
-export type { CapEstimate } from "./cap-estimate.ts";
+export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, orderCapEstimate, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
+export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
 export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

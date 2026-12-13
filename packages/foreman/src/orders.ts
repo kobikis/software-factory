@@ -94,7 +94,7 @@ export interface OrderView {
   readonly integrationBranch?: string;
   /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
   readonly dossier?: string;
-  /** What the Order's Runs have spent so far, in total and by Role. */
+  /** What the Order's Runs have spent so far, in total and by Role (and, for a multi-repo Order, by Target Repo). */
   readonly cost: OrderCost;
   /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
   readonly costCapUsd: number;
@@ -105,9 +105,17 @@ export interface OrderView {
    * history (cap-estimate.ts): when the Tickets are cut, the cap becomes
    * 1.5 × their count × `perLandedTicketUsd` (`applied` from then on), and
    * each later cut of feedback Tickets raises it by 1.5 × their count × the
-   * same. The owner setting the cap themselves removes it.
+   * same. A multi-repo Order's has `byRepo`, every repo's own basis (the
+   * fields above are its first repo's), and its cap is the sum over the
+   * repos of 1.5 × that repo's Tickets × that repo's cost per landed Ticket.
+   * The owner setting the cap themselves removes it.
    */
-  readonly capFromTickets?: { readonly perLandedTicketUsd: number; readonly orders: number; readonly applied?: true };
+  readonly capFromTickets?: {
+    readonly perLandedTicketUsd: number;
+    readonly orders: number;
+    readonly applied?: true;
+    readonly byRepo?: readonly { readonly targetRepo: string; readonly perLandedTicketUsd: number; readonly orders: number }[];
+  };
   /** ISO-8601: when the Order closed. Orders closed before it was kept have none. */
   readonly closedAt?: string;
   /**
@@ -433,6 +441,8 @@ export interface RunView {
   readonly image?: string;
   /** What the Supervisor made of the Run while it worked, once it assessed it. */
   readonly supervision?: RunSupervision;
+  /** The repo a Run with no Ticket worked in when it was started for one of the Order's repos (an Onboarding Run's): its Cost counts under that repo. */
+  readonly targetRepo?: string;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
   /** The tree an Implementer Run's tests passed on, which the Ticket's next pass gets (`FinishCheckRequest.passedTree`). */

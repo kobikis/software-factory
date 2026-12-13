@@ -1,4 +1,4 @@
-import type { OrderView, TicketView } from "./orders.ts";
+import { ticketRepo, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 
 export const NO_COST: Cost = {
@@ -17,6 +17,14 @@ export interface OrderCost {
   readonly total: Cost;
   /** One entry per Role that has spent anything, in the order the Roles first ran. */
   readonly byRole: readonly { readonly role: string; readonly cost: Cost }[];
+  /**
+   * A multi-repo Order's only: one entry per Target Repo, first repo first,
+   * with what the Runs of that repo spent (its Tickets' Runs and their
+   * Supervisor assessments, and its Onboarding). None for a one-repo Order.
+   */
+  readonly byRepo?: readonly { readonly targetRepo: string; readonly cost: Cost }[];
+  /** A multi-repo Order's only: what the Runs of the whole Order spent (grilling, the spec, Ticketing, Verifying, the Retro), which belong to no one repo. */
+  readonly orderWide?: Cost;
 }
 
 /** Where spend comes from: the factory's Runs, or the Assistant's Tasks. */
@@ -62,26 +70,51 @@ export function costSince(before: Cost, now: Cost): Cost {
   };
 }
 
+/**
+ * The Target Repo a Run's Cost counts under: its Ticket's repo, or the repo
+ * it was started for (an Onboarding Run's). None for a Run of the whole
+ * Order (grilling, the spec, Ticketing, Verifying, the Retro).
+ */
+export function runRepo(order: Pick<OrderView, "targetRepo" | "tickets">, run: Pick<RunView, "ticketId" | "targetRepo">): string | undefined {
+  if (run.ticketId !== undefined) return ticketRepo(order, run.ticketId);
+  return run.targetRepo;
+}
+
 /** The Order with its Cost and each Ticket's Cost (all of the Ticket's Runs, retries included) worked out from its Runs. */
 export function withCostRollup(order: OrderView): OrderView {
   let total = NO_COST;
   const byRole = new Map<string, Cost>();
   const byTicket = new Map<string, Cost>();
+  // A multi-repo Order's Cost by repo, and the rest under the whole Order.
+  const multiRepo = order.targetRepos.length > 1;
+  const byRepo = new Map(order.targetRepos.map((repo) => [repo, NO_COST]));
+  let orderWide = NO_COST;
+  const addToRepo = (run: RunView, cost: Cost) => {
+    const repo = multiRepo ? runRepo(order, run) : undefined;
+    if (repo !== undefined && byRepo.has(repo)) byRepo.set(repo, addCost(byRepo.get(repo)!, cost));
+    else orderWide = addCost(orderWide, cost);
+  };
   for (const run of order.runs) {
     // Assessing a Run counts under the supervisor Role, toward the Order's cap but not its Ticket's Cost.
     const supervision = run.supervision?.cost;
     if (supervision) {
       total = addCost(total, supervision);
       byRole.set(SUPERVISOR_ROLE, addCost(byRole.get(SUPERVISOR_ROLE) ?? NO_COST, supervision));
+      addToRepo(run, supervision);
     }
     if (!run.cost) continue;
     total = addCost(total, run.cost);
     byRole.set(run.role, addCost(byRole.get(run.role) ?? NO_COST, run.cost));
     if (run.ticketId !== undefined) byTicket.set(run.ticketId, addCost(byTicket.get(run.ticketId) ?? NO_COST, run.cost));
+    addToRepo(run, run.cost);
   }
   return {
     ...order,
-    cost: { total, byRole: [...byRole].map(([role, cost]) => ({ role, cost })) },
+    cost: {
+      total,
+      byRole: [...byRole].map(([role, cost]) => ({ role, cost })),
+      ...(multiRepo && { byRepo: [...byRepo].map(([targetRepo, cost]) => ({ targetRepo, cost })), orderWide }),
+    },
     tickets: order.tickets.map((ticket): TicketView => {
       const cost = byTicket.get(ticket.id);
       return cost ? { ...ticket, cost } : ticket;

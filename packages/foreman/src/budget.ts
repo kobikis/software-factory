@@ -1,5 +1,5 @@
 import type { ForemanContext } from "./context.ts";
-import { ticketsCap, ticketsCapText, type CapEstimate } from "./cap-estimate.ts";
+import { capBasis, ticketsCap, ticketsCapText, type CapEstimate } from "./cap-estimate.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
 import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
@@ -9,7 +9,7 @@ import type {
   MonthlyCeilingItem,
   OrderCapItem,
 } from "./inbox.ts";
-import type { OrderView, RunView, Surface } from "./orders.ts";
+import type { OrderView, RunView, Surface, TicketView } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
 import { applySettings, isPositiveAmount, mergeSettingsChanges, withoutRetiredSettings, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import { usd } from "./text.ts";
@@ -329,23 +329,33 @@ export function createBudget(host: BudgetHost, initial: Settings) {
         await changeCap(order, capUsd, from, { capSetByOwner: true });
         return;
       }
-      if (order.capSetByOwner || estimate.perLandedTicketUsd === undefined) return;
-      host.save({ ...order, capFromTickets: { perLandedTicketUsd: estimate.perLandedTicketUsd, orders: estimate.orders } });
+      const basis = capBasis(estimate);
+      // A multi-repo Order needs every repo's history (an estimate from before it had several repos has one repo's).
+      if (order.capSetByOwner || basis === undefined || (order.targetRepos.length > 1 && basis.byRepo === undefined)) return;
+      host.save({ ...order, capFromTickets: basis });
     },
 
     /**
      * The Order's Tickets were cut: one approved without a ceiling gets its
      * cap, 1.5 × their count × its cost per landed Ticket; a later cut of
      * feedback Tickets raises that cap by 1.5 × the new count × the same. A
-     * cap the owner set themselves has no basis, so it stays.
+     * multi-repo Order's is the sum of that over its repos, each with its own
+     * Tickets and cost per landed Ticket. A cap the owner set themselves has
+     * no basis, so it stays.
      */
-    async ticketsCut(orderId: string, ticketCount: number): Promise<void> {
+    async ticketsCut(orderId: string, tickets: readonly Pick<TicketView, "targetRepo">[]): Promise<void> {
       const order = host.order(orderId);
       const basis = order?.capFromTickets;
-      if (!order || !basis || ticketCount === 0) return;
+      if (!order || !basis || tickets.length === 0) return;
       const raisedFrom = basis.applied ? order.costCapUsd : undefined;
-      const capUsd = Math.round(((raisedFrom ?? 0) + ticketsCap(basis.perLandedTicketUsd, ticketCount)) * 100) / 100;
-      const noted = await host.post(order, { author: "Factory", text: ticketsCapText(capUsd, ticketCount, basis, raisedFrom) });
+      const byRepo = basis.byRepo
+        ?.map((repo) => ({ ...repo, ticketCount: tickets.filter((ticket) => ticket.targetRepo === repo.targetRepo).length }))
+        .filter((repo) => repo.ticketCount > 0);
+      const added = byRepo
+        ? byRepo.reduce((sum, repo) => sum + ticketsCap(repo.perLandedTicketUsd, repo.ticketCount), 0)
+        : ticketsCap(basis.perLandedTicketUsd, tickets.length);
+      const capUsd = Math.round(((raisedFrom ?? 0) + added) * 100) / 100;
+      const noted = await host.post(order, { author: "Factory", text: ticketsCapText(capUsd, tickets.length, basis, raisedFrom, byRepo) });
       // No Surface acted: a cap hold the new cap lifts is resolved by the factory.
       await changeCap(noted, capUsd, undefined, { capFromTickets: { ...basis, applied: true } });
     },

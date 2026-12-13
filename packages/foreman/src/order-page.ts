@@ -1,3 +1,4 @@
+import { runRepo } from "./costs.ts";
 import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import { foundBeforeTestsText } from "./finish-check-hook.ts";
@@ -425,6 +426,36 @@ export function orderCostByRole(order: Pick<OrderView, "runs" | "cost">): RoleCo
   return order.cost.byRole.map(({ role, cost }) => ({
     role,
     runs: order.runs.filter((run) => run.role === role).length,
+    cost,
+    share: total > 0 ? cost.estimatedUsd / total : 0,
+  }));
+}
+
+export interface RepoCost {
+  /** The Target Repo; none for the Runs of the whole Order (grilling, the spec, Ticketing, Verifying, the Retro). */
+  readonly targetRepo?: string;
+  /** How many of the Order's Runs count under it. */
+  readonly runs: number;
+  readonly cost: Cost;
+  /** Its share of the Order's estimated total, from 0 to 1. */
+  readonly share: number;
+}
+
+/** A multi-repo Order's Cost by Target Repo, first repo first, then the whole Order's Runs. None for a one-repo Order. */
+export function orderCostByRepo(order: Pick<OrderView, "targetRepo" | "tickets" | "runs" | "cost">): RepoCost[] {
+  const { byRepo, orderWide } = order.cost;
+  if (byRepo === undefined) return [];
+  const total = order.cost.total.estimatedUsd;
+  const repos = byRepo.map((entry) => entry.targetRepo);
+  const runsOf = (targetRepo: string | undefined) =>
+    order.runs.filter((run) => {
+      const repo = runRepo(order, run);
+      return targetRepo === undefined ? repo === undefined || !repos.includes(repo) : repo === targetRepo;
+    }).length;
+  const entries = [...byRepo, ...(orderWide ? [{ targetRepo: undefined, cost: orderWide }] : [])];
+  return entries.map(({ targetRepo, cost }) => ({
+    ...(targetRepo !== undefined && { targetRepo }),
+    runs: runsOf(targetRepo),
     cost,
     share: total > 0 ? cost.estimatedUsd / total : 0,
   }));

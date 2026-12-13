@@ -214,6 +214,7 @@ export {
   durationText,
   finishCheckText,
   orderCapUse,
+  orderCostByRepo,
   orderCostByRole,
   orderOrigin,
   orderPhaseSteps,
@@ -236,7 +237,7 @@ export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMo
 export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { ticketSequence } from "./touches.ts";
 export { capEstimateText } from "./cap-estimate.ts";
-export type { CapEstimate } from "./cap-estimate.ts";
+export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,
