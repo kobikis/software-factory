@@ -56,6 +56,9 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
                  Order's page shows each repo's branch, pull request,
                  checks and Gate side by side, and what a Gate waits for.
  7. Retro        The factory notes what it learned, for next time.
+                 On several repos, each lesson goes to the repo it's
+                 about; one about the contract between them is kept
+                 in the Brain as a cross-repo decision.
 ```
 
 Everything that needs you lands in the **Inbox**: approvals (✋), agents' questions, and anything that went wrong. You can answer from the web page or from Slack. If something stops an Order on you for more than a minute, Telegram tells your phone.
@@ -160,8 +163,8 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 The sidebar keeps the factory and the Assistant apart: the **Inbox** at the top, then a **Factory** group (Orders, Brain, Factory settings, your Target Repos and the month's Cost), an **Assistant** group (Assistant, Assistant settings), and **General settings** at the bottom.
 
 - **Orders**: every Order, with its step and cost. Press **N** for a new one.
-- **An Order's page**: what's happening now, what waits on you and what's next; then the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one.
-- **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
+- **An Order's page**: what's happening now, what waits on you and what's next; then the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one; on several repos, the repos that already merged stay merged, and its Dossier says which did.
+- **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it in each of its repos, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
 - **Inbox**: everything waiting on you, from both sides. **All / Factory / Assistant** narrows it to one side; your browser remembers the choice.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules and what it looked up. What it remembers is in **Memory**, on **Assistant settings**.

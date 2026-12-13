@@ -43,16 +43,19 @@ export function createOrderDeletion(deps: OrderDeletionDeps) {
 
   /**
    * The Order's local leftovers go: every branch the factory made for it in
-   * its clone of the Target Repo (with any sandbox worktree on one) and its
+   * its clone of each Target Repo (with any sandbox worktree on one) and its
    * Runs' evidence files. Only local things: GitHub is never called. One that
    * can't be removed is logged and the rest still go.
    */
   async function removeLeftovers(order: OrderView): Promise<void> {
-    try {
-      const { failed } = await deps.ports.repo.deleteBranches(order.targetRepo, orderBranchPrefix(order.id));
-      for (const { branch, error } of failed) console.error(`Foreman could not delete branch ${branch} of the deleted Order ${order.id}: ${error}`);
-    } catch (error) {
-      console.error(`Foreman could not delete the branches of the deleted Order ${order.id}: ${errorText(error)}`);
+    for (const targetRepo of order.targetRepos) {
+      const where = order.targetRepos.length > 1 ? ` in ${targetRepo}` : "";
+      try {
+        const { failed } = await deps.ports.repo.deleteBranches(targetRepo, orderBranchPrefix(order.id));
+        for (const { branch, error } of failed) console.error(`Foreman could not delete branch ${branch}${where} of the deleted Order ${order.id}: ${error}`);
+      } catch (error) {
+        console.error(`Foreman could not delete the branches${where} of the deleted Order ${order.id}: ${errorText(error)}`);
+      }
     }
     for (const run of order.runs) {
       try {

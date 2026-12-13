@@ -1291,10 +1291,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void> {
     const dossier = startDossier(order, spec, approval);
     try {
-      const repoPage = listDossierOnRepoPage(await brain.read(repoPagePath(order.targetRepo)), order);
+      const repoPages = [];
+      for (const targetRepo of order.targetRepos) repoPages.push(listDossierOnRepoPage(await brain.read(repoPagePath(targetRepo)), order, targetRepo));
       await brain.commit({
         message: `Start the Dossier for "${order.request}": grilling transcript and spec`,
-        pages: [dossier, repoPage],
+        pages: [dossier, ...repoPages],
       });
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't write the Order's Dossier to the Brain: ${errorText(error)}` });
