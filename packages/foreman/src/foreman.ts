@@ -1397,7 +1397,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
   async function startOrderRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions" | "targetRepo"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions" | "targetRepo" | "readOnlyRepos"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
     // A Verifier exercises the app, so it gets the dev secrets like an Implementer: those of the repo it works in.
     const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order, request.targetRepo ?? order.targetRepo) : {};

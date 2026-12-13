@@ -52,10 +52,10 @@ function ticketsMessage(tickets: unknown): string {
 }
 
 /** A Foreman on fakes where each repo has its own tracker, as on GitHub, web's Run Recipe naming the api on port 8000 (and `webCompanions` besides). */
-function factory({ webCompanions = `- ${API}: port 8000` }: { webCompanions?: string } = {}) {
+function factory({ webCompanions = `- ${API}: port 8000`, webDocs = "", apiDocs = "" }: { webCompanions?: string; webDocs?: string; apiDocs?: string } = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-13T10:00:00Z") });
-  ports.repoHost.writeFile(WEB, RUN_RECIPE, webRecipe(webCompanions));
-  ports.repoHost.writeFile(API, RUN_RECIPE, serviceRecipe(8000));
+  ports.repoHost.writeFile(WEB, RUN_RECIPE, webRecipe(webCompanions) + webDocs);
+  ports.repoHost.writeFile(API, RUN_RECIPE, serviceRecipe(8000) + apiDocs);
   ports.repoHost.writeFile(AUTH, RUN_RECIPE, serviceRecipe(9000));
   const trackers = new Map<string, InMemoryTracker>();
   const trackerFor = (repo: string): InMemoryTracker => {
@@ -191,6 +191,46 @@ describe("the Verifier of a multi-repo Order", () => {
     expect(fixes[1]!.id).toMatch(new RegExp(`^${WEB}#\\d+$`));
     expect(await context.trackerFor(WEB).getTicket(fixes[1]!.id.split("#")[1]!)).toMatchObject({ title: "Grey out Export while live" });
     expect(foreman.orders().find((candidate) => candidate.id === order().id)!.phase).toBe("Building");
+  });
+});
+
+describe("the Verifier's docs check of a multi-repo Order", () => {
+  const docs = (glob: string) => `\n## Docs\n\n- docs: ${glob}\n`;
+
+  it("covers each repo the Order changes: its own checkout's, and the others' in read-only copies of their Integration Branches", async () => {
+    const context = factory({ webDocs: docs("docs/**"), apiDocs: docs("api-docs/**") });
+    const { ports } = context;
+    const { verifier, order } = await verifying(context, [API, WEB], [CLICK_EXPORT, API_ONLY, WEB_ONLY]);
+
+    const request = verifier()!.request;
+    expect(request.targetRepo).toBe(WEB);
+    expect(request.prompt).toContain("4. One standing check, for each repo the Order changes");
+    expect(request.prompt).toContain("   - In your checkout: the user docs (docs/**).");
+    expect(request.prompt).toContain(`   - ${API}, read-only at /home/agent/repos/${API} (its Integration Branch): the user docs (api-docs/**).`);
+    expect(request.readOnlyRepos).toEqual([{ repo: API, branch: order().integrationBranch, commit: ports.repo.tipOf(API, order().integrationBranch!) }]);
+  });
+
+  it("of a later one-repo Order checks that repo's docs though the Verifier works in another", async () => {
+    const context = factory({ webDocs: docs("docs/**"), apiDocs: docs("api-docs/**") });
+    await closed(context, await verifying(context, [API, WEB], [CLICK_EXPORT, { text: API_ONLY, repos: [API] }, { text: WEB_ONLY, repos: [WEB] }]));
+
+    const later = await verifying(context, [API], ["A one.", "A two.", "A three."], "Page the call list");
+    const request = later.verifier()!.request;
+    expect(request.targetRepo).toBe(WEB);
+    expect(request.prompt).toContain(`   - ${API}, read-only at /home/agent/repos/${API} (its Integration Branch): the user docs (api-docs/**).`);
+    // Web's docs aren't the Order's to change.
+    expect(request.prompt).not.toContain("the user docs (docs/**)");
+    expect(request.prompt).not.toContain("In your checkout:");
+    expect(request.readOnlyRepos!.map(({ repo }) => repo)).toEqual([API]);
+  });
+
+  it("stays one repo's for a one-repo Order", async () => {
+    const context = factory({ webDocs: docs("docs/**") });
+    const { verifier } = await verifying(context, [WEB], [CLICK_EXPORT, API_ONLY, WEB_ONLY]);
+
+    const request = verifier()!.request;
+    expect(request.prompt).toContain("4. One standing check: read the user docs (docs/**) and judge");
+    expect(request).not.toHaveProperty("readOnlyRepos");
   });
 });
 

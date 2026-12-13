@@ -11,6 +11,7 @@ import {
   takeHoldoutScenarios,
   verifierPrompt,
   type HoldoutScenario,
+  type RepoDocs,
   type ScenarioVerdict,
   type VerifierPlace,
 } from "./holdout.ts";
@@ -25,7 +26,8 @@ import { bootSteps, type BootSteps } from "./run-recipe.ts";
 import { docsSection, type DocsSection } from "./run-recipe-docs.ts";
 import { companionBoot, companionsSection } from "./run-recipe-companions.ts";
 import { evidenceByScenario } from "./evidence.ts";
-import type { CompanionApp, EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
+import type { CompanionApp, EvidenceFile, ForemanPorts, ReadOnlyRepo, RunRequest } from "./ports/index.ts";
+import { otherIntegrationBranches } from "./read-only-repos.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { orderTracker } from "./ticket-ids.ts";
@@ -37,7 +39,7 @@ export interface VerifyingDeps extends Pick<ForemanContext, "now" | "order" | "s
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions" | "targetRepo"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions" | "targetRepo" | "readOnlyRepos"> & { readonly role: ModelRole },
   ): Promise<string | undefined>;
   /** The Repo image a Companion repo's app starts in, the one its own Runs would start in now: or why there is none yet. */
   companionImage(repo: string): Promise<{ readonly image: string } | { readonly wait: string } | { readonly unavailable: string }>;
@@ -163,7 +165,7 @@ export function createVerifying(deps: VerifyingDeps) {
       await attemptFailed(orderId, number, setup.failed, { retry: setup.retry });
       return;
     }
-    const { place, steps, docs, apps } = setup;
+    const { place, steps, docs, apps, readOnlyRepos } = setup;
     for (const repo of place.notRunning ?? []) {
       await deps.post(deps.order(orderId), {
         author: "Factory",
@@ -177,6 +179,7 @@ export function createVerifying(deps: VerifyingDeps) {
       ...(place.repo !== order.targetRepo && { targetRepo: place.repo }),
       ...(place.fromIntegrationBranch && order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
       ...(apps.length > 0 && { companions: apps }),
+      ...(readOnlyRepos.length > 0 && { readOnlyRepos }),
     });
     if (runId === undefined) {
       await attemptFailed(orderId, number, "Couldn't start the Verifier.", { retry: true });
@@ -213,7 +216,13 @@ export function createVerifying(deps: VerifyingDeps) {
     order: OrderView,
     scenarios: readonly HoldoutScenario[],
   ): Promise<
-    | { readonly place: VerifierPlace; readonly steps: BootSteps; readonly docs?: DocsSection; readonly apps: readonly CompanionApp[] }
+    | {
+        readonly place: VerifierPlace;
+        readonly steps: BootSteps;
+        readonly docs?: DocsSection;
+        readonly apps: readonly CompanionApp[];
+        readonly readOnlyRepos: readonly ReadOnlyRepo[];
+      }
     | { readonly failed: string; readonly retry: boolean }
   > {
     const needed = [...new Set([...order.targetRepos, ...scenarios.flatMap((scenario) => scenario.repos ?? [])])];
@@ -272,6 +281,16 @@ export function createVerifying(deps: VerifyingDeps) {
     }
     const ours = order.targetRepos.includes(home);
     const notRunning = needed.filter((repo) => repo !== home && !named.has(repo));
+    // The docs the Order changes: of each repo it has Tickets in (its only one, for a one-repo Order).
+    const changed = order.targetRepos.length === 1 ? order.targetRepos : order.targetRepos.filter((repo) => order.tickets.some((ticket) => ticket.targetRepo === repo));
+    const otherDocs = changed.flatMap((repo): RepoDocs[] => {
+      const docs = repo === home ? undefined : docsSection(recipes.get(repo)).docs;
+      return docs === undefined || (docs.docs.length === 0 && docs.changelog === undefined) ? [] : [{ repo, docs }];
+    });
+    // Read from the other repos' Integration Branches, pinned as they stand now.
+    const readOnlyRepos = (await otherIntegrationBranches(order, home, (repo, branch) => ports.repo.tip(repo, branch))).filter(({ repo }) =>
+      otherDocs.some((other) => other.repo === repo),
+    );
     return {
       place: {
         repo: home,
@@ -279,11 +298,12 @@ export function createVerifying(deps: VerifyingDeps) {
         ...(named.has(home) && { port: named.get(home)! }),
         ...(notRunning.length > 0 && { notRunning }),
         ...(order.targetRepos.length > 1 && { fixRepos: order.targetRepos }),
+        ...(otherDocs.length > 0 && { otherDocs }),
       },
       steps,
-      // The docs the Order changes: none in a repo it doesn't change.
-      ...(ours && { docs: docsSection(recipe!).docs }),
+      ...(changed.includes(home) && { docs: docsSection(recipe!).docs }),
       apps,
+      readOnlyRepos,
     };
   }
 

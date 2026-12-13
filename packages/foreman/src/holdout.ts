@@ -5,6 +5,7 @@ import type { BrainPage, CompanionApp } from "./ports/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { BootSteps } from "./run-recipe.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
+import { readOnlyRepoPath } from "./read-only-repos.ts";
 import { isTicketRole, TICKET_ROLES, type TicketRole } from "./tickets.ts";
 
 /**
@@ -190,6 +191,14 @@ export interface VerifierPlace {
   readonly notRunning?: readonly string[];
   /** A multi-repo Order's Target Repos: each fix names the one whose code must change. */
   readonly fixRepos?: readonly string[];
+  /** The Docs sections of the other repos the Order changes, whose docs the Verifier reads in their read-only copies (`readOnlyRepoPath`). */
+  readonly otherDocs?: readonly RepoDocs[];
+}
+
+/** A repo's Docs section, for the Verifier's docs check of a repo other than its checkout's. */
+export interface RepoDocs {
+  readonly repo: string;
+  readonly docs: DocsSection;
 }
 
 /**
@@ -243,7 +252,7 @@ export function verifierPrompt(
     `3. Keep real evidence as files in the folder named by the ${EVIDENCE_DIR_VAR} environment variable, never in the checkout:`,
     `   ${BOOT_ENTRY}/ for the Boot, Seed and health-check output and the app's log;`,
     `   one folder per scenario, named by its id (${scenarios[0]?.id ?? "H1"}/, …), with the script you ran, its output, and the screenshots (.png) or HTTP responses (.json, .txt) it captured.`,
-    ...(docs === undefined ? [] : docsCheck(docs)),
+    ...docsCheck(docs, place.otherDocs ?? []),
     "",
     "End with your verdict as your final message: a JSON array in a ```json block. First an entry for booting,",
     `{"scenario": "${BOOT_ENTRY}", "passed": true, "evidence": "how you booted it and when the health check passed"},`,
@@ -292,17 +301,29 @@ function companionsRunning(companions: readonly Pick<CompanionApp, "repo" | "por
  * section (#196): the user docs and the Order's changelog entry must describe
  * what the Order built. A gap fails the scenario whose behaviour it leaves
  * out or gets wrong, with a fix that says what the docs must say, so it goes
- * through the same fix Tickets as any other failure.
+ * through the same fix Tickets as any other failure. A multi-repo Order's
+ * check covers each repo it changes (#212): the checkout's, and each other
+ * repo's in its read-only copy of the Order's Integration Branch.
  */
-function docsCheck(docs: DocsSection): string[] {
-  const where = [
-    ...(docs.docs.length === 0 ? [] : [`the user docs (${docs.docs.join(", ")})`]),
-    ...(docs.changelog === undefined ? [] : [`the Order's changelog entry in ${docs.changelog.path}`]),
-  ];
-  if (where.length === 0) return [];
+function docsCheck(docs: DocsSection | undefined, others: readonly RepoDocs[]): string[] {
+  const judge =
+    'judge whether they describe what this Order built, as you observed it: every user-visible change explained, accurately, where a reader would look. If they leave out or get wrong a behaviour a scenario exercises, fail that scenario even though the app behaves, with "evidence" saying what the docs get wrong and a "fix" whose body says what they must say instead.';
+  const own = docs === undefined ? [] : docsIn(docs, "the Order's");
+  const elsewhere = others.map((other) => ({ ...other, where: docsIn(other.docs, "its") })).filter(({ where }) => where.length > 0);
+  if (elsewhere.length === 0) return own.length === 0 ? [] : ["", `4. One standing check: read ${own.join(" and ")} and ${judge}`];
   return [
     "",
-    `4. One standing check: read ${where.join(" and ")} and judge whether they describe what this Order built, as you observed it: every user-visible change explained, accurately, where a reader would look. If they leave out or get wrong a behaviour a scenario exercises, fail that scenario even though the app behaves, with "evidence" saying what the docs get wrong and a "fix" whose body says what they must say instead.`,
+    `4. One standing check, for each repo the Order changes: read its docs below and ${judge} Name the repo whose docs must change as the fix's "repo".`,
+    ...(own.length === 0 ? [] : [`   - In your checkout: ${own.join(" and ")}.`]),
+    ...elsewhere.map(({ repo, where }) => `   - ${repo}, read-only at ${readOnlyRepoPath(repo)} (its Integration Branch): ${where.join(" and ")}.`),
+  ];
+}
+
+/** Where a Docs section's user docs and changelog entry are, in words: "the user docs (docs/**) and <whose> changelog entry in CHANGELOG.md". */
+function docsIn(docs: DocsSection, whose: string): string[] {
+  return [
+    ...(docs.docs.length === 0 ? [] : [`the user docs (${docs.docs.join(", ")})`]),
+    ...(docs.changelog === undefined ? [] : [`${whose} changelog entry in ${docs.changelog.path}`]),
   ];
 }
 
