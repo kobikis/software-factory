@@ -1494,6 +1494,21 @@ export const CANNED_SPEC = [
   "- [ ] An end-to-end test covers the main path",
 ].join("\n");
 
+/** The canned spec for an Order on `repos`: for several, with the merge order its spec Gate shows (the first repo first). */
+export function cannedSpec(repos: readonly string[]): string {
+  if (repos.length < 2) return CANNED_SPEC;
+  return [
+    CANNED_SPEC,
+    "",
+    "## Merge order",
+    ...repos.map((repo, index) =>
+      index === 0
+        ? `${index + 1}. ${repo}: its change is backward compatible, so it is safe on its own.`
+        : `${index + 1}. ${repo}: uses ${repos[0]}'s change, which is on main by then.`,
+    ),
+  ].join("\n");
+}
+
 /** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out; one of its edges comes from touches. */
 export const CANNED_TICKETS = [
   {
@@ -1708,7 +1723,7 @@ export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>>
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Grilling ends with canned Holdout Scenarios. Every
+ * canned Tickets (for a multi-repo Order, with a merge order and spread over its repos). Grilling ends with canned Holdout Scenarios. Every
  * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
  * a canned Question then asks it; an Onboarding Run finishes with one commit
  * on its own branch; every Implementer Run commits one change on its own
@@ -1830,7 +1845,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
-      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
+      const repos = [request.targetRepo, ...(request.readOnlyRepos ?? []).map((other) => other.repo)].filter((repo) => repo !== undefined);
+      this.#laterPmTurn(runId, () => this.finish(runId, cannedSpec(repos)));
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
       // A multi-repo Order's PM Runs see its other repos read-only.
       const repos = [request.targetRepo, ...(request.readOnlyRepos ?? []).map((other) => other.repo)].filter((repo) => repo !== undefined);

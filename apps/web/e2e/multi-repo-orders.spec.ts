@@ -91,3 +91,29 @@ test("an Assistant suggestion with a repeated repo: becomes one Order on every r
   await expect(orderCard(page, `Add a CSV export ${id}`)).toHaveCount(1);
   await expect(orderCard(page, `Add a CSV export ${id}`).getByTestId("target-repo")).toHaveText(`${api}, ${web}`);
 });
+
+test("the spec Gate of a multi-repo Order shows its merge order, and why each repo is safe on its own", async ({ page }) => {
+  const { id, api, web } = twoRepos();
+  const request = `Export orders as CSV ${id}`;
+  await page.goto("/");
+  const dialog = await fillNewOrder(page, { request, targetRepo: api });
+  await dialog.getByRole("button", { name: "Add a Target Repo" }).click();
+  await dialog.getByLabel("Target Repo 2", { exact: true }).fill(web);
+  await dialog.getByRole("button", { name: "Start Order" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
+  const conversation = page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  for (const [round, answer] of [[1, "1 yes, 2 yes"], [2, "1 an e2e test"]] as const) {
+    await expect(conversation.filter({ hasText: `Grilling round ${round}` })).toHaveCount(1);
+    await page.getByLabel("Your answer").fill(answer);
+    await page.getByRole("button", { name: "Send answer" }).click();
+  }
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
+
+  await page.goto("/inbox");
+  const item = await openInboxItem(page, request);
+
+  await expect(item.getByTestId("spec-gate-repos")).toHaveText(`Target Repos: ${api}, ${web}`);
+  const mergeOrder = item.getByTestId("spec-gate-merge-order");
+  await expect(mergeOrder).toContainText(`${api}: its change is backward compatible, so it is safe on its own.`);
+  await expect(mergeOrder).toContainText(`${web}: uses ${api}'s change, which is on main by then.`);
+});
