@@ -131,6 +131,12 @@ export interface OrderView {
    * whose Run Recipe names a changelog (changelog.ts): written before Verifying.
    */
   readonly changelog?: ChangelogView;
+  /**
+   * A multi-repo Order's changelog entries, one for each of its Target Repos
+   * whose Run Recipe names a changelog (changelog.ts). A one-repo Order keeps
+   * its one entry in `changelog` instead.
+   */
+  readonly changelogs?: readonly RepoChangelogView[];
   /** The Order's one PR from its Integration Branch to main and its Checks, once Verifying first passed. */
   readonly mergeGate?: MergeGateView;
   /**
@@ -150,6 +156,11 @@ export interface ChangelogView {
   readonly state: "writing" | "written" | "missing";
   /** Why a missing entry is missing. */
   readonly reason?: string;
+}
+
+/** One Target Repo's changelog entry of a multi-repo Order, written on that repo's Integration Branch. */
+export interface RepoChangelogView extends ChangelogView {
+  readonly targetRepo: string;
 }
 
 /**
