@@ -300,7 +300,7 @@ All of these are in **Factory settings**.
 
 Warp's [Open Factory Spec](https://www.warp.dev/open-source/open-factory-spec) is a file format for describing a software factory: its agents, a graph of stages with human gates, triggers, runners, scorers and benchmarks, all in version control. This factory is something else: a runtime with one fixed pipeline, set up through Settings and files in each repo. So it doesn't read or write that format.
 
-Much of the same ground is covered under other names: one foreman starts all the work, human gates, secrets by name only, network limits, Skills and LLM judges. The factory goes further on cost limits, checks before review and recovery after a crash. It has no declarable pipeline, no event triggers, no webhooks, no Orders that span several repos, and no benchmarks. The point-by-point comparison is in [docs/open-factory-spec.md](docs/open-factory-spec.md).
+Much of the same ground is covered under other names: one foreman starts all the work, human gates, secrets by name only, network limits, Skills and LLM judges. The factory goes further on cost limits, checks before review and recovery after a crash. An Order may change several repos, each merged through a Gate of its own. It has no declarable pipeline, no event triggers, no webhooks and no benchmarks. The point-by-point comparison is in [docs/open-factory-spec.md](docs/open-factory-spec.md).
 
 ---
 
