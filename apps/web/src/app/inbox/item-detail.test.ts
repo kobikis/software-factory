@@ -9,7 +9,7 @@ import { ItemDetail } from "./item-detail";
 // the labels from inbox.ts.
 
 const base = { openedAt: "2026-12-04T10:00:00.000Z", orderId: "o1" };
-const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", tickets: [] } as unknown as OrderView;
+const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", targetRepos: ["kobikis/turncall"], tickets: [] } as unknown as OrderView;
 const delivered: DeliveredBranch = {
   branch: "factory/order-71c2a0e4",
   folder: "/code/notes",
