@@ -303,6 +303,22 @@ describe("rejecting one repo's merge Gate", () => {
     expect(order().phase).toBe("Building");
   });
 
+  it("still cuts the feedback in the rejected repo only after a restart cut its Ticketing Run off", async () => {
+    const context = await atMergeGates(INDEPENDENT);
+    const { foreman: first, ports, orderId, gateOf, approve } = context;
+    await approve(gateOf(API));
+    await first.execute({ type: "ResolveInboxItem", itemId: gateOf(WEB)!.id, decision: "reject", comment: "Needs a loading state.", backTo: "Building", from: "ui" });
+    const cutOff = context.latestRun().runId;
+
+    await context.restart();
+
+    const ticketing = ports.agentRunner.runs.filter((run) => run.request.orderId === orderId).at(-1)!;
+    expect(ticketing.runId).not.toBe(cutOff);
+    expect(ticketing.request.prompt).toContain("Needs a loading state.");
+    expect(ticketing.request.prompt).toContain(`sent ${WEB} back to Building`);
+    expect(ticketing.request.prompt).toContain(`Cut Tickets in ${WEB} only`);
+  });
+
   it("withdraws the Order's other open Gate until Verifying passes again", async () => {
     const { foreman, gateOf, repoGate } = await atMergeGates(INDEPENDENT);
     const api = gateOf(API)!;

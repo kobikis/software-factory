@@ -26,8 +26,11 @@ import { TICKET_ROLES } from "./tickets.ts";
  */
 export const CHECKPOINT_VERSION = 1;
 
-/** What a PM Run is for, and the owner's merge Gate comment when it cuts Tickets from one. */
-export type PmStepState = "grilling" | "spec" | "tickets" | { readonly feedback: string };
+/**
+ * What a PM Run is for, and the owner's merge Gate comment when it cuts
+ * Tickets from one (with the repo whose Gate it rejected, in a multi-repo Order).
+ */
+export type PmStepState = "grilling" | "spec" | "tickets" | { readonly feedback: string; readonly targetRepo?: string };
 
 /** Everything the Foreman keeps across a restart. Plain JSON; never a secret's value. */
 export interface Checkpoint {

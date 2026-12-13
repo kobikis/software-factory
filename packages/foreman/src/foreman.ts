@@ -183,6 +183,12 @@ function isSurface(value: unknown): value is Surface {
  */
 type PmStep = "grilling" | "spec" | "tickets";
 
+/** The owner's merge Gate comment a feedback Ticketing Run cuts into Tickets, and the repo whose Gate sent it back (multi-repo). */
+interface Feedback {
+  readonly comment: string;
+  readonly targetRepo?: string;
+}
+
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
   // Once the spec is approved, the Order's Target Repos are fixed, so the PM isn't asked for more.
@@ -522,8 +528,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const runOrders = new Map<string, string>();
   /** What each PM Run is for. */
   const pmSteps = new Map<string, PmStep>();
-  /** The owner's merge Gate comment that each feedback Ticketing PM Run cuts into Tickets. */
-  const feedback = new Map<string, string>();
+  /** The owner's merge Gate comment that each feedback Ticketing PM Run cuts into Tickets, and the repo it sent back (multi-repo). */
+  const feedback = new Map<string, Feedback>();
   /**
    * The summary of each Ticket's latest finished Implementer pass, by Order and
    * Ticket, so a restart can take the pass's next step again when it was held
@@ -683,8 +689,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       orders: [...orders.values()],
       inbox: [...inbox.values()],
       pmSteps: [...pmSteps].map(([runId, step]) => {
-        const comment = feedback.get(runId);
-        return [runId, comment === undefined ? step : { feedback: comment }] as const;
+        const given = feedback.get(runId);
+        return [runId, given === undefined ? step : { feedback: given.comment, ...(given.targetRepo !== undefined && { targetRepo: given.targetRepo }) }] as const;
       }),
       budget: budget.snapshot(),
       pauses: pauses.snapshot(),
@@ -1427,7 +1433,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
     const started = await startPmRun(ticketing, "tickets", feedbackTicketingPrompt(ticketing, comment, targetRepo));
     if (!started) return;
-    feedback.set(started.runs.at(-1)!.id, comment);
+    feedback.set(started.runs.at(-1)!.id, { comment, ...(targetRepo !== undefined && { targetRepo }) });
     await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
   }
 
@@ -1667,14 +1673,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * from its conversation; the spec, or the Tickets (from the owner's merge
    * Gate feedback, if that was what they were cut from), start afresh.
    */
-  async function startPmStepAgain(orderId: string, step: PmStep, comment: string | undefined): Promise<void> {
+  async function startPmStepAgain(orderId: string, step: PmStep, given: Feedback | undefined): Promise<void> {
     const current = orders.get(orderId)!;
     // The step's phase is over, e.g. its Tickets were found on the tracker after a restart.
     if (current.phase !== (step === "tickets" ? "Ticketing" : "Grilling")) return;
     if (step === "grilling") await budget.startWhenAllowed(current, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(current)));
     if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
-    if (step === "tickets" && comment !== undefined) {
-      await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, comment));
+    if (step === "tickets" && given !== undefined) {
+      await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, given.comment, given.targetRepo));
     } else if (step === "tickets" && current.spec) {
       const spec = current.spec;
       await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
@@ -2269,7 +2275,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       inbox.set(item.id, item);
     }
     for (const [runId, step] of checkpoint.pmSteps) {
-      if (typeof step === "object") feedback.set(runId, step.feedback);
+      if (typeof step === "object") feedback.set(runId, { comment: step.feedback, ...(step.targetRepo !== undefined && { targetRepo: step.targetRepo }) });
       pmSteps.set(runId, typeof step === "object" ? "tickets" : step);
     }
     budget.restore(checkpoint.budget);
@@ -2545,8 +2551,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "Ticketing": {
         if (hasActiveRun(order)) return;
         const last = order.runs.filter((run) => pmSteps.get(run.id) === "tickets").at(-1);
-        const comment = last === undefined ? undefined : feedback.get(last.id);
-        if (comment !== undefined) await budget.startWhenAllowed(order, () => startFeedbackTicketing(orders.get(orderId)!, comment));
+        const given = last === undefined ? undefined : feedback.get(last.id);
+        if (given !== undefined) await budget.startWhenAllowed(order, () => startFeedbackTicketing(orders.get(orderId)!, given.comment, given.targetRepo));
         else if (order.spec) {
           const spec = order.spec;
           await budget.startWhenAllowed(order, () => startTicketing(orders.get(orderId)!, spec));
