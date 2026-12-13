@@ -210,6 +210,7 @@ Each Target Repo gets a **Run Recipe** at `docs/agents/run-recipe.md`, written f
 | `## Test (failed first)` | Optional: a command that reruns only the tests that failed last time, so a fix is checked quickly before the full run. |
 | `## Warm`, `## Warm inputs` | Optional: a script that installs the dependencies (or builds a test database) once, into the repo's sandbox image, and the files it needs. Then each test run starts in seconds instead of installing everything again. |
 | `## Diff check` | Limits and forbidden patterns, checked automatically before review. |
+| `## Companions` | Optional: other repos whose apps this one needs running to be checked, and the port each listens on (`- kobikis/my-api: port 8000`). The Verifier starts them beside your app, each from its own main branch; tests never do. |
 | `## Required secrets` | The settings the app needs (like an API key). Agents get test values; a real value only when you approve it, for one step. |
 
 The factory always reads these from your main branch, so a Ticket can't loosen its own checks.

@@ -1219,6 +1219,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     abandon: (order, from) => abandon(order, from),
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     reachedMergeGate: (orderId) => mergeGate.prepare(orderId),
+    companionImage: (repo) => sandboxImages.testImage(repo),
+    companionSecrets: (order, repo) => runSecrets.devValues(order, repo),
   });
 
   /** The Order's one changelog entry, written before its first Verifying round (#196). */
@@ -1309,7 +1311,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
   async function startOrderRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
     // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
     const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order, order.targetRepo) : {};

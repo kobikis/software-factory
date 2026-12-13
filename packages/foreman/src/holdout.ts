@@ -1,7 +1,7 @@
 import { BRAIN_PATHS } from "./brain.ts";
 import { dossierPath } from "./dossier.ts";
 import type { OrderView } from "./orders.ts";
-import type { BrainPage } from "./ports/index.ts";
+import type { BrainPage, CompanionApp } from "./ports/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { BootSteps } from "./run-recipe.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
@@ -109,6 +109,7 @@ export function verifierPrompt(
   round: number,
   recipe: BootSteps,
   docs?: DocsSection,
+  companions: readonly Pick<CompanionApp, "repo" | "port" | "ref">[] = [],
 ): string {
   return [
     `You are the Verifier for the Order "${order.request}" on ${order.targetRepo}, Verifying round ${round}.`,
@@ -130,6 +131,7 @@ export function verifierPrompt(
     "",
     recipe.healthCheck,
     "",
+    ...companionsRunning(companions),
     "2. Exercise every Holdout Scenario below against the running app, as a person would, with throwaway Playwright or API scripts (Playwright with Chromium is installed: a CommonJS script can require(\"playwright\") from any folder). Judge what you observe, not what the code says.",
     "",
     "Holdout Scenarios:",
@@ -148,6 +150,23 @@ export function verifierPrompt(
     `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`,
     "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
   ].join("\n");
+}
+
+/**
+ * What the Verifier is told of its Companion repos (#203): the factory has
+ * started each one beside its sandbox and waited for its health check, so the
+ * Verifier mustn't start them itself.
+ */
+function companionsRunning(companions: readonly Pick<CompanionApp, "repo" | "port" | "ref">[]): string[] {
+  if (companions.length === 0) return [];
+  return [
+    "The app's Companion repos, which its Run Recipe names, are already running: the factory started each one and waited for its health check. Don't start them, and don't change them.",
+    ...companions.map(
+      (companion) =>
+        `- ${companion.repo} is already running beside you, on localhost:${companion.port} (from ${companion.ref === undefined ? "its default branch" : `its branch ${companion.ref}`}).`,
+    ),
+    "",
+  ];
 }
 
 /**
