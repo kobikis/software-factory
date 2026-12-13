@@ -70,6 +70,31 @@ describe("Slack payload to Foreman command", () => {
     ]);
   });
 
+  it("starts one Order on every repo a repeated repo: names, and says so in the thread", async () => {
+    const { commands, slack, foreman } = setup();
+    const payload = mention(slack.botUserId, "Add a CSV export repo:kobikis/turncall-builder-api repo:kobikis/turncall-builder-web");
+
+    await slack.receive(payload);
+
+    expect(commands).toEqual([
+      {
+        type: "StartOrder",
+        request: "Add a CSV export",
+        targetRepos: ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"],
+        slackThread: { channel: "CWORK", threadTs: payload.event.ts },
+      },
+    ]);
+    expect(foreman.orders()).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(slack.messages()).toEqual([
+        expect.objectContaining({
+          threadTs: payload.event.ts,
+          text: "Order started: *Add a CSV export* on `kobikis/turncall-builder-api`, `kobikis/turncall-builder-web`. Phase: Intake.",
+        }),
+      ]),
+    );
+  });
+
   it("tells the owner in the thread why the Foreman refused to start the Order", async () => {
     const { foreman, slack } = setup();
     const payload = mention(slack.botUserId, "Add a dark mode toggle");

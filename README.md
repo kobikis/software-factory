@@ -85,7 +85,7 @@ make dev            # opens the factory at http://127.0.0.1:3000
 
 Then, in the browser:
 
-1. Press **N** (or **New Order**). Write any request, and a repo such as `you/demo` (it doesn't need to exist).
+1. Press **N** (or **New Order**). Write any request, and a repo such as `you/demo` (it doesn't need to exist). **Add a Target Repo** adds another, for a change that spans several repos.
 2. Answer the PM's questions on the Order's page.
 3. Open the **Inbox** and approve the spec. Tickets appear and move along on their own.
 4. One agent will ask you a question; answer it in the Inbox.
@@ -163,7 +163,7 @@ Press **⌘K** for the command menu and **?** for keyboard shortcuts.
 
 Connect it under **General settings → Slack**: the page walks you through making the Slack app and pasting its tokens. Then:
 
-- **Mention the bot** with a request and `repo:owner/name` to start an Order. Each Order gets its own thread.
+- **Mention the bot** with a request and `repo:owner/name` to start an Order. Repeat `repo:` for an Order that changes several repos. Each Order gets its own thread.
 - **Answer and approve** in the thread, with buttons.
 - `status?` shows what's going on. `ask …` or a direct message goes to the Assistant.
 - **Only you** can change anything. Set yourself as the owner with **Claim from Slack** on the Slack card: it shows a code to send the bot in a direct message. Anyone else who tries gets a polite no, and you get told who it was.

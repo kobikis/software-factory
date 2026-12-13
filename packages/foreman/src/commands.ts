@@ -284,6 +284,8 @@ export interface ResolveInboxItem {
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
   readonly targetRepo?: string;
+  /** Approving an Order suggestion only: several Target Repos (first first) instead of the ones the Assistant named. Wins over `targetRepo`. */
+  readonly targetRepos?: readonly string[];
   /** Approving a Brain lesson only: who it's for, instead of the audience the Retro proposed. */
   readonly audience?: readonly LessonAudience[];
   /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */

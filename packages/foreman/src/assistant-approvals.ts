@@ -144,9 +144,26 @@ function checkSuggestion(value: unknown): AssistantOrderSuggestion | undefined {
   const fields = value as Record<string, unknown>;
   const request = typeof fields.request === "string" && fields.request.trim() !== "" ? clip(fields.request.trim(), LIMITS.request) : undefined;
   if (!request) return undefined;
-  const targetRepo = checkTargetRepo(fields.targetRepo);
+  const repos = checkTargetRepos(Array.isArray(fields.targetRepos) ? fields.targetRepos : [fields.targetRepo]);
   const reason = typeof fields.reason === "string" ? clip(fields.reason.trim(), LIMITS.text) : "";
-  return { request, ...(targetRepo && { targetRepo }), reason };
+  return { request, ...(repos[0] !== undefined && { targetRepo: repos[0] }), ...(repos.length > 1 && { targetRepos: repos }), reason };
+}
+
+/** At most this many Target Repos are kept from one suggestion. */
+const MAX_SUGGESTED_REPOS = 10;
+
+/** The suggestion's Target Repos that check out, each once, in order. */
+function checkTargetRepos(values: readonly unknown[]): string[] {
+  const repos = values.map(checkTargetRepo).filter((repo): repo is string => repo !== undefined);
+  return [...new Set(repos)].slice(0, MAX_SUGGESTED_REPOS);
+}
+
+/** The Target Repos to start an approved suggestion on: the owner's rewrite, else what the Assistant named (one repo as before). */
+function approvedRepos(item: OrderSuggestionItem, command: ResolveInboxItem): Pick<StartOrder, "targetRepo" | "targetRepos"> {
+  if (Array.isArray(command.targetRepos)) return { targetRepos: command.targetRepos };
+  if (typeof command.targetRepo === "string") return { targetRepo: command.targetRepo };
+  if (item.suggestion.targetRepos !== undefined) return { targetRepos: item.suggestion.targetRepos };
+  return { targetRepo: item.suggestion.targetRepo ?? "" };
 }
 
 /**
@@ -280,11 +297,11 @@ export function createAssistantApprovals(host: AssistantApprovalsHost) {
       await change(item.taskId, item.id, { status: "Rejected" });
       return { ok: true };
     }
-    // Only what the owner approved crosses: the request and the Target Repo, never the Assistant's reason.
+    // Only what the owner approved crosses: the request and the Target Repos, never the Assistant's reason.
     const started = await host.startOrder({
       type: "StartOrder",
       request: typeof command.request === "string" ? command.request : item.suggestion.request,
-      targetRepo: typeof command.targetRepo === "string" ? command.targetRepo : (item.suggestion.targetRepo ?? ""),
+      ...approvedRepos(item, command),
     });
     if (!started.ok) return started;
     const { orderId } = started as { orderId: string };

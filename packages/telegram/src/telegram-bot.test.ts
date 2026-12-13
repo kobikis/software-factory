@@ -185,6 +185,29 @@ describe("the digest, urgent news and approvals come to the owner's chat", () =>
   });
 });
 
+describe("an Order suggestion on several Target Repos", () => {
+  it("names every repo, and Start Order starts one Order on all of them", async () => {
+    const { ports, foreman, telegram, items } = await factory();
+    const repos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"] as const;
+    telegram.message(OWNER, `suggest an Order: Add a CSV export repo:${repos[0]} repo:${repos[1]}`);
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    // The Assistant's canned runtime turns the repeated repo: into one suggestion (packages/assistant); this is what it reports.
+    await ports.assistant.suggestOrder(ports.assistant.tasks[0]!.taskId, "s1", { request: "Add a CSV export", targetRepo: repos[0], targetRepos: repos, reason: "You asked." });
+    const item = items("OrderSuggestion")[0]!;
+
+    const proposal = await vi.waitFor(() => {
+      const found = telegram.messages(OWNER.id).find((message) => message.buttons !== undefined);
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(proposal.text).toContain(`Request: Add a CSV export\nTarget Repos: ${repos.join(", ")}\nWhy: You asked.`);
+
+    telegram.press(OWNER, proposal.messageId, `approve:${item.id}`);
+
+    await vi.waitFor(() => expect(foreman.orders()).toEqual([expect.objectContaining({ request: "Add a CSV export", targetRepos: repos })]));
+  });
+});
+
 describe("only the owner is let in", () => {
   it("refuses anyone else in a private chat, starts nothing, and tells the owner once a day", async () => {
     const { ports, telegram, items } = await factory();

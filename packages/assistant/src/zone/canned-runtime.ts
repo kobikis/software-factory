@@ -5,6 +5,7 @@ import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { suggestedRepos } from "./outbound.ts";
 import { mcpResultText } from "./tools.ts";
 
 /** What each canned Task costs. */
@@ -20,7 +21,8 @@ export const CANNED_TASK_COST: TaskCost = {
 const SUGGEST = /^\s*suggest an order:\s*/i;
 /** "send <who>: <text>" makes the canned Assistant propose sending it. */
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;
-const REPO = /\s*\brepo:(\S+)/i;
+/** Each `repo:` names a Target Repo; several make a multi-repo Order. */
+const REPO = /\s*\brepo:(\S+)/gi;
 /** "comment on <owner/name>#<number>: <text>" makes the canned Assistant propose that GitHub comment. */
 const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
 /** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
@@ -212,8 +214,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
     if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");
-      const targetRepo = REPO.exec(rest)?.[1];
-      const suggestion = { request: rest.replace(REPO, "").trim(), ...(targetRepo && { targetRepo }), reason: "You asked the canned Assistant to suggest it." };
+      const repos = suggestedRepos([...rest.matchAll(REPO)].map((match) => match[1]));
+      const suggestion = { request: rest.replace(REPO, "").trim(), ...repos, reason: "You asked the canned Assistant to suggest it." };
       return `Suggested an Order for your Inbox.\n<order-suggestion>${JSON.stringify(suggestion)}</order-suggestion>`;
     }
     const comment = GITHUB_COMMENT.exec(text);

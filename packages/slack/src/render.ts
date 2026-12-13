@@ -101,10 +101,11 @@ export function unescapeMrkdwn(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-/** The Order's Target Repo; when the owner typed a folder path, the path and what it resolved to. */
-function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "localPath">): string {
+/** The Order's Target Repos; when the owner typed a folder path, the path and what it resolved to. */
+function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "targetRepos" | "localPath">): string {
   const repo = `\`${escapeMrkdwn(order.targetRepo)}\``;
-  return order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  const first = order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  return [first, ...order.targetRepos.slice(1).map((other) => `\`${escapeMrkdwn(other)}\``)].join(", ");
 }
 
 export function renderOrderStarted(order: OrderView): string {
@@ -556,11 +557,13 @@ function inboxDetail(item: InboxItem): string {
       return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
     }
     case "OrderSuggestion": {
-      const { request, targetRepo, reason } = item.suggestion;
+      const { request, targetRepo, targetRepos, reason } = item.suggestion;
       return truncate(
         [
           `*Request:* ${escapeMrkdwn(request)}`,
-          `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`,
+          targetRepos === undefined
+            ? `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`
+            : `*Target Repos:* ${targetRepos.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(", ")}`,
           ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
           "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
         ].join("\n"),
@@ -885,7 +888,10 @@ export function rejectModal(context: RejectContext, kind?: DecisionItemKind): Sl
  * Holds an Order suggestion's request and Target Repo for the owner to
  * rewrite. Submitting starts the Order with what the fields hold.
  */
-export function rewriteModal(context: RejectContext, suggestion: { readonly request: string; readonly targetRepo?: string }): SlackModal {
+export function rewriteModal(
+  context: RejectContext,
+  suggestion: { readonly request: string; readonly targetRepo?: string; readonly targetRepos?: readonly string[] },
+): SlackModal {
   const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
     type: "input" as const,
     block_id: id,
@@ -907,7 +913,7 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo)", suggestion.targetRepo, false),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo; several separated by commas)", suggestion.targetRepos?.join(", ") ?? suggestion.targetRepo, false),
     ],
   };
 }
