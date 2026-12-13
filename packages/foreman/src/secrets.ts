@@ -38,8 +38,10 @@ export interface RunSecrets {
   /**
    * The dev values of the Required secrets of `targetRepo` (one of the
    * Order's Target Repos, or a Companion repo's), by name, for a Run's environment.
+   * `quiet` reads what there is without telling the conversation what's missing
+   * (for values only withheld, not given to a Run).
    */
-  devValues(order: OrderView, targetRepo: string): Promise<Readonly<Record<string, string>>>;
+  devValues(order: OrderView, targetRepo: string, options?: { readonly quiet?: boolean }): Promise<Readonly<Record<string, string>>>;
   /** A Run asked for real credentials. */
   requested(order: OrderView, run: RunView, event: Extract<RunEvent, { type: "RunRequestedCredentials" }>): Promise<void>;
   /** The owner's decision on a credential request. */
@@ -73,7 +75,7 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
   }
 
   return {
-    async devValues(order, targetRepo) {
+    async devValues(order, targetRepo, options = {}) {
       const values: Record<string, string> = {};
       const missing: string[] = [];
       // A Companion repo's (#203) are its own, named as its.
@@ -85,13 +87,14 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
           else values[name] = value;
         }
       } catch (error) {
+        if (options.quiet === true) return values;
         await context.post(context.order(order.id)!, {
           author: "Factory",
           text: `Couldn't read the Run Recipe's secrets${whose}, so the Run starts without them: ${errorText(error)}`,
         });
         return {};
       }
-      if (missing.length > 0) {
+      if (missing.length > 0 && options.quiet !== true) {
         await context.post(context.order(order.id)!, {
           author: "Factory",
           text: `The secret store has no dev value for ${listed(missing)}${whose}, so the Run starts without it. Add one to the secret store (see the README's "Secrets per Run").`,

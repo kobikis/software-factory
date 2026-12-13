@@ -369,3 +369,30 @@ describe("Holdout Scenarios saved before Orders had several repos", () => {
     expect(onWeb.verifier()!.request.prompt).not.toContain("The api answers 200 on /health.");
   });
 });
+
+describe("what the Supervisor never sees of a multi-repo Order", () => {
+  it("is any dev secret value of the repo the Verifier works in or of a Companion repo it starts", async () => {
+    const context = factory({ webCompanions: `- ${API}: port 8000\n- ${AUTH}: port 9000` });
+    const { ports } = context;
+    const secrets = (name: string) => `\n## Required secrets\n\n- \`${name}\`: a key. Dev value: a test key.\n`;
+    const webWithSecret = webRecipe(`- ${API}: port 8000\n- ${AUTH}: port 9000`).replace("## Required secrets\n\nNone.\n", secrets("WEB_KEY").trimStart());
+    ports.repoHost.writeFile(WEB, RUN_RECIPE, webWithSecret);
+    ports.repoHost.writeFile(AUTH, RUN_RECIPE, serviceRecipe(9000) + secrets("AUTH_KEY"));
+    const webSecret = ["web", "dev", "SUPERVISOR_MUST_NOT_SEE"].join("_");
+    const authSecret = ["auth", "dev", "SUPERVISOR_MUST_NOT_SEE"].join("_");
+    ports.secretStore.set({ targetRepo: WEB, name: "WEB_KEY", tier: "dev" }, webSecret);
+    ports.secretStore.set({ targetRepo: AUTH, name: "AUTH_KEY", tier: "dev" }, authSecret);
+    const { verifier } = await verifying(context, [API, WEB], [CLICK_EXPORT, API_ONLY, WEB_ONLY]);
+    const run = verifier()!;
+    expect(run.request.targetRepo).toBe(WEB);
+    expect(run.request.secrets).toEqual({ WEB_KEY: webSecret });
+
+    await ports.agentRunner.progress(run.runId, { kind: "text", text: `Booted with ${webSecret} and auth on ${authSecret}.` });
+    await ports.clock.advance(3 * 60_000);
+
+    const requests = ports.supervisor.requests.filter((request) => request.runId === run.runId);
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests)).not.toContain(webSecret);
+    expect(JSON.stringify(requests)).not.toContain(authSecret);
+  });
+});

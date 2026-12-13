@@ -39,7 +39,7 @@ import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./le
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import { holdoutRequest, readHoldoutPage } from "./holdout.ts";
+import { holdoutRequest, readHoldoutPage, type HoldoutScenario } from "./holdout.ts";
 import { PROPOSED_REPO_REQUEST, proposedRepoOf, takeProposedRepo, targetReposFixed } from "./proposed-repo.ts";
 import { readOrderSuite } from "./holdout-suite.ts";
 import {
@@ -73,7 +73,8 @@ import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
 import { createRetro } from "./retro.ts";
-import { createOnboarding } from "./onboarding.ts";
+import { createOnboarding, ONBOARDING_FILES } from "./onboarding.ts";
+import { companionsSection } from "./run-recipe-companions.ts";
 import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
@@ -1271,13 +1272,34 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     };
     const own = order.holdout === undefined ? [] : readHoldoutPage((await read(order.holdout.path)) ?? "");
     const { scenarios: suite } = await readOrderSuite(read, order.targetRepos);
-    let secrets: readonly string[] = [];
+    const scenarios = [...own, ...suite];
+    let secrets: string[] = [];
     try {
       secrets = Object.values(await runSecrets.devValues(order, order.targetRepo));
+      // Every other repo whose dev secrets a Run of the Order may hold: each Target Repo, a repo a scenario needs running, and their Companion repos.
+      for (const repo of await secretHoldingRepos(order, scenarios)) {
+        if (repo !== order.targetRepo) secrets.push(...Object.values(await runSecrets.devValues(order, repo, { quiet: true })));
+      }
     } catch (error) {
       console.error(`The Supervisor could not read the secret values to withhold for Order ${order.id}`, error);
     }
-    return { scenarios: [...own, ...suite], secrets };
+    return { scenarios, secrets };
+  }
+
+  /** The Order's Target Repos, the repos its scenarios need running, and every Companion repo their Run Recipes name (#212). */
+  async function secretHoldingRepos(order: OrderView, scenarios: readonly HoldoutScenario[]): Promise<string[]> {
+    const needed = [...new Set([...order.targetRepos, ...scenarios.flatMap((scenario) => scenario.repos ?? [])])];
+    const repos = new Set(needed);
+    for (const repo of needed) {
+      let recipe: string | undefined;
+      try {
+        recipe = await ports.repoHost.readFile(repo, ONBOARDING_FILES.runRecipe);
+      } catch {
+        continue;
+      }
+      if (recipe !== undefined) for (const companion of companionsSection(recipe, repo).companions ?? []) repos.add(companion.repo);
+    }
+    return [...repos];
   }
 
   /**
