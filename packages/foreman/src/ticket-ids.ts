@@ -17,6 +17,17 @@ export function orderTicketId(order: Pick<OrderView, "targetRepo">, targetRepo: 
   return targetRepo === order.targetRepo ? trackerId : `${targetRepo}#${trackerId}`;
 }
 
+/**
+ * A Ticket as the owner reads it: `#3` on a one-repo Order, as always; on a
+ * multi-repo Order `owner/name#3`, naming its repo (the first repo's Tickets
+ * too), as GitHub writes an issue of another repo.
+ */
+export function ticketName(order: Pick<OrderView, "targetRepo" | "targetRepos">, ticketId: string): string {
+  if (order.targetRepos.length < 2) return `#${ticketId}`;
+  const { targetRepo, trackerId } = ticketRef(order, ticketId);
+  return `${targetRepo}#${trackerId}`;
+}
+
 /** The Target Repo an Order's Ticket id names, and that repo's tracker's own id for it. */
 export function ticketRef(order: Pick<OrderView, "targetRepo">, ticketId: string): { readonly targetRepo: string; readonly trackerId: string } {
   const at = ticketId.lastIndexOf("#");

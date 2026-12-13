@@ -160,8 +160,13 @@ function Progress({ order }: { order: OrderView }) {
           tone={cap.reached ? "bg-failed" : "bg-primary"}
         />
         <div className="flex flex-wrap justify-between gap-x-2 gap-y-1">
-          <span className="text-muted-foreground">Integration Branch</span>
+          <span className="text-muted-foreground">{order.targetRepos.length > 1 ? "Integration Branches" : "Integration Branch"}</span>
           <span className="min-w-0 font-mono text-2xs break-all">{order.integrationBranch ?? "Not cut yet"}</span>
+          {order.integrationBranch !== undefined && order.targetRepos.length > 1 && (
+            <span className="w-full text-2xs text-muted-foreground" data-testid="integration-branch-repos">
+              One in each of its {order.targetRepos.length} Target Repos, by that name
+            </span>
+          )}
         </div>
         {order.dossier && (
           <div className="flex justify-between gap-2">

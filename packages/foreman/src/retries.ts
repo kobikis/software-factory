@@ -63,9 +63,9 @@ export function duration(ms: number): string {
 }
 
 /** The Inbox headline for a Ticket that failed every attempt, or stopped on the same failure twice in a row. */
-export function failedTicketTitle(ticket: TicketView, repeated?: RepeatedFailure): string {
-  if (repeated !== undefined) return `Ticket #${ticket.id} stopped: ${ticket.title} (the same ${FAILURE_KIND_WORDS[repeated.kind]} ${timesInARow(repeated)})`;
-  return `Retry or take over Ticket #${ticket.id}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
+export function failedTicketTitle(ticket: TicketView, repeated?: RepeatedFailure, name = `#${ticket.id}`): string {
+  if (repeated !== undefined) return `Ticket ${name} stopped: ${ticket.title} (the same ${FAILURE_KIND_WORDS[repeated.kind]} ${timesInARow(repeated)})`;
+  return `Retry or take over Ticket ${name}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
 }
 
 /** What the owner is told in the Order's conversation when a Ticket stops on the same failure twice in a row. */

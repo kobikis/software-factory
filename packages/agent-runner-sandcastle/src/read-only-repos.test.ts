@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RunOptions, RunResult, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import type { RunEvent, RunRequest } from "@software-factory/foreman";
 import { SandcastleAgentRunner, sandcastleSandbox } from "./index.ts";
 import { SandboxStartFailed, type SandboxInvocation } from "./sandbox.ts";
-import { ScriptedSandbox } from "./scripted-sandbox.ts";
+import { InMemoryStateStore } from "@software-factory/foreman/fakes";
+import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
 
 const API = "kobikis/turncall-builder-api";
 const WEB = "kobikis/turncall-builder-web";
@@ -148,5 +149,33 @@ describe("SandcastleAgentRunner with read-only repos", () => {
     await runner.startRun(request, async (_event: RunEvent) => {});
 
     expect((await sandbox.next()).invocation.readOnlyRepos).toEqual([{ repo: WEB }]);
+  });
+
+  it("reads an Implementer's pinned copy at the same commit on a resumed turn, after a restart of the factory too", async () => {
+    const store = new InMemoryStateStore();
+    const sandbox = new ScriptedSandbox();
+    const pinned = [{ repo: API, branch: "factory/order-0c9e4f7a/integration", commit: "4b825dc642cb" }];
+    const request: RunRequest = {
+      role: "frontend",
+      prompt: "/mattpocock-skills:tdd Implement Ticket kobikis/turncall-builder-web#1: Export button",
+      orderId: "0c9e4f7a-1111-2222-3333-444455556666",
+      ticketId: `${WEB}#1`,
+      targetRepo: WEB,
+      image: "software-factory-sandbox:0123456789ab",
+      baseBranch: "factory/order-0c9e4f7a/integration",
+      readOnlyRepos: pinned,
+    };
+    const { runId } = await new SandcastleAgentRunner({ sandbox, store }).startRun(request, async () => {});
+    const first = await sandbox.next();
+    expect(first.invocation).toMatchObject({ targetRepo: WEB, readOnlyRepos: pinned });
+    first.stream(line.init("session-1"), line.result({ text: "Which columns?", sessionId: "session-1" })).exit();
+    await vi.waitFor(() => expect(store.text).toContain("session-1"));
+
+    const sandboxAfter = new ScriptedSandbox();
+    const restarted = new SandcastleAgentRunner({ sandbox: sandboxAfter, store });
+    expect(await restarted.reattach(runId, async () => {})).toBe("waiting");
+    await restarted.resumeRun(runId, "Id and total.");
+
+    expect((await sandboxAfter.next()).invocation.readOnlyRepos).toEqual(pinned);
   });
 });

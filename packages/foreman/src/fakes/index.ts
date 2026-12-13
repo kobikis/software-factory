@@ -421,6 +421,10 @@ export class InMemoryRepo implements Repo {
     return { sha, subject: change.message.split("\n")[0]! };
   }
 
+  async tip(targetRepo: string, branch: string): Promise<string | undefined> {
+    return this.tipOf(targetRepo, branch);
+  }
+
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
     return this.fileAt(targetRepo, branch, path);
   }

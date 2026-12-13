@@ -277,6 +277,18 @@ export function repoContract(
       expect(await repo.readFile(targetRepo, "factory/no-such-branch", "docs/recipe.md")).toBeUndefined();
     });
 
+    it("names a branch's tip commit, the merge commit a landing made included, and nothing for a branch it doesn't have", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      await repo.createBranch(targetRepo, integration);
+      const work = await commit("factory/order-1/ticket-1", "Work", { "a.ts": "1\n" }, integration);
+
+      expect(await repo.tip(targetRepo, "factory/order-1/ticket-1")).toBe(work);
+      const landed = await merge(repo, targetRepo, "factory/order-1/ticket-1");
+      if (!landed.merged) throw new Error("expected the work to land");
+      expect(await repo.tip(targetRepo, integration)).toBe(landed.commit);
+      expect(await repo.tip(targetRepo, "factory/no-such-branch")).toBeUndefined();
+    });
+
     it("names the files the given commits changed, each once, and nothing for no commits", { timeout }, async () => {
       const { repo, targetRepo, commit } = await makeSubject();
       await repo.createBranch(targetRepo, integration);

@@ -4,6 +4,7 @@ import { ticketRepo, type ConversationMessage, type OrderView, type RunView, typ
 import type { ForemanPorts, RunEvent } from "./ports/index.ts";
 import { requiredSecrets } from "./run-recipe.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /** The one Role whose Runs may ask for real credentials (ADR-0007). */
 export const CREDENTIALS_ROLE = "devops";
@@ -142,7 +143,7 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
       await context.openInboxItem({
         kind: "CredentialRequest",
         orderId: waiting.id,
-        title: `Grant real credentials (${listed(names)}) to the ${run.role.toUpperCase()} Run${ticket ? ` on Ticket #${ticket.id}: ${ticket.title}` : ""}`,
+        title: `Grant real credentials (${listed(names)}) to the ${run.role.toUpperCase()} Run${ticket ? ` on Ticket ${ticketName(order, ticket.id)}: ${ticket.title}` : ""}`,
         runId: run.id,
         ...(run.ticketId !== undefined && { ticketId: run.ticketId }),
         targetRepo,

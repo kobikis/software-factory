@@ -117,3 +117,33 @@ test("the spec Gate of a multi-repo Order shows its merge order, and why each re
   await expect(mergeOrder).toContainText(`${api}: its change is backward compatible, so it is safe on its own.`);
   await expect(mergeOrder).toContainText(`${web}: uses ${api}'s change, which is on main by then.`);
 });
+
+test("a multi-repo Order's page names each Ticket's repo, and its Integration Branch is one per repo", async ({ page }) => {
+  const { id, api, web } = twoRepos();
+  const request = `Export orders as CSV ${id}`;
+  await page.goto("/");
+  const dialog = await fillNewOrder(page, { request, targetRepo: api });
+  await dialog.getByRole("button", { name: "Add a Target Repo" }).click();
+  await dialog.getByLabel("Target Repo 2", { exact: true }).fill(web);
+  await dialog.getByRole("button", { name: "Start Order" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: request })).toBeVisible();
+  const orderPage = page.url().split("?")[0]!;
+  const conversation = page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  for (const [round, answer] of [[1, "1 yes, 2 yes"], [2, "1 an e2e test"]] as const) {
+    await expect(conversation.filter({ hasText: `Grilling round ${round}` })).toHaveCount(1);
+    await page.getByLabel("Your answer").fill(answer);
+    await page.getByRole("button", { name: "Send answer" }).click();
+  }
+  await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
+  await page.goto("/inbox");
+  await (await openInboxItem(page, request)).getByRole("button", { name: "Approve" }).click();
+
+  // The canned Tickets: the first in the api, the rest in web, each card named with its repo (the fake tracker numbers them).
+  await page.goto(`${orderPage}?tab=tickets`);
+  const webTicket = page.getByRole("listitem", { name: new RegExp(`^Ticket #${web}#\\d+$`) }).first();
+  await expect(webTicket).toContainText(new RegExp(`^${web}#\\d+`), { timeout: 15_000 });
+  await expect(webTicket).toContainText(new RegExp(`Blocked by ${api}#\\d+$`));
+  await expect(page.getByTestId("integration-branch-repos")).toHaveText("One in each of its 2 Target Repos, by that name");
+  await page.getByRole("tab", { name: /^Runs/ }).click();
+  await expect(page.getByRole("list", { name: "Runs" }).getByRole("link", { name: new RegExp(`^Ticket ${api}#\\d+ · `) }).first()).toBeVisible({ timeout: 15_000 });
+});

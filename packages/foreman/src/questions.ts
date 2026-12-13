@@ -4,9 +4,9 @@ import type { AgentQuestion } from "./ports/agent-runner.ts";
 import { isLens } from "./lenses.ts";
 
 /** The Inbox headline for a Ticket Run's Question: its Implementer's, or a read-only Reviewer's or Lens's (`reviewer`). */
-export function questionTitle(role: string, ticket: TicketView, reviewer = false): string {
+export function questionTitle(role: string, ticket: TicketView, reviewer = false, name = `#${ticket.id}`): string {
   const who = !reviewer ? "Implementer" : isLens(role) ? "Lens" : "Reviewer";
-  return `Answer the ${role.toUpperCase()} ${who} on Ticket #${ticket.id}: ${ticket.title}`;
+  return `Answer the ${role.toUpperCase()} ${who} on Ticket ${name}: ${ticket.title}`;
 }
 
 /** The Question as a tracker comment on its Ticket, so the Ticket's history holds it. */

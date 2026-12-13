@@ -6,6 +6,7 @@ import {
   lensVerdicts,
   plural,
   ticketAttempts,
+  ticketName,
   ticketRating,
   ticketSequence,
   ticketWaves,
@@ -49,8 +50,8 @@ export function TicketsTab({ order }: { order: OrderView }) {
           </div>
         ))}
       </div>
-      {order.integrationBranch !== undefined && <TicketCommits integrationBranch={order.integrationBranch} tickets={order.tickets} />}
-      <EvidenceMaps tickets={order.tickets} />
+      {order.integrationBranch !== undefined && <TicketCommits order={order} integrationBranch={order.integrationBranch} />}
+      <EvidenceMaps order={order} />
     </div>
   );
 }
@@ -65,7 +66,7 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
   return (
     <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
       <span className="flex justify-between gap-2 text-xs text-muted-foreground">
-        <span className="font-mono">#{ticket.id}</span>
+        <span className="font-mono">{ticketName(order, ticket.id)}</span>
         <span data-testid="ticket-state" className={cn("font-medium", tone.text)}>
           {ticket.state}
         </span>
@@ -125,7 +126,7 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
         </span>
       )}
       {sequence.blockedBy.length > 0 && (
-        <span className="text-xs text-muted-foreground">Blocked by {sequence.blockedBy.map((id) => `#${id}`).join(", ")}</span>
+        <span className="text-xs text-muted-foreground">Blocked by {sequence.blockedBy.map((id) => ticketName(order, id)).join(", ")}</span>
       )}
       {sequence.after.map((line) => (
         <span key={line} data-testid="ticket-sequenced-after" className="text-xs text-muted-foreground">
@@ -141,7 +142,8 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
  * acceptance criterion with the committed files that prove it, so the owner
  * sees the proof at the merge Gate. Nothing until a Ticket has one.
  */
-function EvidenceMaps({ tickets }: { tickets: readonly TicketView[] }) {
+function EvidenceMaps({ order }: { order: OrderView }) {
+  const { tickets } = order;
   const mapped = tickets.filter((ticket) => ticket.evidenceMap !== undefined);
   if (mapped.length === 0) return null;
   return (
@@ -154,7 +156,7 @@ function EvidenceMaps({ tickets }: { tickets: readonly TicketView[] }) {
         {mapped.map((ticket) => (
           <div key={ticket.id} id={`evidence-${ticket.id}`} className="flex scroll-mt-4 flex-col gap-1">
             <h3 className="m-0 text-xs font-medium">
-              <span className="font-mono text-muted-foreground">#{ticket.id}</span> {ticket.title}
+              <span className="font-mono text-muted-foreground">{ticketName(order, ticket.id)}</span> {ticket.title}
             </h3>
             <ol aria-label={`Evidence map of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-1.5 p-0 text-xs">
               {ticket.evidenceMap!.criteria.map((criterion) => (
@@ -184,7 +186,8 @@ function EvidenceMaps({ tickets }: { tickets: readonly TicketView[] }) {
 }
 
 /** What each Ticket landed on the Order's Integration Branch, Ticket by Ticket. */
-function TicketCommits({ integrationBranch, tickets }: { integrationBranch: string; tickets: readonly TicketView[] }) {
+function TicketCommits({ order, integrationBranch }: { order: OrderView; integrationBranch: string }) {
+  const { tickets } = order;
   return (
     <Card className="px-[18px] py-4">
       <section aria-labelledby="commits-heading" className="flex flex-col gap-3">
@@ -197,7 +200,7 @@ function TicketCommits({ integrationBranch, tickets }: { integrationBranch: stri
         {tickets.map((ticket) => (
           <div key={ticket.id} id={`commits-${ticket.id}`} data-testid="ticket-commits" className="flex scroll-mt-4 flex-col gap-1">
             <h3 className="m-0 text-xs font-medium">
-              <span className="font-mono text-muted-foreground">#{ticket.id}</span> {ticket.title}
+              <span className="font-mono text-muted-foreground">{ticketName(order, ticket.id)}</span> {ticket.title}
             </h3>
             {ticket.commits && ticket.commits.length > 0 ? (
               <ol aria-label={`Commits of Ticket #${ticket.id}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-xs">

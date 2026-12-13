@@ -79,7 +79,7 @@ import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.
 import { newRunsStatus } from "./factory-summary.ts";
 import { orderStatusAnswer } from "./order-status.ts";
 import { createPauses } from "./pauses.ts";
-import { orderTracker } from "./ticket-ids.ts";
+import { orderTracker, ticketName } from "./ticket-ids.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import type { CarriedSettings } from "./owner-settings.ts";
@@ -147,7 +147,7 @@ import { capEstimate } from "./cap-estimate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { chooseTargetRepo, chooseTargetRepos, type TargetRepoChoice } from "./target-repos.ts";
-import { otherTargetRepos, readOnlyReposNote } from "./read-only-repos.ts";
+import { otherIntegrationBranches, otherTargetRepos, readOnlyReposNote } from "./read-only-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
@@ -1013,7 +1013,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function startImplementerPass(order: OrderView, tracked: Ticket, pass: ImplementerPass): Promise<string | undefined> {
     const { roles } = order.tickets.find((candidate) => candidate.id === tracked.id)!;
-    const request = implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch);
+    const request = await readingOtherRepos(
+      order,
+      ticketRepo(order, tracked.id),
+      implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch),
+    );
     // A conflict pass starts with the Integration Branch's merge in progress (see landing.ts).
     const conflict = pass.conflict;
     return startTicketPass(
@@ -1022,6 +1026,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       { role: request.role, ticketId: tracked.id, ...(conflict !== undefined && { conflicts: conflict.paths, conflictsWith: conflict.tickets.map((other) => other.id) }) },
       tracked,
     );
+  }
+
+  /**
+   * An Implementer pass of a multi-repo Order, given read-only copies of the
+   * Order's other repos' Integration Branches, pinned where they stand as it
+   * starts, and told where they are. A one-repo Order's pass is as it was.
+   */
+  async function readingOtherRepos<Request extends { readonly prompt: string }>(order: OrderView, ownRepo: string, request: Request): Promise<Request> {
+    if (order.targetRepos.length < 2) return request;
+    const readOnlyRepos = await otherIntegrationBranches(order, ownRepo, (repo, branch) => ports.repo.tip(repo, branch));
+    return { ...request, prompt: `${request.prompt}\n\n${readOnlyReposNote(order, ownRepo, readOnlyRepos)}`, readOnlyRepos };
   }
 
   /**
@@ -1840,7 +1855,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     await openInboxItem({
       kind: "FailedTicket",
-      title: failedTicketTitle(ticket, repeated),
+      title: failedTicketTitle(ticket, repeated, ticketName(order, ticketId)),
       orderId: order.id,
       ticketId,
       attempts,
@@ -1872,7 +1887,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await changeTicket(waiting, ticketId, { state: "NeedsInfo" });
     await openInboxItem({
       kind: "Question",
-      title: questionTitle(run.role, ticket, run.reviewer === true),
+      title: questionTitle(run.role, ticket, run.reviewer === true, ticketName(order, ticketId)),
       orderId: order.id,
       ticketId,
       runId: run.id,
@@ -2110,7 +2125,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const started = await launchRun(
       orders.get(order.id)!,
       {
-        ...implementerPassRequest(ticket.roles, ticket.id, await implementerPassPrompt(published, ticket.roles), baseBranch),
+        ...(await readingOtherRepos(
+          orders.get(order.id)!,
+          ticket.targetRepo,
+          implementerPassRequest(ticket.roles, ticket.id, await implementerPassPrompt(published, ticket.roles), baseBranch),
+        )),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),
         diffCheck: diffCheck.rules,
@@ -2128,13 +2147,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * The Order's Integration Branch, created in its first Target Repo before
-   * its first Ticket Run, and in `targetRepo` (a Ticket's) before that repo's
-   * Ticket Runs: creating it there again does nothing. Undefined if it can't be created.
+   * The Order's Integration Branch: one per Target Repo, under the same name,
+   * each created in its repo before the Order's first Ticket Run, so every
+   * Implementer can read the others' (#208). A Ticket's repo gets it again
+   * before that repo's Ticket Runs, should it lack it (creating it again does
+   * nothing). Undefined if it can't be created.
    */
   async function ensureIntegrationBranch(order: OrderView, targetRepo: string): Promise<string | undefined> {
     const branch = order.integrationBranch ?? integrationBranchOf(order.id);
-    const repos = order.integrationBranch === undefined ? [...new Set([order.targetRepo, targetRepo])] : targetRepo === order.targetRepo ? [] : [targetRepo];
+    const repos = order.integrationBranch === undefined ? [...new Set([...order.targetRepos, targetRepo])] : targetRepo === order.targetRepo ? [] : [targetRepo];
     try {
       for (const repo of repos) await ports.repo.createBranch(repo, branch);
     } catch (error) {

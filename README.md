@@ -41,6 +41,9 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
                    Reviewers read it and send it back if needed,
                    then it joins the Order's branch. If it clashes with work
                    that landed meanwhile, an agent resolves the conflict.
+                 On several repos, each repo has its own branch for the
+                 Order, and an Implementer reads the other repos' branches
+                 (as they stood when it started) but writes only its own.
  5. Verifying    A Verifier runs the app and tries secret test scenarios
                  that the builders never saw.
  6. Merge        One pull request, with evidence and cost.      → you approve it   ✋

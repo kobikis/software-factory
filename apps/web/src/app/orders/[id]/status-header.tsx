@@ -1,7 +1,7 @@
 "use client";
 
 import type { OrderView } from "@software-factory/foreman";
-import { durationText, isOpenOrder, newRunsStatus, orderStatus, type StatusWait } from "@software-factory/foreman/client";
+import { durationText, isOpenOrder, newRunsStatus, orderStatus, ticketName, type StatusWait } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useForemanOrders } from "@/hooks/use-foreman";
@@ -46,7 +46,7 @@ export function StatusHeader({ order }: { order: OrderView }) {
         {status.next.map((ticket) => (
           <li key={ticket.ticketId}>
             <span className="font-medium text-foreground">
-              #{ticket.ticketId} {ticket.title}
+              {ticketName(order, ticket.ticketId)} {ticket.title}
             </span>
             <span className="text-muted-foreground"> · {ticket.blockedOn}</span>
           </li>
