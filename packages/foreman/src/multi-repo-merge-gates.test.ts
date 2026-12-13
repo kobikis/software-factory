@@ -352,6 +352,58 @@ describe("a merge Gate in a repo the Order changed nothing in", () => {
   });
 });
 
+describe("a merge Gate in a repo whose Tickets landed nothing", () => {
+  it("isn't opened either: its Integration Branch has no commit to merge", async () => {
+    const { ports, order, gateOf, repoGate, pullRequest, approve, ticket, passVerifying, texts } = await multiRepoOrder([
+      { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+      { key: "W1", repo: WEB, title: "Export button", body: "Already there.", roles: ["frontend"], risk: "low", blockedBy: [] },
+    ]);
+    const sha = await ports.repo.commit(API, "factory/work-api", "Export endpoint", { "src/export.ts": "done\n" }, order().integrationBranch);
+    await ports.agentRunner.finishReviewed(ticket("Export endpoint").runId!, "Built it.", { branch: "factory/work-api", commits: [sha] });
+    // The button was already there: its Ticket ends without a commit.
+    await ports.agentRunner.finishReviewed(ticket("Export button").runId!, "Nothing to change: the button exists.");
+    await passVerifying();
+
+    expect(order().phase).toBe("MergeGate");
+    expect(repoGate(WEB)).toEqual({ targetRepo: WEB, state: "unchanged" });
+    expect(pullRequest(WEB)).toBeUndefined();
+    expect(texts()).toContain(`None of the Order's Tickets in ${WEB} landed a commit, so it has no merge Gate there.`);
+    await approve(gateOf(API));
+    expect(order().phase).toBe("Retro");
+  });
+});
+
+describe("a GitHub repo's merge Gate whose PR couldn't be opened", () => {
+  it("tries again later rather than staying open with no PR", async () => {
+    const { ports, gateOf, repoGate, texts } = await atMergeGates(
+      [
+        { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+        { key: "W1", repo: WEB, title: "Export button", body: "A button.", roles: ["frontend"], risk: "low", blockedBy: [] },
+      ],
+      [API, WEB],
+      (fake) => {
+        const propose = fake.repoHost.proposeBranch.bind(fake.repoHost);
+        let down = true;
+        fake.repoHost.proposeBranch = async (input) => {
+          if (down && input.targetRepo === WEB) {
+            down = false;
+            throw new Error("GitHub is down.");
+          }
+          return propose(input);
+        };
+      },
+    );
+
+    expect(texts()).toContain(`${WEB}: Couldn't open the merge PR: GitHub is down. It's tried again in 5 minutes.`);
+    expect(gateOf(WEB)).toBeUndefined();
+    expect(repoGate(WEB)).toMatchObject({ state: "open" });
+
+    await ports.clock.advance(5 * 60_000);
+
+    expect(gateOf(WEB)).toMatchObject({ targetRepo: WEB });
+  });
+});
+
 describe("a Local-repo Order's merge Gates", () => {
   it("order by merge alone: the dependent's branch is delivered once the owner merged the earlier one", async () => {
     const { ports, order, gateOf, repoGate, texts } = await atMergeGates(

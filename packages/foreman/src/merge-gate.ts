@@ -74,6 +74,8 @@ export function deliveryRetryBackoffMs(tries: number): number {
 }
 
 /** The title of the Ticket filed when main conflicts with the Integration Branch. */
+/** How long a multi-repo Order's GitHub Gate that couldn't be prepared (main not merged in, its PR not opened) waits to try again. */
+export const PREPARE_RETRY_MS = 5 * 60_000;
 export const MERGE_MAIN_TITLE = "Merge main into the Integration Branch";
 
 /** What the Order merges as: its spec's title, or else its request. */
@@ -249,9 +251,10 @@ export function createMergeGate(deps: MergeGateDeps) {
       if (order.phase !== "MergeGate") return;
       const gate = repoGateOf(order, targetRepo);
       if (gate !== undefined && gate.state !== "waiting") continue;
-      if (!order.tickets.some((ticket) => ticket.targetRepo === targetRepo)) {
+      const nothing = await nothingToMerge(order, targetRepo);
+      if (nothing !== undefined) {
         const unchanged = withRepoGate(order, targetRepo, () => ({ targetRepo, state: "unchanged" }));
-        await deps.post(unchanged, { author: "Factory", text: `The Order changed nothing in ${targetRepo}, so it has no merge Gate there.` });
+        await deps.post(unchanged, { author: "Factory", text: nothing });
         await deps.repoFreed(targetRepo);
         continue;
       }
@@ -265,6 +268,23 @@ export function createMergeGate(deps: MergeGateDeps) {
       withRepoGate(order, targetRepo, ({ waitsFor: _, ...current }) => ({ ...current, state: "open" }));
       await prepareRepo(orderId, targetRepo);
     }
+  }
+
+  /**
+   * Why a multi-repo Order's repo has nothing to merge, if so: it has no
+   * Tickets, or none of them landed a commit on its Integration Branch (each
+   * ended without a change). Undefined if it has, or if its branch couldn't
+   * be read (its Gate is prepared, and says what went wrong).
+   */
+  async function nothingToMerge(order: OrderView, targetRepo: string): Promise<string | undefined> {
+    if (!order.tickets.some((ticket) => ticket.targetRepo === targetRepo)) return `The Order changed nothing in ${targetRepo}, so it has no merge Gate there.`;
+    if (order.integrationBranch === undefined) return undefined;
+    try {
+      if ((await ports.repo.log(targetRepo, order.integrationBranch)).length > 0) return undefined;
+    } catch {
+      return undefined;
+    }
+    return `None of the Order's Tickets in ${targetRepo} landed a commit, so it has no merge Gate there.`;
   }
 
   /** Prepares the repo's Gate: main merged into its Integration Branch, which is pushed to its PR (or delivered). */
@@ -290,7 +310,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       brought = outcome.commits.length;
       head = outcome.commit;
     } catch (error) {
-      await sayOnce(orderId, about(order, targetRepo, `Couldn't merge main into the Integration Branch: ${errorText(error)}`));
+      await couldNotPrepare(orderId, targetRepo, generation, `Couldn't merge main into the Integration Branch: ${errorText(error)}`);
       return;
     }
     let pullRequest: RepoPullRequest;
@@ -307,7 +327,7 @@ export function createMergeGate(deps: MergeGateDeps) {
         await deliveryRefused(orderId, targetRepo, errorText(error));
         return;
       }
-      await sayOnce(orderId, about(order, targetRepo, `Couldn't open the merge PR: ${errorText(error)}`));
+      await couldNotPrepare(orderId, targetRepo, generation, `Couldn't open the merge PR: ${errorText(error)}`);
       return;
     }
     if (isDelivered(pullRequest)) {
@@ -318,6 +338,25 @@ export function createMergeGate(deps: MergeGateDeps) {
     await deps.post(pushed, { author: "Factory", text: about(order, targetRepo, deliveryLead(order, targetRepo, pullRequest, brought)) });
     startedChecking.set(key, ports.clock.now().getTime());
     await readChecks(orderId, targetRepo, generation);
+  }
+
+  /**
+   * The repo's Gate couldn't be prepared, for `why`. A multi-repo Order's
+   * GitHub Gate tries again after PREPARE_RETRY_MS while nothing else
+   * prepared it, so the Order doesn't wait on a Gate with no PR (a Local
+   * repo's is tried again on the Foreman's timer; a one-repo Order's after a
+   * restart, as before).
+   */
+  async function couldNotPrepare(orderId: string, targetRepo: string, generation: number, why: string): Promise<void> {
+    const order = deps.order(orderId);
+    if (!hasRepoGates(order) || isLocalRepo(targetRepo)) {
+      await sayOnce(orderId, about(order, targetRepo, why));
+      return;
+    }
+    await sayOnce(orderId, about(order, targetRepo, `${why} It's tried again in ${duration(PREPARE_RETRY_MS)}.`));
+    deps.later(PREPARE_RETRY_MS, async () => {
+      if (generations.get(keyOf(orderId, targetRepo)) === generation && atGate(deps.order(orderId), targetRepo)) await prepareRepo(orderId, targetRepo);
+    });
   }
 
   /**
