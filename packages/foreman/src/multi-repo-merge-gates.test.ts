@@ -477,3 +477,30 @@ describe("a restart while a merged repo's Checks on main are read", () => {
     expect(gates()).toEqual([expect.objectContaining({ targetRepo: WEB })]);
   });
 });
+
+describe("a multi-repo Order's agent prompts", () => {
+  it("name each Ticket with its repo, as the owner reads it, never #owner/name#n", async () => {
+    const context = await atMergeGates([
+      { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+      { key: "W1", repo: WEB, title: "Export button", body: "A button.", roles: ["frontend"], risk: "low", blockedBy: [] },
+    ]);
+    const { foreman, ports, orderId, gateOf, latestRun, ticket } = context;
+    const prompts = () => ports.agentRunner.runs.filter((run) => run.request.orderId === orderId).map((run) => run.request.prompt);
+    const web = ticket("Export button").id;
+    expect(web).toBe(`${WEB}#1`);
+
+    const implementer = prompts().find((prompt) => prompt.includes("Implement Ticket") && prompt.includes("Export button"))!;
+    expect(implementer).toContain(`Implement Ticket ${WEB}#1: Export button`);
+    const reviewer = prompts().find((prompt) => prompt.includes("You are the") && prompt.includes("Export button"))!;
+    expect(reviewer).toContain(`for Ticket ${WEB}#1: Export button`);
+    expect(reviewer).toContain(`of Ticket ${WEB}#1.`);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(WEB)!.id, decision: "reject", comment: "Needs a loading state.", backTo: "Building", from: "ui" });
+    const feedback = latestRun().request.prompt;
+    // The api is the Order's first repo: its Tickets keep their bare ids (the spec issue took #1).
+    expect(ticket("Export endpoint").id).toBe("2");
+    expect(feedback).toContain(`- ${API}#2 Export endpoint`);
+    expect(feedback).toContain(`- ${WEB}#1 Export button`);
+    for (const prompt of prompts()) expect(prompt).not.toContain(`#${WEB}`);
+  });
+});

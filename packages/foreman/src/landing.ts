@@ -157,13 +157,13 @@ export function createLanding(deps: LandingDeps) {
     try {
       const targetRepo = ticketRepo(order, ticketId);
       const incoming = new Set((await deps.repo.log(targetRepo, into, branch)).map((commit) => commit.sha));
-      const tickets: { id: string; title: string; paths: string[] }[] = [];
+      const tickets: { id: string; name: string; title: string; paths: string[] }[] = [];
       for (const other of order.tickets.filter((candidate) => candidate.targetRepo === targetRepo)) {
         const shas = (other.commits ?? []).map((commit) => commit.sha).filter((sha) => incoming.has(sha));
         if (other.id === ticketId || shas.length === 0) continue;
         const changed = new Set(await deps.repo.changedFiles(targetRepo, shas));
         const touched = paths.filter((path) => changed.has(path));
-        if (touched.length > 0) tickets.push({ id: other.id, title: other.title, paths: touched });
+        if (touched.length > 0) tickets.push({ id: other.id, name: ticketName(order, other.id), title: other.title, paths: touched });
       }
       return tickets;
     } catch (error) {

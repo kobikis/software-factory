@@ -220,8 +220,8 @@ export interface ConflictPass {
   readonly integrationBranch: string;
   /** The conflicted paths, sorted. */
   readonly paths: readonly string[];
-  /** The Tickets whose landed work changed those paths, each with the conflicted paths it changed. */
-  readonly tickets: readonly { readonly id: string; readonly title: string; readonly paths: readonly string[] }[];
+  /** The Tickets whose landed work changed those paths, each with the conflicted paths it changed (and its name, as `ticketName` gives it, when not `#id`). */
+  readonly tickets: readonly { readonly id: string; readonly name?: string; readonly title: string; readonly paths: readonly string[] }[];
   /** The owner asked for this pass after an earlier one left the same conflict ("Resolve the conflict"). */
   readonly again?: boolean;
 }
@@ -229,7 +229,7 @@ export interface ConflictPass {
 /** A conflict pass's instructions: the merge in progress, each conflicted path with the Tickets that changed it, and how to resolve. */
 export function conflictPassInstructions({ integrationBranch, paths, tickets, again }: ConflictPass): readonly string[] {
   const changedBy = (path: string) => {
-    const by = tickets.filter((ticket) => ticket.paths.includes(path)).map((ticket) => `Ticket #${ticket.id}: ${ticket.title}`);
+    const by = tickets.filter((ticket) => ticket.paths.includes(path)).map((ticket) => `Ticket ${ticket.name ?? `#${ticket.id}`}: ${ticket.title}`);
     return by.length === 0 ? "" : ` (changed by ${by.join("; ")})`;
   };
   return [
@@ -251,13 +251,15 @@ export function conflictPassInstructions({ integrationBranch, paths, tickets, ag
 /**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
  * it, the skill packs of its Roles less the Role-pack skills the owner
- * disabled (`disabled`), and what the pass is for.
+ * disabled (`disabled`), and what the pass is for. `name` is the Ticket as
+ * the Order names it (`ticketName`): `#3`, or `owner/name#3` in a multi-repo Order.
  */
 export function implementerPrompt(
   ticket: Ticket,
   roles: readonly string[],
   { findings, evidenceProblems, from = "review", conflict }: ImplementerPass = {},
   disabled: ReadonlySet<string> = new Set(),
+  name = `#${ticket.id}`,
 ): string {
   const task =
     conflict !== undefined
@@ -272,7 +274,7 @@ export function implementerPrompt(
   const skills = skillPackOf(roles, disabled);
   const { editablePaths } = implementerPermissions(roles);
   return [
-    skillPrompt(IMPLEMENTER_SKILL, `${task} Ticket #${ticket.id}: ${ticket.title}`),
+    skillPrompt(IMPLEMENTER_SKILL, `${task} Ticket ${name}: ${ticket.title}`),
     "",
     ticket.body,
     "",

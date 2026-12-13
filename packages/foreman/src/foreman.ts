@@ -285,7 +285,7 @@ function resplitPrompt(reason: string): string {
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
 function ticketingPrompt(order: OrderView, spec: SpecView): string {
   return [
-    skillPrompt("to-tickets", `the approved spec, Ticket #${spec.ticketId}: ${spec.title}`),
+    skillPrompt("to-tickets", `the approved spec, Ticket ${ticketName(order, spec.ticketId)}: ${spec.title}`),
     "",
     "The approved spec:",
     spec.body,
@@ -310,7 +310,7 @@ function feedbackTicketingPrompt(order: OrderView, comment: string, targetRepo?:
     ...(merged.length > 0 ? [`Already merged into main, so no Ticket may change them: ${merged.join(", ")}.`, ""] : []),
     ...(order.spec ? ["The approved spec, for context:", order.spec.body, ""] : []),
     "The Tickets already built:",
-    ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
+    ...order.tickets.map((ticket) => `- ${ticketName(order, ticket.id)} ${ticket.title}`),
     "",
     "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
     ...ticketFormat(order),
@@ -1052,7 +1052,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const request = await readingOtherRepos(
       order,
       ticketRepo(order, tracked.id),
-      implementerPassRequest(roles, tracked.id, await implementerPassPrompt(tracked, roles, pass), order.integrationBranch),
+      implementerPassRequest(roles, tracked.id, await implementerPassPrompt(order, tracked, roles, pass), order.integrationBranch),
     );
     // A conflict pass starts with the Integration Branch's merge in progress (see landing.ts).
     const conflict = pass.conflict;
@@ -1080,14 +1080,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * less the Role-pack Built-in skills the owner disabled now. A library that
    * can't be read disables none.
    */
-  async function implementerPassPrompt(ticket: Ticket, roles: readonly string[], pass: ImplementerPass = {}): Promise<string> {
+  async function implementerPassPrompt(order: OrderView, ticket: Ticket, roles: readonly string[], pass: ImplementerPass = {}): Promise<string> {
     let disabled: ReadonlySet<string> = new Set();
     try {
       disabled = await skills.disabledBuiltIns();
     } catch (error) {
       console.error("Foreman could not read which Built-in skills are disabled; the Implementer gets its full Role packs", error);
     }
-    return implementerPrompt(ticket, roles, pass, disabled);
+    return implementerPrompt(ticket, roles, pass, disabled, ticketName(order, ticket.id));
   }
 
   /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
@@ -2187,7 +2187,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         ...(await readingOtherRepos(
           orders.get(order.id)!,
           ticket.targetRepo,
-          implementerPassRequest(ticket.roles, ticket.id, await implementerPassPrompt(published, ticket.roles), baseBranch),
+          implementerPassRequest(ticket.roles, ticket.id, await implementerPassPrompt(order, published, ticket.roles), baseBranch),
         )),
         ...(Object.keys(secrets).length > 0 && { secrets }),
         ...(finishCheck.request && { finishCheck: finishCheck.request }),

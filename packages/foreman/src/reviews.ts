@@ -43,12 +43,13 @@ export function reviewerPrompt(
   finishCheck?: FinishCheck,
   evidenceMap?: EvidenceMap,
   contradiction?: string,
+  name = `#${ticket.id}`,
 ): string {
   const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
   return [
-    skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket #${ticket.id}: ${ticket.title}, ${perspective}`),
+    skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket ${name}: ${ticket.title}, ${perspective}`),
     "",
-    `You are the ${reviewerName(role)} of Ticket #${ticket.id}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
+    `You are the ${reviewerName(role)} of Ticket ${name}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
     `As the ${reviewerName(role)}, look hardest at ${reviewFocusOf(role)}.`,
     "",
     "The Ticket, which is the spec for this review:",
@@ -204,6 +205,7 @@ export function createReviews(deps: ReviewsDeps) {
           order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
           order.tickets.find((ticket) => ticket.id === tracked.id)?.evidenceMap,
           contradiction,
+          ticketName(order, tracked.id),
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },
