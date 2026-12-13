@@ -236,8 +236,25 @@ export function createMergeGate(deps: MergeGateDeps) {
    */
   async function prepare(orderId: string): Promise<void> {
     const order = deps.order(orderId);
-    if (hasRepoGates(order)) await advance(orderId);
-    else await prepareRepo(orderId, order.targetRepo);
+    if (!hasRepoGates(order)) {
+      await prepareRepo(orderId, order.targetRepo);
+      return;
+    }
+    await resumeAfterMerge(orderId);
+    await advance(orderId);
+  }
+
+  /**
+   * Back at its Gates after going back to Building: a merged repo's Checks
+   * on main that were still being read are read again, and failed ones are
+   * put in front of the owner again (both stopped when the Order left).
+   */
+  async function resumeAfterMerge(orderId: string): Promise<void> {
+    for (const gate of deps.order(orderId).mergeGates ?? []) {
+      if (gate.state !== "merged") continue;
+      if (gate.afterMerge?.state === "checking") await readAfterMerge(orderId, gate.targetRepo, nextGeneration(afterKeyOf(orderId, gate.targetRepo)));
+      if (gate.afterMerge?.state === "failed" && !afterMergeItemOf(orderId, gate.targetRepo)) await askAfterMerge(orderId, gate.targetRepo);
+    }
   }
 
   /**
@@ -477,6 +494,12 @@ export function createMergeGate(deps: MergeGateDeps) {
       .find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId && (item.targetRepo ?? targetRepo) === targetRepo);
   }
 
+  function afterMergeItemOf(orderId: string, targetRepo: string): PostMergeChecksItem | undefined {
+    return deps
+      .inbox()
+      .find((item): item is PostMergeChecksItem => item.kind === "PostMergeChecks" && item.orderId === orderId && item.targetRepo === targetRepo);
+  }
+
   function refusedItemOf(orderId: string, targetRepo: string): DeliveryRefusedItem | undefined {
     return deps
       .inbox()
@@ -607,6 +630,9 @@ export function createMergeGate(deps: MergeGateDeps) {
     if (!hasRepoGates(order)) return;
     for (const targetRepo of order.targetRepos) {
       const gate = repoGateOf(deps.order(orderId), targetRepo);
+      // A merged repo's failed Checks on main wait for the Order to be back at its Gates: Stop would abandon it while it builds.
+      const afterMerge = afterMergeItemOf(orderId, targetRepo);
+      if (afterMerge) await deps.closeInboxItem(afterMerge, { outcome: "Withdrawn", comment: why });
       if (gate === undefined || repoMerged(deps.order(orderId), targetRepo)) continue;
       nextGeneration(keyOf(orderId, targetRepo));
       for (const item of [openItemOf(orderId, targetRepo), refusedItemOf(orderId, targetRepo)]) {
@@ -795,17 +821,25 @@ export function createMergeGate(deps: MergeGateDeps) {
       await advance(orderId);
       return;
     }
-    const waitingRepos = dependentsOf(settled, targetRepo).filter((repo) => !repoMerged(settled, repo));
-    await deps.post(settled, {
+    await askAfterMerge(orderId, targetRepo);
+  }
+
+  /** The repo's Checks on main after its merge failed: the owner chooses whether the Gates waiting for it go on. */
+  async function askAfterMerge(orderId: string, targetRepo: string): Promise<void> {
+    const order = deps.order(orderId);
+    const gate = repoGateOf(order, targetRepo)!;
+    const { checks, commit } = gate.afterMerge!;
+    const waitingRepos = dependentsOf(order, targetRepo).filter((repo) => !repoMerged(order, repo));
+    await deps.post(order, {
       author: "Factory",
       text: `${targetRepo}'s Checks on main after its merge didn't pass (${checksSummary(checks)}), so the merge Gate of ${waitingRepos.join(" and ")} stays closed until you choose.`,
     });
     await deps.openInboxItem({
       kind: "PostMergeChecks",
       orderId,
-      title: `${targetRepo}'s Checks failed on main after merging ${titleOf(settled)}`,
+      title: `${targetRepo}'s Checks failed on main after merging ${titleOf(order)}`,
       targetRepo,
-      pullRequest,
+      pullRequest: gate.mergeGate!.pullRequest,
       ...(commit !== undefined && { commit }),
       checks,
       waiting: waitingRepos,

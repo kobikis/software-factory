@@ -319,6 +319,38 @@ describe("rejecting one repo's merge Gate", () => {
     expect(ticketing.request.prompt).toContain(`Cut Tickets in ${WEB} only`);
   });
 
+  it("withdraws a merged repo's failed Checks on main from the owner until the Order is back at its Gates", async () => {
+    const context = await atMergeGates(
+      [
+        { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+        { key: "W1", repo: WEB, title: "Export button", body: "A button.", roles: ["frontend"], risk: "low", blockedBy: [] },
+        { key: "D1", repo: DOCS, title: "Export docs", body: "Document /export.", roles: ["frontend"], risk: "low", blockedBy: ["A1"] },
+      ],
+      [API, WEB, DOCS],
+      (fake) => fake.repoHost.setPostMergeCi(API, [{ name: "publish image", state: "failed" }]),
+    );
+    const { foreman, ports, orderId, order, gateOf, approve, latestRun } = context;
+    const afterMerge = () => foreman.inbox().filter((item) => item.kind === "PostMergeChecks" && item.orderId === orderId);
+    await approve(gateOf(API));
+    const failed = afterMerge()[0]!;
+    expect(failed).toMatchObject({ targetRepo: API, waiting: [DOCS] });
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(WEB)!.id, decision: "reject", comment: "Needs a loading state.", backTo: "Building", from: "ui" });
+
+    // Stop would abandon an Order that is building again: the item is gone until the Order is back at its Gates.
+    expect(afterMerge()).toEqual([]);
+    expect(foreman.resolvedInbox().find((item) => item.id === failed.id)).toMatchObject({ resolution: { outcome: "Withdrawn" } });
+    await ports.agentRunner.finish(latestRun().runId, ticketsMessage([{ key: "W2", repo: WEB, title: "Loading state", body: "Spinner.", roles: ["frontend"], risk: "low", blockedBy: [] }]));
+    await context.buildAll();
+    await context.passVerifying();
+
+    expect(order().phase).toBe("MergeGate");
+    expect(afterMerge()).toEqual([expect.objectContaining({ targetRepo: API, waiting: [DOCS] })]);
+    expect(gateOf(DOCS)).toBeUndefined();
+    await approve(afterMerge()[0]);
+    expect(gateOf(DOCS)).toMatchObject({ targetRepo: DOCS });
+  });
+
   it("withdraws the Order's other open Gate until Verifying passes again", async () => {
     const { foreman, gateOf, repoGate } = await atMergeGates(INDEPENDENT);
     const api = gateOf(API)!;
