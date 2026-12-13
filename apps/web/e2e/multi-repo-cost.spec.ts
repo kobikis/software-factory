@@ -25,6 +25,8 @@ test("a multi-repo Order's spec Gate estimates each repo, and its Order page bre
     await expect(conversation.filter({ hasText: `Grilling round ${round}` })).toHaveCount(1);
     await page.getByLabel("Your answer").fill(answer);
     await page.getByRole("button", { name: "Send answer" }).click();
+    // The box clears once the answer is sent: an answer typed before then would be cleared with it.
+    await expect(page.getByLabel("Your answer")).toHaveValue("");
   }
   await expect(page.getByTestId("order-phase")).toHaveText("Spec Gate");
 
