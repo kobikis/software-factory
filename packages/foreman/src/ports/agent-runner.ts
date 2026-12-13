@@ -221,6 +221,54 @@ export interface RunRequest {
    * branch aren't the Run's: the runner leaves them out of `RunFinished.commits`.
    */
   readonly mergeAtStart?: string;
+  /**
+   * A Verifier Run's Companion repos (#203): the apps of other repos its
+   * Target Repo's app needs running, from its Run Recipe's Companions
+   * section. Before each of the Run's turns, the runner starts each one in a
+   * sandbox of its own, from `ref`, in `image`, booted with `boot`, and
+   * waits until it passes its health check and listens on `port`, where the
+   * Run's own sandbox reaches it as `localhost:<port>`; it stops them when
+   * the turn ends. One that doesn't come up fails the Run with
+   * a reason naming its repo. Finish checks and other Runs have none.
+   */
+  readonly companions?: readonly CompanionApp[];
+}
+
+/** A Companion repo's app, as a Verifier Run's runner starts it beside the Run's sandbox. */
+export interface CompanionApp {
+  /** The Companion repo, as `owner/name`. */
+  readonly repo: string;
+  /**
+   * The branch of the Companion repo its app runs from. None: the repo's
+   * default branch as it is on its host when the turn starts. (A Companion
+   * repo the Order changes will run from the Order's Integration Branch
+   * there, #212.)
+   */
+  readonly ref?: string;
+  /** Its Repo image (ADR-0018): the image its own Runs start in now. */
+  readonly image: string;
+  /** The port its app must listen on, from the Companions section. */
+  readonly port: number;
+  /** How its app is started, from its own Run Recipe on its default branch. */
+  readonly boot: CompanionBoot;
+  /**
+   * The dev values of its own Run Recipe's Required secrets, by name: for
+   * its app's process only, never the Verifier's, and never saved, logged or
+   * baked into an image (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+/** The shell commands that start a Companion repo's app, from its Run Recipe, run from its repo's root. */
+export interface CompanionBoot {
+  /** Its Boot command, which keeps running: started in the background. */
+  readonly boot: string;
+  /** Its Seed command, run once Boot has started; none when the recipe says None. */
+  readonly seed?: string;
+  /** Its Health check command, tried until it passes. */
+  readonly healthCheck: string;
+  /** How long the health check may take to pass, in seconds. */
+  readonly healthCheckSeconds: number;
 }
 
 /** What a resumed turn gets besides the owner's reply. */
