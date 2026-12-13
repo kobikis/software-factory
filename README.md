@@ -29,7 +29,9 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
  1. Grilling     A PM agent asks you rounds of questions, each with a suggested answer.
  2. Spec         The PM writes a spec.                          → you approve it   ✋
  3. Tickets      The spec is cut into small Tickets, in order. Tickets that
-                 change the same files are built one after another.
+                 change the same files are built one after another. In an
+                 Order on several repos, each Ticket changes one of them,
+                 and a Ticket can wait for one in another repo.
  4. Building     For each Ticket:
                    an Implementer writes the code and tests, and can't stop
                    until the repo's tests pass,
@@ -55,7 +57,7 @@ Agents work inside locked-down Docker containers on your Mac. They can't see you
 | --- | --- |
 | **Order** | One request you gave the factory, from first question to merged PR. |
 | **Target Repo** | A repo an Order changes: `owner/name` on GitHub, or a folder on your Mac. An Order has one or more. |
-| **Ticket** | One small piece of the work, built and reviewed on its own. |
+| **Ticket** | One small piece of the work, built and reviewed on its own, in one Target Repo. |
 | **Run** | One agent working on one step, in its own sandbox. |
 | **PM, Implementer, Reviewer, Verifier** | The agents' jobs: plan, build, review, test. |
 | **Lens** | An extra Reviewer for security, privacy or doubt, added when a Ticket is risky. |

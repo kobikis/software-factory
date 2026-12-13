@@ -429,6 +429,8 @@ export const REJECT_BACK_TO = "back_to";
 
 /** Slack caps a section's text at 3000 characters. */
 const SECTION_LIMIT = 2900;
+/** At most this much of a spec Gate's merge order goes above the spec, so the spec still shows. */
+const MERGE_ORDER_LIMIT = 1000;
 
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
@@ -476,8 +478,10 @@ function inboxDetail(item: InboxItem): string {
     case "SpecGate": {
       // Approve here sets no ceiling: the cap follows the estimate (the web Inbox takes one).
       const repos = item.targetRepos === undefined ? "" : `_Target Repos: ${escapeMrkdwn(item.targetRepos.join(", "))}_\n\n`;
+      const mergeOrder = item.mergeOrder === undefined ? "" : `*Merge order*\n${escapeMrkdwn(truncate(item.mergeOrder, MERGE_ORDER_LIMIT))}\n\n`;
       const estimate = item.estimate === undefined ? "" : `_${escapeMrkdwn(capEstimateText(item.estimate))}_\n\n`;
-      return repos + estimate + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - repos.length - estimate.length));
+      const lead = repos + mergeOrder + estimate;
+      return lead + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - lead.length));
     }
     case "Onboarding": {
       const lead = !item.pullRequest

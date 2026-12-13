@@ -2,6 +2,7 @@ import type { CapEstimate } from "./cap-estimate.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { OwnerResolution, SpecGateItem } from "./inbox.ts";
+import { specMergeOrder } from "./merge-order.ts";
 import type { OrderView, SpecView } from "./orders.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
 import { isPositiveAmount } from "./settings.ts";
@@ -61,6 +62,7 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       if (order.spec) await supersede(order, order.spec.ticketId, ticketId);
 
       const spec: SpecView = { ticketId, url, title, body };
+      const mergeOrder = order.targetRepos.length > 1 ? specMergeOrder(body, order.targetRepos) : undefined;
       const atGate = deps.save({ ...deps.order(order.id), phase: "SpecGate", spec });
       await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
       await deps.openInboxItem({
@@ -71,6 +73,8 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
         estimate: deps.estimateCap(atGate),
         // A multi-repo Order's owner approves exactly the repos that will change.
         ...(atGate.targetRepos.length > 1 && { targetRepos: atGate.targetRepos }),
+        // ...and the order they merge in, with why each is safe on its own in it.
+        ...(mergeOrder !== undefined && { mergeOrder: mergeOrder.text }),
       });
     },
 

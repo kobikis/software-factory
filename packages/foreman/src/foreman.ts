@@ -151,6 +151,7 @@ import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 import { derivedEdges, SHARED_FILES } from "./touches.ts";
+import { MERGE_ORDER_HEADING, mergeOrderLines, repoDependencies, specMergeOrder } from "./merge-order.ts";
 import { createVerifying } from "./verifying.ts";
 import { createChangelog } from "./changelog.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
@@ -215,11 +216,35 @@ function specPrompt(order: OrderView): string {
     "The grilling transcript:",
     transcript(order),
     "",
+    ...(order.targetRepos.length > 1 ? mergeOrderRequest(order) : []),
     "Don't publish the spec yourself. End with the full spec in markdown as your final message, starting with a `# Title` line.",
   ].join("\n");
 }
 
+/** What a multi-repo Order's spec must say about the order its repos reach main in, which the spec Gate shows. */
+function mergeOrderRequest(order: OrderView): string[] {
+  return [
+    "",
+    `This Order changes several repos: ${order.targetRepos.join(", ")}. Each repo's change merges on its own, one repo after another.`,
+    `Include a \`## ${MERGE_ORDER_HEADING}\` section: the repos in the order they reach main, as a numbered list naming each repo as owner/name, ` +
+      "and for each, why its change is safe on its own when merged in that order (for example, the api's new endpoint is backward compatible, so it can ship before the web app calls it). " +
+      "Repos that don't depend on each other can merge in any order; say so. The Tickets' blockers between repos will follow this order.",
+    "",
+  ];
+}
+
 /** How a Ticketing Run gives its Tickets: Roles, risk and areas for each, as JSON. */
+function ticketFormat(order: OrderView): readonly string[] {
+  if (order.targetRepos.length === 1) return TICKET_FORMAT;
+  return [
+    ...TICKET_FORMAT.slice(0, -1),
+    '{"key": "T1", "repo": "owner/name", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.',
+    `This Order changes several repos: ${order.targetRepos.join(", ")}. Give each Ticket the one repo it changes in "repo"; a Ticket never changes two repos, so split work that spans them. ` +
+      "Touches are paths in the Ticket's own repo. A Ticket may be blocked by a Ticket in another repo, which makes that repo merge first: " +
+      `keep blockers between repos to the spec's ${MERGE_ORDER_HEADING}, all pointing one way, so no two repos wait on each other.`,
+  ];
+}
+
 const TICKET_FORMAT: readonly string[] = [
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
   `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses, and in a repo whose Run Recipe names its docs, api and ui choose the docs Lens.`,
@@ -230,6 +255,17 @@ const TICKET_FORMAT: readonly string[] = [
   '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.',
 ];
 
+/** How often a Ticketing Run whose Tickets were refused is sent back to re-split them, before the Order is left in Ticketing for the owner. */
+export const MAX_TICKET_RESPLITS = 2;
+
+/** The prompt that sends a Ticketing Run back to re-split Tickets the factory refused. */
+function resplitPrompt(reason: string): string {
+  return [
+    `The factory refused your Tickets: ${reason}`,
+    "Re-split them so they pass, and end again with every Ticket, not only the changed ones, as a JSON array in a ```json block, in the same format as before.",
+  ].join("\n");
+}
+
 /** The prompt that cuts an approved spec into Tickets. The Foreman, not the agent, publishes them. */
 function ticketingPrompt(order: OrderView, spec: SpecView): string {
   return [
@@ -239,7 +275,7 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
     spec.body,
     "",
     "The owner has already approved this spec, so don't quiz them about the breakdown.",
-    ...TICKET_FORMAT,
+    ...ticketFormat(order),
   ].join("\n");
 }
 
@@ -256,7 +292,7 @@ function feedbackTicketingPrompt(order: OrderView, comment: string): string {
     ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
     "",
     "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
-    ...TICKET_FORMAT,
+    ...ticketFormat(order),
   ].join("\n");
 }
 
@@ -1128,6 +1164,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
   });
 
+  /** How many times each Ticketing Run was sent back to re-split refused Tickets. Held in memory: a restart starts the Ticketing afresh anyway. */
+  const resplits = new Map<string, number>();
+
   /** A finished Run works again in its same session with `prompt` (an Onboarding whose check failed). False if the runner couldn't, and the Run failed. */
   async function continueFinishedRun(order: OrderView, runId: string, prompt: string): Promise<boolean> {
     save(withRun(orders.get(order.id)!, runId, { status: "Running" }));
@@ -1412,7 +1451,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         }
         if (pmSteps.get(run.id) === "tickets") {
           await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
-          await cutTickets(finished, summary);
+          await cutTickets(finished, summary, run.id);
           return;
         }
         let said = summary;
@@ -1856,20 +1895,39 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
-  /** Publishes the Tickets the Ticketing Run proposed, then starts building the Order's Frontier. */
-  async function cutTickets(order: OrderView, summary: string): Promise<void> {
-    const proposal = parseProposedTickets(summary);
+  /**
+   * Publishes the Tickets the Ticketing Run proposed, each in its own repo's
+   * tracker, blockers first, then starts building the Order's Frontier.
+   * Tickets that can't be read or are refused (a repo outside the Order,
+   * repos waiting on each other) send the PM back to re-split them, in the
+   * same session, up to MAX_TICKET_RESPLITS times.
+   */
+  async function cutTickets(order: OrderView, summary: string, runId: string): Promise<void> {
+    const mergeOrder = order.spec === undefined ? undefined : specMergeOrder(order.spec.body, order.targetRepos);
+    const proposal = parseProposedTickets(summary, { targetRepos: order.targetRepos, ...(mergeOrder !== undefined && { mergeOrder: mergeOrder.repos }) });
     if ("error" in proposal) {
-      await post(order, { author: "Factory", text: `Couldn't read the Tickets from the Ticketing Run: ${proposal.error}` });
+      const done = resplits.get(runId) ?? 0;
+      if (done >= MAX_TICKET_RESPLITS) {
+        resplits.delete(runId);
+        await post(order, { author: "Factory", text: `Couldn't read the Tickets from the Ticketing Run: ${proposal.error}` });
+        return;
+      }
+      resplits.set(runId, done + 1);
+      if (!(await continueFinishedRun(order, runId, resplitPrompt(proposal.error)))) return;
+      await post(orders.get(order.id)!, {
+        author: "Factory",
+        text: `Couldn't read the Tickets from the Ticketing Run: ${proposal.error} The PM re-splits them (${done + 1} of ${MAX_TICKET_RESPLITS}).`,
+      });
       return;
     }
+    resplits.delete(runId);
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
     const derived = derivedEdges(proposal.tickets);
-    // Every Ticket the PM cuts belongs to the Order's first Target Repo.
-    const targetRepo = order.targetRepo;
     try {
       for (const proposed of proposal.tickets) {
+        // Each Ticket is created in its own repo's tracker; a blocker in another repo goes to it as owner/name#n.
+        const targetRepo = proposed.repo;
         const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
         const blockedBy = [...proposed.blockedBy.map((key) => ids.get(key)!), ...sequencedAfter.map((edge) => edge.ticketId)];
         const ticket = await repoTracker(order, targetRepo).createTicket({
@@ -1902,9 +1960,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const more = current.tickets.length > 0;
     const building = save({ ...current, phase: "Building", tickets: [...current.tickets, ...tickets] });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
+    const repoOrder = mergeOrderLines(repoDependencies(proposal.tickets), order.targetRepos);
     await post(building, {
       author: "Factory",
-      text: more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`,
+      text: [more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`, ...repoOrder].join(" "),
     });
     await budget.ticketsCut(order.id, tickets.length);
     await reconcile();

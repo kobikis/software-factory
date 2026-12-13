@@ -8,6 +8,12 @@ export interface TrackerContractSubject {
    * from it. Real trackers push a commit; fakes just return names.
    */
   prepareBranch(name: string): Promise<{ readonly head: string; readonly base: string }>;
+  /**
+   * Another repo's tracker that `tracker` can see, for the cross-repo blocker
+   * cases (a Ticket blocked by `owner/name#n`, multi-repo Orders). Leave it
+   * out and those cases are skipped.
+   */
+  readonly otherRepo?: { readonly repo: string; readonly tracker: Tracker };
 }
 
 export interface TrackerContractOptions {
@@ -141,6 +147,59 @@ export function trackerContract(
 
       await tracker.closeTicket(elsewhere.id);
       expect(ids(await tracker.frontier({ labels: [scope] }))).toEqual([waiting.id]);
+    });
+
+    it("records a blocker in another repo as owner/name#n, at creation and later", { timeout }, async (test) => {
+      const { tracker, otherRepo } = await makeSubject();
+      if (!otherRepo) return test.skip();
+      const scope = scopeLabel();
+      const endpoint = await otherRepo.tracker.createTicket({ title: "Export endpoint", body: "e", labels: [scope] });
+      const docs = await otherRepo.tracker.createTicket({ title: "Export docs", body: "d", labels: [scope] });
+      const local = await tracker.createTicket({ title: "Schema", body: "s", labels: [scope] });
+      const button = await tracker.createTicket({
+        title: "Export button",
+        body: "b",
+        labels: [scope],
+        blockedBy: [local.id, `${otherRepo.repo}#${endpoint.id}`],
+      });
+
+      await tracker.addBlocker(button.id, `${otherRepo.repo}#${docs.id}`);
+      await tracker.addBlocker(button.id, `${otherRepo.repo}#${docs.id}`);
+
+      expect([...((await tracker.getTicket(button.id))?.blockedBy ?? [])].sort()).toEqual(
+        [local.id, `${otherRepo.repo}#${endpoint.id}`, `${otherRepo.repo}#${docs.id}`].sort(),
+      );
+    });
+
+    it("refuses a blocker in another repo that doesn't exist", { timeout }, async (test) => {
+      const { tracker, otherRepo } = await makeSubject();
+      if (!otherRepo) return test.skip();
+      const scope = scopeLabel();
+      const ticket = await tracker.createTicket({ title: "T", body: "b", labels: [scope] });
+
+      await expect(tracker.addBlocker(ticket.id, `${otherRepo.repo}#987654321`)).rejects.toThrow();
+      await expect(
+        tracker.createTicket({ title: "U", body: "u", labels: [scope], blockedBy: [`${otherRepo.repo}#987654321`] }),
+      ).rejects.toThrow();
+      expect((await tracker.getTicket(ticket.id))?.blockedBy).toEqual([]);
+    });
+
+    it("puts a Ticket on the Frontier only when its blocker in another repo is closed", { timeout }, async (test) => {
+      const { tracker, otherRepo } = await makeSubject();
+      if (!otherRepo) return test.skip();
+      const scope = scopeLabel();
+      const endpoint = await otherRepo.tracker.createTicket({ title: "Export endpoint", body: "e", labels: [scope] });
+      const button = await tracker.createTicket({
+        title: "Export button",
+        body: "b",
+        labels: [scope],
+        blockedBy: [`${otherRepo.repo}#${endpoint.id}`],
+      });
+
+      expect(await tracker.frontier({ labels: [scope] })).toEqual([]);
+
+      await otherRepo.tracker.closeTicket(endpoint.id);
+      expect(ids(await tracker.frontier({ labels: [scope] }))).toEqual([button.id]);
     });
 
     it("keeps a Ticket's comments in the order they were posted", { timeout }, async () => {

@@ -14,6 +14,24 @@ import {
 } from "./index.ts";
 
 describe("the canned agent runner", () => {
+  it("cuts a multi-repo Order's Tickets across its repos, the later ones waiting on the first repo's", async () => {
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 60_000, reviewRunMs: 0 });
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Export orders as CSV", targetRepos: ["kobikis/api", "kobikis/web"] });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+    for (const answer of ["1 yes, 2 yes", "1 an e2e test"]) {
+      await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+      await foreman.execute({ type: "Answer", orderId: order().id, text: answer, from: "ui" });
+    }
+    await vi.waitFor(() => expect(foreman.inbox()).toHaveLength(1));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+
+    await vi.waitFor(() => expect(order().phase).toBe("Building"));
+    expect(order().tickets.map((ticket) => ticket.targetRepo)).toEqual(["kobikis/api", "kobikis/web", "kobikis/web", "kobikis/web"]);
+  });
+
   it("takes an Order from grilling through Ticketing, every Ticket and Verifying to the merge Gate on its own", async () => {
     const repo = new InMemoryRepo();
     const evidenceStore = new InMemoryEvidenceStore();

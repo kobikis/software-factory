@@ -30,6 +30,17 @@ export function trackerTicketId(ticketId: string): string {
 }
 
 /**
+ * A blocker in another repo, as a tracker is given it and writes it back:
+ * `owner/name#n`, with `n` that repo's tracker's own id. Undefined for a bare
+ * id (a Ticket of the tracker's own repo).
+ */
+export function crossRepoTicket(id: string): { readonly repo: string; readonly id: string } | undefined {
+  const at = id.lastIndexOf("#");
+  if (at <= 0 || at === id.length - 1) return undefined;
+  return { repo: id.slice(0, at), id: id.slice(at + 1) };
+}
+
+/**
  * The Order's view of its Target Repo `targetRepo`'s tracker: Ticket ids go
  * in as the Order names them and come back the same way (ids and blockers),
  * while the tracker itself sees its own bare ids and, for a blocker in

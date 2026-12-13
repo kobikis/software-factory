@@ -106,6 +106,7 @@ import { assertConnectionSecretName, assertConnectionSecretValue, type Connectio
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
+import { crossRepoTicket } from "../ticket-ids.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import { FakeOAuthHttp } from "./fake-oauth-server.ts";
@@ -192,13 +193,27 @@ export class InMemoryEventLog implements EventLog {
   }
 }
 
+export interface InMemoryTrackerOptions {
+  /**
+   * Other repos' trackers, for a blocker written `owner/name#n`. Without it
+   * this tracker stands in for every repo (as the fakes' one shared tracker
+   * does), so `n` is one of its own Tickets.
+   */
+  readonly repos?: (repo: string) => Tracker | undefined;
+}
+
 export class InMemoryTracker implements Tracker {
   readonly #tickets = new Map<string, MutableTicket>();
   readonly #comments = new Map<string, TicketComment[]>();
   readonly #pullRequests: PullRequest[] = [];
+  readonly #repos: InMemoryTrackerOptions["repos"];
+
+  constructor(options: InMemoryTrackerOptions = {}) {
+    this.#repos = options.repos;
+  }
 
   async createTicket(input: NewTicket): Promise<Ticket> {
-    for (const blockerId of input.blockedBy ?? []) this.#require(blockerId);
+    for (const blockerId of input.blockedBy ?? []) await this.#requireBlocker(blockerId);
     const ticket: MutableTicket = {
       id: String(this.#tickets.size + 1),
       title: input.title,
@@ -220,13 +235,16 @@ export class InMemoryTracker implements Tracker {
   }
   async frontier(filter: TicketFilter = {}): Promise<readonly Ticket[]> {
     const open = await this.listTickets({ ...filter, state: "open" });
-    return open.filter((ticket) =>
-      ticket.blockedBy.every((blockerId) => this.#tickets.get(blockerId)?.state === "closed"),
-    );
+    const frontier: Ticket[] = [];
+    for (const ticket of open) {
+      const states = await Promise.all(ticket.blockedBy.map(async (blockerId) => (await this.#blocker(blockerId))?.state));
+      if (states.every((state) => state === "closed")) frontier.push(ticket);
+    }
+    return frontier;
   }
   async addBlocker(id: string, blockerId: string): Promise<void> {
     const ticket = this.#require(id);
-    this.#require(blockerId);
+    await this.#requireBlocker(blockerId);
     if (!ticket.blockedBy.includes(blockerId)) ticket.blockedBy.push(blockerId);
   }
   async addLabels(id: string, labels: readonly string[]): Promise<void> {
@@ -282,6 +300,16 @@ export class InMemoryTracker implements Tracker {
     const ticket = this.#tickets.get(id);
     if (!ticket) throw new Error(`No Ticket ${id}`);
     return ticket;
+  }
+  /** A blocker of this repo, or of another (`owner/name#n`) through its tracker. */
+  async #blocker(id: string): Promise<Pick<Ticket, "state"> | undefined> {
+    const elsewhere = crossRepoTicket(id);
+    if (elsewhere === undefined) return this.#tickets.get(id);
+    if (this.#repos === undefined) return this.#tickets.get(elsewhere.id);
+    return this.#repos(elsewhere.repo)?.getTicket(elsewhere.id);
+  }
+  async #requireBlocker(id: string): Promise<void> {
+    if ((await this.#blocker(id)) === undefined) throw new Error(`No Ticket ${id}`);
   }
 }
 
@@ -1535,6 +1563,17 @@ export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
 
+/**
+ * The canned Tickets for an Order on `repos`: as they are for one repo; for
+ * several, the first Ticket (the walking skeleton) in the first repo and the
+ * rest in the second, so they wait on a blocker in another repo.
+ */
+export function cannedTicketsMessage(repos: readonly string[]): string {
+  if (repos.length < 2) return CANNED_TICKETS_MESSAGE;
+  const tickets = CANNED_TICKETS.map((ticket, index) => ({ ...ticket, repo: repos[index === 0 ? 0 : 1] }));
+  return ["Here are the Tickets.", "", "```json", JSON.stringify(tickets, null, 2), "```"].join("\n");
+}
+
 /** The Run Recipe every onboarded repo in InMemoryRepoHost has, unless a test writes another. */
 export const CANNED_RUN_RECIPE = [
   "# Run Recipe",
@@ -1784,7 +1823,9 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
       this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
-      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+      // A multi-repo Order's PM Runs see its other repos read-only.
+      const repos = [request.targetRepo, ...(request.readOnlyRepos ?? []).map((other) => other.repo)].filter((repo) => repo !== undefined);
+      this.#laterPmTurn(runId, () => this.finish(runId, cannedTicketsMessage(repos)));
     } else if (request.prompt.includes(CANNED_FAILING_PM) && !this.#failedPms.has(request.orderId)) {
       this.#failedPms.add(request.orderId);
       this.#later(runId, () => this.progress(runId, { kind: "text", text: "Reading the repo before the first round." }));

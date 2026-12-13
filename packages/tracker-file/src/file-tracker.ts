@@ -12,6 +12,7 @@ import type {
   TicketState,
   Tracker,
 } from "@software-factory/foreman";
+import { crossRepoTicket } from "@software-factory/foreman";
 
 export interface FileTrackerOptions {
   /**
@@ -19,6 +20,11 @@ export interface FileTrackerOptions {
    * `issues/<NN>-<slug>.md` in it; delivered "pull requests" are in `pull-requests.json`.
    */
   readonly dir: string;
+  /**
+   * The Order's other Local repos' trackers, for a blocker written
+   * `local/name#n` (multi-repo Orders). Without it such a blocker is unknown.
+   */
+  readonly repos?: (repo: string) => Tracker | undefined;
 }
 
 /** The author of every comment: only the factory writes to this tracker. */
@@ -56,10 +62,12 @@ interface StoredTicket {
  */
 export class FileTracker implements Tracker {
   readonly #dir: string;
+  readonly #repos: FileTrackerOptions["repos"];
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: FileTrackerOptions) {
     this.#dir = options.dir;
+    this.#repos = options.repos;
   }
 
   get #issues(): string {
@@ -69,7 +77,7 @@ export class FileTracker implements Tracker {
   createTicket(input: NewTicket): Promise<Ticket> {
     return this.#serially(async () => {
       const tickets = await this.#readAll();
-      for (const blockerId of input.blockedBy ?? []) require(tickets, blockerId);
+      for (const blockerId of input.blockedBy ?? []) await this.#requireBlocker(tickets, blockerId);
       const id = String(Math.max(0, ...[...tickets.keys()].map(Number)) + 1);
       const stored: StoredTicket = {
         id,
@@ -99,10 +107,13 @@ export class FileTracker implements Tracker {
 
   async frontier(filter: TicketFilter = {}): Promise<readonly Ticket[]> {
     const tickets = await this.#readAll();
-    return [...tickets.values()]
-      .filter(({ ticket }) => matches(ticket, { ...filter, state: "open" }))
-      .filter(({ ticket }) => ticket.blockedBy.every((blockerId) => tickets.get(blockerId)?.ticket.state === "closed"))
-      .map(({ ticket, file }) => this.#ticket(ticket, file));
+    const frontier: Ticket[] = [];
+    for (const { ticket, file } of tickets.values()) {
+      if (!matches(ticket, { ...filter, state: "open" })) continue;
+      const states = await Promise.all(ticket.blockedBy.map(async (blockerId) => (await this.#blocker(tickets, blockerId))?.state));
+      if (states.every((state) => state === "closed")) frontier.push(this.#ticket(ticket, file));
+    }
+    return frontier;
   }
 
   addLabels(id: string, labels: readonly string[]): Promise<void> {
@@ -114,8 +125,8 @@ export class FileTracker implements Tracker {
   }
 
   addBlocker(id: string, blockerId: string): Promise<void> {
-    return this.#change(id, (ticket, tickets) => {
-      require(tickets, blockerId);
+    return this.#change(id, async (ticket, tickets) => {
+      await this.#requireBlocker(tickets, blockerId);
       return ticket.blockedBy.includes(blockerId) ? ticket : { ...ticket, blockedBy: [...ticket.blockedBy, blockerId] };
     });
   }
@@ -152,12 +163,26 @@ export class FileTracker implements Tracker {
     });
   }
 
-  #change(id: string, change: (ticket: StoredTicket, tickets: ReadonlyMap<string, Found>) => StoredTicket): Promise<void> {
+  #change(
+    id: string,
+    change: (ticket: StoredTicket, tickets: ReadonlyMap<string, Found>) => StoredTicket | Promise<StoredTicket>,
+  ): Promise<void> {
     return this.#serially(async () => {
       const tickets = await this.#readAll();
       const found = require(tickets, id);
-      await this.#write(change(found.ticket, tickets), found.file);
+      await this.#write(await change(found.ticket, tickets), found.file);
     });
+  }
+
+  /** A blocker of this repo, or of another Local repo (`local/name#n`) through its tracker. */
+  async #blocker(tickets: ReadonlyMap<string, Found>, id: string): Promise<Pick<Ticket, "state"> | undefined> {
+    const elsewhere = crossRepoTicket(id);
+    if (elsewhere === undefined) return tickets.get(id)?.ticket;
+    return this.#repos?.(elsewhere.repo)?.getTicket(elsewhere.id);
+  }
+
+  async #requireBlocker(tickets: ReadonlyMap<string, Found>, id: string): Promise<void> {
+    if ((await this.#blocker(tickets, id)) === undefined) throw new Error(`No Ticket ${id}`);
   }
 
   #serially<T>(task: () => Promise<T>): Promise<T> {
@@ -211,6 +236,12 @@ function require(tickets: ReadonlyMap<string, Found>, id: string): Found {
   const found = tickets.get(id);
   if (!found) throw new Error(`No Ticket ${id}`);
   return found;
+}
+
+/** A `Blocked by:` entry as an id: `03` is `3`, and another repo's `local/name#03` is `local/name#3`. */
+function blockerId(part: string): string {
+  const elsewhere = crossRepoTicket(part);
+  return elsewhere === undefined ? String(Number(part)) : `${elsewhere.repo}#${Number(elsewhere.id)}`;
 }
 
 function matches(ticket: StoredTicket, filter: TicketFilter): boolean {
@@ -287,7 +318,7 @@ function parseTicket(id: string, text: string): StoredTicket {
     title,
     body: unescapeLines(lines.slice(bodyStart + 1, bodyEnd)),
     labels: [...header("Labels").matchAll(/`([^`]*)`/g)].map((match) => match[1]!),
-    blockedBy: /^None\b/.test(blockedBy) || blockedBy === "" ? [] : blockedBy.split(",").map((part) => String(Number(part.trim()))),
+    blockedBy: /^None\b/.test(blockedBy) || blockedBy === "" ? [] : blockedBy.split(",").map((part) => blockerId(part.trim())),
     state: header("Status") === "closed" ? "closed" : "open",
     comments,
   };

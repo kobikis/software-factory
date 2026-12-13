@@ -125,6 +125,12 @@ export interface SpecGateItem extends InboxItemBase {
   readonly estimate?: CapEstimate;
   /** A multi-repo Order's Target Repos, first one first: the repos approving the spec lets change. None for a one-repo Order. */
   readonly targetRepos?: readonly string[];
+  /**
+   * A multi-repo Order's merge order, as its spec's `## Merge order` section
+   * says it (markdown): the order the repos reach main in, and why each
+   * repo's change is safe on its own in that order. None when the spec has no such section.
+   */
+  readonly mergeOrder?: string;
 }
 
 /**

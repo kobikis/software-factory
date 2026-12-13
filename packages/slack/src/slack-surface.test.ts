@@ -606,6 +606,28 @@ describe("the spec Gate in the Order's Slack thread", () => {
     expect(sections.find((text) => text.includes("A toggle in the header."))).toContain("_Target Repos: kobikis/example-api, kobikis/example-web_");
   });
 
+  it("shows a multi-repo Order's merge order, and why each repo is safe on its own, above the spec", async () => {
+    const context = setup();
+    await context.foreman.execute({
+      type: "StartOrder",
+      request: "Export orders as CSV",
+      targetRepos: ["kobikis/example-api", "kobikis/example-web"],
+      slackThread: { channel: "CWORK", threadTs: "1700000000.000100" },
+    });
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish(
+      "run-2",
+      `${SPEC}\n\n## Merge order\n\n1. kobikis/example-api: new endpoint, safe alone.\n2. kobikis/example-web: calls it once it's on main.`,
+    );
+    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+
+    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    const detail = sections.find((text) => text.includes("A toggle in the header."))!;
+    expect(detail).toContain("*Merge order*\\n1. kobikis/example-api: new endpoint, safe alone.\\n2. kobikis/example-web: calls it once it's on main.");
+    expect(detail.indexOf("*Merge order*")).toBeLessThan(detail.indexOf("A toggle in the header."));
+  });
+
   it("approves the spec when the owner clicks Approve, and replaces the buttons with the outcome", async () => {
     const { commands, foreman, slack, thread, item, gateMessage } = await atSpecGate();
 

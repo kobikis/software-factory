@@ -173,6 +173,12 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             : {item.spec.title}
           </Para>
           {item.targetRepos && <Para testId="spec-gate-repos">Target Repos: {item.targetRepos.join(", ")}</Para>}
+          {item.mergeOrder && (
+            <div data-testid="spec-gate-merge-order" className="flex flex-col gap-1">
+              <Para>Merge order, and why each repo is safe on its own in it:</Para>
+              <Markdown source={item.mergeOrder} renderLink={webLink} />
+            </div>
+          )}
           {item.estimate && <Para testId="spec-gate-estimate">{capEstimateText(item.estimate)}</Para>}
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
             <Markdown source={item.spec.body} renderLink={webLink} />

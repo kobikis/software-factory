@@ -12,6 +12,11 @@ export interface FakeGitHubOptions {
   readonly dependencies?: "native" | "unavailable";
   /** How many blockers `--json blockedBy` returns before truncating. */
   readonly blockedByPageSize?: number;
+  /**
+   * The other repos on the same GitHub, by "owner/name": a command about one
+   * of them goes to it, and an issue here can be blocked by an issue there.
+   */
+  readonly others?: (repo: string) => FakeGitHub | undefined;
 }
 
 interface FakeIssue {
@@ -20,7 +25,10 @@ interface FakeIssue {
   body: string;
   labels: string[];
   state: "open" | "closed";
+  /** Native blockers in this repo, by number. */
   blockedBy: number[];
+  /** Native blockers in other repos, as `owner/name#n`. */
+  crossRepoBlockedBy: string[];
   comments: { author: string; body: string }[];
 }
 
@@ -101,6 +109,9 @@ export class FakeGitHub {
   readonly gh: GhExec = async (args, options = {}) => {
     const command = parse(args);
     const [group, verb] = command.positional;
+    const repo = group === "api" ? /^repos\/([^/]+\/[^/?]+)/.exec(command.positional[1] ?? "")?.[1] : command.flag("repo");
+    const other = repo === undefined || repo === this.#repo ? undefined : this.#options.others?.(repo);
+    if (other) return other.gh(args, options);
     if (group === "api") return this.#api(command, options.stdin ?? "");
     if (command.flag("repo") !== this.#repo) return fail(`unexpected repo in: gh ${args.join(" ")}`);
     if (group === "issue" && verb === "list") return this.#issueList(command);
@@ -164,9 +175,18 @@ export class FakeGitHub {
       if (this.#options.dependencies === "unavailable") {
         return fail("GraphQL: Issue dependencies are not available for this repository (addBlockedBy)");
       }
-      for (const blocker of value.split(",").map(Number)) {
-        if (!this.#issues.has(blocker)) return fail(`GraphQL: Could not resolve to an issue with the number of ${blocker}`);
-        if (!issue.blockedBy.includes(blocker)) issue.blockedBy.push(blocker);
+      for (const reference of value.split(",")) {
+        // By number in this repo, or by URL, which may be another repo's issue.
+        const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(reference);
+        const repo = url?.[1] ?? this.#repo;
+        const blocker = Number(url?.[2] ?? reference);
+        const github = repo === this.#repo ? this : this.#options.others?.(repo);
+        if (github === undefined || !github.#issues.has(blocker)) return fail(`GraphQL: Could not resolve to an issue with the number of ${blocker}`);
+        if (github === this) {
+          if (!issue.blockedBy.includes(blocker)) issue.blockedBy.push(blocker);
+        } else if (!issue.crossRepoBlockedBy.includes(`${repo}#${blocker}`)) {
+          issue.crossRepoBlockedBy.push(`${repo}#${blocker}`);
+        }
       }
     }
     return ok(this.#url("issues", issue.number), false);
@@ -243,6 +263,7 @@ export class FakeGitHub {
         labels: [...new Set((input.labels as string[] | undefined) ?? [])],
         state: "open",
         blockedBy: [],
+        crossRepoBlockedBy: [],
         comments: [],
       };
       this.#issues.set(issue.number, issue);
@@ -311,8 +332,7 @@ export class FakeGitHub {
     }
     if (method === "GET" && rest === "dependencies/blocked_by") {
       if (this.#options.dependencies === "unavailable") return fail("gh: Not Found (HTTP 404)");
-      const blockers = issue.blockedBy.map((number) => this.#issues.get(number)).filter((b) => b !== undefined);
-      return ok(pages(blockers.map((blocker) => this.#restIssue(blocker))));
+      return ok(pages(this.#blockers(issue).flatMap(({ github, blocker }) => (blocker === undefined ? [] : [github.#restIssue(blocker)]))));
     }
     return fail(`FakeGitHub does not understand: ${method} ${path}`);
   }
@@ -335,17 +355,16 @@ export class FakeGitHub {
         url: this.#url("issues", issue.number),
         labels: issue.labels.map((name) => ({ id: `LA_${name}`, name, description: "", color: "ededed" })),
         blockedBy: {
-          nodes: issue.blockedBy.slice(0, pageSize).map((number) => {
-            const blocker = this.#issues.get(number);
-            return {
+          nodes: this.#blockers(issue)
+            .slice(0, pageSize)
+            .map(({ github, number, blocker }) => ({
               id: `I_${number}`,
               number,
               state: blocker?.state.toUpperCase(),
               title: blocker?.title,
-              url: this.#url("issues", number),
-            };
-          }),
-          totalCount: issue.blockedBy.length,
+              url: github.#url("issues", number),
+            })),
+          totalCount: issue.blockedBy.length + issue.crossRepoBlockedBy.length,
         },
         comments: issue.comments.map((comment) => ({
           id: "IC_x",
@@ -356,6 +375,18 @@ export class FakeGitHub {
       },
       fields,
     );
+  }
+
+  /** The issue's native blockers, this repo's first, each with the GitHub that holds it. */
+  #blockers(issue: FakeIssue): { github: FakeGitHub; number: number; blocker: FakeIssue | undefined }[] {
+    const here = issue.blockedBy.map((number) => ({ github: this as FakeGitHub, number, blocker: this.#issues.get(number) }));
+    const elsewhere = issue.crossRepoBlockedBy.flatMap((id) => {
+      const at = id.lastIndexOf("#");
+      const github = this.#options.others?.(id.slice(0, at));
+      const number = Number(id.slice(at + 1));
+      return github === undefined ? [] : [{ github, number, blocker: github.#issues.get(number) }];
+    });
+    return [...here, ...elsewhere];
   }
 
   #restIssue(issue: FakeIssue): Record<string, unknown> {

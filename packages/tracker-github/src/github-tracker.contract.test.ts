@@ -12,9 +12,14 @@ import { GhError, GitHubRepoHost, GitHubTracker, runGh } from "./index.ts";
  *   SF_GITHUB_CONTRACT_REPO=<you>/sf-tracker-test npx vitest run packages/tracker-github
  *   gh repo delete <you>/sf-tracker-test --yes
  *
+ * The cross-repo blocker cases (`owner/name#n`, multi-repo Orders) also need
+ * a second throwaway repo, SF_GITHUB_CONTRACT_OTHER_REPO=<you>/sf-tracker-other;
+ * without it they are skipped. They make issues in both.
+ *
  * There is deliberately no default repo.
  */
 const repo = process.env.SF_GITHUB_CONTRACT_REPO;
+const otherRepo = process.env.SF_GITHUB_CONTRACT_OTHER_REPO;
 const PROTECTED = new Set(["kobikis/software-factory"]);
 
 if (!repo) {
@@ -22,12 +27,18 @@ if (!repo) {
     it.skip("is opt-in", () => {});
   });
 } else {
-  if (PROTECTED.has(repo.toLowerCase())) {
-    throw new Error(`Refusing to run the GitHub contract test against ${repo}: use a throwaway repo`);
+  for (const name of [repo, otherRepo]) {
+    if (name !== undefined && PROTECTED.has(name.toLowerCase())) {
+      throw new Error(`Refusing to run the GitHub contract test against ${name}: use a throwaway repo`);
+    }
   }
   trackerContract(
     `GitHubTracker against ${repo}`,
-    () => ({ tracker: new GitHubTracker({ repo }), prepareBranch: (name) => pushBranch(repo, name) }),
+    () => ({
+      tracker: new GitHubTracker({ repo }),
+      prepareBranch: (name) => pushBranch(repo, name),
+      ...(otherRepo !== undefined && { otherRepo: { repo: otherRepo, tracker: new GitHubTracker({ repo: otherRepo }) } }),
+    }),
     { timeout: 120_000 },
   );
 

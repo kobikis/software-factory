@@ -8,6 +8,7 @@ import type {
   TicketState,
   Tracker,
 } from "@software-factory/foreman";
+import { crossRepoTicket } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { blockersInBody, withBlockedByLine } from "./blocked-by-line.ts";
 
@@ -28,7 +29,10 @@ const TICKET_FIELDS = ["number", "title", "body", "labels", "state", "url"];
  *
  * Blocking uses native issue dependencies. Where GitHub won't take them, the
  * blocker goes into a `Blocked by: #n, #n` line at the top of the body (the
- * to-tickets convention), and reads merge both sources.
+ * to-tickets convention), and reads merge both sources. A blocker in another
+ * repo (a multi-repo Order's) is `owner/name#n`, written and read back the
+ * same two ways: a native dependency by the issue's URL where GitHub takes
+ * it, else the body line.
  */
 export class GitHubTracker implements Tracker {
   readonly #repo: string;
@@ -43,7 +47,7 @@ export class GitHubTracker implements Tracker {
   }
 
   async createTicket(input: NewTicket): Promise<Ticket> {
-    for (const blockerId of input.blockedBy ?? []) await this.#requireTicket(blockerId);
+    for (const blockerId of input.blockedBy ?? []) await this.#requireBlocker(blockerId);
     const created = await this.#api<{ number: number }>("POST", "issues", {
       title: input.title,
       body: input.body,
@@ -93,15 +97,17 @@ export class GitHubTracker implements Tracker {
 
   async addBlocker(id: string, blockerId: string): Promise<void> {
     const ticket = await this.#requireTicket(id);
-    await this.#requireTicket(blockerId);
-    if (ticket.blockedBy.includes(blockerId)) return;
+    const blocker = await this.#requireBlocker(blockerId);
+    const blockedBy = this.#blockerName(blockerId);
+    if (ticket.blockedBy.includes(blockedBy)) return;
     if (this.#nativeDependencies) {
+      // Another repo's issue goes by its URL, which gh takes across repos.
       const native = await this.#run([
-        "issue", "edit", ticket.id, "--repo", this.#repo, "--add-blocked-by", issueNumber(blockerId),
+        "issue", "edit", ticket.id, "--repo", this.#repo, "--add-blocked-by", blockedBy.includes("#") ? blocker.url : issueNumber(blockedBy),
       ]);
       if (native.code === 0) return;
     }
-    const body = withBlockedByLine(ticket.body, [...blockersInBody(ticket.body), blockerId]);
+    const body = withBlockedByLine(ticket.body, [...blockersInBody(ticket.body, this.#repo), blockedBy]);
     await this.#api("PATCH", `issues/${ticket.id}`, { body });
   }
 
@@ -150,8 +156,34 @@ export class GitHubTracker implements Tracker {
     return ticket;
   }
 
+  /** A blocker, of this repo (`n`) or another (`owner/name#n`); throws if GitHub has no such issue. */
+  async #requireBlocker(blockerId: string): Promise<Pick<Ticket, "state" | "url">> {
+    const blocker = await this.#blocker(blockerId);
+    if (!blocker) throw new Error(`No Ticket ${blockerId} for ${this.#repo}`);
+    return blocker;
+  }
+
+  async #blocker(blockerId: string): Promise<Pick<Ticket, "state" | "url"> | undefined> {
+    const elsewhere = crossRepoTicket(this.#blockerName(blockerId));
+    if (elsewhere === undefined) return this.getTicket(blockerId);
+    if (!/^\d+$/.test(elsewhere.id)) return undefined;
+    const result = await this.#run(["issue", "view", elsewhere.id, "--repo", elsewhere.repo, "--json", "state,url"]);
+    if (result.code !== 0) {
+      if (/Could not resolve to an? (issue|repository)/.test(result.stderr)) return undefined;
+      throw new GhError(["issue", "view", elsewhere.id, "--repo", elsewhere.repo], result);
+    }
+    const issue = JSON.parse(result.stdout) as { state: string; url: string };
+    return { state: toState(issue.state), url: issue.url };
+  }
+
+  /** A blocker id as this tracker records it: this repo's own by number, even when written `owner/name#n`. */
+  #blockerName(blockerId: string): string {
+    const elsewhere = crossRepoTicket(blockerId);
+    return elsewhere !== undefined && elsewhere.repo.toLowerCase() === this.#repo.toLowerCase() ? elsewhere.id : blockerId;
+  }
+
   async #stateOf(blockerId: string, known: Map<string, TicketState | undefined>): Promise<TicketState | undefined> {
-    if (!known.has(blockerId)) known.set(blockerId, (await this.getTicket(blockerId))?.state);
+    if (!known.has(blockerId)) known.set(blockerId, (await this.#blocker(blockerId))?.state);
     return known.get(blockerId);
   }
 
@@ -207,7 +239,7 @@ export class GitHubTracker implements Tracker {
           : connection.nodes;
       for (const node of nodes) blockerStates.set(this.#blockerId(node.url, node.number), toState(node.state));
     }
-    const blockedBy = [...new Set([...blockerStates.keys(), ...blockersInBody(issue.body)])];
+    const blockedBy = [...new Set([...blockerStates.keys(), ...blockersInBody(issue.body, this.#repo)])];
     return {
       ticket: {
         id: String(issue.number),

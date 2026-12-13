@@ -21,3 +21,17 @@ trackerContract("FileTracker", async () => {
     },
   };
 });
+
+// Two Local repos of one Order, each with its own folder: a blocker in the other is read through its tracker.
+trackerContract("FileTracker beside another Local repo's", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sf-file-tracker-"));
+  roots.push(root);
+  const other = new FileTracker({ dir: join(root, "local", "other") });
+  return {
+    tracker: new FileTracker({ dir: join(root, "local", "turncall"), repos: (repo) => (repo === "local/other" ? other : undefined) }),
+    async prepareBranch(name) {
+      return { head: `factory/${name}`, base: "main" };
+    },
+    otherRepo: { repo: "local/other", tracker: other },
+  };
+});
