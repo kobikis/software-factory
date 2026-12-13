@@ -505,6 +505,12 @@ export interface RunView {
   readonly supervision?: RunSupervision;
   /** The repo a Run with no Ticket worked in when it was started for one of the Order's repos (an Onboarding Run's): its Cost counts under that repo. */
   readonly targetRepo?: string;
+  /**
+   * The repo a Verifier Run works in when it isn't the Order's first (#212):
+   * where it boots the app, and whose dev secrets it holds. Its Cost still
+   * counts for the whole Order, so this isn't `targetRepo`.
+   */
+  readonly worksIn?: string;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
   /** The tree an Implementer Run's tests passed on, which the Ticket's next pass gets (`FinishCheckRequest.passedTree`). */

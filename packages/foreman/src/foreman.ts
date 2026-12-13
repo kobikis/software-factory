@@ -841,6 +841,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           // A Run started for one of the Order's repos without a Ticket (Onboarding) has its Cost counted under that repo.
           // Not a Verifier's: it works in one repo but checks the whole Order (#212).
           ...(request.ticketId === undefined && request.targetRepo !== undefined && request.role !== VERIFIER_ROLE && { targetRepo: request.targetRepo }),
+          ...(request.role === VERIFIER_ROLE && request.targetRepo !== undefined && { worksIn: request.targetRepo }),
         },
       ],
     });
@@ -2325,7 +2326,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     for (const run of order.runs.filter((candidate) => candidate.status === "Running" || candidate.status === "WaitingOnOwner")) {
       // A waiting Implementer or Verifier gets its dev values again for its later turns; no runner keeps them.
       const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === VERIFIER_ROLE);
-      const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!, ticketRepo(order, run.ticketId)) : {};
+      const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!, run.worksIn ?? ticketRepo(order, run.ticketId)) : {};
       let state: ReattachedRun;
       try {
         state = await ports.agentRunner.reattach(

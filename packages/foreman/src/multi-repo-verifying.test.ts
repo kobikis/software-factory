@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type MergeGateItem } from "./index.ts";
-import { CANNED_RUN_RECIPE, cannedVerdict, createFakePorts, InMemoryTracker } from "./fakes/index.ts";
+import { CANNED_RUN_RECIPE, cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker } from "./fakes/index.ts";
 
 // Spec #200, ticket #212: a multi-repo Order is verified with all its Target
 // Repos running together, and Holdout Scenarios name the repos they need, so
@@ -370,29 +370,52 @@ describe("Holdout Scenarios saved before Orders had several repos", () => {
   });
 });
 
+const WEB_SECRET = ["web", "dev", "SUPERVISOR_MUST_NOT_SEE"].join("_");
+const AUTH_SECRET = ["auth", "dev", "SUPERVISOR_MUST_NOT_SEE"].join("_");
+
+/** A factory where web's Run Recipe needs WEB_KEY and names the api and auth as Companions, and auth's needs AUTH_KEY, each with a dev value. */
+function factoryWithSecrets() {
+  const context = factory();
+  const { ports } = context;
+  const secrets = (name: string) => `## Required secrets\n\n- \`${name}\`: a key. Dev value: a test key.\n`;
+  ports.repoHost.writeFile(WEB, RUN_RECIPE, webRecipe(`- ${API}: port 8000\n- ${AUTH}: port 9000`).replace("## Required secrets\n\nNone.\n", secrets("WEB_KEY")));
+  ports.repoHost.writeFile(AUTH, RUN_RECIPE, `${serviceRecipe(9000)}\n${secrets("AUTH_KEY")}`);
+  ports.secretStore.set({ targetRepo: WEB, name: "WEB_KEY", tier: "dev" }, WEB_SECRET);
+  ports.secretStore.set({ targetRepo: AUTH, name: "AUTH_KEY", tier: "dev" }, AUTH_SECRET);
+  return context;
+}
+
 describe("what the Supervisor never sees of a multi-repo Order", () => {
   it("is any dev secret value of the repo the Verifier works in or of a Companion repo it starts", async () => {
-    const context = factory({ webCompanions: `- ${API}: port 8000\n- ${AUTH}: port 9000` });
+    const context = factoryWithSecrets();
     const { ports } = context;
-    const secrets = (name: string) => `\n## Required secrets\n\n- \`${name}\`: a key. Dev value: a test key.\n`;
-    const webWithSecret = webRecipe(`- ${API}: port 8000\n- ${AUTH}: port 9000`).replace("## Required secrets\n\nNone.\n", secrets("WEB_KEY").trimStart());
-    ports.repoHost.writeFile(WEB, RUN_RECIPE, webWithSecret);
-    ports.repoHost.writeFile(AUTH, RUN_RECIPE, serviceRecipe(9000) + secrets("AUTH_KEY"));
-    const webSecret = ["web", "dev", "SUPERVISOR_MUST_NOT_SEE"].join("_");
-    const authSecret = ["auth", "dev", "SUPERVISOR_MUST_NOT_SEE"].join("_");
-    ports.secretStore.set({ targetRepo: WEB, name: "WEB_KEY", tier: "dev" }, webSecret);
-    ports.secretStore.set({ targetRepo: AUTH, name: "AUTH_KEY", tier: "dev" }, authSecret);
     const { verifier } = await verifying(context, [API, WEB], [CLICK_EXPORT, API_ONLY, WEB_ONLY]);
     const run = verifier()!;
     expect(run.request.targetRepo).toBe(WEB);
-    expect(run.request.secrets).toEqual({ WEB_KEY: webSecret });
+    expect(run.request.secrets).toEqual({ WEB_KEY: WEB_SECRET });
 
-    await ports.agentRunner.progress(run.runId, { kind: "text", text: `Booted with ${webSecret} and auth on ${authSecret}.` });
+    await ports.agentRunner.progress(run.runId, { kind: "text", text: `Booted with ${WEB_SECRET} and auth on ${AUTH_SECRET}.` });
     await ports.clock.advance(3 * 60_000);
 
     const requests = ports.supervisor.requests.filter((request) => request.runId === run.runId);
     expect(requests).toHaveLength(1);
-    expect(JSON.stringify(requests)).not.toContain(webSecret);
-    expect(JSON.stringify(requests)).not.toContain(authSecret);
+    expect(JSON.stringify(requests)).not.toContain(WEB_SECRET);
+    expect(JSON.stringify(requests)).not.toContain(AUTH_SECRET);
+  });
+});
+
+describe("a multi-repo Order's Verifier waiting on the owner across a restart", () => {
+  it("gets the dev secrets of the repo it works in again, not those of the Order's first repo", async () => {
+    const context = factoryWithSecrets();
+    const { ports, trackerFor } = context;
+    const { verifier } = await verifying(context, [API, WEB], [CLICK_EXPORT, API_ONLY, WEB_ONLY]);
+    const run = verifier()!;
+    await ports.agentRunner.ask(run.runId, [{ question: "Which account should I sign in with?" }]);
+
+    ports.agentRunner.restart();
+    const restarted = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog(), trackerFor }, { settings: { maxOpenOrdersPerRepo: 5 } });
+    await restarted.ready();
+
+    expect(ports.agentRunner.reattached).toEqual([{ runId: run.runId, secrets: { WEB_KEY: WEB_SECRET } }]);
   });
 });
