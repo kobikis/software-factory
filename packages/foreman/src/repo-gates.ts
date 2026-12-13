@@ -35,6 +35,11 @@ export function repoMerged(order: Pick<OrderView, "mergeGates">, targetRepo: str
   return state === "merged" || state === "unchanged";
 }
 
+/** The Order's Target Repos not yet merged (or left unchanged), in its repo order: where its work can still reach main. */
+export function openRepos(order: Pick<OrderView, "targetRepos" | "mergeGates">): string[] {
+  return order.targetRepos.filter((repo) => !repoMerged(order, repo));
+}
+
 /** For each repo, the repos it merges after: those holding a Ticket that blocks one of its own. */
 export function gateDependencies(order: Pick<OrderView, "tickets">): Map<string, Set<string>> {
   return repoDependencies(order.tickets.map((ticket) => ({ key: ticket.id, repo: ticket.targetRepo, blockedBy: ticket.blockedBy })));

@@ -28,6 +28,7 @@ import { companionBoot, companionsSection } from "./run-recipe-companions.ts";
 import { evidenceByScenario } from "./evidence.ts";
 import type { CompanionApp, EvidenceFile, ForemanPorts, ReadOnlyRepo, RunRequest } from "./ports/index.ts";
 import { otherIntegrationBranches } from "./read-only-repos.ts";
+import { openRepos } from "./repo-gates.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { orderTracker } from "./ticket-ids.ts";
@@ -297,7 +298,7 @@ export function createVerifying(deps: VerifyingDeps) {
         fromIntegrationBranch: ours,
         ...(named.has(home) && { port: named.get(home)! }),
         ...(notRunning.length > 0 && { notRunning }),
-        ...(order.targetRepos.length > 1 && { fixRepos: order.targetRepos }),
+        ...(order.targetRepos.length > 1 && { fixRepos: openRepos(order) }),
         ...(otherDocs.length > 0 && { otherDocs }),
       },
       steps,
@@ -438,8 +439,9 @@ export function createVerifying(deps: VerifyingDeps) {
     try {
       for (const failure of toFix) {
         const { title, body, roles } = fixTicket(failure, round.number, scenarios);
-        // A multi-repo Order's fix goes to the repo the Verifier names, if it is one of the Order's; else to its first.
-        const repo = order.targetRepos.find((candidate) => candidate === failure.fix?.repo) ?? order.targetRepo;
+        // A multi-repo Order's fix goes to the repo the Verifier names, if it is one of the Order's not yet merged; else to the first such.
+        const open = openRepos(order);
+        const repo = open.find((candidate) => candidate === failure.fix?.repo) ?? open[0] ?? order.targetRepo;
         const ticket = await orderTracker(order, repo, ports.trackerFor?.(repo) ?? ports.tracker).createTicket({
           title,
           body,

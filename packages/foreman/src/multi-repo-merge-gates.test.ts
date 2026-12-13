@@ -277,6 +277,32 @@ describe("rejecting one repo's merge Gate", () => {
     expect(order().phase).toBe("Retro");
   });
 
+  it("files the next Verifying round's fix Tickets only in a repo that hasn't merged", async () => {
+    const context = await atMergeGates(INDEPENDENT);
+    const { foreman, ports, order, gateOf, approve, latestRun } = context;
+    await approve(gateOf(API));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(WEB)!.id, decision: "reject", comment: "Needs a loading state.", backTo: "Building", from: "ui" });
+    await ports.agentRunner.finish(latestRun().runId, ticketsMessage([{ key: "W2", repo: WEB, title: "Loading state", body: "Spinner.", roles: ["frontend"], risk: "low", blockedBy: [] }]));
+    await context.buildAll();
+
+    const verifier = latestRun();
+    expect(verifier.request.role).toBe("verifier");
+    // Only web is still open, so the Verifier isn't asked to pick a repo for its fixes.
+    expect(verifier.request.prompt).not.toContain(`"repo": "${API}"`);
+    const verdict = [
+      { scenario: "boot", passed: true, evidence: "Booted." },
+      { scenario: "H1", passed: false, evidence: "No CSV.", fix: { title: "Serve the CSV", body: "Set the header.", roles: ["backend"], repo: API } },
+      { scenario: "H2", passed: true, evidence: "Fine." },
+      { scenario: "H3", passed: true, evidence: "Fine." },
+    ];
+    await ports.agentRunner.finish(verifier.runId, "```json\n" + JSON.stringify(verdict) + "\n```");
+
+    const fix = order().tickets.find((ticket) => ticket.title === "Serve the CSV")!;
+    // api already merged into main: a fix there would never reach it, so it goes to web.
+    expect(fix.targetRepo).toBe(WEB);
+    expect(order().phase).toBe("Building");
+  });
+
   it("withdraws the Order's other open Gate until Verifying passes again", async () => {
     const { foreman, gateOf, repoGate } = await atMergeGates(INDEPENDENT);
     const api = gateOf(API)!;

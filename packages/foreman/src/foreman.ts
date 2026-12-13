@@ -154,7 +154,7 @@ import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { MERGE_ORDER_HEADING, mergeOrderLines, repoDependencies, specMergeOrder } from "./merge-order.ts";
-import { repoMerged } from "./repo-gates.ts";
+import { openRepos, repoMerged } from "./repo-gates.ts";
 import { createVerifying } from "./verifying.ts";
 import { createChangelog } from "./changelog.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
@@ -314,8 +314,7 @@ function feedbackTicketingPrompt(order: OrderView, comment: string, targetRepo?:
 function mergedRepoRefusal(order: OrderView, tickets: readonly { readonly repo: string }[]): { readonly error: string } | undefined {
   const merged = tickets.find((ticket) => repoMerged(order, ticket.repo));
   if (merged === undefined) return undefined;
-  const open = order.targetRepos.filter((repo) => !repoMerged(order, repo));
-  return { error: `a Ticket changes ${merged.repo}, which already merged into main; cut Tickets only in ${open.join(", ")}.` };
+  return { error: `a Ticket changes ${merged.repo}, which already merged into main; cut Tickets only in ${openRepos(order).join(", ")}.` };
 }
 
 /** The Order's conversation as plain text, oldest first. */
