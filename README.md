@@ -45,7 +45,10 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
                  Order, and an Implementer reads the other repos' branches
                  (as they stood when it started) but writes only its own.
  5. Verifying    A Verifier runs the app and tries secret test scenarios
-                 that the builders never saw.
+                 that the builders never saw. On several repos, they all
+                 run together, each from the Order's branch. A scenario
+                 that needs several repos is re-checked by later Orders
+                 on any of them.
  6. Merge        One pull request, with evidence and cost.      → you approve it   ✋
                  On several repos, one per repo, each approved on its own.
                  A repo that depends on another opens its Gate only after
@@ -220,7 +223,7 @@ Each Target Repo gets a **Run Recipe** at `docs/agents/run-recipe.md`, written f
 | `## Test (failed first)` | Optional: a command that reruns only the tests that failed last time, so a fix is checked quickly before the full run. |
 | `## Warm`, `## Warm inputs` | Optional: a script that installs the dependencies (or builds a test database) once, into the repo's sandbox image, and the files it needs. Then each test run starts in seconds instead of installing everything again. |
 | `## Diff check` | Limits and forbidden patterns, checked automatically before review. |
-| `## Companions` | Optional: other repos whose apps this one needs running to be checked, and the port each listens on (`- kobikis/my-api: port 8000`). The Verifier starts them beside your app, each from its own main branch; tests never do. |
+| `## Companions` | Optional: other repos whose apps this one needs running to be checked, and the port each listens on (`- kobikis/my-api: port 8000`). The Verifier starts them beside your app, each from its own main branch (or from the Order's branch when the Order changes that repo too); tests never do. |
 | `## Required secrets` | The settings the app needs (like an API key). Agents get test values; a real value only when you approve it, for one step. |
 
 The factory always reads these from your main branch, so a Ticket can't loosen its own checks.
