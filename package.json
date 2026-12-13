@@ -1,6 +1,7 @@
 {
   "name": "software-factory",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/*",

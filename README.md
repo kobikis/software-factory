@@ -6,7 +6,7 @@ It runs on your own Mac. You watch and steer it from a web page, from Slack, or 
 
 ![The factory's web page: the Orders list with one merged Order, and what the factory and the Assistant have cost today, this month and in all](docs/images/orders.png)
 
-> **Status:** a personal project, shared as open source under the [MIT License](LICENSE) (third-party material: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). It runs on **macOS** only (it uses the macOS Keychain and a LaunchAgent), and real agents need Docker Desktop. Expect rough edges; issues and pull requests are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately).
+> **Status:** a personal project, shared as open source under the [MIT License](LICENSE) (third-party material: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). It runs on **macOS** only (it uses the macOS Keychain and a LaunchAgent), and real agents need Docker Desktop. Expect rough edges; issues and pull requests are welcome (see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) for reporting vulnerabilities privately).
 
 > **New here?** Read "How it works", then try "Quick start, part 1". It uses pretend agents, so it costs nothing and touches nothing.
 
