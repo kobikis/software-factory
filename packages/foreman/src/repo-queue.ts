@@ -50,6 +50,17 @@ export function createRepoQueue(deps: RepoQueueDeps) {
       .filter(({ open }) => open >= deps.limit());
   }
 
+  /**
+   * Why `targetRepo` has no room for the Order to take a place in it (the
+   * grilling PM's proposed repo, before the owner's accept adds it), or
+   * undefined when it has room.
+   */
+  function noRoomIn(order: OrderView, targetRepo: string): string | undefined {
+    const open = holding(targetRepo, order.id).length;
+    if (open < deps.limit()) return undefined;
+    return `${targetRepo} already has ${plural(open, "open Order")}, so it can't be added until one of them merges or is abandoned.`;
+  }
+
   /** Queues the new Order if any of its repos is full. True if it waits. */
   async function waits(order: OrderView): Promise<boolean> {
     const blocking = full(order);
@@ -77,7 +88,7 @@ export function createRepoQueue(deps: RepoQueueDeps) {
     for (const targetRepo of repos) await release(targetRepo);
   }
 
-  return { waits, release, releaseAll };
+  return { waits, release, releaseAll, noRoomIn };
 }
 
 /** Why the Order waits: a one-repo Order as it always read; a multi-repo one names each full repo. */

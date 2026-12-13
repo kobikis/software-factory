@@ -27,6 +27,8 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
 
 ```text
  1. Grilling     A PM agent asks you rounds of questions, each with a suggested answer.
+                 It may propose another repo the change needs; it's added
+                 only if you accept.
  2. Spec         The PM writes a spec.                          → you approve it   ✋
  3. Tickets      The spec is cut into small Tickets, in order. Tickets that
                  change the same files are built one after another.

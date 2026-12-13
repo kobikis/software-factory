@@ -308,9 +308,17 @@ export interface Answer {
   readonly type: "Answer";
   readonly orderId: string;
   readonly text: string;
+  /**
+   * The owner's decision on the Target Repo the round proposes adding
+   * (`GrillingRound.proposedRepo`): required when it proposes one, refused when
+   * it doesn't. Accepting adds the repo; declining leaves the list as it was.
+   */
+  readonly proposedRepo?: ProposedRepoDecision;
   /** The Surface the owner answered on, so the others can mirror it. */
   readonly from: Surface;
 }
+
+export type ProposedRepoDecision = "accept" | "decline";
 
 /** Stops an open Order for good, along with its Runs. */
 export interface AbandonOrder {

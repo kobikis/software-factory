@@ -38,6 +38,7 @@ export type ForemanEvent =
   | OrderCapChanged
   | OrderHeld
   | OrderReleased
+  | TargetRepoAdded
   | SettingsChanged
   | AssistantTaskStarted
   | AssistantTaskFinished
@@ -305,6 +306,17 @@ export interface OrderCapChanged extends OrderEvent {
 /** The Order is on hold: it starts no new Runs, and `order.hold` says why. */
 export interface OrderHeld extends OrderEvent {
   readonly type: "OrderHeld";
+}
+
+/**
+ * The owner accepted the grilling PM's proposed Target Repo: `targetRepo` is
+ * now the last of `order.targetRepos`. Declining records nothing.
+ */
+export interface TargetRepoAdded extends OrderEvent {
+  readonly type: "TargetRepoAdded";
+  readonly targetRepo: string;
+  /** The Surface the owner accepted it on. */
+  readonly from: Surface;
 }
 
 /** The Order is off hold and may start Runs again. */

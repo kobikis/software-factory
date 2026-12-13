@@ -66,6 +66,7 @@ import {
   usd,
   capEstimateText,
   type ConversationMessage,
+  type ProposedRepoDecision,
   type DeliveredBranch,
   type FactoryStatus,
   type InboxDecision,
@@ -379,10 +380,23 @@ function connectionPages(connections: readonly ConnectionView[], uiUrl: string |
     .join("; ");
 }
 
+/** What the owner says in a grilling reply to accept or decline the round's proposed Target Repo. */
+export const ACCEPT_REPO = "accept repo";
+export const DECLINE_REPO = "decline repo";
+
+/** The owner's decision on a proposed Target Repo in a thread reply: one of the two phrases, anywhere, in any case. Neither or both decide nothing. */
+export function proposedRepoDecision(reply: string): ProposedRepoDecision | undefined {
+  const accept = /\baccept\s+repo\b/i.test(reply);
+  const decline = /\bdecline\s+repo\b/i.test(reply);
+  if (accept === decline) return undefined;
+  return accept ? "accept" : "decline";
+}
+
 /** One conversation message as it reads in the Order's thread. */
 export function renderMessage(message: ConversationMessage): string {
   const text = escapeMrkdwn(message.text);
   if (message.round) {
+    const proposed = message.round.proposedRepo;
     return [
       `*Grilling round ${message.round.number}*`,
       ...(text === "" ? [] : [text]),
@@ -392,7 +406,12 @@ export function renderMessage(message: ConversationMessage): string {
           ? []
           : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
       ]),
-      "_Reply in this thread to answer, e.g. “1 yes, 2 no”._",
+      ...(proposed === undefined
+        ? ["_Reply in this thread to answer, e.g. “1 yes, 2 no”._"]
+        : [
+            `*Proposed Target Repo:* ${escapeMrkdwn(proposed.targetRepo)}${proposed.reason === undefined ? "" : `: ${escapeMrkdwn(proposed.reason)}`}`,
+            `_Reply in this thread to answer, e.g. “1 yes, 2 no”, and say “${ACCEPT_REPO}” or “${DECLINE_REPO}” for the proposed repo._`,
+          ]),
     ].join("\n");
   }
   switch (message.author) {
