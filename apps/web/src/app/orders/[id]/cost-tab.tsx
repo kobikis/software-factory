@@ -1,16 +1,17 @@
 "use client";
 
 import type { OrderView } from "@software-factory/foreman";
-import { orderCostByRole, orderRuns, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
+import { orderCostByRepo, orderCostByRole, orderRuns, tokenBreakdown, tokenCount, usd } from "@software-factory/foreman/client";
 import { cn } from "@/lib/utils";
 import { Card } from "./parts";
 
 /** Each Role's colour in the bar and the table, in the order the Roles first ran. */
 const ROLE_COLOURS = ["bg-grilling", "bg-working", "bg-needs-you", "bg-done", "bg-primary", "bg-failed", "bg-muted-foreground"];
 
-/** The Order's Cost: a bar by Role, then tables by Role and by Run, with tokens. It updates live. */
+/** The Order's Cost: a bar by Role, then tables by Role, by Target Repo (multi-repo Orders only) and by Run, with tokens. It updates live. */
 export function CostTab({ order }: { order: OrderView }) {
   const roles = orderCostByRole(order);
+  const repos = orderCostByRepo(order);
   const runs = orderRuns(order, new Date());
   const colour = (index: number) => ROLE_COLOURS[index % ROLE_COLOURS.length];
   return (
@@ -69,6 +70,42 @@ export function CostTab({ order }: { order: OrderView }) {
           </>
         )}
       </Card>
+      {repos.length > 0 && (
+        <Card className="p-[18px]">
+          <table aria-label="Cost by Target Repo" className="w-full border-collapse text-sm">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th scope="col" className="py-2 font-medium">
+                  Target Repo
+                </th>
+                <th scope="col" className="font-medium">
+                  Runs
+                </th>
+                <th scope="col" className="font-medium">
+                  Tokens
+                </th>
+                <th scope="col" className="text-right font-medium">
+                  Cost
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {repos.map((repo) => (
+                <tr key={repo.targetRepo ?? ""} className="border-t border-border-subtle">
+                  <th scope="row" className="py-2.5 text-left font-normal">
+                    {repo.targetRepo ?? <span className="text-muted-foreground">Whole Order (grilling, spec, Verifying, Retro)</span>}
+                  </th>
+                  <td className="text-muted-foreground">{repo.runs}</td>
+                  <td className="text-muted-foreground" title={tokenBreakdown(repo.cost)}>
+                    {tokenCount(repo.cost)}
+                  </td>
+                  <td className="text-right tabular-nums">{usd(repo.cost.estimatedUsd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
       {runs.length > 0 && (
         <Card className="p-[18px]">
           <table aria-label="Cost by Run" className="w-full border-collapse text-sm">

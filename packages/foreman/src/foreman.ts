@@ -143,7 +143,7 @@ import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
-import { capEstimate } from "./cap-estimate.ts";
+import { orderCapEstimate } from "./cap-estimate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
 import { chooseTargetRepo, chooseTargetRepos, type TargetRepoChoice } from "./target-repos.ts";
@@ -807,7 +807,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const versions = delivered.map(({ name, version }) => ({ name, version }));
     return save({
       ...current,
-      runs: [...current.runs, { ...view, id: runId, role: request.role, status: "Running", startedAt: now(), image, ...(versions.length > 0 && { skills: versions }) }],
+      runs: [
+        ...current.runs,
+        {
+          ...view,
+          id: runId,
+          role: request.role,
+          status: "Running",
+          startedAt: now(),
+          image,
+          ...(versions.length > 0 && { skills: versions }),
+          // A Run started for one of the Order's repos without a Ticket (Onboarding) has its Cost counted under that repo.
+          ...(request.ticketId === undefined && request.targetRepo !== undefined && { targetRepo: request.targetRepo }),
+        },
+      ],
     });
   }
 
@@ -881,7 +894,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
     startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
-    estimateCap: (order) => capEstimate(orders.values(), order.targetRepo, budget.settings().orderCapUsd),
+    estimateCap: (order) => orderCapEstimate(orders.values(), order.targetRepos, budget.settings().orderCapUsd),
     approveBudget: (order, estimate, capUsd, from) => budget.approveSpec(order, estimate, capUsd, from),
     regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
   });
@@ -1980,7 +1993,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       author: "Factory",
       text: [more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`, ...repoOrder].join(" "),
     });
-    await budget.ticketsCut(order.id, tickets.length);
+    await budget.ticketsCut(order.id, tickets);
     await reconcile();
   }
 

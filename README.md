@@ -240,7 +240,7 @@ You can also type a **folder on your Mac** instead of `owner/name` once `FACTORY
 Every Run reports what it cost, and you see totals per Order, per day and per month.
 
 - **Per Run:** a Run that reaches **$5** is stopped.
-- **Per Order:** an Order that reaches its cap pauses and asks whether to continue. When you approve the spec, the Inbox shows what a Ticket has cost on this repo lately. Type a cap there, or leave it empty and the factory sets one when the Tickets are cut (1.5 × the number of Tickets × that cost). With no history, or if you set a cap yourself, the cap stays as it is (**$20** by default).
+- **Per Order:** an Order that reaches its cap pauses and asks whether to continue. When you approve the spec, the Inbox shows what a Ticket has cost on this repo lately. Type a cap there, or leave it empty and the factory sets one when the Tickets are cut (1.5 × the number of Tickets × that cost). With no history, or if you set a cap yourself, the cap stays as it is (**$20** by default). An Order on several repos is costed per repo: each repo's own cost per Ticket, summed, and its page shows what each repo cost.
 - **Per month:** at **$300** no new work starts until you say so.
 - **Working hours:** by default, no new Runs start on weekdays 09:00–19:00, so agents don't compete with you. Change or turn this off in Factory settings.
 - **Your pause:** **Pause new Runs** in the command menu stops new work until you resume.

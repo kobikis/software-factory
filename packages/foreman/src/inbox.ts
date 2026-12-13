@@ -121,7 +121,7 @@ export interface SpecGateItem extends InboxItemBase {
   readonly kind: "SpecGate";
   readonly orderId: string;
   readonly spec: SpecView;
-  /** What the Order's budget will be, from the Target Repo's closed Orders (cap-estimate.ts). Items opened before it was kept have none. */
+  /** What the Order's budget will be, from the Target Repo's closed Orders (cap-estimate.ts); a multi-repo Order's has each repo's (`byRepo`). Items opened before it was kept have none. */
   readonly estimate?: CapEstimate;
   /** A multi-repo Order's Target Repos, first one first: the repos approving the spec lets change. None for a one-repo Order. */
   readonly targetRepos?: readonly string[];
