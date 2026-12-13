@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCostCap } from "./new-order";
+import { parseCostCap, typedTargetRepos } from "./new-order";
 
 describe("the New Order dialog's cost cap", () => {
   it("is optional: left empty, the Order keeps the default cap", () => {
@@ -18,5 +18,17 @@ describe("the New Order dialog's cost cap", () => {
     expect(parseCostCap("-5")).toEqual(refused);
     expect(parseCostCap("twenty")).toEqual(refused);
     expect(parseCostCap("$")).toEqual(refused);
+  });
+});
+
+describe("the Target Repo fields, as StartOrder gets them", () => {
+  it("send one repo as the single Target Repo, as typed, as they always have", () => {
+    expect(typedTargetRepos(["kobikis/example-app"])).toEqual({ targetRepo: "kobikis/example-app" });
+    expect(typedTargetRepos([""])).toEqual({ targetRepo: "" });
+    expect(typedTargetRepos(["kobikis/example-app", "  "])).toEqual({ targetRepo: "kobikis/example-app" });
+  });
+
+  it("send several as the Order's Target Repos, first first, leaving empty fields out", () => {
+    expect(typedTargetRepos(["kobikis/api", "", " kobikis/web "])).toEqual({ targetRepos: ["kobikis/api", "kobikis/web"] });
   });
 });

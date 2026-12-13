@@ -360,6 +360,14 @@ export interface GrillingRound {
   /** 1 for the Order's first round, then 2, 3, … */
   readonly number: number;
   readonly questions: readonly GrillingQuestion[];
+  /** A repo the PM proposes adding to the Order's Target Repos. The owner accepts or declines it with the round's answer. */
+  readonly proposedRepo?: ProposedRepo;
+}
+
+/** A Target Repo the grilling PM proposes adding, and why. */
+export interface ProposedRepo {
+  readonly targetRepo: string;
+  readonly reason?: string;
 }
 
 export interface GrillingQuestion {

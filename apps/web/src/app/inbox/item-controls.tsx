@@ -19,13 +19,14 @@ import {
 } from "@software-factory/foreman/client";
 import { useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { SendKeysHint } from "@/components/send-keys-hint";
+import { TargetRepoFields } from "@/components/target-repo-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { submitOnEnter } from "@/lib/field-submit";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
-import { parseCostCap } from "@/lib/new-order";
+import { parseCostCap, typedTargetRepos } from "@/lib/new-order";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 import { LessonTagsFields } from "./lesson-tags-fields";
@@ -168,7 +169,7 @@ function Decision({
   const labels = decisionLabels(item);
   const suggestion = item.kind === "OrderSuggestion" ? item.suggestion : undefined;
   const [request, setRequest] = useState(suggestion?.request ?? "");
-  const [targetRepo, setTargetRepo] = useState(suggestion?.targetRepo ?? "");
+  const [targetRepos, setTargetRepos] = useState<string[]>(() => [...(suggestion?.targetRepos ?? [suggestion?.targetRepo ?? ""])]);
   const brainLesson = item.kind === "BrainChange" && isAimedLesson(item.proposal) ? item.proposal : undefined;
   const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
   const specGate = item.kind === "SpecGate";
@@ -195,7 +196,7 @@ function Decision({
       type: "ResolveInboxItem",
       itemId: item.id,
       decision: "approve",
-      ...(suggestion && { request, targetRepo }),
+      ...(suggestion && { request, ...typedTargetRepos(targetRepos) }),
       ...(brainLesson && { audience: tags.audience, areas: tags.areas }),
       ...(cap.capUsd !== undefined && { capUsd: cap.capUsd }),
       from: "ui",
@@ -250,16 +251,7 @@ function Decision({
             />
           </Label>
           <SendKeysHint id={requestHint} className="-mt-1.5" />
-          <Label>
-            Target Repo
-            <Input
-              value={targetRepo}
-              onChange={(event) => setTargetRepo(event.target.value)}
-              placeholder="owner/name or ~/path/to/repo"
-              required
-              className="font-mono"
-            />
-          </Label>
+          <TargetRepoFields repos={targetRepos} onChange={setTargetRepos} required />
         </form>
       )}
       {brainLesson && <LessonTagsFields tags={tags} onChange={setTags} />}

@@ -170,11 +170,11 @@ export function renderProposal(item: ProposalItem): string {
     const lead = `The Assistant would ${kind} this (${target}). Nothing happens unless you approve.`;
     return [item.title, lead, ...(body === "" ? [] : ["", body])].join("\n");
   }
-  const { request, targetRepo, reason } = item.suggestion;
+  const { request, targetRepo, targetRepos, reason } = item.suggestion;
   return [
     item.title,
     `Request: ${request}`,
-    `Target Repo: ${targetRepo || "none named; open the Inbox to give one"}`,
+    targetRepos === undefined ? `Target Repo: ${targetRepo || "none named; open the Inbox to give one"}` : `Target Repos: ${targetRepos.join(", ")}`,
     ...(reason === "" ? [] : [`Why: ${reason}`]),
     "No Order starts unless you approve. Only the request and the Target Repo reach the factory.",
   ].join("\n");

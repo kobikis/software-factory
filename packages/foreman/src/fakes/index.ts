@@ -1638,6 +1638,13 @@ export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 pass
  */
 export const CANNED_FAILING_PM = "(the canned PM fails once)";
 
+/**
+ * A request naming `propose-repo:owner/name` has the canned PM propose adding
+ * that repo in its first grilling round, so accepting and declining a
+ * proposed Target Repo can be seen end to end.
+ */
+export const CANNED_PROPOSE_REPO = /\bpropose-repo:(\S+)/;
+
 /** Why that canned grilling Run fails. */
 export const CANNED_PM_FAILURE = "claude-code exited with code 1: the canned PM failed on purpose";
 
@@ -1727,6 +1734,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #evidenceStore: InMemoryEvidenceStore | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
+  /** The repo each grilling Run proposes in its first round (CANNED_PROPOSE_REPO). */
+  readonly #proposing = new Map<string, string>();
   readonly #pmTurns = new Map<string, number>();
   /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
   readonly #failedPms = new Set<string>();
@@ -1831,6 +1840,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       this.#later(runId, () => this.progress(runId, { kind: "text", text: "Reading the repo before the first round." }));
       this.#later(runId, () => this.fail(runId, CANNED_PM_FAILURE));
     } else {
+      const proposing = CANNED_PROPOSE_REPO.exec(request.prompt)?.[1];
+      if (proposing !== undefined) this.#proposing.set(runId, proposing);
       this.#next(runId);
     }
     return handle;
@@ -1889,9 +1900,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     const asked = this.#asked.get(runId) ?? 0;
     this.#asked.set(runId, asked + 1);
     const round = this.#rounds[asked];
+    const proposing = asked === 0 ? this.#proposing.get(runId) : undefined;
+    const preamble = proposing === undefined ? round?.preamble : `${round?.preamble ?? ""}\n<proposed-repo>${proposing}: the change needs it too.</proposed-repo>`;
     this.#laterPmTurn(runId, () =>
       round
-        ? this.ask(runId, round.questions, round.preamble)
+        ? this.ask(runId, round.questions, preamble)
         : this.finish(runId, CANNED_GRILLING_END),
     );
   }

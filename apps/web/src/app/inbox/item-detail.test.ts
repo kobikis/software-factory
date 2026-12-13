@@ -149,7 +149,8 @@ const SAMPLES: Readonly<
   OrderSuggestion: {
     item: { id: "i16", openedAt: base.openedAt, kind: "OrderSuggestion", title: "The Assistant suggests an Order", taskId: "t2", suggestionId: "s1", suggestion: { request: "Fix the CSV export", targetRepo: "kobikis/turncall", reason: "An email asked." } },
     shows: ["Why: An email asked.", "Request", "Fix the CSV export", "Target Repo"],
-    controls: ["Start Order", "Dismiss…"],
+    // The rewrite's Target Repo fields can take more repos, for a multi-repo Order.
+    controls: ["Add a Target Repo", "Start Order", "Dismiss…"],
   },
   CreateRepo: {
     item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },

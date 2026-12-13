@@ -170,4 +170,37 @@ describe("Order suggestions in Slack", () => {
     expect(foreman.orders()).toEqual([]);
     await vi.waitFor(() => expect(messageAbout(itemId)!.text).toContain("*Dismissed* via Slack."));
   });
+
+  it("name every Target Repo of a multi-repo suggestion, and a rewrite can list several, separated by commas", async () => {
+    const { ports, foreman, slack, commands, taskId, item, messageAbout } = await setup();
+    const repos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"] as const;
+    await ports.assistant.suggestOrder(taskId, "s1", { ...SUGGESTION, targetRepo: repos[0], targetRepos: repos });
+    const itemId = item("OrderSuggestion").id;
+    await vi.waitFor(() => expect(messageAbout(itemId)).toBeDefined());
+    expect(JSON.stringify(messageAbout(itemId)!.blocks)).toContain("*Target Repos:* `kobikis/turncall-builder-api`, `kobikis/turncall-builder-web`");
+
+    await slack.receive(click("inbox_rewrite", itemId, messageAbout(itemId)!.ts));
+    const { view } = slack.modals().at(-1)!;
+    expect(JSON.stringify(view.blocks)).toContain('"initial_value":"kobikis/turncall-builder-api, kobikis/turncall-builder-web"');
+    await slack.receive({
+      type: "view_submission",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      view: {
+        id: "V1",
+        ...view,
+        state: {
+          values: {
+            request: { request: { type: "plain_text_input", value: "Add a CSV export" } },
+            target_repo: { target_repo: { type: "plain_text_input", value: "kobikis/api, kobikis/web" } },
+          },
+        },
+      },
+    });
+
+    expect(commands.find((command) => command.type === "ResolveInboxItem")).toMatchObject({ request: "Add a CSV export", targetRepos: ["kobikis/api", "kobikis/web"] });
+    expect(commands.find((command) => command.type === "ResolveInboxItem")).not.toHaveProperty("targetRepo");
+    expect(foreman.orders()).toEqual([expect.objectContaining({ targetRepos: ["kobikis/api", "kobikis/web"] })]);
+  });
 });

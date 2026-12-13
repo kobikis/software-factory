@@ -66,6 +66,7 @@ import {
   usd,
   capEstimateText,
   type ConversationMessage,
+  type ProposedRepoDecision,
   type DeliveredBranch,
   type FactoryStatus,
   type InboxDecision,
@@ -101,10 +102,11 @@ export function unescapeMrkdwn(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-/** The Order's Target Repo; when the owner typed a folder path, the path and what it resolved to. */
-function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "localPath">): string {
+/** The Order's Target Repos; when the owner typed a folder path, the path and what it resolved to. */
+function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "targetRepos" | "localPath">): string {
   const repo = `\`${escapeMrkdwn(order.targetRepo)}\``;
-  return order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  const first = order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  return [first, ...order.targetRepos.slice(1).map((other) => `\`${escapeMrkdwn(other)}\``)].join(", ");
 }
 
 export function renderOrderStarted(order: OrderView): string {
@@ -378,10 +380,23 @@ function connectionPages(connections: readonly ConnectionView[], uiUrl: string |
     .join("; ");
 }
 
+/** What the owner says in a grilling reply to accept or decline the round's proposed Target Repo. */
+export const ACCEPT_REPO = "accept repo";
+export const DECLINE_REPO = "decline repo";
+
+/** The owner's decision on a proposed Target Repo in a thread reply: one of the two phrases, anywhere, in any case. Neither or both decide nothing. */
+export function proposedRepoDecision(reply: string): ProposedRepoDecision | undefined {
+  const accept = /\baccept\s+repo\b/i.test(reply);
+  const decline = /\bdecline\s+repo\b/i.test(reply);
+  if (accept === decline) return undefined;
+  return accept ? "accept" : "decline";
+}
+
 /** One conversation message as it reads in the Order's thread. */
 export function renderMessage(message: ConversationMessage): string {
   const text = escapeMrkdwn(message.text);
   if (message.round) {
+    const proposed = message.round.proposedRepo;
     return [
       `*Grilling round ${message.round.number}*`,
       ...(text === "" ? [] : [text]),
@@ -391,7 +406,12 @@ export function renderMessage(message: ConversationMessage): string {
           ? []
           : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
       ]),
-      "_Reply in this thread to answer, e.g. “1 yes, 2 no”._",
+      ...(proposed === undefined
+        ? ["_Reply in this thread to answer, e.g. “1 yes, 2 no”._"]
+        : [
+            `*Proposed Target Repo:* ${escapeMrkdwn(proposed.targetRepo)}${proposed.reason === undefined ? "" : `: ${escapeMrkdwn(proposed.reason)}`}`,
+            `_Reply in this thread to answer, e.g. “1 yes, 2 no”, and say “${ACCEPT_REPO}” or “${DECLINE_REPO}” for the proposed repo._`,
+          ]),
     ].join("\n");
   }
   switch (message.author) {
@@ -560,11 +580,13 @@ function inboxDetail(item: InboxItem): string {
       return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
     }
     case "OrderSuggestion": {
-      const { request, targetRepo, reason } = item.suggestion;
+      const { request, targetRepo, targetRepos, reason } = item.suggestion;
       return truncate(
         [
           `*Request:* ${escapeMrkdwn(request)}`,
-          `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`,
+          targetRepos === undefined
+            ? `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`
+            : `*Target Repos:* ${targetRepos.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(", ")}`,
           ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
           "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
         ].join("\n"),
@@ -889,7 +911,10 @@ export function rejectModal(context: RejectContext, kind?: DecisionItemKind): Sl
  * Holds an Order suggestion's request and Target Repo for the owner to
  * rewrite. Submitting starts the Order with what the fields hold.
  */
-export function rewriteModal(context: RejectContext, suggestion: { readonly request: string; readonly targetRepo?: string }): SlackModal {
+export function rewriteModal(
+  context: RejectContext,
+  suggestion: { readonly request: string; readonly targetRepo?: string; readonly targetRepos?: readonly string[] },
+): SlackModal {
   const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
     type: "input" as const,
     block_id: id,
@@ -911,7 +936,7 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo)", suggestion.targetRepo, false),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo; several separated by commas)", suggestion.targetRepos?.join(", ") ?? suggestion.targetRepo, false),
     ],
   };
 }

@@ -125,6 +125,7 @@ function buildingOrder(request: string) {
     id: randomUUID(),
     request,
     targetRepo: "local/notes",
+    targetRepos: ["local/notes"],
     phase: "Building",
     createdAt: new Date(Date.now() - 4 * 60_000).toISOString(),
     conversation: [],

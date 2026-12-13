@@ -193,6 +193,34 @@ describe("Order suggestions from the Assistant (ADR-0004)", () => {
     expect(factory_).not.toContain(EMAIL);
   });
 
+  it("can name several Target Repos, and approving one starts one Order on all of them", async () => {
+    const { ports, foreman, taskId, items } = await factory();
+    const repos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"] as const;
+    await ports.assistant.suggestOrder(taskId, "s1", { request: "Add a CSV export", targetRepo: repos[0], targetRepos: repos, reason: "An email." });
+    const item = items("OrderSuggestion")[0]!;
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "telegram" });
+
+    expect(item.suggestion).toEqual({ request: "Add a CSV export", targetRepo: repos[0], targetRepos: repos, reason: "An email." });
+    expect(result.ok).toBe(true);
+    expect(foreman.orders()).toEqual([expect.objectContaining({ request: "Add a CSV export", targetRepo: repos[0], targetRepos: repos })]);
+  });
+
+  it("take the owner's rewritten list of Target Repos instead of the Assistant's", async () => {
+    const { ports, foreman, taskId, items } = await factory();
+    await ports.assistant.suggestOrder(taskId, "s1", SUGGESTION);
+
+    await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: items("OrderSuggestion")[0]!.id,
+      decision: "approve",
+      targetRepos: ["kobikis/api", "kobikis/web"],
+      from: "ui",
+    });
+
+    expect(foreman.orders()).toEqual([expect.objectContaining({ targetRepos: ["kobikis/api", "kobikis/web"] })]);
+  });
+
   it("never carry the Assistant's reason into the Order, even when approved as they are", async () => {
     const { ports, foreman, taskId, items, factorySide } = await factory();
     await ports.assistant.suggestOrder(taskId, "s1", SUGGESTION);
@@ -239,8 +267,21 @@ describe("what the Assistant proposes", () => {
     await ports.assistant.report({ type: "ActionProposed", taskId, actionId: "", action: REPLY } as never);
     await ports.assistant.report({ type: "OrderSuggested", taskId, suggestionId: "s1", suggestion: { request: 42, reason: "" } } as never);
     await ports.assistant.suggestOrder(taskId, "s2", { ...SUGGESTION, targetRepo: "../../etc" });
+    await ports.assistant.report({
+      type: "OrderSuggested",
+      taskId,
+      suggestionId: "s3",
+      suggestion: { ...SUGGESTION, targetRepos: ["kobikis/api", "../../etc", 7, "kobikis/api", "kobikis/web"] },
+    } as never);
 
-    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "OrderSuggestion", suggestionId: "s2", suggestion: { request: SUGGESTION.request, reason: EMAIL } })]);
+    expect(foreman.inbox()).toEqual([
+      expect.objectContaining({ kind: "OrderSuggestion", suggestionId: "s2", suggestion: { request: SUGGESTION.request, reason: EMAIL } }),
+      expect.objectContaining({
+        kind: "OrderSuggestion",
+        suggestionId: "s3",
+        suggestion: { request: SUGGESTION.request, targetRepo: "kobikis/api", targetRepos: ["kobikis/api", "kobikis/web"], reason: EMAIL },
+      }),
+    ]);
   });
 
   it("can't flood the Inbox: one Task opens at most five items, and an id once", async () => {

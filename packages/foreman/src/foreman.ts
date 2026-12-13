@@ -40,6 +40,7 @@ import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
 import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
+import { PROPOSED_REPO_REQUEST, proposedRepoOf, takeProposedRepo, targetReposFixed } from "./proposed-repo.ts";
 import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
@@ -92,6 +93,7 @@ import {
   type FactoryStatus,
   type OrderOrigin,
   type OrderView,
+  type ProposedRepo,
   type RunView,
   type SlackThread,
   type SpecView,
@@ -181,7 +183,9 @@ type PmStep = "grilling" | "spec" | "tickets";
 
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
-  const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${HOLDOUT_REQUEST}`;
+  // Once the spec is approved, the Order's Target Repos are fixed, so the PM isn't asked for more.
+  const requests = targetReposFixed(order) ? [HOLDOUT_REQUEST] : [HOLDOUT_REQUEST, PROPOSED_REPO_REQUEST];
+  const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${requests.join("\n\n")}`;
   if (!rejection) return prompt;
   return [
     prompt,
@@ -197,15 +201,18 @@ function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: S
   ].join("\n");
 }
 
-/** The prompt that carries on a grilling whose Run was cut off, e.g. by the plan's usage limit. */
-function resumedGrillingPrompt(order: OrderView): string {
+/**
+ * The prompt that carries on a grilling whose Run was cut off, e.g. by the
+ * plan's usage limit, or stopped because the owner added a Target Repo.
+ */
+function resumedGrillingPrompt(order: OrderView, why = "The grilling was cut off before it finished."): string {
   if (order.conversation.length === 0) return grillingPrompt(order);
-  return [
-    grillingPrompt(order),
-    "",
-    "The grilling was cut off before it finished. Carry on from where it stopped; the grilling so far:",
-    transcript(order),
-  ].join("\n");
+  return [grillingPrompt(order), "", `${why} Carry on from where it stopped; the grilling so far:`, transcript(order)].join("\n");
+}
+
+/** The prompt that carries on a grilling after the owner accepted the PM's proposed Target Repo, now in view with the others. */
+function grillingWithAddedRepoPrompt(order: OrderView, targetRepo: string): string {
+  return resumedGrillingPrompt(order, `The owner accepted adding ${targetRepo} as a Target Repo, so the grilling starts again with it in view.`);
 }
 
 /** The prompt that turns a finished grilling into a spec. The Foreman, not the agent, publishes it. */
@@ -1156,7 +1163,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orders: () => [...orders.values()],
     startRun: startPhaseRun,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
-    startGrilling: (order) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order))),
+    // An Order onboarding a repo the owner added during grilling carries on its grilling from the transcript.
+    startGrilling: (order) =>
+      budget.startWhenAllowed(order, () =>
+        startGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
+      ),
     sandboxBase: () => sandboxImages.buildBase(),
     continueRun: continueFinishedRun,
     failRun: (runId, reason) => failRun(runId, reason),
@@ -1391,7 +1402,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           return;
         }
         // Holdout Scenarios written early are kept all the same, and never said.
-        const { order: asking, rest: preamble } = await holdout.keepScenarios(order, event.preamble ?? "");
+        const { order: kept, rest: said } = await holdout.keepScenarios(order, event.preamble ?? "");
+        const { rest: preamble, proposed } = takeProposedRepo(said);
+        const { order: asking, proposedRepo } = await checkProposedRepo(kept, proposed);
         const rounds = asking.conversation.filter((message) => message.round).length;
         await post(withRun({ ...asking, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
           author: "PM",
@@ -1403,6 +1416,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               question,
               ...(recommendedAnswer !== undefined && { recommendedAnswer }),
             })),
+            ...(proposedRepo && { proposedRepo }),
           },
         });
         return;
@@ -2557,15 +2571,84 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return { ok: true, orderId: order.id };
   }
 
+  /**
+   * The grilling PM's proposed Target Repo, as the round offers it to the
+   * owner: resolved like a typed one. One the Order can't take is left out,
+   * and the owner told why; one it already has is left out silently.
+   */
+  async function checkProposedRepo(order: OrderView, proposed: ProposedRepo | undefined): Promise<{ order: OrderView; proposedRepo?: ProposedRepo }> {
+    if (proposed === undefined) return { order };
+    const refused = (why: string) => post(order, { author: "Factory", text: `The PM proposed adding ${proposed.targetRepo} as a Target Repo, which can't be added: ${why}` });
+    if (targetReposFixed(order)) return { order: await refused("an Order's Target Repos are fixed once its spec is approved.") };
+    const chosen = await chooseTargetRepos(ports.localRepos, [...order.targetRepos, proposed.targetRepo]);
+    if (!chosen.ok) return { order: await refused(chosen.error) };
+    if (chosen.targetRepos.length === order.targetRepos.length) return { order };
+    return { order, proposedRepo: { ...proposed, targetRepo: chosen.targetRepos.at(-1)! } };
+  }
+
+  /**
+   * The owner accepted the round's proposed Target Repo: it can't be added
+   * when the repo isn't ready, doesn't exist, or has no room in the per-repo
+   * queue. Once added (recorded as `TargetRepoAdded`), the waiting grilling
+   * Run stops, since its read-only repos were fixed when it started; the
+   * repo's Onboarding runs if it needs one; then grilling starts again with
+   * the transcript so far and every Target Repo in view.
+   */
+  async function addProposedRepo(order: OrderView, waiting: RunView, targetRepo: string, text: string, from: Surface): Promise<CommandResult> {
+    if (targetReposFixed(order)) return { ok: false, error: "An Order's Target Repos are fixed once its spec is approved. Decline the proposed repo." };
+    const ready = await readyLocalRepo(ports, targetRepo);
+    if (!ready.ok) return ready;
+    const standing = await repoCreation.standing(targetRepo);
+    if (!standing.ok) return standing;
+    if (standing.missing) return { ok: false, error: `${targetRepo} doesn't exist on GitHub, so it can't be added. Create it first, or decline it.` };
+    const full = repoQueue.noRoomIn(order, targetRepo);
+    if (full !== undefined) return { ok: false, error: `${full} Decline it, or answer again then.` };
+
+    const answered = await post(withRun({ ...order, awaitingAnswer: false }, waiting.id, { status: "Stopped" }), { author: "Owner", text, from });
+    try {
+      await ports.agentRunner.stopRun(waiting.id);
+    } catch (error) {
+      console.error(`Foreman could not stop the grilling Run ${waiting.id}`, error);
+    }
+    const added = save({ ...answered, targetRepos: [...answered.targetRepos, targetRepo] });
+    await emit({ type: "TargetRepoAdded", at: now(), order: added, targetRepo, from });
+    const told = await post(added, { author: "Factory", text: `Added ${targetRepo} as a Target Repo.`, from });
+    if (!(await onboarding.admit(told))) {
+      await budget.startWhenAllowed(told, () => startGrilling(orders.get(told.id)!, grillingWithAddedRepoPrompt(orders.get(told.id)!, targetRepo)));
+    }
+    return { ok: true, orderId: order.id };
+  }
+
   async function answer(command: Answer): Promise<CommandResult> {
     if (typeof command.text !== "string" || command.text.trim() === "") {
       return { ok: false, error: "An answer needs some text." };
     }
     if (!isSurface(command.from)) return { ok: false, error: "An answer must say which Surface it came from." };
+    if (command.proposedRepo !== undefined && command.proposedRepo !== "accept" && command.proposedRepo !== "decline") {
+      return { ok: false, error: "A proposed Target Repo is either accepted or declined." };
+    }
     const order = typeof command.orderId === "string" ? orders.get(command.orderId) : undefined;
     if (!order) return { ok: false, error: "There is no such Order." };
     const text = command.text.trim();
     const waiting = order.runs.find((run) => run.status === "WaitingOnOwner" && run.ticketId === undefined);
+    const proposed = waiting === undefined ? undefined : proposedRepoOf(order);
+    if (proposed === undefined && command.proposedRepo !== undefined) {
+      return { ok: false, error: "This round proposes no Target Repo to accept or decline." };
+    }
+    if (proposed !== undefined && waiting !== undefined) {
+      if (command.proposedRepo === undefined) {
+        return { ok: false, error: `This round proposes adding ${proposed.targetRepo} as a Target Repo. Accept or decline it with your answer.` };
+      }
+      if (command.proposedRepo === "accept") return addProposedRepo(order, waiting, proposed.targetRepo, text, command.from);
+      const answered = await post(withRun({ ...order, awaitingAnswer: false }, waiting.id, { status: "Running" }), { author: "Owner", text, from: command.from });
+      await post(answered, { author: "Factory", text: `Didn't add ${proposed.targetRepo} as a Target Repo.`, from: command.from });
+      try {
+        await ports.agentRunner.resumeRun(waiting.id, `${text}\n\n(The owner declined adding ${proposed.targetRepo} as a Target Repo.)`);
+      } catch (error) {
+        await failRun(waiting.id, `Could not resume the Run: ${String(error)}`);
+      }
+      return { ok: true, orderId: order.id };
+    }
     if (!order.awaitingAnswer || !waiting) {
       const questions = [...inbox.values()].filter(
         (item): item is QuestionItem | SeamCheckItem => isAnswerItem(item) && item.orderId === order.id,

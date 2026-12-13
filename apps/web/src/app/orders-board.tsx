@@ -288,15 +288,16 @@ function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected:
   );
 }
 
-/** The resolved Target Repo; the folder path the owner typed, if any, on hover. */
+/** The resolved Target Repos, each of a multi-repo Order; the folder path the owner typed, if any, on hover. */
 function TargetRepoName({ order }: { order: OrderSummary["order"] }) {
+  const repos = order.targetRepos.join(", ");
   return (
     <span
       data-testid="target-repo"
-      title={order.localPath ? `${order.localPath} → ${order.targetRepo}` : order.targetRepo}
+      title={order.localPath ? `${order.localPath} → ${repos}` : repos}
       className="min-w-0 truncate font-mono text-xs text-sidebar-foreground"
     >
-      {order.targetRepo}
+      {repos}
     </span>
   );
 }

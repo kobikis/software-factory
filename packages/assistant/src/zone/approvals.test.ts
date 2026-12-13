@@ -163,6 +163,20 @@ describe("the Assistant's Order suggestions (ADR-0004)", () => {
     ]);
   });
 
+  it("suggests one Order on several Target Repos when the model names them", async () => {
+    const repos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"] as const;
+    const { zone, sent } = assistant(`Both sides need it.\n${block("order-suggestion", { request: "Add a CSV export", targetRepos: repos, reason: "An email." })}`);
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Anything urgent in my email?" });
+
+    expect(sent[0]).toEqual({
+      type: "OrderSuggested",
+      taskId: "t1",
+      suggestionId: "t1:suggestion:1",
+      suggestion: { request: "Add a CSV export", targetRepo: repos[0], targetRepos: repos, reason: "An email." },
+    });
+  });
+
   it("drops proposals it can't read, and keeps the answer", async () => {
     const { zone, sent } = assistant(
       [

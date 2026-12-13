@@ -284,6 +284,8 @@ export interface ResolveInboxItem {
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
   readonly targetRepo?: string;
+  /** Approving an Order suggestion only: several Target Repos (first first) instead of the ones the Assistant named. Wins over `targetRepo`. */
+  readonly targetRepos?: readonly string[];
   /** Approving a Brain lesson only: who it's for, instead of the audience the Retro proposed. */
   readonly audience?: readonly LessonAudience[];
   /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */
@@ -306,9 +308,17 @@ export interface Answer {
   readonly type: "Answer";
   readonly orderId: string;
   readonly text: string;
+  /**
+   * The owner's decision on the Target Repo the round proposes adding
+   * (`GrillingRound.proposedRepo`): required when it proposes one, refused when
+   * it doesn't. Accepting adds the repo; declining leaves the list as it was.
+   */
+  readonly proposedRepo?: ProposedRepoDecision;
   /** The Surface the owner answered on, so the others can mirror it. */
   readonly from: Surface;
 }
+
+export type ProposedRepoDecision = "accept" | "decline";
 
 /** Stops an open Order for good, along with its Runs. */
 export interface AbandonOrder {
