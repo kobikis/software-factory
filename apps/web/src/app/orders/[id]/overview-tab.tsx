@@ -1,7 +1,7 @@
 "use client";
 
-import type { Check, ConversationMessage, OrderView, SeamCheckItem } from "@software-factory/foreman";
-import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
+import type { Check, ConversationMessage, OrderView, ProposedRepo, ProposedRepoDecision, SeamCheckItem } from "@software-factory/foreman";
+import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, proposedRepoOf, pullRequestName, specSummary } from "@software-factory/foreman/client";
 import { useId, useState, type FormEvent } from "react";
 import { Markdown, webLink } from "@/components/markdown";
 import { SendKeysHint } from "@/components/send-keys-hint";
@@ -148,7 +148,11 @@ function Conversation({ order }: { order: OrderView }) {
           </ol>
         )}
         {isOpenOrder(order) && waiting.answerHere && (
-          <ReplyBox orderId={order.id} placeholder={waiting.item ? "Answer the question…" : "Reply to the PM…"} />
+          <ReplyBox
+            orderId={order.id}
+            placeholder={waiting.item ? "Answer the question…" : "Reply to the PM…"}
+            proposed={waiting.item ? undefined : proposedRepoOf(order)}
+          />
         )}
       </section>
     </Card>
@@ -187,6 +191,7 @@ function Message({ message, now }: { message: ConversationMessage; now: Date }) 
           <p className="m-0 leading-relaxed whitespace-pre-wrap text-foreground/90">{message.text}</p>
         ))}
       {message.round && <Questions questions={message.round.questions.map(({ number, question, recommendedAnswer }) => ({ number, question, recommendedAnswer }))} />}
+      {message.round?.proposedRepo && <ProposedRepoLine proposed={message.round.proposedRepo} />}
     </MessageFrame>
   );
 }
@@ -220,27 +225,46 @@ function Questions({ questions }: { questions: readonly { number: number; questi
   );
 }
 
+/** A repo the PM proposes adding to the Order's Target Repos, and why. */
+function ProposedRepoLine({ proposed }: { proposed: ProposedRepo }) {
+  return (
+    <p data-testid="proposed-repo" className="m-0 leading-relaxed text-foreground/90">
+      <strong className="font-semibold">Proposed Target Repo:</strong> <span className="font-mono text-xs">{proposed.targetRepo}</span>
+      {proposed.reason !== undefined && `: ${proposed.reason}`}
+    </p>
+  );
+}
+
 /** What the PM wrote: compact Markdown, its links only to the web, opening in a new tab. */
 function Prose({ source, className }: { source: string; className?: string }) {
   return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
 }
 
-/** Sends `Answer`: the grilling round's answers, or the Order's one open Question or seam check. */
-function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: string }) {
+/**
+ * Sends `Answer`: the grilling round's answers, or the Order's one open
+ * Question or seam check. A round proposing a Target Repo needs the owner's
+ * decision on it too.
+ */
+function ReplyBox({ orderId, placeholder, proposed }: { orderId: string; placeholder: string; proposed?: ProposedRepo | undefined }) {
   const [text, setText] = useState("");
+  const [decision, setDecision] = useState<ProposedRepoDecision | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const hint = useId();
+  const legend = useId();
+  const undecided = proposed !== undefined && decision === undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     // ↵ in an empty box sends nothing, as the disabled button doesn't.
-    if (sending || text.trim() === "") return;
+    if (sending || text.trim() === "" || undecided) return;
     setSending(true);
     setError(null);
-    const result = await sendCommand({ type: "Answer", orderId, text, from: "ui" });
-    if (result.ok) setText("");
-    else setError(result.error);
+    const result = await sendCommand({ type: "Answer", orderId, text, ...(proposed && decision && { proposedRepo: decision }), from: "ui" });
+    if (result.ok) {
+      setText("");
+      setDecision(undefined);
+    } else setError(result.error);
     setSending(false);
   }
 
@@ -260,10 +284,25 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
           aria-describedby={hint}
           className="min-h-[34px] grow resize-y py-2 text-sm"
         />
-        <Button type="submit" variant="secondary" size="sm" disabled={sending || text.trim() === ""}>
+        <Button type="submit" variant="secondary" size="sm" disabled={sending || text.trim() === "" || undecided}>
           Send answer
         </Button>
       </div>
+      {proposed && (
+        <fieldset aria-labelledby={legend} className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-0 p-0">
+          <legend id={legend} className="mb-1 p-0 text-xs text-muted-foreground">
+            The PM proposes adding {proposed.targetRepo} as a Target Repo.
+          </legend>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="radio" name={`proposed-repo-${orderId}`} checked={decision === "accept"} onChange={() => setDecision("accept")} required />
+            Add {proposed.targetRepo}
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="radio" name={`proposed-repo-${orderId}`} checked={decision === "decline"} onChange={() => setDecision("decline")} required />
+            Don&apos;t add it
+          </label>
+        </fieldset>
+      )}
       <SendKeysHint id={hint} />
       {error && (
         <p role="alert" className="m-0 text-xs text-failed">

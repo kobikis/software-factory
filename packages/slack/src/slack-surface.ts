@@ -1,5 +1,6 @@
 import {
   isAnswerItem,
+  proposedRepoOf,
   isSettledApproval,
   rejectionComment,
   scheduleWords,
@@ -64,6 +65,7 @@ import {
   renderRefusal,
   renderStatus,
   unescapeMrkdwn,
+  proposedRepoDecision,
 } from "./render.ts";
 import type { SlackApi } from "./slack-api.ts";
 
@@ -335,6 +337,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "OrderCapChanged":
       case "OrderHeld":
       case "OrderReleased":
+      // An added Target Repo is told in the thread by the Factory's message.
+      case "TargetRepoAdded":
       case "SettingsChanged":
       case "AssistantConnectorsReported":
       // A schedule's approval reaches Slack as an Inbox item and its runs as Tasks; skips are only logged.
@@ -683,10 +687,14 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
           return;
         }
         if (!(await fromOwner(event.user, "change", { channel: event.channel, threadTs: event.thread_ts }))) return;
+        const text = unescapeMrkdwn(event.text);
+        // Only a round proposing a Target Repo reads “accept repo” / “decline repo” as the decision on it.
+        const decision = proposedRepoOf(order) === undefined ? undefined : proposedRepoDecision(text);
         const result = await foreman.execute({
           type: "Answer",
           orderId: order.id,
-          text: unescapeMrkdwn(event.text),
+          text,
+          ...(decision !== undefined && { proposedRepo: decision }),
           from: "slack",
         });
         if (!result.ok) {
