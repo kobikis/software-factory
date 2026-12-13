@@ -5,7 +5,7 @@ A personal system that turns a request into merged code. A request gets grilled 
 ## Work
 
 **Order**:
-One request to change a target repo, followed from intake through grilling, spec, tickets and building to merged code. Its status is what the UI shows.
+One request to change one or more Target Repos, followed from intake through grilling, spec, tickets and building to merged code. It is grilled, specified, capped and verified once, however many Target Repos it changes. Its status is what the UI shows.
 _Avoid_: Build, job, project, request
 
 **Order status**:
@@ -13,7 +13,7 @@ An open Order at a glance, as its page shows it under the phase stepper and the 
 _Avoid_: Dashboard, progress, Order summary
 
 **Ticket**:
-A vertical slice of an Order, small enough for one agent context, that declares which other Tickets block it.
+A vertical slice of an Order, small enough for one agent context, that belongs to exactly one of the Order's Target Repos and declares which other Tickets block it, in any of them. Work that seems to span two repos is two Tickets, one blocking the other.
 _Avoid_: Task, story, subtask
 
 **Touches**:
@@ -37,19 +37,19 @@ An automated verification result on code, such as CI. A Local repo has no CI, so
 _Avoid_: Build, pipeline
 
 **Gate**:
-A point where an Order stops until a human approves. There are exactly two: the spec Gate and the merge Gate. Not a Checkpoint, which is the Foreman's state file.
+A point where an Order stops until a human approves: the spec Gate, once per Order, and a merge Gate for each of its Target Repos. A repo's merge Gate opens only after the merge Gates of the repos it depends on (through its Tickets' blockers) have merged and those merges' Checks have passed. Not a Checkpoint, which is the Foreman's state file.
 _Avoid_: Approval step
 
 **Holdout Scenario**:
-An acceptance scenario written during grilling and kept from implementers, used to judge whether an Order's result satisfies the request.
+An acceptance scenario written during grilling and kept from implementers, used to judge whether an Order's result satisfies the request. It names the Target Repos it needs running.
 _Avoid_: Test, acceptance test
 
 **Holdout Suite**:
-All Holdout Scenarios from a Target Repo's merged Orders. It is re-checked on every later Order and never stored in the Target Repo.
+All Holdout Scenarios from merged Orders that need a given Target Repo. A scenario needing several repos is kept once and belongs to each of their suites, so a later Order changing any of them re-checks it, with the other repos running from their default branch. It is never stored in a Target Repo.
 _Avoid_: Regression suite, test suite
 
 **Target Repo**:
-The codebase an Order changes. An Order has exactly one. It is either a GitHub repo (`owner/name`), where work arrives as pull requests, or a Local repo, where it arrives as Delivered branches.
+A codebase an Order changes. An Order has one or more, chosen by the Owner when it is placed; during grilling the PM may propose another, added only if the Owner agrees. Each is either a GitHub repo (`owner/name`), where work arrives as pull requests, or a Local repo, where it arrives as Delivered branches; one Order's Target Repos are all of one kind. Each is onboarded before the Order's grilling starts.
 _Avoid_: Project, workspace
 
 **Local repo**:
@@ -64,8 +64,12 @@ _Avoid_: Local PR, pushed branch
 The one-time preparation that makes a repo a Target Repo. It is approved by the human before the repo's first Order.
 _Avoid_: Setup, init, bootstrap
 
+**Companion repo**:
+A Target Repo whose app another Target Repo's app needs running to be verified, named in that repo's Run Recipe with how to reach it. The Verifier starts it alongside, from the Order's Integration Branch when the Order changes it, otherwise from its default branch.
+_Avoid_: Dependency repo, sibling repo, upstream
+
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image, and its optional Docs section says where the repo's changelog and user docs are, which paths are its user-visible surface, and which commands check its generated docs. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image, and its optional Docs section says where the repo's changelog and user docs are, which paths are its user-visible surface, and which commands check its generated docs, and its optional Companions section names its Companion repos. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
 _Avoid_: Start script, dev setup
 
 **Finish check**:
@@ -101,7 +105,7 @@ A Run Recipe's optional script that builds a repo's dependencies and template da
 _Avoid_: Prebuild, cache step, bootstrap
 
 **Integration Branch**:
-The single branch where all of an Order's Ticket Runs land. The merge Gate approves it into main as one change.
+The single branch in each of an Order's Target Repos where that repo's Ticket Runs land. Its merge Gate approves it into main as one change.
 _Avoid_: Feature branch, Order branch
 
 **Conflict pass**:
@@ -143,10 +147,10 @@ A Reviewer chosen by a Ticket's risk and by what it touches rather than by its R
 _Avoid_: Specialist reviewer, audit agent
 
 **Changelog entry**:
-The one entry an Order adds to its Target Repo's changelog, written by a changelog Run on the Integration Branch after the last Ticket lands and before Verifying, when the Run Recipe's Docs section names a changelog. Once per Order, never per Ticket; a failed one leaves the entry missing without holding the Order up.
+The one entry an Order adds to a Target Repo's changelog, describing that repo's side of the change, written by a changelog Run on that repo's Integration Branch after its last Ticket lands and before Verifying, when its Run Recipe's Docs section names a changelog. Once per Order and Target Repo, never per Ticket; a failed one leaves the entry missing without holding the Order up.
 
 **Verifier**:
-A read-only agent that runs an Order's Holdout Scenarios against its result.
+A read-only agent that runs an Order's Holdout Scenarios against its result, with all of the Order's Target Repos running together.
 _Avoid_: Tester, judge
 
 **Assistant**:
