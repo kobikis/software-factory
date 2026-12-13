@@ -509,6 +509,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
         // A Verifier's Companion repos come up again for each of its turns.
         ...(run.request.companions !== undefined && { companions: run.request.companions }),
+        ...(run.request.readOnlyRepos !== undefined && { readOnlyRepos: run.request.readOnlyRepos }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });

@@ -9,7 +9,7 @@ import type { Tracker } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 
 export interface SpecGateDeps extends ForemanContext {
-  /** The Order's Target Repo's tracker. */
+  /** The tracker of the Order's first Target Repo, where its spec issue lives. */
   trackerOf(order: OrderView): Tracker;
   /** Starts the Order's Dossier in the Brain once the spec is approved. */
   writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void>;
@@ -63,7 +63,15 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       const spec: SpecView = { ticketId, url, title, body };
       const atGate = deps.save({ ...deps.order(order.id), phase: "SpecGate", spec });
       await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
-      await deps.openInboxItem({ kind: "SpecGate", orderId: atGate.id, title: `Approve the spec: ${title}`, spec, estimate: deps.estimateCap(atGate) });
+      await deps.openInboxItem({
+        kind: "SpecGate",
+        orderId: atGate.id,
+        title: `Approve the spec: ${title}`,
+        spec,
+        estimate: deps.estimateCap(atGate),
+        // A multi-repo Order's owner approves exactly the repos that will change.
+        ...(atGate.targetRepos.length > 1 && { targetRepos: atGate.targetRepos }),
+      });
     },
 
     async resolve(item, command, comment) {

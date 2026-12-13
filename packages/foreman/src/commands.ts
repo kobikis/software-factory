@@ -335,8 +335,14 @@ export interface StartOrder {
   readonly type: "StartOrder";
   /** The owner's request, in their words. */
   readonly request: string;
-  /** The Target Repo, as `owner/name`. */
-  readonly targetRepo: string;
+  /**
+   * The Order's Target Repos, in order: the first is where its spec issue
+   * lives. Each is `owner/name`, a folder path or a Local repo's `local/…`;
+   * all on GitHub or all Local. A repo named twice counts once.
+   */
+  readonly targetRepos?: readonly string[];
+  /** The one Target Repo of a single-repo Order, as callers gave it before Orders had several. Used when `targetRepos` is absent. */
+  readonly targetRepo?: string;
   /** Set when the Order was started from Slack: the thread that becomes the Order's thread. */
   readonly slackThread?: SlackThread;
 }

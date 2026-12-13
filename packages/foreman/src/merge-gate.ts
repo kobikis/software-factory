@@ -525,7 +525,8 @@ export function createMergeGate(deps: MergeGateDeps) {
     const text = `${name[0]!.toUpperCase()}${name.slice(1)} is merged into main.`;
     await deps.post(merged, { author: "Factory", text, ...surface });
     await mainMoved(merged, from);
-    await deps.repoFreed(merged.targetRepo);
+    // Until each repo merges at its own Gate (#210), the one Gate's merge frees the Order's place in each.
+    for (const targetRepo of merged.targetRepos) await deps.repoFreed(targetRepo);
     await deps.merged(merged.id);
     return { ok: true, orderId: order.id };
   }

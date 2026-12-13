@@ -62,6 +62,12 @@ export interface OrderView {
    * Orders saved before Orders had several read as `[targetRepo]` (`withOrderRepos`).
    */
   readonly targetRepos: readonly string[];
+  /**
+   * The Target Repo a multi-repo Order is onboarding now, while in the
+   * Onboarding phase, when it isn't the first: its repos that need it are
+   * onboarded one after another, before grilling. None: the first repo.
+   */
+  readonly onboardingRepo?: string;
   /** The folder path the owner typed as the Target Repo (trailing slashes dropped), when they gave one. */
   readonly localPath?: string;
   readonly phase: OrderPhase;

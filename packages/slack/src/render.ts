@@ -475,8 +475,9 @@ function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate": {
       // Approve here sets no ceiling: the cap follows the estimate (the web Inbox takes one).
+      const repos = item.targetRepos === undefined ? "" : `_Target Repos: ${escapeMrkdwn(item.targetRepos.join(", "))}_\n\n`;
       const estimate = item.estimate === undefined ? "" : `_${escapeMrkdwn(capEstimateText(item.estimate))}_\n\n`;
-      return estimate + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - estimate.length));
+      return repos + estimate + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - repos.length - estimate.length));
     }
     case "Onboarding": {
       const lead = !item.pullRequest

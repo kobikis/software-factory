@@ -53,6 +53,23 @@ describe("the Foreman on GitHub Issues", () => {
     ]);
   });
 
+  it("publishes a multi-repo Order's spec to its first Target Repo's issues only, and the spec Gate lists every repo", async () => {
+    const github = githubs();
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const foreman = createForeman({ ...ports, trackerFor: github.trackerFor });
+    await foreman.ready();
+    const targetRepos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"];
+    const started = await foreman.execute({ type: "StartOrder", request: "Export orders as CSV", targetRepos });
+    if (!started.ok) throw new Error(started.error);
+    await ports.agentRunner.finish("run-1");
+    await ports.agentRunner.finish("run-2", SPEC);
+
+    expect(github.repo("kobikis/turncall-builder-api").issue(1)).toMatchObject({ title: "Dark mode toggle", labels: ["ready-for-agent"] });
+    expect(await github.trackerFor("kobikis/turncall-builder-web").listTickets()).toEqual([]);
+    expect(foreman.orders()[0]!.spec?.url).toContain("kobikis/turncall-builder-api/issues/1");
+    expect(foreman.inbox()[0]).toMatchObject({ kind: "SpecGate", targetRepos });
+  });
+
   it("after a restart, reconciles the checkpoint with GitHub, which wins", async () => {
     const github = githubs();
     const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });

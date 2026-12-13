@@ -172,6 +172,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             </a>
             : {item.spec.title}
           </Para>
+          {item.targetRepos && <Para testId="spec-gate-repos">Target Repos: {item.targetRepos.join(", ")}</Para>}
           {item.estimate && <Para testId="spec-gate-estimate">{capEstimateText(item.estimate)}</Para>}
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
             <Markdown source={item.spec.body} renderLink={webLink} />

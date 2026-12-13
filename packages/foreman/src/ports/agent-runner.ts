@@ -232,6 +232,29 @@ export interface RunRequest {
    * a reason naming its repo. Finish checks and other Runs have none.
    */
   readonly companions?: readonly CompanionApp[];
+  /**
+   * Other repos the Run may read but never change, such as a multi-repo
+   * Order's other Target Repos for its PM (#204) and Implementers (#208).
+   * Before each of the Run's turns, the runner checks each one out as it
+   * stands then, from its `commit`, else its `branch`, else its default
+   * branch, and mounts it read-only at `readOnlyRepoPath(repo)`; it removes
+   * the copy when the turn ends. None: the Run sees only its Target Repo.
+   */
+  readonly readOnlyRepos?: readonly ReadOnlyRepo[];
+}
+
+/** A repo a Run reads but never changes, mounted read-only in its sandbox at `readOnlyRepoPath(repo)`. */
+export interface ReadOnlyRepo {
+  /** The repo, as `owner/name` or a Local repo's `local/…`. */
+  readonly repo: string;
+  /**
+   * A branch of the repo's clone to read it from, such as the Order's
+   * Integration Branch there. None: its default branch as its host has it
+   * when the turn starts.
+   */
+  readonly branch?: string;
+  /** The exact commit to read it at, which wins over `branch`: a copy pinned to where the repo stood when the Run started. */
+  readonly commit?: string;
 }
 
 /** A Companion repo's app, as a Verifier Run's runner starts it beside the Run's sandbox. */

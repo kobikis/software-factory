@@ -1,4 +1,4 @@
-import type { CompanionApp, DiffCheckRules, FinishCheckRequest } from "@software-factory/foreman";
+import type { CompanionApp, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -161,6 +161,15 @@ export interface SandboxInvocation {
    * come up fails the turn with `CompanionDown`, before the agent starts.
    */
   readonly companions?: readonly CompanionApp[];
+  /**
+   * Other repos the agent may read but never change (#204): before the turn,
+   * each is checked out on the host from its clone, at its commit, else its
+   * branch, else its default branch as its host has it now, and mounted
+   * read-only at `readOnlyRepoPath(repo)`; the copy is removed when the turn
+   * ends. One that can't be checked out fails the turn with
+   * `SandboxStartFailed`, before the agent starts.
+   */
+  readonly readOnlyRepos?: readonly ReadOnlyRepo[];
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */

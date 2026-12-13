@@ -23,7 +23,7 @@ The factory adds the coordination around them: the Foreman, the Inbox and its ap
 
 ## How it works
 
-You start an **Order**: a request plus the repo it's for (the **Target Repo**). From then on, the factory moves it through these steps:
+You start an **Order**: a request plus the repo it's for (the **Target Repo**), or several repos when one change spans them (say an api and the web app that calls it). From then on, the factory moves it through these steps:
 
 ```text
  1. Grilling     A PM agent asks you rounds of questions, each with a suggested answer.
@@ -54,7 +54,7 @@ Agents work inside locked-down Docker containers on your Mac. They can't see you
 | Word | What it means |
 | --- | --- |
 | **Order** | One request you gave the factory, from first question to merged PR. |
-| **Target Repo** | The repo an Order changes: `owner/name` on GitHub, or a folder on your Mac. |
+| **Target Repo** | A repo an Order changes: `owner/name` on GitHub, or a folder on your Mac. An Order has one or more. |
 | **Ticket** | One small piece of the work, built and reviewed on its own. |
 | **Run** | One agent working on one step, in its own sandbox. |
 | **PM, Implementer, Reviewer, Verifier** | The agents' jobs: plan, build, review, test. |

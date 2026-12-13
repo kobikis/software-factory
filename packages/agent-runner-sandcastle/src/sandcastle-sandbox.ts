@@ -31,6 +31,8 @@ import {
   FINISH_CHECK_TIMEOUT_VAR,
   passDiffArgs,
   passHistoryArgs,
+  readOnlyRepoPath,
+  type ReadOnlyRepo,
   timeLimitWords,
 } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
@@ -72,6 +74,8 @@ export interface SandcastleSandboxOptions {
   readonly agentEnv?: Readonly<Record<string, string>>;
   /** Where each turn's private secrets folder is made and removed again. Default: the OS temp folder. */
   readonly secretsDir?: string;
+  /** Where each turn's read-only copies of other repos are checked out and removed again. Default: the OS temp folder. */
+  readonly readOnlyReposDir?: string;
   /** More `claude --print` flags, e.g. `["--plugin-dir", "/opt/skills"]`. */
   readonly extraArgs?: readonly string[];
   /** The Brain's MCP server as the sandbox reaches it, e.g. `http://host.docker.internal:3000/api/mcp`. Agents search the Brain through it. */
@@ -95,7 +99,7 @@ export interface SandcastleSandboxOptions {
   readonly docker?: (options: DockerOptions) => SandboxProvider;
   /** The files these commits changed in the host clone at `cwd`. Default: `git diff-tree` per commit. */
   readonly changedFiles?: (cwd: string, commits: readonly string[]) => Promise<readonly string[]>;
-  /** Runs read-only git in a host folder and returns its stdout; tests stand in a scripted one. */
+  /** Runs git in a host folder and returns its stdout; tests stand in a scripted one. */
   readonly git?: (cwd: string, args: readonly string[]) => Promise<string>;
   /** Locks on each clone's worktrees. Default: the process's own `CLONE_LOCKS`, shared by every sandbox. */
   readonly locks?: CloneLocks;
@@ -371,12 +375,18 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         // Locked, the network knows the admitted turn's credential too, so a Run's secret holding it is refused.
         refuseFactoryCredentials(secrets, options.network);
         secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
-        // A Verifier's Companion repos come up first, and go once the turn is over, however it ends.
-        const companions = await startCompanions(invocation.companions ?? [], invocation.runId);
+        // Other repos the agent reads are checked out first, and removed once the turn is over, however it ends.
+        const readOnly = await checkOutReadOnly(invocation.readOnlyRepos ?? []);
         try {
-          return await turn(invocation, cwd, secretsFolder, companions.network);
+          // A Verifier's Companion repos come up first, and go once the turn is over, however it ends.
+          const companions = await startCompanions(invocation.companions ?? [], invocation.runId);
+          try {
+            return await turn(invocation, cwd, secretsFolder, companions.network, readOnly.mounts);
+          } finally {
+            await companions.stop();
+          }
         } finally {
-          await companions.stop();
+          await readOnly.remove();
         }
       } finally {
         admitted?.release();
@@ -548,7 +558,69 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     return { container, stop };
   }
 
-  async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined, joining?: string) {
+  /**
+   * A turn's read-only repos (#204, #208): each checked out on the host as a
+   * detached worktree of its clone (under the clone's lock, as Sandcastle
+   * makes its own), at its commit, else its branch, else its default branch
+   * fetched now, in a folder of its own, and mounted read-only at
+   * `readOnlyRepoPath(repo)`. `remove` removes them all. When one can't be
+   * checked out, those already are removed and the turn fails to start.
+   */
+  async function checkOutReadOnly(repos: readonly ReadOnlyRepo[]): Promise<{
+    readonly mounts: NonNullable<DockerOptions["mounts"]>;
+    remove(): Promise<void>;
+  }> {
+    const git = options.git ?? hostGit;
+    const copies: { readonly cwd: string; readonly folder: string; readonly path: string }[] = [];
+    const remove = async () => {
+      for (const { cwd, folder, path } of [...copies].reverse()) {
+        const lock = cloneLock(locks, cwd, () => false);
+        await lock.take();
+        try {
+          await git(cwd, ["worktree", "remove", "--force", path]).catch((error: unknown) =>
+            console.error(`The factory could not remove the read-only copy ${path}`, error),
+          );
+        } finally {
+          lock.release();
+          await rm(folder, { recursive: true, force: true });
+        }
+      }
+    };
+    try {
+      for (const readOnly of repos) {
+        const cwd = await options.repoDir(readOnly.repo);
+        const folder = await mkdtemp(join(options.readOnlyReposDir ?? tmpdir(), "sf-read-only-"));
+        const path = join(folder, "repo");
+        const lock = cloneLock(locks, cwd, () => false);
+        try {
+          const at = readOnly.commit ?? (await companionBase(git, cwd, readOnly.branch));
+          await lock.take();
+          await git(cwd, ["worktree", "add", "--detach", path, at]);
+        } catch (error) {
+          await rm(folder, { recursive: true, force: true });
+          throw new SandboxStartFailed(`The read-only copy of ${readOnly.repo} couldn't be checked out: ${errorText(error)}`, { cause: error });
+        } finally {
+          lock.release();
+        }
+        copies.push({ cwd, folder, path });
+      }
+    } catch (error) {
+      await remove();
+      throw error;
+    }
+    return {
+      mounts: repos.map((readOnly, index) => ({ hostPath: copies[index]!.path, sandboxPath: readOnlyRepoPath(readOnly.repo), readonly: true })),
+      remove,
+    };
+  }
+
+  async function turn(
+    invocation: SandboxInvocation,
+    cwd: string,
+    secretsFolder: string | undefined,
+    joining?: string,
+    readOnlyMounts: NonNullable<DockerOptions["mounts"]> = [],
+  ) {
     const env = {
       ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
       ...finishCheckEnv(invocation),
@@ -557,6 +629,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
       ...(invocation.pluginDir !== undefined ? [{ hostPath: invocation.pluginDir, sandboxPath: SANDBOX_LIBRARY_DIR, readonly: true }] : []),
+      ...readOnlyMounts,
     ];
     const sandbox = await hardenedDocker(invocation.image, mounts, invocation.runId, joining);
     const claude = claudeCode(invocation.model, {

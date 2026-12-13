@@ -144,7 +144,8 @@ import { createSpecGate } from "./spec-gate.ts";
 import { capEstimate } from "./cap-estimate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
-import { chooseTargetRepo, type TargetRepoChoice } from "./target-repos.ts";
+import { chooseTargetRepo, chooseTargetRepos, type TargetRepoChoice } from "./target-repos.ts";
+import { otherTargetRepos, readOnlyReposNote } from "./read-only-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
@@ -698,15 +699,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a PM Run for the Order. Returns the Order with the Run, or undefined if it couldn't start. */
   async function startPmRun(order: OrderView, step: PmStep, prompt: string): Promise<OrderView | undefined> {
-    const started = await startPhaseRun(order, PM_ROLE, prompt);
+    // A multi-repo Order's PM works in its first repo and reads the others, so its questions and its split see every side.
+    const readOnlyRepos = otherTargetRepos(order, order.targetRepo);
+    const started =
+      readOnlyRepos.length === 0
+        ? await startPhaseRun(order, PM_ROLE, prompt)
+        : await launchRun(order, { role: PM_ROLE, prompt: `${prompt}\n\n${readOnlyReposNote(order, order.targetRepo, readOnlyRepos)}`, readOnlyRepos }, {}, "pm");
     if (started) pmSteps.set(started.runs.at(-1)!.id, step);
     return started;
   }
 
   /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
-  async function startPhaseRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined> {
+  async function startPhaseRun(order: OrderView, role: string, prompt: string, targetRepo?: string): Promise<OrderView | undefined> {
     // A phase Run other than the PM's (Onboarding's) builds, so it runs on the implementer model.
-    return launchRun(order, { role, prompt }, {}, role === PM_ROLE ? "pm" : "implementer");
+    return launchRun(order, { role, prompt, ...(targetRepo !== undefined && { targetRepo }) }, {}, role === PM_ROLE ? "pm" : "implementer");
   }
 
   /**
@@ -717,7 +723,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function launchRun(
     order: OrderView,
-    request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd" | "image">,
+    request: Omit<RunRequest, "orderId" | "model" | "budgetUsd" | "image">,
     view: Partial<RunView>,
     modelRole: ModelRole,
   ): Promise<OrderView | undefined> {
@@ -729,8 +735,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
     const delivered = await deliveredSkills(reader.audiences);
     if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
-    // A Ticket's Runs work in its Target Repo; the Order's other Runs in its first.
-    const targetRepo = ticketRepo(order, request.ticketId);
+    // A Ticket's Runs work in its Target Repo; the Order's other Runs in its first, unless they name another (an Onboarding Run's).
+    const targetRepo = request.targetRepo ?? ticketRepo(order, request.ticketId);
     // Chosen just before it starts; a Run that is working keeps the image it started in.
     const image = await sandboxImages.imageForRun(targetRepo);
     if (image === undefined) return withoutImage(order, targetRepo, request.role, view);
@@ -2443,7 +2449,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   });
 
   async function startOrder(command: StartOrder, origin?: OrderOrigin): Promise<CommandResult> {
-    if (typeof command.request !== "string" || typeof command.targetRepo !== "string") {
+    // The single targetRepo field is the one-repo form callers used before Orders had several.
+    const typed = command.targetRepos ?? (typeof command.targetRepo === "string" ? [command.targetRepo] : undefined);
+    if (typeof command.request !== "string" || !Array.isArray(typed) || !typed.every((repo) => typeof repo === "string")) {
       return { ok: false, error: "StartOrder needs a request and a Target Repo." };
     }
     const request = command.request.trim();
@@ -2451,19 +2459,23 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
       return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
     }
-    const chosen = await chooseTargetRepo(ports.localRepos, command.targetRepo);
+    const chosen = await chooseTargetRepos(ports.localRepos, typed);
     if (!chosen.ok) return chosen;
-    const ready = await readyLocalRepo(ports, chosen.targetRepo);
-    if (!ready.ok) return ready;
-    const standing = await repoCreation.standing(chosen.targetRepo);
-    if (!standing.ok) return standing;
+    const missing: string[] = [];
+    for (const targetRepo of chosen.targetRepos) {
+      const ready = await readyLocalRepo(ports, targetRepo);
+      if (!ready.ok) return ready;
+      const standing = await repoCreation.standing(targetRepo);
+      if (!standing.ok) return standing;
+      if (standing.missing) missing.push(targetRepo);
+    }
 
     const at = now();
     const order = save({
       id: randomUUID(),
       request,
-      targetRepo: chosen.targetRepo,
-      targetRepos: [chosen.targetRepo],
+      targetRepo: chosen.targetRepos[0]!,
+      targetRepos: chosen.targetRepos,
       ...(chosen.localPath !== undefined && { localPath: chosen.localPath }),
       phase: "Intake",
       createdAt: at,
@@ -2480,7 +2492,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     });
     await emit({ type: "OrderCreated", at, order });
     await pauses.joinClaudeAccountHold(order);
-    if (standing.missing) await repoCreation.ask(order);
+    if (missing.length > 0) await repoCreation.ask(order, missing);
     else if (!(await repoQueue.waits(order))) await admit(order);
     return { ok: true, orderId: order.id };
   }
@@ -2559,7 +2571,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await post(abandoned, { author: "Factory", text: "Order abandoned.", from });
     await mergeGate.abandoned(abandoned, from);
     await onboarding.abandoned(abandoned);
-    await repoQueue.release(abandoned.targetRepo);
+    for (const targetRepo of abandoned.targetRepos) await repoQueue.release(targetRepo);
   }
 
   const orderDeletion = createOrderDeletion({

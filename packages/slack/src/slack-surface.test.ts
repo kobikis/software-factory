@@ -589,6 +589,23 @@ describe("the spec Gate in the Order's Slack thread", () => {
     expect(detail!.indexOf("Estimate:")).toBeLessThan(detail!.indexOf("A toggle in the header."));
   });
 
+  it("names a multi-repo Order's Target Repos above the spec", async () => {
+    const context = setup();
+    await context.foreman.execute({
+      type: "StartOrder",
+      request: "Export orders as CSV",
+      targetRepos: ["kobikis/example-api", "kobikis/example-web"],
+      slackThread: { channel: "CWORK", threadTs: "1700000000.000100" },
+    });
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish("run-2", SPEC);
+    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+
+    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    expect(sections.find((text) => text.includes("A toggle in the header."))).toContain("_Target Repos: kobikis/example-api, kobikis/example-web_");
+  });
+
   it("approves the spec when the owner clicks Approve, and replaces the buttons with the outcome", async () => {
     const { commands, foreman, slack, thread, item, gateMessage } = await atSpecGate();
 
