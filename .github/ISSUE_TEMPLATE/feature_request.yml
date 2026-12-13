@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest something the factory or the Assistant should do.
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please use the words in [GLOSSARY.md](https://github.com/kobikis/software-factory/blob/main/GLOSSARY.md) (Order, Ticket, Run, Gate, Inbox…) where they fit.
+        For anything bigger than a small change, agreeing on the approach here first saves everyone time (see CONTRIBUTING.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you'd like
+      description: How you'd like it to work, from the owner's point of view.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've considered

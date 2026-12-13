@@ -1,6 +1,7 @@
 {
   "name": "@software-factory/web",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "next dev -H 127.0.0.1",

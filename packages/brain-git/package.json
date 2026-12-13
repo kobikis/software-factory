@@ -1,6 +1,7 @@
 {
   "name": "@software-factory/brain-git",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
