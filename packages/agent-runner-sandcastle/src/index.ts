@@ -25,7 +25,7 @@ export { DEFAULT_EGRESS_ALLOW, startSandboxGateway } from "./sandbox-gateway.ts"
 export type { SandboxGateway, SandboxGatewayOptions, GatewayCredentials, GatewayLogEntry } from "./sandbox-gateway.ts";
 export { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";
 export type { LockedSandboxNetwork, LockedSandboxNetworkOptions } from "./sandbox-network.ts";
-export { SandboxGatewayDown } from "./sandbox.ts";
+export { CompanionDown, SandboxGatewayDown } from "./sandbox.ts";
 export { baseDockerfile, buildEnv, DockerSandboxImages, dockerSandboxImagesFromEnv } from "./sandbox-images.ts";
 export type { DockerSandboxImagesOptions } from "./sandbox-images.ts";
 export { factorySandboxes, FACTORY_IMAGE_LABEL, SANDBOX_INSTANCE_VAR, SANDBOX_PROCESS_VAR, SANDBOX_RUN_VAR } from "./factory-sandboxes.ts";

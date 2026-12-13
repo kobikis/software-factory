@@ -253,7 +253,9 @@ export class SandcastleAgentRunner implements AgentRunner {
         const runs = [...this.#runs.values()]
           .filter((run) => run.state === "WaitingOnOwner")
           .map((run): SavedRun => {
-            const { secrets: _, ...request } = run.request;
+            const { secrets: _, companions, ...rest } = run.request;
+            // A Companion's secrets are never kept either: after a restart its app starts without them.
+            const request = { ...rest, ...(companions !== undefined && { companions: companions.map(({ secrets: _secrets, ...companion }) => companion) }) };
             return {
               id: run.id,
               request,
@@ -505,6 +507,8 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(resumeSession !== undefined && { resumeSession }),
         // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
         ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
+        // A Verifier's Companion repos come up again for each of its turns.
+        ...(run.request.companions !== undefined && { companions: run.request.companions }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });

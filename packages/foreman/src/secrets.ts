@@ -34,8 +34,8 @@ export interface RunSecretsContext {
  * Inbox, the tracker or the Brain.
  */
 export interface RunSecrets {
-  /** The dev values of the Order's Target Repo's Required secrets, by name, for a Run's environment. */
-  devValues(order: OrderView): Promise<Readonly<Record<string, string>>>;
+  /** The dev values of the Order's Target Repo's Required secrets (or `targetRepo`'s, a Companion repo's), by name, for a Run's environment. */
+  devValues(order: OrderView, targetRepo?: string): Promise<Readonly<Record<string, string>>>;
   /** A Run asked for real credentials. */
   requested(order: OrderView, run: RunView, event: Extract<RunEvent, { type: "RunRequestedCredentials" }>): Promise<void>;
   /** The owner's decision on a credential request. */
@@ -69,26 +69,28 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
   }
 
   return {
-    async devValues(order) {
+    async devValues(order, targetRepo = order.targetRepo) {
       const values: Record<string, string> = {};
       const missing: string[] = [];
+      // A Companion repo's (#203) are its own, named as its.
+      const whose = targetRepo === order.targetRepo ? "" : ` of the Companion repo ${targetRepo}`;
       try {
-        for (const name of await declared(order.targetRepo)) {
-          const value = await ports.secretStore.read({ targetRepo: order.targetRepo, name, tier: "dev" });
+        for (const name of await declared(targetRepo)) {
+          const value = await ports.secretStore.read({ targetRepo, name, tier: "dev" });
           if (value === undefined || value === "") missing.push(name);
           else values[name] = value;
         }
       } catch (error) {
         await context.post(context.order(order.id)!, {
           author: "Factory",
-          text: `Couldn't read the Run Recipe's secrets, so the Run starts without them: ${errorText(error)}`,
+          text: `Couldn't read the Run Recipe's secrets${whose}, so the Run starts without them: ${errorText(error)}`,
         });
         return {};
       }
       if (missing.length > 0) {
         await context.post(context.order(order.id)!, {
           author: "Factory",
-          text: `The secret store has no dev value for ${listed(missing)}, so the Run starts without it. Add one to the secret store (see the README's "Secrets per Run").`,
+          text: `The secret store has no dev value for ${listed(missing)}${whose}, so the Run starts without it. Add one to the secret store (see the README's "Secrets per Run").`,
         });
       }
       return values;

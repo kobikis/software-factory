@@ -18,12 +18,13 @@ import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
 import type { HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
-import { ONBOARDING_FILES } from "./onboarding.ts";
+import { ONBOARDING_FILES, repoIsOnboarded } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
 import { bootSteps } from "./run-recipe.ts";
 import { docsSection } from "./run-recipe-docs.ts";
+import { companionBoot, companionsSection } from "./run-recipe-companions.ts";
 import { evidenceByScenario } from "./evidence.ts";
-import type { EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
+import type { CompanionApp, EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { errorText, plural } from "./text.ts";
@@ -34,8 +35,12 @@ export interface VerifyingDeps extends Pick<ForemanContext, "now" | "order" | "s
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions"> & { readonly role: ModelRole },
   ): Promise<string | undefined>;
+  /** The Repo image a Companion repo's app starts in, the one its own Runs would start in now: or why there is none yet. */
+  companionImage(repo: string): Promise<{ readonly image: string } | { readonly wait: string } | { readonly unavailable: string }>;
+  /** The dev values of a Companion repo's own Run Recipe's Required secrets, for its app alone. */
+  companionSecrets(order: OrderView, repo: string): Promise<Readonly<Record<string, string>>>;
   /** Dispatches Ready Tickets across every building Order. */
   reconcile(): Promise<void>;
   /** Runs the task once the Order may start Runs (not while it is held). */
@@ -167,11 +172,18 @@ export function createVerifying(deps: VerifyingDeps) {
       );
       return;
     }
+    const companions = await companionsOf(order, recipe!);
+    if ("failed" in companions) {
+      await attemptFailed(orderId, number, companions.failed, { retry: companions.retry });
+      return;
+    }
+    const { apps } = companions;
     const runId = await deps.startRun(order, {
       role: VERIFIER_ROLE,
-      prompt: verifierPrompt(order, scenarios, number, steps, docsSection(recipe).docs),
+      prompt: verifierPrompt(order, scenarios, number, steps, docsSection(recipe).docs, apps),
       collectsEvidence: true,
       ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
+      ...(apps.length > 0 && { companions: apps }),
     });
     if (runId === undefined) {
       await attemptFailed(orderId, number, "Couldn't start the Verifier.", { retry: true });
@@ -183,6 +195,53 @@ export function createVerifying(deps: VerifyingDeps) {
       author: "Factory",
       text: `Verifying round ${number}${attemptNumber > 1 ? ` (attempt ${attemptNumber} of ${MAX_ATTEMPTS})` : ""}: the Verifier checks ${scenarios.length} Holdout Scenarios.`,
     });
+  }
+
+  /**
+   * The Companion repos the Order's Target Repo's Run Recipe names (#203),
+   * each ready for the runner to start beside the Verifier: from its default
+   * branch, in its Repo image, booted with its own Run Recipe, with its own
+   * dev secrets. A line of the section that can't be read is told in the
+   * conversation and left out. Or why the Verifier can't start, naming the
+   * Companion repo: one that isn't onboarded, or whose Run Recipe can't boot
+   * its app, needs the owner (no retry); one whose image isn't ready yet, or
+   * whose recipe couldn't be read, is retried.
+   */
+  async function companionsOf(
+    order: OrderView,
+    recipe: string,
+  ): Promise<{ readonly apps: readonly CompanionApp[] } | { readonly failed: string; readonly retry: boolean }> {
+    const read = companionsSection(recipe, order.targetRepo);
+    if (read.problem !== undefined) await deps.post(order, { author: "Factory", text: read.problem });
+    const apps: CompanionApp[] = [];
+    for (const { repo, port } of read.companions ?? []) {
+      let companionRecipe: string | undefined;
+      try {
+        if (!(await repoIsOnboarded(ports, repo))) {
+          return {
+            failed: `The Companion repo ${repo} isn't onboarded, so the Verifier can't start its app. Place an Order on ${repo} to onboard it, then retry.`,
+            retry: false,
+          };
+        }
+        companionRecipe = await ports.repoHost.readFile(repo, ONBOARDING_FILES.runRecipe);
+      } catch (error) {
+        return { failed: `Couldn't read the Run Recipe of the Companion repo ${repo}: ${errorText(error)}`, retry: true };
+      }
+      const boot = companionRecipe === undefined ? undefined : companionBoot(companionRecipe);
+      if (boot === undefined) {
+        return {
+          failed: `The Companion repo ${repo}'s Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check command, so the Verifier can't start its app.`,
+          retry: false,
+        };
+      }
+      const image = await deps.companionImage(repo);
+      if (!("image" in image)) {
+        return { failed: `The Companion repo ${repo} has no Repo image to start its app in: ${"wait" in image ? image.wait : image.unavailable}`, retry: true };
+      }
+      const secrets = await deps.companionSecrets(deps.order(order.id), repo);
+      apps.push({ repo, image: image.image, port, boot, ...(Object.keys(secrets).length > 0 && { secrets }) });
+    }
+    return { apps };
   }
 
   /**
