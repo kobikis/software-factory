@@ -47,6 +47,9 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
  5. Verifying    A Verifier runs the app and tries secret test scenarios
                  that the builders never saw.
  6. Merge        One pull request, with evidence and cost.      → you approve it   ✋
+                 On several repos, one per repo, each approved on its own.
+                 A repo that depends on another opens its Gate only after
+                 that one merged and its checks on main passed.
  7. Retro        The factory notes what it learned, for next time.
 ```
 
@@ -66,7 +69,7 @@ Agents work inside locked-down Docker containers on your Mac. They can't see you
 | **Run** | One agent working on one step, in its own sandbox. |
 | **PM, Implementer, Reviewer, Verifier** | The agents' jobs: plan, build, review, test. |
 | **Lens** | An extra Reviewer for security, privacy or doubt, added when a Ticket is risky. |
-| **Gate** | A step that waits for your approval: the spec, and the merge. |
+| **Gate** | A step that waits for your approval: the spec, and the merge (one per Target Repo). |
 | **Inbox** | Everything waiting on you, in one list. |
 | **Brain** | The factory's long-term memory: decisions, lessons and one page per Order, in a git folder. |
 | **Run Recipe** | A file in your repo telling agents how to boot, test and check it. |

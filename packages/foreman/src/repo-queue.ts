@@ -1,4 +1,5 @@
 import type { ConversationMessage, OrderPhase, OrderView } from "./orders.ts";
+import { repoMerged } from "./repo-gates.ts";
 import { plural } from "./text.ts";
 
 /** What the per-repo queue needs from the Foreman it runs in. */
@@ -22,11 +23,12 @@ const FREED: readonly OrderPhase[] = ["Retro", "Closed", "Abandoned"];
 /**
  * Whether the Order holds one of `targetRepo`'s places: it is one of its
  * Target Repos, it isn't waiting in the queue, and it hasn't let the place
- * go. This is the one place that says so: a repo's place freed at that repo's
- * own merge (#210) is a further condition here, followed by `release(repo)`.
+ * go. This is the one place that says so. A multi-repo Order lets a repo's
+ * place go once that repo merged at its own Gate (or had nothing to merge),
+ * and the merge Gate then releases the repo.
  */
 function holds(order: OrderView, targetRepo: string): boolean {
-  return order.targetRepos.includes(targetRepo) && !order.queued && !FREED.includes(order.phase);
+  return order.targetRepos.includes(targetRepo) && !order.queued && !FREED.includes(order.phase) && !repoMerged(order, targetRepo);
 }
 
 /**

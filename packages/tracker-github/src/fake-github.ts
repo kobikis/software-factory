@@ -45,6 +45,14 @@ interface FakePull {
   statusCheckRollup: Record<string, unknown>[];
   /** The REST pull request's size fields. */
   size: { additions: number; deletions: number; changed_files: number };
+  /** The commit on the default branch it merged as, once merged (`gh pr view --json mergeCommit`). */
+  mergeCommit?: string;
+}
+
+/** A commit's Checks as the REST API gives them: its check runs and its commit statuses. */
+export interface FakeCommitChecks {
+  readonly checkRuns: readonly { name: string; status: string; conclusion: string | null; html_url: string }[];
+  readonly statuses: readonly { context: string; state: string; target_url: string | null }[];
 }
 
 const LOGIN = "factory-bot";
@@ -58,6 +66,8 @@ export class FakeGitHub {
   readonly #files = new Map<string, string>();
   /** Pull requests GitHub refuses to merge, with why. */
   readonly #unmergeable = new Map<number, string>();
+  /** The Checks on each commit, by sha, as the REST API reports them. */
+  readonly #commitChecks = new Map<string, FakeCommitChecks>();
   #nextNumber = 1;
 
   constructor(repo: string, options: FakeGitHubOptions = {}) {
@@ -80,6 +90,11 @@ export class FakeGitHub {
     const pull = this.#pulls.get(number);
     if (!pull) throw new Error(`No pull request #${number}`);
     pull.statusCheckRollup = rollup;
+  }
+
+  /** Sets the check runs and commit statuses GitHub reports on a commit, such as a merge commit on main. */
+  setCommitChecks(sha: string, checks: FakeCommitChecks): void {
+    this.#commitChecks.set(sha, checks);
   }
 
   /** Moves the pull request's head to `sha`, as a push to its branch does once GitHub has taken it in. */
@@ -215,6 +230,7 @@ export class FakeGitHub {
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
     pull.state = "merged";
+    pull.mergeCommit = createHash("sha1").update(`${this.#repo}#${number} merged`).digest("hex");
     return ok(`✓ Merged pull request ${this.#repo}#${number}`, false);
   }
 
@@ -297,6 +313,11 @@ export class FakeGitHub {
       });
     }
 
+    if (method === "GET" && route[0] === "commits" && route.length === 3) {
+      const checks = this.#commitChecks.get(route[1]!) ?? { checkRuns: [], statuses: [] };
+      if (route[2] === "check-runs?per_page=100") return ok({ total_count: checks.checkRuns.length, check_runs: checks.checkRuns });
+      if (route[2] === "status") return ok({ sha: route[1], state: "pending", statuses: checks.statuses });
+    }
     if (method === "GET" && route.length === 2 && route[0] === "pulls") {
       const pull = this.#pulls.get(Number(route[1]));
       if (!pull) return fail("gh: Not Found (HTTP 404)");
@@ -411,6 +432,7 @@ export class FakeGitHub {
       state: pull.state.toUpperCase(),
       headRefOid: pull.headRefOid,
       statusCheckRollup: pull.statusCheckRollup,
+      mergeCommit: pull.mergeCommit === undefined ? null : { oid: pull.mergeCommit },
     };
   }
 

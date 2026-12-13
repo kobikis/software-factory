@@ -61,6 +61,21 @@ if (!repo) {
 
       expect(await host.changeSize(repo, opened.id)).toEqual({ files: 1, insertions: 1, deletions: 0 });
     });
+
+    // A multi-repo Order's later Gates wait for an earlier repo's Checks on main after its merge (#210).
+    // This merges a one-file PR into the throwaway repo's default branch.
+    it("reads the Checks on the merge commit after merging a pull request", { timeout: 120_000 }, async () => {
+      const { head, base } = await pushBranch(repo, `sf-merged-${randomUUID().slice(0, 8)}`);
+      const opened = await new GitHubTracker({ repo }).openPullRequest({ head, base, title: "Post-merge Checks", body: "Contract test" });
+      await expect(host.postMergeChecks(repo, opened.id)).rejects.toThrow(/isn't merged/);
+
+      await host.mergePullRequest(repo, opened.id);
+      const read = await host.postMergeChecks(repo, opened.id);
+
+      expect(read.head).toMatch(/^[0-9a-f]{40}$/);
+      expect(read.head).toBe((await gh(["api", `repos/${repo}/git/ref/heads/${base}`, "--jq", ".object.sha"])).trim());
+      for (const check of read.checks) expect(["pending", "passed", "failed"]).toContain(check.state);
+    });
   });
 }
 

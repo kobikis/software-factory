@@ -131,8 +131,14 @@ export interface OrderView {
    * whose Run Recipe names a changelog (changelog.ts): written before Verifying.
    */
   readonly changelog?: ChangelogView;
-  /** The Order's one PR from its Integration Branch to main and its Checks, once Verifying first passed. */
+  /** A one-repo Order's PR from its Integration Branch to main and its Checks, once Verifying first passed. */
   readonly mergeGate?: MergeGateView;
+  /**
+   * A multi-repo Order's merge Gate in each Target Repo (#210), first repo
+   * first, once Verifying first passed; its `mergeGate` stays unset. None for
+   * a one-repo Order.
+   */
+  readonly mergeGates?: readonly RepoMergeGateView[];
   /**
    * Set while a new Order waits in Intake because its Target Repo already has
    * as many open Orders as the Settings allow. It starts, oldest first, when
@@ -165,6 +171,44 @@ export interface MergeGateView {
   readonly checking: boolean;
   /** The commit the factory pushed to the PR, whose Checks the Gate waits for. */
   readonly head?: string;
+}
+
+/**
+ * One Target Repo's merge Gate in a multi-repo Order (#210). A repo's Gate
+ * becomes due once Verifying passed and every repo it depends on (through
+ * cross-repo blockers) has merged and passed its Checks on main.
+ */
+export interface RepoMergeGateView {
+  readonly targetRepo: string;
+  /**
+   * - waiting: not due yet. With `waitsFor`, for those repos' merges and
+   *   their Checks on main; without, for the Order to pass Verifying (again).
+   * - open: due. Its PR is pushed (`mergeGate`), its Checks read, and its
+   *   item opens in the Inbox once they are done (`mergeGate.checking` false).
+   * - merged: its PR merged into main; `afterMerge` holds its Checks there
+   *   while other repos' Gates wait for them.
+   * - unchanged: the Order cut no Tickets in it, so there is nothing to merge.
+   */
+  readonly state: "waiting" | "open" | "merged" | "unchanged";
+  /** The repos whose merge and Checks on main a waiting Gate waits for, in the Order's repo order. */
+  readonly waitsFor?: readonly string[];
+  /** Its PR and the Checks on it, once pushed. Kept when the Order goes back to Building, so the same PR is pushed again. */
+  readonly mergeGate?: MergeGateView;
+  /** The Checks on main after its merge, read only when another repo's Gate waits for them (not for a Local repo). */
+  readonly afterMerge?: AfterMergeView;
+}
+
+/** A merged repo's Checks on its default branch, which the repos depending on it wait for. */
+export interface AfterMergeView {
+  /** The commit on main the PR merged as, when the host says. */
+  readonly commit?: string;
+  readonly checks: readonly Check[];
+  /**
+   * checking: still being read; passed: none failed; failed: one failed or
+   * stayed pending, and a PostMergeChecks item asks the owner; overridden:
+   * the owner chose to go on anyway.
+   */
+  readonly state: "checking" | "passed" | "failed" | "overridden";
 }
 
 /**

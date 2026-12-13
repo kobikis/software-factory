@@ -1,0 +1,353 @@
+import { describe, expect, it } from "vitest";
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, type InboxItem } from "./index.ts";
+import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, ScriptedAssistant } from "./fakes/index.ts";
+
+const API = "kobikis/turncall-builder-api";
+const WEB = "kobikis/turncall-builder-web";
+const DOCS = "kobikis/turncall-docs";
+/** The owner's repos folder, and two Local repos in it. */
+const ROOT = "/Users/owner/repos";
+const LOCAL_API = "local/api";
+const LOCAL_WEB = "local/web";
+const SCENARIOS = [
+  "Clicking Export downloads a CSV of every order.",
+  "The CSV has one row per order, with its date and total.",
+  "With no orders, Export downloads a CSV with only its header row.",
+];
+
+type MergeGateItem = Extract<InboxItem, { kind: "MergeGate" }>;
+
+/** What a Ticketing Run ends with: Tickets as a JSON block, blockers first. */
+function ticketsMessage(tickets: unknown): string {
+  return ["Here is the breakdown.", "", "```json", JSON.stringify(tickets, null, 2), "```"].join("\n");
+}
+
+const EXPORT_TICKETS = [
+  { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+  { key: "W1", repo: WEB, title: "Export button", body: "A button that calls /export.", roles: ["frontend"], risk: "low", blockedBy: ["A1"] },
+];
+
+/**
+ * A multi-repo Order (api first, then web, unless `targetRepos` says
+ * otherwise) cut into `tickets`, each repo with a tracker of its own.
+ */
+async function multiRepoOrder(tickets: unknown = EXPORT_TICKETS, targetRepos: readonly string[] = [API, WEB]) {
+  const ports = createFakePorts({ now: new Date("2026-12-13T10:00:00Z"), localReposRoot: ROOT });
+  ports.localRepos.add(`${ROOT}/api`, LOCAL_API);
+  ports.localRepos.add(`${ROOT}/web`, LOCAL_WEB);
+  const trackers = new Map<string, InMemoryTracker>();
+  const trackerFor = (repo: string) => {
+    if (!trackers.has(repo)) trackers.set(repo, new InMemoryTracker({ repos: (other) => trackerFor(other) }));
+    return trackers.get(repo)!;
+  };
+  const foreman = createForeman({ ...ports, trackerFor });
+  const started = await foreman.execute({ type: "StartOrder", request: "Export orders as CSV", targetRepos });
+  if (!started.ok) throw new Error(started.error);
+  const orderId = started.orderId;
+  const latestRun = () => ports.agentRunner.runs.filter((run) => run.request.orderId === orderId).at(-1)!;
+  await ports.agentRunner.finish(latestRun().runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+  await ports.agentRunner.finish(latestRun().runId, "# Export orders as CSV\n\nAn export endpoint in the api, and a button in web that calls it.");
+  const specGate = foreman.inbox().find((item) => item.orderId === orderId && item.kind === "SpecGate")!;
+  await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish(latestRun().runId, ticketsMessage(tickets));
+  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+  const ticket = (title: string) => order().tickets.find((candidate) => candidate.title === title)!;
+
+  /** Builds every Running Ticket, each landing one file in its own repo, until none is left Running. */
+  async function buildAll() {
+    for (;;) {
+      const running = order().tickets.filter((candidate) => candidate.state === "Running");
+      if (running.length === 0) return;
+      for (const work of running) {
+        const branch = `factory/work-${work.title.replaceAll(" ", "-")}-${order().runs.length}`;
+        const sha = await ports.repo.commit(work.targetRepo, branch, work.title, { [`src/${work.title.replaceAll(" ", "-")}.ts`]: "done\n" }, order().integrationBranch);
+        await ports.agentRunner.finishReviewed(work.runId!, `Built ${work.title}.`, { branch, commits: [sha] });
+      }
+    }
+  }
+
+  /** The Verifier passes every Holdout Scenario. */
+  async function passVerifying() {
+    const run = latestRun();
+    expect(run.request.role).toBe("verifier");
+    await ports.agentRunner.finish(run.runId, cannedVerdict(run.request.prompt));
+  }
+
+  /** The open merge Gate of `repo`. */
+  const gateOf = (repo: string) =>
+    foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId && item.targetRepo === repo);
+  const repoGate = (repo: string) => order().mergeGates?.find((gate) => gate.targetRepo === repo);
+  const pullRequest = (repo: string) => ports.repoHost.pullRequests.find((pr) => pr.targetRepo === repo);
+  const approve = (item: InboxItem | undefined) => foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
+  const texts = () => order().conversation.map((message) => message.text);
+
+  /** Kills the factory and starts it again on the same trackers, repos and checkpoint, with a fresh clock. */
+  async function restart() {
+    ports.agentRunner.restart();
+    const clock = new FakeClock(ports.clock.now());
+    const restarted = createForeman({ ...ports, clock, assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog(), trackerFor });
+    await restarted.ready();
+    return { foreman: restarted, clock };
+  }
+
+  return { ports, foreman, orderId, order, ticket, buildAll, passVerifying, gateOf, repoGate, pullRequest, approve, texts, latestRun, restart };
+}
+
+/** A multi-repo Order with its Tickets built and Verifying passed: at its merge Gates. */
+async function atMergeGates(tickets: unknown = EXPORT_TICKETS, targetRepos: readonly string[] = [API, WEB], setUp?: (ports: ReturnType<typeof createFakePorts>) => void) {
+  const context = await multiRepoOrder(tickets, targetRepos);
+  setUp?.(context.ports);
+  await context.buildAll();
+  await context.passVerifying();
+  return context;
+}
+
+describe("a multi-repo Order's merge Gates", () => {
+  it("open the Gate of the repo others depend on first; the dependent's Gate waits and says what for", async () => {
+    const { order, gateOf, repoGate, pullRequest, texts } = await atMergeGates();
+
+    expect(order().phase).toBe("MergeGate");
+    expect(pullRequest(API)).toMatchObject({ state: "open", branch: order().integrationBranch });
+    expect(pullRequest(WEB)).toBeUndefined();
+    const api = gateOf(API)!;
+    expect(api).toMatchObject({ targetRepo: API, title: `Merge Export orders as CSV into ${API}` });
+    expect(gateOf(WEB)).toBeUndefined();
+    expect(repoGate(API)).toMatchObject({ state: "open", mergeGate: { checking: false } });
+    expect(repoGate(WEB)).toEqual({ targetRepo: WEB, state: "waiting", waitsFor: [API] });
+    expect(texts()).toContain(`${WEB}'s merge Gate waits for ${API}'s merge and its Checks.`);
+    // A one-repo Order's single Gate field isn't used for a multi-repo Order.
+    expect(order().mergeGate).toBeUndefined();
+  });
+});
+
+describe("a repo's merge", () => {
+  it("opens the dependent repo's Gate only once the earlier repo merged and its Checks on main passed", async () => {
+    const { ports, order, gateOf, repoGate, pullRequest, approve, texts } = await atMergeGates(EXPORT_TICKETS, [API, WEB], (fake) => {
+      fake.repoHost.setPostMergeCi(API, [{ name: "publish image", state: "pending" }]);
+    });
+
+    await approve(gateOf(API));
+
+    expect(pullRequest(API)?.state).toBe("merged");
+    expect(order().phase).toBe("MergeGate");
+    expect(repoGate(API)).toMatchObject({ state: "merged", afterMerge: { state: "checking", checks: [{ name: "publish image", state: "pending" }] } });
+    expect(texts()).toContain(`${API}: PR #1 is merged into main.`);
+    expect(pullRequest(WEB)).toBeUndefined();
+    expect(gateOf(WEB)).toBeUndefined();
+
+    await ports.clock.advance(30_000);
+    expect(gateOf(WEB)).toBeUndefined();
+
+    ports.repoHost.setPostMergeChecks(API, "1", [{ name: "publish image", state: "passed" }]);
+    await ports.clock.advance(30_000);
+
+    expect(repoGate(API)).toMatchObject({ state: "merged", afterMerge: { state: "passed" } });
+    expect(texts()).toContain(`${API}'s Checks on main after its merge pass: 1 of 1 Checks pass.`);
+    expect(pullRequest(WEB)).toMatchObject({ state: "open" });
+    expect(gateOf(WEB)).toMatchObject({ targetRepo: WEB });
+    expect(repoGate(WEB)).toMatchObject({ state: "open" });
+  });
+
+  it("whose Checks on main fail puts an Inbox item in front of the owner and keeps the dependent's Gate closed", async () => {
+    const { foreman, ports, orderId, order, gateOf, repoGate, pullRequest, approve } = await atMergeGates(EXPORT_TICKETS, [API, WEB], (fake) => {
+      fake.repoHost.setPostMergeCi(API, [{ name: "publish image", state: "failed", url: "https://ci/publish" }]);
+    });
+
+    await approve(gateOf(API));
+
+    const item = foreman.inbox().find((candidate) => candidate.kind === "PostMergeChecks" && candidate.orderId === orderId);
+    expect(item).toMatchObject({
+      kind: "PostMergeChecks",
+      targetRepo: API,
+      checks: [{ name: "publish image", state: "failed", url: "https://ci/publish" }],
+      waiting: [WEB],
+    });
+    expect(repoGate(API)).toMatchObject({ state: "merged", afterMerge: { state: "failed" } });
+    expect(repoGate(WEB)).toMatchObject({ state: "waiting", waitsFor: [API] });
+    await ports.clock.advance(60 * 60_000);
+    expect(pullRequest(WEB)).toBeUndefined();
+
+    // The owner fixed it forward and goes on: web's Gate opens.
+    await approve(item);
+    expect(repoGate(API)?.afterMerge?.state).toBe("overridden");
+    expect(gateOf(WEB)).toBeDefined();
+    expect(order().phase).toBe("MergeGate");
+  });
+
+  it("whose Checks on main fail lets the owner stop the Order, keeping what merged", async () => {
+    const { foreman, orderId, order, gateOf, pullRequest } = await atMergeGates(EXPORT_TICKETS, [API, WEB], (fake) => {
+      fake.repoHost.setPostMergeCi(API, [{ name: "publish image", state: "failed" }]);
+    });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(API)!.id, decision: "approve", from: "ui" });
+    const item = foreman.inbox().find((candidate) => candidate.kind === "PostMergeChecks" && candidate.orderId === orderId)!;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", from: "ui" });
+
+    expect(order().phase).toBe("Abandoned");
+    expect(pullRequest(API)?.state).toBe("merged");
+  });
+});
+
+describe("merge Gates of repos with no blocker between them", () => {
+  it("open independently, and the Order reaches its Retro only once both merged", async () => {
+    const { order, gateOf, repoGate, approve, texts } = await atMergeGates([
+      { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+      { key: "W1", repo: WEB, title: "Export button", body: "A button.", roles: ["frontend"], risk: "low", blockedBy: [] },
+    ]);
+
+    expect(gateOf(API)).toBeDefined();
+    expect(gateOf(WEB)).toBeDefined();
+    expect(repoGate(WEB)).toMatchObject({ state: "open" });
+
+    await approve(gateOf(WEB));
+    expect(order().phase).toBe("MergeGate");
+    expect(repoGate(WEB)?.state).toBe("merged");
+    // Nothing waits for web, so its Checks on main aren't read.
+    expect(repoGate(WEB)).not.toHaveProperty("afterMerge");
+
+    await approve(gateOf(API));
+    expect(order().phase).toBe("Retro");
+    expect(texts()).toContain("Every Target Repo is merged into main.");
+  });
+});
+
+describe("a repo's place in the per-repo queue", () => {
+  it("is freed when that repo merges, while the Order's other repo still holds its place", async () => {
+    const { foreman, gateOf, approve } = await atMergeGates();
+    await foreman.execute({ type: "UpdateSettings", settings: { maxOpenOrdersPerRepo: 1 }, from: "ui" });
+    const onApi = await foreman.execute({ type: "StartOrder", request: "Paginate /orders", targetRepo: API });
+    const onWeb = await foreman.execute({ type: "StartOrder", request: "Dark mode", targetRepo: WEB });
+    if (!onApi.ok || !onWeb.ok) throw new Error("not started");
+    const phaseOf = (orderId: string) => foreman.orders().find((candidate) => candidate.id === orderId)!.phase;
+    expect(phaseOf(onApi.orderId)).toBe("Intake");
+    expect(phaseOf(onWeb.orderId)).toBe("Intake");
+
+    await approve(gateOf(API));
+
+    expect(phaseOf(onApi.orderId)).toBe("Grilling");
+    expect(phaseOf(onWeb.orderId)).toBe("Intake");
+  });
+});
+
+describe("rejecting one repo's merge Gate", () => {
+  const INDEPENDENT = [
+    { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+    { key: "W1", repo: WEB, title: "Export button", body: "A button.", roles: ["frontend"], risk: "low", blockedBy: [] },
+  ];
+
+  it("sends only that repo back to Building; the repo that merged stays merged and isn't merged again", async () => {
+    const context = await atMergeGates(INDEPENDENT);
+    const { foreman, ports, order, gateOf, repoGate, pullRequest, approve, latestRun, texts } = context;
+    await approve(gateOf(API));
+    const webPr = pullRequest(WEB)!;
+
+    await foreman.execute({
+      type: "ResolveInboxItem",
+      itemId: gateOf(WEB)!.id,
+      decision: "reject",
+      comment: "The button needs a loading state.",
+      backTo: "Building",
+      from: "ui",
+    });
+
+    expect(order().phase).toBe("Ticketing");
+    expect(repoGate(API)?.state).toBe("merged");
+    expect(repoGate(WEB)).toMatchObject({ state: "waiting" });
+    const prompt = latestRun().request.prompt;
+    expect(prompt).toContain(`sent ${WEB} back to Building`);
+    expect(prompt).toContain(`Cut Tickets in ${WEB} only`);
+    expect(prompt).toContain(`Already merged into main, so no Ticket may change them: ${API}.`);
+
+    // A Ticket in the repo that already merged is refused, and the PM re-splits.
+    const ticketing = latestRun().runId;
+    await ports.agentRunner.finish(ticketing, ticketsMessage([{ key: "A2", repo: API, title: "Api tweak", body: "More.", roles: ["frontend"], risk: "low", blockedBy: [] }]));
+    expect(texts().at(-1)).toContain(`a Ticket changes ${API}, which already merged into main; cut Tickets only in ${WEB}.`);
+    await ports.agentRunner.finish(ticketing, ticketsMessage([{ key: "W2", repo: WEB, title: "Loading state", body: "Spinner.", roles: ["frontend"], risk: "low", blockedBy: [] }]));
+    expect(order().tickets.map((ticket) => ticket.title)).toContain("Loading state");
+
+    await context.buildAll();
+    await context.passVerifying();
+
+    expect(order().phase).toBe("MergeGate");
+    expect(gateOf(API)).toBeUndefined();
+    expect(gateOf(WEB)?.pullRequest.number).toBe(webPr.number);
+    expect(ports.repoHost.pullRequests.filter((pr) => pr.targetRepo === API)).toHaveLength(1);
+
+    await approve(gateOf(WEB));
+    expect(order().phase).toBe("Retro");
+  });
+
+  it("withdraws the Order's other open Gate until Verifying passes again", async () => {
+    const { foreman, gateOf, repoGate } = await atMergeGates(INDEPENDENT);
+    const api = gateOf(API)!;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(WEB)!.id, decision: "reject", comment: "Wrong colour.", backTo: "Building", from: "ui" });
+
+    expect(foreman.inbox().some((item) => item.id === api.id)).toBe(false);
+    expect(foreman.resolvedInbox().find((item) => item.id === api.id)).toMatchObject({ resolution: { outcome: "Withdrawn" } });
+    expect(repoGate(API)).toMatchObject({ state: "waiting", mergeGate: { checking: false } });
+  });
+});
+
+describe("a merge Gate in a repo the Order changed nothing in", () => {
+  it("isn't opened: the repo has nothing to merge, and its place in the queue is freed", async () => {
+    const { foreman, order, gateOf, repoGate, approve, texts } = await atMergeGates(
+      [{ key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] }],
+      [API, WEB, DOCS],
+    );
+
+    expect(repoGate(WEB)).toEqual({ targetRepo: WEB, state: "unchanged" });
+    expect(repoGate(DOCS)).toEqual({ targetRepo: DOCS, state: "unchanged" });
+    expect(texts()).toContain(`The Order changed nothing in ${WEB}, so it has no merge Gate there.`);
+    expect(gateOf(WEB)).toBeUndefined();
+    await foreman.execute({ type: "UpdateSettings", settings: { maxOpenOrdersPerRepo: 1 }, from: "ui" });
+    const onWeb = await foreman.execute({ type: "StartOrder", request: "Dark mode", targetRepo: WEB });
+    if (!onWeb.ok) throw new Error(onWeb.error);
+    expect(foreman.orders().find((candidate) => candidate.id === onWeb.orderId)!.phase).toBe("Grilling");
+
+    await approve(gateOf(API));
+    expect(order().phase).toBe("Retro");
+  });
+});
+
+describe("a Local-repo Order's merge Gates", () => {
+  it("order by merge alone: the dependent's branch is delivered once the owner merged the earlier one", async () => {
+    const { ports, order, gateOf, repoGate, texts } = await atMergeGates(
+      [
+        { key: "A1", repo: LOCAL_API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], risk: "low", blockedBy: [] },
+        { key: "W1", repo: LOCAL_WEB, title: "Export button", body: "A button.", roles: ["frontend"], risk: "low", blockedBy: ["A1"] },
+      ],
+      [LOCAL_API, LOCAL_WEB],
+    );
+    const api = gateOf(LOCAL_API)!;
+    expect(api.pullRequest.delivered).toBeDefined();
+    expect(gateOf(LOCAL_WEB)).toBeUndefined();
+    expect(texts()).toContain(`${LOCAL_WEB}'s merge Gate waits for ${LOCAL_API}'s merge.`);
+
+    ports.repoHost.ownerMerges(LOCAL_API, api.pullRequest.number);
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    expect(repoGate(LOCAL_API)).toEqual(expect.objectContaining({ state: "merged" }));
+    expect(repoGate(LOCAL_API)).not.toHaveProperty("afterMerge");
+    expect(gateOf(LOCAL_WEB)?.pullRequest.delivered).toBeDefined();
+    expect(order().phase).toBe("MergeGate");
+  });
+});
+
+describe("a restart while a merged repo's Checks on main are read", () => {
+  it("goes on reading them, and opens the dependent's Gate once they pass", async () => {
+    const context = await atMergeGates(EXPORT_TICKETS, [API, WEB], (fake) => {
+      fake.repoHost.setPostMergeCi(API, [{ name: "publish image", state: "pending" }]);
+    });
+    await context.approve(context.gateOf(API));
+
+    const { foreman, clock } = await context.restart();
+    const gates = () => foreman.inbox().filter((item) => item.kind === "MergeGate" && item.orderId === context.orderId);
+    expect(gates()).toEqual([]);
+
+    context.ports.repoHost.setPostMergeChecks(API, "1", [{ name: "publish image", state: "passed" }]);
+    await clock.advance(30_000);
+
+    expect(gates()).toEqual([expect.objectContaining({ targetRepo: WEB })]);
+  });
+});

@@ -842,6 +842,31 @@ export class InMemoryRepoHost implements RepoHost {
     const head = this.#heads.get(`${targetRepo}#${number}`);
     return { checks: this.#checks.get(`${targetRepo}#${number}`) ?? [], ...(head !== undefined && { head }) };
   }
+  /**
+   * Gives the repo CI on its default branch: every merged pull request's
+   * merge commit starts its Checks there as `checks` (typically pending),
+   * such as an image publish. Without it a merge has none.
+   */
+  setPostMergeCi(targetRepo: string, checks: readonly Check[]): void {
+    this.#ci.set(`${targetRepo}@main`, checks);
+  }
+  /** Sets the Checks the host reports on main after the pull request merged, e.g. once its publish finished. */
+  setPostMergeChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
+    this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}@main`, checks);
+  }
+  async postMergeChecks(targetRepo: string, number: string): Promise<PullRequestChecks> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.state !== "merged" || pr.delivered) return { checks: [] };
+    const head = this.#heads.get(`${targetRepo}#${number}@main`);
+    return { checks: this.#checks.get(`${targetRepo}#${number}@main`) ?? [], ...(head !== undefined && { head }) };
+  }
+  /** A merge starts the repo's CI on main, on the merge commit (which a host that says reports as its head). */
+  #merged(targetRepo: string, number: string): void {
+    this.#checks.set(`${targetRepo}#${number}@main`, this.#ci.get(`${targetRepo}@main`) ?? []);
+    const commit = this.#tipOf(targetRepo, "main");
+    if (this.#reportsHeads.has(targetRepo) && commit !== undefined) this.#heads.set(`${targetRepo}#${number}@main`, commit);
+  }
   #tipOf(targetRepo: string, branch: string): string | undefined {
     return this.#repo?.tipOf(targetRepo, branch);
   }
@@ -896,6 +921,7 @@ export class InMemoryRepoHost implements RepoHost {
     if (refusal !== undefined) throw new Error(refusal);
     pr.state = "merged";
     this.#repo?.landOnDefault(targetRepo, pr.branch);
+    this.#merged(targetRepo, number);
   }
   async isMerged(targetRepo: string, number: string): Promise<boolean> {
     return this.#require(targetRepo, number).state === "merged";

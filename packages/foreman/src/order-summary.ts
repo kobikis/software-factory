@@ -223,6 +223,8 @@ function waitingOn(item: InboxItem): string {
       return `New repo · ${item.targetRepo} doesn't exist yet`;
     case "DeliveryRefused":
       return "Delivery refused · trying again";
+    case "PostMergeChecks":
+      return `Checks after merge · ${item.targetRepo}'s failed on main`;
     case "SandboxGatewayDown":
       return `Sandbox gateway down · the ${item.role.toUpperCase()} Run didn't start`;
     case "RunFailed":

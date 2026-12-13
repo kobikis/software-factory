@@ -157,6 +157,33 @@ export class GitHubRepoHost implements RepoHost {
     return { checks, ...(headRefOid && { head: headRefOid }) };
   }
 
+  /**
+   * The merged PR's merge commit (`gh pr view --json mergeCommit`), and the
+   * check runs and commit statuses on it, from the REST API. A PR not merged
+   * yet has none to read, so this rejects.
+   */
+  async postMergeChecks(targetRepo: string, number: string): Promise<PullRequestChecks> {
+    const repo = checkRepo(targetRepo);
+    const { mergeCommit } = await this.#json<{ mergeCommit?: { oid?: string } | null }>(["pr", "view", prNumber(number), "--repo", repo, "--json", "mergeCommit"]);
+    const sha = mergeCommit?.oid;
+    if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`PR #${number} of ${repo} isn't merged yet, so it has no merge commit to read the Checks of.`);
+    const { check_runs: runs } = await this.#json<{ check_runs?: CommitCheckRun[] }>(["api", `repos/${repo}/commits/${sha}/check-runs?per_page=100`]);
+    const { statuses } = await this.#json<{ statuses?: CommitStatus[] }>(["api", `repos/${repo}/commits/${sha}/status`]);
+    const checks = [
+      ...(runs ?? []).map((run): Check => ({
+        name: run.name ?? "Check",
+        state: run.status !== "completed" ? "pending" : PASSING_CONCLUSIONS.has((run.conclusion ?? "").toUpperCase()) ? "passed" : "failed",
+        ...(run.html_url && { url: run.html_url }),
+      })),
+      ...(statuses ?? []).map((status): Check => ({
+        name: status.context ?? "Check",
+        state: status.state === "pending" ? "pending" : status.state === "success" ? "passed" : "failed",
+        ...(status.target_url && { url: status.target_url }),
+      })),
+    ];
+    return { head: sha, checks };
+  }
+
   /** From the pull request's REST fields: `changed_files`, `additions` and `deletions`. */
   async changeSize(targetRepo: string, number: string): Promise<ChangeSize | undefined> {
     const pull = await this.#json<{ additions?: number; deletions?: number; changed_files?: number }>([
@@ -236,6 +263,21 @@ type RollupEntry =
       readonly conclusion?: string;
       readonly detailsUrl?: string;
     };
+
+/** A check run on a commit, as `GET repos/{repo}/commits/{sha}/check-runs` gives it. */
+interface CommitCheckRun {
+  readonly name?: string;
+  readonly status?: string;
+  readonly conclusion?: string | null;
+  readonly html_url?: string | null;
+}
+
+/** A commit status, as `GET repos/{repo}/commits/{sha}/status` gives it. */
+interface CommitStatus {
+  readonly context?: string;
+  readonly state?: string;
+  readonly target_url?: string | null;
+}
 
 const PASSING_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 

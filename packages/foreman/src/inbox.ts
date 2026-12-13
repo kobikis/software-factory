@@ -54,6 +54,7 @@ export type InboxItem =
   | OrderSuggestionItem
   | CreateRepoItem
   | DeliveryRefusedItem
+  | PostMergeChecksItem
   | SandboxGatewayDownItem
   | SandboxBuildFailedItem
   | SandboxDockerfileOldFormItem
@@ -83,6 +84,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Order suggestion",
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
+  PostMergeChecks: "Checks after merge",
   SandboxGatewayDown: "Sandbox gateway down",
   SandboxBuildFailed: "Sandbox image failed",
   SandboxDockerfileOldForm: "Sandbox Dockerfile needs converting",
@@ -265,6 +267,8 @@ export function runActivityLine(entry: RunActivityEntry): string {
 export interface MergeGateItem extends InboxItemBase {
   readonly kind: "MergeGate";
   readonly orderId: string;
+  /** The repo whose PR this is, for a multi-repo Order (a Gate per Target Repo); none for a one-repo Order. */
+  readonly targetRepo?: string;
   readonly pullRequest: RepoPullRequest;
   /** How big the PR is, as the RepoHost said when the Gate opened; none when it couldn't say. */
   readonly changeSize?: ChangeSize;
@@ -537,6 +541,8 @@ export interface CreateRepoItem extends InboxItemBase {
 export interface DeliveryRefusedItem extends InboxItemBase {
   readonly kind: "DeliveryRefused";
   readonly orderId: string;
+  /** The Local repo it was refused in, for a multi-repo Order; none for a one-repo Order. */
+  readonly targetRepo?: string;
   /** The Delivered branch, e.g. `factory/order-1a2b3c4d`. */
   readonly branch: string;
   /** Why the last try was refused. */
@@ -545,6 +551,27 @@ export interface DeliveryRefusedItem extends InboxItemBase {
   readonly tries: number;
   /** ISO-8601, when the factory tries again. */
   readonly nextTryAt: string;
+}
+
+/**
+ * A multi-repo Order's repo merged, and a Check on its default branch after
+ * the merge failed (or was still pending after an hour), such as its image
+ * publish: the Gates of the repos that depend on it stay closed until the
+ * owner chooses. Go on opens them (the owner fixed it forward); Stop
+ * abandons the Order, leaving what merged in place.
+ */
+export interface PostMergeChecksItem extends InboxItemBase {
+  readonly kind: "PostMergeChecks";
+  readonly orderId: string;
+  /** The repo that merged. */
+  readonly targetRepo: string;
+  /** Its merged PR. */
+  readonly pullRequest: RepoPullRequest;
+  /** The commit on main the Checks ran on, when the host says. */
+  readonly commit?: string;
+  readonly checks: readonly Check[];
+  /** The repos whose Gates wait for it, in the Order's repo order. */
+  readonly waiting: readonly string[];
 }
 
 /**
@@ -734,6 +761,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
+  PostMergeChecks: { approve: "Go on", reject: "Stop" },
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
   // A repo's: Retry or Use the base image. The Base image's has Retry only (isBaseImageBuildItem): no Surface offers its reject.
   SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
@@ -772,6 +800,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   OrderSuggestion: "suggestion",
   CreateRepo: "choose",
   DeliveryRefused: "choose",
+  PostMergeChecks: "choose",
   SandboxGatewayDown: "choose",
   // A repo's has its two choices; the Base image's Retry only (isBaseImageBuildItem).
   SandboxBuildFailed: "choose",
@@ -801,6 +830,8 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
+  PostMergeChecks:
+    "Go on opens the merge Gates that wait for this repo, once you have fixed it forward on main; Stop abandons the Order, and what already merged stays merged.",
   SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
   SandboxBuildFailed: "Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.",
   SandboxDockerfileOldForm:
@@ -1036,6 +1067,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
+  PostMergeChecks: { Approved: "Went on", Rejected: "Stopped" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
   SandboxBuildFailed: { Approved: "Retried", Rejected: "Using the base image" },
   SandboxDockerfileOldForm: { Approved: "Checked again", Rejected: "Using the base image" },

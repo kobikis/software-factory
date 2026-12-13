@@ -484,6 +484,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "PostMergeChecks":
     case "SandboxGatewayDown":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
@@ -609,6 +610,15 @@ function inboxDetail(item: InboxItem): string {
     case "DeliveryRefused":
       return truncate(
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
+        SECTION_LIMIT,
+      );
+    case "PostMergeChecks":
+      return truncate(
+        [
+          `${link(item.pullRequest.url, `PR #${item.pullRequest.number}`)} merged into \`${escapeMrkdwn(item.targetRepo)}\`'s main, and its Checks there didn't pass.`,
+          `*Checks on main:* ${item.checks.length === 0 ? "none read" : item.checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+          `*Waiting:* the merge Gate of ${item.waiting.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(" and ")}`,
+        ].join("\n"),
         SECTION_LIMIT,
       );
     case "SandboxGatewayDown":

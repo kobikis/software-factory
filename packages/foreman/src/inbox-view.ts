@@ -53,6 +53,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   ClaudeAccount: "factory",
   CreateRepo: "factory",
   DeliveryRefused: "factory",
+  PostMergeChecks: "factory",
   SandboxGatewayDown: "factory",
   SandboxBuildFailed: "factory",
   SandboxDockerfileOldForm: "factory",

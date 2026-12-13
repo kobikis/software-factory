@@ -40,6 +40,7 @@ import { ItemControls, type ItemControlsHandle } from "./item-controls";
 import { TONE_CLASSES } from "@/lib/tones";
 import { kindStyle } from "./kind-style";
 import { MergeGateDetail } from "./merge-gate-detail";
+import { ChecksList } from "../checks-list";
 
 /**
  * The selected item in full: its kind, title and Order, what it holds (each
@@ -393,6 +394,19 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           Couldn&apos;t deliver branch <code className="font-mono text-sm">{item.branch}</code> into your folder ({plural(item.tries, "try", "tries")}):{" "}
           {item.reason} The factory tries again at <When at={item.nextTryAt} testId="delivery-next-try" />.
         </Para>
+      );
+    case "PostMergeChecks":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="post-merge-checks">
+            <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+              PR #{item.pullRequest.number}
+            </a>{" "}
+            merged into <code className="font-mono text-sm">{item.targetRepo}</code>&apos;s main, and its Checks there didn&apos;t pass. The merge Gate of{" "}
+            {item.waiting.join(" and ")} waits for them.
+          </Para>
+          <ChecksList checks={item.checks} />
+        </div>
       );
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;

@@ -154,6 +154,7 @@ import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { MERGE_ORDER_HEADING, mergeOrderLines, repoDependencies, specMergeOrder } from "./merge-order.ts";
+import { repoMerged } from "./repo-gates.ts";
 import { createVerifying } from "./verifying.ts";
 import { createChangelog } from "./changelog.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
@@ -288,13 +289,18 @@ function ticketingPrompt(order: OrderView, spec: SpecView): string {
 }
 
 /** The prompt that cuts the owner's comment at the merge Gate into more Tickets for the Order. */
-function feedbackTicketingPrompt(order: OrderView, comment: string): string {
+function feedbackTicketingPrompt(order: OrderView, comment: string, targetRepo?: string): string {
+  const merged = order.targetRepos.filter((repo) => repoMerged(order, repo));
   return [
     skillPrompt("to-tickets", "the owner's feedback at the merge Gate"),
     "",
-    "The owner reviewed the Order's PR at the merge Gate and sent it back to Building, saying:",
+    targetRepo === undefined
+      ? "The owner reviewed the Order's PR at the merge Gate and sent it back to Building, saying:"
+      : `The owner reviewed ${targetRepo}'s PR at its merge Gate and sent ${targetRepo} back to Building, saying:`,
     comment,
     "",
+    ...(targetRepo === undefined ? [] : [`Cut Tickets in ${targetRepo} only ("repo": "${targetRepo}"); the Order's other repos stay as they are.`, ""]),
+    ...(merged.length > 0 ? [`Already merged into main, so no Ticket may change them: ${merged.join(", ")}.`, ""] : []),
     ...(order.spec ? ["The approved spec, for context:", order.spec.body, ""] : []),
     "The Tickets already built:",
     ...order.tickets.map((ticket) => `- #${ticket.id} ${ticket.title}`),
@@ -302,6 +308,14 @@ function feedbackTicketingPrompt(order: OrderView, comment: string): string {
     "Cut only the new work the feedback asks for. Don't quiz the owner; they have said what they want.",
     ...ticketFormat(order),
   ].join("\n");
+}
+
+/** A multi-repo Order's Tickets may not change a repo that already merged into main at its Gate (#210). */
+function mergedRepoRefusal(order: OrderView, tickets: readonly { readonly repo: string }[]): { readonly error: string } | undefined {
+  const merged = tickets.find((ticket) => repoMerged(order, ticket.repo));
+  if (merged === undefined) return undefined;
+  const open = order.targetRepos.filter((repo) => !repoMerged(order, repo));
+  return { error: `a Ticket changes ${merged.repo}, which already merged into main; cut Tickets only in ${open.join(", ")}.` };
 }
 
 /** The Order's conversation as plain text, oldest first. */
@@ -1333,7 +1347,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ports.clock.setTimer(delayMs, () => serially(task));
     },
     updateInboxItem,
-    ticketFeedback: (order, comment) => budget.startWhenAllowed(order, () => startFeedbackTicketing(order, comment)),
+    ticketFeedback: (order, comment, targetRepo) => budget.startWhenAllowed(order, () => startFeedbackTicketing(order, comment, targetRepo)),
     regrill: (order, comment) =>
       budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, { comment, spec: order.spec! }))),
     repoFreed: (targetRepo) => repoQueue.release(targetRepo),
@@ -1384,10 +1398,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /** The owner rejected the merge Gate back to Building: a PM Run cuts their comment into more Tickets. */
-  async function startFeedbackTicketing(order: OrderView, comment: string): Promise<void> {
+  async function startFeedbackTicketing(order: OrderView, comment: string, targetRepo?: string): Promise<void> {
     const ticketing = save({ ...orders.get(order.id)!, phase: "Ticketing" });
     await emit({ type: "OrderPhaseChanged", at: now(), order: ticketing });
-    const started = await startPmRun(ticketing, "tickets", feedbackTicketingPrompt(ticketing, comment));
+    const started = await startPmRun(ticketing, "tickets", feedbackTicketingPrompt(ticketing, comment, targetRepo));
     if (!started) return;
     feedback.set(started.runs.at(-1)!.id, comment);
     await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
@@ -1947,7 +1961,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function cutTickets(order: OrderView, summary: string, runId: string): Promise<void> {
     const mergeOrder = order.spec === undefined ? undefined : specMergeOrder(order.spec.body, order.targetRepos);
-    const proposal = parseProposedTickets(summary, { targetRepos: order.targetRepos, ...(mergeOrder !== undefined && { mergeOrder: mergeOrder.repos }) });
+    const parsed = parseProposedTickets(summary, { targetRepos: order.targetRepos, ...(mergeOrder !== undefined && { mergeOrder: mergeOrder.repos }) });
+    const proposal = "error" in parsed ? parsed : (mergedRepoRefusal(order, parsed.tickets) ?? parsed);
     if ("error" in proposal) {
       const done = resplits.get(runId) ?? 0;
       if (done >= MAX_TICKET_RESPLITS) {
@@ -2464,6 +2479,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       "SeamCheck",
       "Onboarding",
       "MergeGate",
+      "PostMergeChecks",
       "VerifyingEscalation",
       "VerifierFailed",
       "CreateRepo",
@@ -2799,6 +2815,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
+    PostMergeChecks: (item, command) => mergeGate.resolvePostMergeChecks(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
     SandboxBuildFailed: (item, command) => sandboxImages.resolve(item, command),
     SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),

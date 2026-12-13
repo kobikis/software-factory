@@ -162,6 +162,20 @@ const SAMPLES: Readonly<
     shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
     controls: ["Try now", "Stop…"],
   },
+  PostMergeChecks: {
+    item: {
+      ...base,
+      id: "i40",
+      kind: "PostMergeChecks",
+      title: "kobikis/api's Checks failed on main after merging Export",
+      targetRepo: "kobikis/api",
+      pullRequest: { number: "7", url: "https://github.com/kobikis/api/pull/7" },
+      checks: [{ name: "publish image", state: "failed" }],
+      waiting: ["kobikis/web"],
+    },
+    shows: ["PR #7", "kobikis/api", "publish image", "kobikis/web"],
+    controls: ["Go on", "Stop…"],
+  },
   SandboxGatewayDown: {
     item: {
       ...base,
