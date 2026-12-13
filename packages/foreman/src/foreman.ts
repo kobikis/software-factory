@@ -1631,7 +1631,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } else if (retro.owns(run.id)) {
       await retro.restart(orderId, run.id);
     } else if (changelog.owns(current, run.id)) {
-      await changelog.restart(orderId);
+      await changelog.restart(orderId, run.id);
     } else {
       const step = pmSteps.get(run.id);
       if (step !== undefined) await startPmStepAgain(orderId, step, feedback.get(run.id));
