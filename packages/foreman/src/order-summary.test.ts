@@ -11,6 +11,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: `order-${nextId}`,
     request: `Request ${nextId}`,
     targetRepo: "kobikis/turncall",
+    targetRepos: [fields.targetRepo ?? "kobikis/turncall"],
     phase: "Building",
     createdAt: "2026-12-01T10:00:00.000Z",
     conversation: [],
@@ -24,7 +25,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
 }
 
 function ticket(id: string, state: TicketView["state"], fields: Partial<TicketView> = {}): TicketView {
-  return { id, title: `Ticket ${id}`, roles: ["backend"], blockedBy: [], state, ...fields };
+  return { id, targetRepo: "kobikis/turncall", title: `Ticket ${id}`, roles: ["backend"], blockedBy: [], state, ...fields };
 }
 
 function run(fields: Partial<RunView>): RunView {

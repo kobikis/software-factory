@@ -73,7 +73,7 @@ export interface Review {
 
 export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit"> {
   /** The tracker of an Order's Target Repo. */
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Role Reviewers (see lens-routing.ts). */
   readonly lensesFor: (order: OrderView, ticketId: string, implementerRunId: string) => Promise<readonly Lens[]>;
   readonly maxRounds: number;
@@ -121,7 +121,7 @@ export function createReviews(deps: ReviewsDeps) {
 
   async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
     try {
-      return await deps.trackerOf(order).getTicket(ticketId);
+      return await deps.ticketTracker(order, ticketId).getTicket(ticketId);
     } catch (error) {
       console.error(`Foreman could not read Ticket ${ticketId} for review`, error);
       return undefined;
@@ -130,7 +130,7 @@ export function createReviews(deps: ReviewsDeps) {
 
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.trackerOf(order).comment(ticketId, body);
+      await deps.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment a review on Ticket ${ticketId}`, error);
     }

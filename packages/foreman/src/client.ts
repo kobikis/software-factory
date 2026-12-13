@@ -41,7 +41,8 @@ export {
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
-export { ORIGIN_NAMES } from "./orders.ts";
+export { ORIGIN_NAMES, ticketRepo } from "./orders.ts";
+export { orderTicketId, ticketRef, trackerTicketId } from "./ticket-ids.ts";
 export { crowdedAssistantSkills, crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
 export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export {

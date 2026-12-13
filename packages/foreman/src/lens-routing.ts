@@ -1,6 +1,6 @@
 import { LENSES, lensAreaGlobs, routeLenses, type Lens, type RoutedLens } from "./lenses.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import { attemptPasses, type OrderView, type TicketView } from "./orders.ts";
+import { attemptPasses, ticketRepo, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, RepoHost, Tracker } from "./ports/index.ts";
 import { DEFAULT_TICKET_RISK } from "./tickets.ts";
 import { errorText } from "./text.ts";
@@ -9,7 +9,7 @@ import { docsSection, type DocsSection } from "./run-recipe-docs.ts";
 export interface LensRoutingDeps {
   readonly repoHost: RepoHost;
   readonly repo: Pick<Repo, "changedFiles">;
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
 }
 
@@ -26,10 +26,10 @@ export interface LensRoutingDeps {
  */
 export function createLensRouting(deps: LensRoutingDeps) {
   /** The area paths, and the Docs section, from the Run Recipe on the default branch, and what in them couldn't be read. */
-  async function routingOf(order: OrderView): Promise<ReturnType<typeof lensAreaGlobs> & { readonly docs?: DocsSection }> {
+  async function routingOf(targetRepo: string): Promise<ReturnType<typeof lensAreaGlobs> & { readonly docs?: DocsSection }> {
     let recipe: string | undefined;
     try {
-      recipe = await deps.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
+      recipe = await deps.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
     } catch (error) {
       return { ...lensAreaGlobs(undefined), problems: [`The Run Recipe couldn't be read, so Lenses use the default area paths: ${errorText(error)}`] };
     }
@@ -44,7 +44,7 @@ export function createLensRouting(deps: LensRoutingDeps) {
     const commits = [...new Set(attemptPasses(order, run).flatMap((pass) => pass.commits ?? []))];
     if (commits.length === 0) return { paths: [] };
     try {
-      return { paths: await deps.repo.changedFiles(order.targetRepo, commits) };
+      return { paths: await deps.repo.changedFiles(ticketRepo(order, run.ticketId), commits) };
     } catch (error) {
       return { paths: [], problem: `Couldn't read what this work changed, so its Lenses come from its risk and areas alone: ${errorText(error)}` };
     }
@@ -52,7 +52,7 @@ export function createLensRouting(deps: LensRoutingDeps) {
 
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.trackerOf(order).comment(ticketId, body);
+      await deps.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment the Lenses of Ticket ${ticketId}`, error);
     }
@@ -62,7 +62,7 @@ export function createLensRouting(deps: LensRoutingDeps) {
     /** The Lenses the Implementer Run's pass on the Ticket goes through, in LENSES order. */
     async lensesFor(order: OrderView, ticketId: string, implementerRunId: string): Promise<readonly Lens[]> {
       const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-      const { areaGlobs, problems, docs } = await routingOf(order);
+      const { areaGlobs, problems, docs } = await routingOf(ticket.targetRepo);
       const changed = await changedPathsOf(order, implementerRunId);
       const routed = routeLenses({ risk: ticket.risk ?? DEFAULT_TICKET_RISK, areas: ticket.areas ?? [], changedPaths: changed.paths, areaGlobs, ...(docs !== undefined && { docs }) });
       const kept: readonly RoutedLens[] = ticket.lenses ?? [];

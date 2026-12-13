@@ -11,7 +11,8 @@ export type Landing =
     };
 
 /**
- * Lands a finished Ticket Run's branch on the Order's Integration Branch. A
+ * Lands a finished Ticket Run's branch on the Integration Branch in its
+ * Ticket's Target Repo. A
  * Run that left no branch has nothing to land. A conflict comes back with its
  * paths, for a conflict pass; any other git failure as the reason the Run fails.
  */
@@ -24,7 +25,7 @@ export async function landTicketRun(
   const into = order.integrationBranch;
   if (branch === undefined || into === undefined) return { landed: true, commits: [] };
   try {
-    const outcome = await repo.merge(order.targetRepo, {
+    const outcome = await repo.merge(ticket.targetRepo, {
       from: branch,
       into,
       message: `Merge Ticket #${ticket.id}: ${ticket.title}\n\nFrom ${branch}.`,

@@ -11,6 +11,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: `order-${nextId}`,
     request: `Request ${nextId}`,
     targetRepo: REPO,
+    targetRepos: [fields.targetRepo ?? REPO],
     phase: "Closed",
     createdAt: "2026-12-01T10:00:00.000Z",
     conversation: [],
@@ -25,7 +26,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
 
 function ticket(state: TicketView["state"]): TicketView {
   nextId += 1;
-  return { id: `${nextId}`, title: "A Ticket", roles: ["backend"], blockedBy: [], state };
+  return { id: `${nextId}`, targetRepo: REPO, title: "A Ticket", roles: ["backend"], blockedBy: [], state };
 }
 
 /** A closed Order of the repo that landed `landed` Tickets for `usd` in all, closed on `day` of December. */

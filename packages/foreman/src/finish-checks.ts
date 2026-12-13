@@ -1,7 +1,7 @@
 import type { ForemanContext } from "./context.ts";
 import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import type { OrderView, RunView } from "./orders.ts";
+import { ticketRepo, type OrderView, type RunView } from "./orders.ts";
 import type { FinishCheck, FinishCheckRequest, ForemanPorts, PassedTree, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
@@ -11,7 +11,7 @@ import { clockTime, errorText, timeLimitWords } from "./text.ts";
 /** What the finish checks need from the Foreman. */
 export interface FinishChecksContext extends Pick<ForemanContext, "now" | "save" | "emit"> {
   readonly ports: ForemanPorts;
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
 }
 
 /** An Implementer Run's finish check, before it starts: the test command to run, or why there is none. */
@@ -91,7 +91,7 @@ export async function readTestCommand(
 export function createFinishChecks(context: FinishChecksContext) {
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await context.trackerOf(order).comment(ticketId, body);
+      await context.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment the finish check on Ticket ${ticketId}`, error);
     }
@@ -99,11 +99,11 @@ export function createFinishChecks(context: FinishChecksContext) {
 
   return {
     /**
-     * The finish check for an Implementer Run of the Order's Target Repo; for a
+     * The finish check for an Implementer Run of its Ticket's Target Repo; for a
      * Ticket's pass, with the tree its tests last passed on in an earlier pass.
      */
     async plan(order: OrderView, ticketId?: string): Promise<FinishCheckPlan> {
-      const test = await readTestCommand(context.ports.repoHost, order.targetRepo, finishCheckCommand);
+      const test = await readTestCommand(context.ports.repoHost, ticketRepo(order, ticketId), finishCheckCommand);
       if (test.request) {
         const passedTree = ticketId === undefined ? undefined : order.runs.findLast((run) => run.ticketId === ticketId && run.passedTree !== undefined)?.passedTree;
         return { request: { ...test.request, ...(passedTree !== undefined && { passedTree }) } };

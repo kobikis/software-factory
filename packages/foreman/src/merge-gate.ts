@@ -452,7 +452,7 @@ export function createMergeGate(deps: MergeGateDeps) {
         body,
         labels: [READY_FOR_AGENT, orderLabel(orderId), ...roles.map(roleLabel)],
       });
-      ticket = { id: created.id, title: MERGE_MAIN_TITLE, roles, blockedBy: [], state: "Blocked" };
+      ticket = { id: created.id, targetRepo: order.targetRepo, title: MERGE_MAIN_TITLE, roles, blockedBy: [], state: "Blocked" };
     } catch (error) {
       await deps.post(order, { author: "Factory", text: `Couldn't file the Ticket to merge main in: ${errorText(error)}` });
       return;

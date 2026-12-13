@@ -291,6 +291,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: "order-1",
     request: "Add a dark mode toggle",
     targetRepo: "kobikis/example-app",
+    targetRepos: [fields.targetRepo ?? "kobikis/example-app"],
     phase: "Building",
     createdAt: "2026-12-04T10:00:00.000Z",
     conversation: [],

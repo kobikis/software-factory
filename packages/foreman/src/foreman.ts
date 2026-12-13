@@ -78,12 +78,15 @@ import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.
 import { newRunsStatus } from "./factory-summary.ts";
 import { orderStatusAnswer } from "./order-status.ts";
 import { createPauses } from "./pauses.ts";
+import { orderTracker } from "./ticket-ids.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import type { CarriedSettings } from "./owner-settings.ts";
 import {
   latestAttempt,
   ORDER_PHASES,
+  ticketRepo,
+  withOrderRepos,
   withRun,
   type ConversationMessage,
   type FactoryStatus,
@@ -524,8 +527,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       failRun,
       abandon,
       reconcile,
-      newRunsWait: (order) => drain.newRunsWait() ?? pauses.newRunsWait() ?? sandboxImages.newRunsWait(order?.targetRepo),
-      prepareRun: (order) => sandboxImages.prepare(order.targetRepo),
+      // An Order's Runs wait while any of its Target Repos' images does.
+      newRunsWait: (order) =>
+        drain.newRunsWait() ??
+        pauses.newRunsWait() ??
+        (order === undefined ? sandboxImages.newRunsWait() : order.targetRepos.map((targetRepo) => sandboxImages.newRunsWait(targetRepo)).find((wait) => wait !== undefined)),
+      prepareRun: async (order) => {
+        for (const targetRepo of order.targetRepos) await sandboxImages.prepare(targetRepo);
+      },
       settingsChanged: () => pauses.settingsChanged(),
       released: (order) => pauses.joinClaudeAccountHold(order),
     },
@@ -628,8 +637,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       schedules: schedules.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
-        const [orderId, ticketId] = ticketKey.split("#");
-        const state = orders.get(orderId!)?.tickets.find((ticket) => ticket.id === ticketId)?.state;
+        // `<order id>#<ticket id>`; a Ticket of another repo's id has a # of its own.
+        const at = ticketKey.indexOf("#");
+        const state = orders.get(ticketKey.slice(0, at))?.tickets.find((ticket) => ticket.id === ticketKey.slice(at + 1))?.state;
         return state === "Running" || state === "InReview";
       }),
       deletedOrders: orderDeletion.snapshot(),
@@ -719,16 +729,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
     const delivered = await deliveredSkills(reader.audiences);
     if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
+    // A Ticket's Runs work in its Target Repo; the Order's other Runs in its first.
+    const targetRepo = ticketRepo(order, request.ticketId);
     // Chosen just before it starts; a Run that is working keeps the image it started in.
-    const image = await sandboxImages.imageForRun(order.targetRepo);
-    if (image === undefined) return withoutImage(order, request.role, view);
+    const image = await sandboxImages.imageForRun(targetRepo);
+    if (image === undefined) return withoutImage(order, targetRepo, request.role, view);
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
           ...request,
           prompt: withLessons(request.prompt, lessons),
           orderId: order.id,
-          targetRepo: order.targetRepo,
+          targetRepo,
           image,
           ...budget.runLimits(modelRole),
           ...(delivered.length > 0 && { skills: delivered }),
@@ -779,13 +791,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * as its sandbox failing to start would, which isn't a failed attempt and
    * starts it again after a backoff.
    */
-  function withoutImage(order: OrderView, role: string, view: Partial<RunView>): OrderView {
+  function withoutImage(order: OrderView, targetRepo: string, role: string, view: Partial<RunView>): OrderView {
     const runId = randomUUID();
     runOrders.set(runId, order.id);
     const current = orders.get(order.id)!;
-    const reason = sandboxImages.noImageReason(order.targetRepo);
+    const reason = sandboxImages.noImageReason(targetRepo);
     // Its repo's image is being built, or waited for: not even a sandbox that failed, so it never counts toward the slot's limit.
-    const waited = sandboxImages.newRunsWait(order.targetRepo) !== undefined;
+    const waited = sandboxImages.newRunsWait(targetRepo) !== undefined;
     void serially(() => onRunEvent({ type: "RunFailed", runId, reason, sandbox: true })).catch((failure: unknown) =>
       console.error(`Foreman could not fail the ${role} Run ${runId}`, failure),
     );
@@ -889,8 +901,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startOrder: (command) => startOrder(command, "assistant"),
   });
 
-  /** Where an Order's spec and Tickets live: its Target Repo's tracker. */
-  const trackerOf = (order: { readonly targetRepo: string }): Tracker => ports.trackerFor?.(order.targetRepo) ?? ports.tracker;
+  /**
+   * The Order's Target Repo `targetRepo`'s tracker, where the issues of that
+   * repo's Tickets live, as the Order names them (ticket-ids.ts: `owner/name#n`
+   * for a repo other than its first).
+   */
+  const repoTracker = (order: Pick<OrderView, "targetRepo">, targetRepo: string): Tracker =>
+    orderTracker(order, targetRepo, ports.trackerFor?.(targetRepo) ?? ports.tracker);
+  /** Where an Order's spec lives: its first Target Repo's tracker. */
+  const trackerOf = (order: { readonly targetRepo: string }): Tracker => repoTracker(order, order.targetRepo);
+  /** Where the Order's Ticket `ticketId` lives: its own Target Repo's tracker (`ticketRepo`). */
+  const ticketTracker = (order: OrderView, ticketId: string): Tracker => repoTracker(order, ticketRepo(order, ticketId));
 
   const schedules = createSchedules({
     ...context,
@@ -924,9 +945,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
   const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
-  const finishChecks = createFinishChecks({ ...context, ports, trackerOf });
+  const finishChecks = createFinishChecks({ ...context, ports, ticketTracker });
 
-  const lensRouting = createLensRouting({ repoHost: ports.repoHost, repo: ports.repo, trackerOf, changeTicket });
+  const lensRouting = createLensRouting({ repoHost: ports.repoHost, repo: ports.repo, ticketTracker, changeTicket });
 
   /** Starts a read-only Reviewer Run of a Ticket's current attempt, on the reviewer model. Returns its Run's id, or undefined. */
   function startReviewerRun(order: OrderView, request: Omit<RunRequest, "orderId" | "targetRepo" | "model" | "budgetUsd" | "image">, view: Partial<RunView>) {
@@ -977,7 +998,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   ): Promise<string | undefined> {
     const attempt = request.ticketId === undefined ? undefined : latestAttempt(order, request.ticketId);
     const implementer = implementing !== undefined;
-    const secrets = implementer ? await runSecrets.devValues(order) : {};
+    const secrets = implementer ? await runSecrets.devValues(order, ticketRepo(order, request.ticketId)) : {};
     const finishCheck = implementer ? await finishChecks.plan(order, request.ticketId) : undefined;
     const diffCheck = implementer ? await diffChecks.forPass(order, implementing) : undefined;
     const started = await launchRun(
@@ -1005,7 +1026,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const reviews = createReviews({
     ...context,
-    trackerOf,
+    ticketTracker,
     lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
@@ -1019,7 +1040,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const landing = createLanding({
     ...context,
     repo: ports.repo,
-    trackerOf,
+    ticketTracker,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startPass: startImplementerPass,
     changeTicket,
@@ -1030,7 +1051,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const evidenceChecks = createEvidenceChecks({
     ...context,
     repo: ports.repo,
-    trackerOf,
+    ticketTracker,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startPass: startImplementerPass,
     changeTicket,
@@ -1040,7 +1061,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const diffChecks = createDiffChecks({
     ...context,
     repoHost: ports.repoHost,
-    trackerOf,
+    ticketTracker,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startPass: startImplementerPass,
     changeTicket,
@@ -1130,7 +1151,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       ports,
       orderOfRun: (runId) => orders.get(runOrders.get(runId) ?? ""),
       settings: () => budget.settings(),
-      ticket: (order, ticketId) => trackerOf(order).getTicket(ticketId),
+      ticket: (order, ticketId) => ticketTracker(order, ticketId).getTicket(ticketId),
       hidden: hiddenFromSupervisor,
       failRun: (runId, reason) => failRun(runId, reason),
       askOwner: (order, run, ticketId, asked) => askOwner(order, run, ticketId, asked),
@@ -1152,7 +1173,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const suite = readHoldoutSuite(await read(holdoutSuitePath(order.targetRepo)));
     let secrets: readonly string[] = [];
     try {
-      secrets = Object.values(await runSecrets.devValues(order));
+      secrets = Object.values(await runSecrets.devValues(order, order.targetRepo));
     } catch (error) {
       console.error(`The Supervisor could not read the secret values to withhold for Order ${order.id}`, error);
     }
@@ -1291,7 +1312,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
     // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
-    const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order) : {};
+    const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order, order.targetRepo) : {};
     const started = await launchRun(
       orders.get(order.id)!,
       { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },
@@ -1749,9 +1770,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     const attempts = failedAttempts(order.runs, ticketId);
     try {
-      await trackerOf(order).removeLabels(ticketId, [READY_FOR_AGENT]);
-      await trackerOf(order).addLabels(ticketId, [READY_FOR_HUMAN]);
-      await trackerOf(order).comment(ticketId, gaveUpComment(attempts, repeated));
+      await ticketTracker(order, ticketId).removeLabels(ticketId, [READY_FOR_AGENT]);
+      await ticketTracker(order, ticketId).addLabels(ticketId, [READY_FOR_HUMAN]);
+      await ticketTracker(order, ticketId).comment(ticketId, gaveUpComment(attempts, repeated));
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${ticketId} ready-for-human`, error);
     }
@@ -1780,8 +1801,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       })),
     };
     try {
-      await trackerOf(order).addLabels(ticketId, [NEEDS_INFO]);
-      await trackerOf(order).comment(ticketId, questionComment(question));
+      await ticketTracker(order, ticketId).addLabels(ticketId, [NEEDS_INFO]);
+      await ticketTracker(order, ticketId).comment(ticketId, questionComment(question));
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${ticketId} needs-info`, error);
     }
@@ -1837,11 +1858,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
     const derived = derivedEdges(proposal.tickets);
+    // Every Ticket the PM cuts belongs to the Order's first Target Repo.
+    const targetRepo = order.targetRepo;
     try {
       for (const proposed of proposal.tickets) {
         const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
         const blockedBy = [...proposed.blockedBy.map((key) => ids.get(key)!), ...sequencedAfter.map((edge) => edge.ticketId)];
-        const ticket = await trackerOf(order).createTicket({
+        const ticket = await repoTracker(order, targetRepo).createTicket({
           title: proposed.title,
           body: proposed.body,
           labels: [READY_FOR_AGENT, orderLabel(order.id), ...proposed.roles.map(roleLabel)],
@@ -1851,6 +1874,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         // Whether a Ticket is Ready is the tracker's Frontier's call, made when the Order is reconciled.
         tickets.push({
           id: ticket.id,
+          targetRepo,
           title: proposed.title,
           roles: proposed.roles,
           risk: proposed.risk,
@@ -1898,8 +1922,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const evidenceMap = order.tickets.find((ticket) => ticket.id === ticketId)?.evidenceMap;
     const landing = [summary, ...(evidenceMap === undefined ? [] : [describeEvidenceMap(evidenceMap)])].filter((part) => part !== "").join("\n\n");
     try {
-      if (landing !== "") await trackerOf(order).comment(ticketId, landing);
-      await trackerOf(order).closeTicket(ticketId);
+      if (landing !== "") await ticketTracker(order, ticketId).comment(ticketId, landing);
+      await ticketTracker(order, ticketId).closeTicket(ticketId);
     } catch (error) {
       const posted = await post(order, {
         author: "Factory",
@@ -1949,27 +1973,32 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * An Order left with nothing to do but wait on the owner's answers pauses.
    */
   async function reconcile(): Promise<void> {
-    for (const { id, targetRepo } of [...orders.values()].filter((order) => order.phase === "Building")) {
-      let frontier: readonly Ticket[];
+    for (const building of [...orders.values()].filter((order) => order.phase === "Building")) {
+      const { id, targetRepos } = building;
+      // Each Target Repo's tracker has the Frontier of that repo's Tickets.
+      const frontiers = new Map<string, readonly Ticket[]>();
       try {
-        frontier = await trackerOf({ targetRepo }).frontier({ labels: [orderLabel(id)], state: "open" });
+        for (const targetRepo of targetRepos) frontiers.set(targetRepo, await repoTracker(building, targetRepo).frontier({ labels: [orderLabel(id)], state: "open" }));
       } catch (error) {
         console.error(`Foreman could not read the Frontier of Order ${id}`, error);
         continue;
       }
+      const onFrontier = (ticket: TicketView) => frontiers.get(ticket.targetRepo)?.find((candidate) => candidate.id === ticket.id);
       for (const ticket of orders.get(id)!.tickets) {
-        if (ticket.state === "Blocked" && frontier.some((candidate) => candidate.id === ticket.id)) {
+        if (ticket.state === "Blocked" && onFrontier(ticket) !== undefined) {
           await changeTicket(orders.get(id)!, ticket.id, { state: "Ready" });
         }
       }
-      // Just before a Ticket Run of the repo: its sandbox image is there, or is built while its Tickets wait.
+      // Just before a Ticket Run of a repo: its sandbox image is there, or is built while its Tickets wait.
       const readyTickets = orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready");
-      if (readyTickets.length > 0 && activeTicketRuns() < budget.settings().maxConcurrentRuns) await sandboxImages.prepare(targetRepo);
+      if (readyTickets.length > 0 && activeTicketRuns() < budget.settings().maxConcurrentRuns) {
+        for (const targetRepo of new Set(readyTickets.map((ticket) => ticket.targetRepo))) await sandboxImages.prepare(targetRepo);
+      }
       // While a cap holds the Order's new Runs, its Tickets stay Ready.
       const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
       for (const ticket of ready) {
         if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) break;
-        const published = frontier.find((candidate) => candidate.id === ticket.id);
+        const published = onFrontier(ticket);
         // Without an Integration Branch no Ticket of the Order can start.
         if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
       }
@@ -1990,9 +2019,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * reconcile. Returns false if the Order has no Integration Branch and can't get one.
    */
   async function dispatch(order: OrderView, ticket: TicketView, published: Ticket): Promise<boolean> {
-    const baseBranch = await ensureIntegrationBranch(order);
+    const baseBranch = await ensureIntegrationBranch(order, ticket.targetRepo);
     if (baseBranch === undefined) return false;
-    const secrets = await runSecrets.devValues(order);
+    const secrets = await runSecrets.devValues(order, ticket.targetRepo);
     const finishCheck = await finishChecks.plan(order, ticket.id);
     const diffCheck = await diffChecks.forPass(order, published);
     const attempt = nextAttempt(orders.get(order.id)!, ticket.id);
@@ -2016,17 +2045,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return true;
   }
 
-  /** The Order's Integration Branch, created before its first Ticket Run. Undefined if it can't be created. */
-  async function ensureIntegrationBranch(order: OrderView): Promise<string | undefined> {
-    if (order.integrationBranch !== undefined) return order.integrationBranch;
-    const branch = integrationBranchOf(order.id);
+  /**
+   * The Order's Integration Branch, created in its first Target Repo before
+   * its first Ticket Run, and in `targetRepo` (a Ticket's) before that repo's
+   * Ticket Runs: creating it there again does nothing. Undefined if it can't be created.
+   */
+  async function ensureIntegrationBranch(order: OrderView, targetRepo: string): Promise<string | undefined> {
+    const branch = order.integrationBranch ?? integrationBranchOf(order.id);
+    const repos = order.integrationBranch === undefined ? [...new Set([order.targetRepo, targetRepo])] : targetRepo === order.targetRepo ? [] : [targetRepo];
     try {
-      await ports.repo.createBranch(order.targetRepo, branch);
+      for (const repo of repos) await ports.repo.createBranch(repo, branch);
     } catch (error) {
       await post(order, { author: "Factory", text: `Couldn't create the Integration Branch: ${errorText(error)}` });
       return undefined;
     }
-    save({ ...orders.get(order.id)!, integrationBranch: branch });
+    if (order.integrationBranch === undefined) save({ ...orders.get(order.id)!, integrationBranch: branch });
     return branch;
   }
 
@@ -2068,7 +2101,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   async function restore(checkpoint: Checkpoint): Promise<void> {
-    for (const order of checkpoint.orders) {
+    for (const saved of checkpoint.orders) {
+      // Orders saved before Orders had several Target Repos (and Tickets one) read as one-repo Orders.
+      const order = withOrderRepos(saved);
       orders.set(order.id, order);
       for (const run of order.runs) runOrders.set(run.id, order.id);
     }
@@ -2129,7 +2164,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     for (const run of order.runs.filter((candidate) => candidate.status === "Running" || candidate.status === "WaitingOnOwner")) {
       // A waiting Implementer or Verifier gets its dev values again for its later turns; no runner keeps them.
       const getsSecrets = run.status === "WaitingOnOwner" && ((run.ticketId !== undefined && run.reviewer !== true) || run.role === VERIFIER_ROLE);
-      const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!) : {};
+      const secrets = getsSecrets ? await runSecrets.devValues(orders.get(order.id)!, ticketRepo(order, run.ticketId)) : {};
       let state: ReattachedRun;
       try {
         state = await ports.agentRunner.reattach(
@@ -2184,7 +2219,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   async function untagNeedsInfo(order: OrderView, ticketId: string): Promise<void> {
     try {
-      await trackerOf(order).removeLabels(ticketId, [NEEDS_INFO]);
+      await ticketTracker(order, ticketId).removeLabels(ticketId, [NEEDS_INFO]);
     } catch (error) {
       console.error(`Foreman could not take needs-info off Ticket ${ticketId}`, error);
     }
@@ -2200,14 +2235,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function syncTickets(orderId: string): Promise<void> {
     const order = orders.get(orderId)!;
     if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase)) return;
-    let published: readonly Ticket[];
-    try {
-      published = await trackerOf(order).listTickets({ labels: [orderLabel(orderId)], state: "all" });
-    } catch (error) {
-      console.error(`Foreman could not read the Tickets of Order ${orderId}`, error);
-      published = [];
+    // Each Target Repo's tracker has that repo's Tickets.
+    let tickets = order.tickets;
+    let changed = false;
+    for (const targetRepo of order.targetRepos) {
+      let published: readonly Ticket[];
+      try {
+        published = await repoTracker(order, targetRepo).listTickets({ labels: [orderLabel(orderId)], state: "all" });
+      } catch (error) {
+        console.error(`Foreman could not read the Tickets of Order ${orderId}`, error);
+        published = [];
+      }
+      const synced = ticketsFromTracker({ ...order, tickets }, targetRepo, published);
+      tickets = synced.tickets;
+      changed ||= synced.changed;
     }
-    const { tickets, changed } = ticketsFromTracker(order, published);
     if (changed) {
       const synced = save({ ...order, tickets });
       for (const ticket of synced.tickets) {
@@ -2419,6 +2461,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       id: randomUUID(),
       request,
       targetRepo: chosen.targetRepo,
+      targetRepos: [chosen.targetRepo],
       ...(chosen.localPath !== undefined && { localPath: chosen.localPath }),
       phase: "Intake",
       createdAt: at,
@@ -2619,7 +2662,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
       if (comment !== "") {
         try {
-          await trackerOf(orders.get(item.orderId)!).comment(item.ticketId, `**The owner took this Ticket over:**\n\n${comment}`);
+          await ticketTracker(orders.get(item.orderId)!, item.ticketId).comment(item.ticketId, `**The owner took this Ticket over:**\n\n${comment}`);
         } catch (error) {
           console.error(`Foreman could not comment on Ticket ${item.ticketId}`, error);
         }
@@ -2674,8 +2717,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Marks a failed Ticket ready-for-agent again on its tracker. */
   async function readyForAgentAgain(item: FailedTicketItem): Promise<void> {
     try {
-      await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
-      await trackerOf(orders.get(item.orderId)!).addLabels(item.ticketId, [READY_FOR_AGENT]);
+      await ticketTracker(orders.get(item.orderId)!, item.ticketId).removeLabels(item.ticketId, [READY_FOR_HUMAN]);
+      await ticketTracker(orders.get(item.orderId)!, item.ticketId).addLabels(item.ticketId, [READY_FOR_AGENT]);
     } catch (error) {
       console.error(`Foreman could not mark Ticket ${item.ticketId} ready-for-agent again`, error);
     }
@@ -2718,8 +2761,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function resumeAfterQuestion(item: QuestionItem, text: string, from: Surface): Promise<CommandResult> {
     await closeInboxItem(item, { outcome: "Answered", from, comment: text });
     try {
-      await trackerOf(orders.get(item.orderId)!).removeLabels(item.ticketId, [NEEDS_INFO]);
-      await trackerOf(orders.get(item.orderId)!).comment(item.ticketId, answerComment(text, from));
+      await ticketTracker(orders.get(item.orderId)!, item.ticketId).removeLabels(item.ticketId, [NEEDS_INFO]);
+      await ticketTracker(orders.get(item.orderId)!, item.ticketId).comment(item.ticketId, answerComment(text, from));
     } catch (error) {
       console.error(`Foreman could not take needs-info off Ticket ${item.ticketId}`, error);
     }

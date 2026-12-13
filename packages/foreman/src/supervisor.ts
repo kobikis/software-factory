@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { addCost, NO_COST } from "./costs.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
-import type { OrderView, RunActivityEntry, RunSupervision, RunView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
+import { ticketRepo, type OrderView, type RunActivityEntry, type RunSupervision, type RunView, type SupervisorAssessment, type SupervisorIntervention } from "./orders.ts";
 import { VERIFIER_ROLE } from "./phase-roles.ts";
 import type { AssessmentReply, AssessmentRequest, Cost, ForemanPorts, RunEvent, Ticket, Timer, WorkInProgress } from "./ports/index.ts";
 import type { Settings } from "./settings.ts";
@@ -364,7 +364,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
     const [ticket, work, repoInstructions, hidden] = await Promise.all([
       run.ticketId === undefined ? undefined : deps.ticket(order, run.ticketId).catch(() => undefined),
       run.ticketId === undefined ? {} : deps.ports.agentRunner.workInProgress(run.id).catch((): WorkInProgress => ({})),
-      readRepoInstructions(order.targetRepo),
+      readRepoInstructions(ticketRepo(order, run.ticketId)),
       deps.hidden(order),
     ]);
     const full = observe({

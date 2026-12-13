@@ -284,6 +284,7 @@ export function createVerifying(deps: VerifyingDeps) {
         });
         fixes.set(failure.scenarioId, {
           id: ticket.id,
+          targetRepo: order.targetRepo,
           title,
           roles,
           blockedBy: [],

@@ -1,6 +1,6 @@
 import type { CredentialRequestItem, InboxItem, InboxResolution } from "./inbox.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import type { ConversationMessage, OrderView, RunView, Surface } from "./orders.ts";
+import { ticketRepo, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { ForemanPorts, RunEvent } from "./ports/index.ts";
 import { requiredSecrets } from "./run-recipe.ts";
 import { errorText } from "./text.ts";
@@ -34,8 +34,8 @@ export interface RunSecretsContext {
  * Inbox, the tracker or the Brain.
  */
 export interface RunSecrets {
-  /** The dev values of the Order's Target Repo's Required secrets, by name, for a Run's environment. */
-  devValues(order: OrderView): Promise<Readonly<Record<string, string>>>;
+  /** The dev values of the Required secrets of `targetRepo`, one of the Order's Target Repos, by name, for a Run's environment. */
+  devValues(order: OrderView, targetRepo: string): Promise<Readonly<Record<string, string>>>;
   /** A Run asked for real credentials. */
   requested(order: OrderView, run: RunView, event: Extract<RunEvent, { type: "RunRequestedCredentials" }>): Promise<void>;
   /** The owner's decision on a credential request. */
@@ -69,12 +69,12 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
   }
 
   return {
-    async devValues(order) {
+    async devValues(order, targetRepo) {
       const values: Record<string, string> = {};
       const missing: string[] = [];
       try {
-        for (const name of await declared(order.targetRepo)) {
-          const value = await ports.secretStore.read({ targetRepo: order.targetRepo, name, tier: "dev" });
+        for (const name of await declared(targetRepo)) {
+          const value = await ports.secretStore.read({ targetRepo, name, tier: "dev" });
           if (value === undefined || value === "") missing.push(name);
           else values[name] = value;
         }
@@ -110,9 +110,11 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
         );
         return;
       }
+      // A Ticket's Run asks for its own Target Repo's credentials.
+      const targetRepo = ticketRepo(order, run.ticketId);
       let declaredNames: readonly string[];
       try {
-        declaredNames = await declared(order.targetRepo);
+        declaredNames = await declared(targetRepo);
       } catch (error) {
         await refuse(run.id, `it asked for real credentials, but the Run Recipe couldn't be read: ${errorText(error)}`);
         return;
@@ -138,7 +140,7 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
         title: `Grant real credentials (${listed(names)}) to the ${run.role.toUpperCase()} Run${ticket ? ` on Ticket #${ticket.id}: ${ticket.title}` : ""}`,
         runId: run.id,
         ...(run.ticketId !== undefined && { ticketId: run.ticketId }),
-        targetRepo: order.targetRepo,
+        targetRepo,
         secrets: names,
         reason: event.reason.trim(),
       });

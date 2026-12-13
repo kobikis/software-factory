@@ -11,6 +11,7 @@ import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { TicketArea, TicketRisk } from "./tickets.ts";
+import { ticketRef } from "./ticket-ids.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -50,8 +51,17 @@ export function surfacePlace(surface: Surface): string {
 export interface OrderView {
   readonly id: string;
   readonly request: string;
-  /** The repo the Order works on: `owner/name`. When the owner typed a folder path, what that path resolved to. */
+  /**
+   * The Order's first Target Repo: `owner/name`, where its spec issue lives
+   * and every Ticket's repo unless the Ticket names another. When the owner
+   * typed a folder path, what that path resolved to. Always `targetRepos[0]`.
+   */
   readonly targetRepo: string;
+  /**
+   * Every Target Repo the Order changes, first one first; never empty.
+   * Orders saved before Orders had several read as `[targetRepo]` (`withOrderRepos`).
+   */
+  readonly targetRepos: readonly string[];
   /** The folder path the owner typed as the Target Repo (trailing slashes dropped), when they gave one. */
   readonly localPath?: string;
   readonly phase: OrderPhase;
@@ -249,6 +259,13 @@ export type TicketProgress =
 export interface TicketView {
   /** The tracker's id for the Ticket. */
   readonly id: string;
+  /**
+   * The Target Repo the Ticket belongs to, one of its Order's: its issue,
+   * Integration Branch, Repo image, finish check, Diff check and conflict
+   * passes are that repo's. Tickets saved before Tickets had one read as the
+   * Order's first repo (`withOrderRepos`).
+   */
+  readonly targetRepo: string;
   readonly title: string;
   /** The Ticket's Roles, e.g. "backend". */
   readonly roles: readonly string[];
@@ -564,4 +581,33 @@ export function attemptPasses(order: OrderView, run: RunView): RunView[] {
       (candidate.attempt ?? 1) === (run.attempt ?? 1) &&
       (candidate.status === "Finished" || candidate.id === run.id),
   );
+}
+
+/**
+ * The Target Repo of the Order's Ticket `ticketId`: the repo its issue,
+ * Integration Branch, Repo image, finish check, Diff check and conflict
+ * passes belong to. The Order's first repo for a Run with no Ticket (a PM,
+ * Verifier or changelog Run); for a Ticket the Order doesn't know, the repo
+ * its id names (ticket-ids.ts).
+ */
+export function ticketRepo(order: Pick<OrderView, "targetRepo" | "tickets">, ticketId: string | undefined): string {
+  if (ticketId === undefined) return order.targetRepo;
+  return order.tickets.find((ticket) => ticket.id === ticketId)?.targetRepo ?? ticketRef(order, ticketId).targetRepo;
+}
+
+/**
+ * An Order as saved before Orders had several Target Repos and Tickets had
+ * one, brought up to date with no migration step: its `targetRepos` is
+ * `[targetRepo]`, and each Ticket without a repo gets the Order's first. An
+ * up-to-date Order comes back as it is.
+ */
+export function withOrderRepos(saved: OrderView): OrderView {
+  const legacy = saved as Omit<OrderView, "targetRepos" | "tickets"> & {
+    readonly targetRepos?: readonly string[];
+    readonly tickets: readonly (Omit<TicketView, "targetRepo"> & { readonly targetRepo?: string })[];
+  };
+  const targetRepos = legacy.targetRepos !== undefined && legacy.targetRepos.length > 0 ? legacy.targetRepos : [legacy.targetRepo];
+  const tickets = legacy.tickets.map((ticket): TicketView => (ticket.targetRepo === undefined ? { ...ticket, targetRepo: legacy.targetRepo } : (ticket as TicketView)));
+  const unchanged = targetRepos === legacy.targetRepos && tickets.every((ticket, index) => ticket === legacy.tickets[index]);
+  return unchanged ? saved : { ...legacy, targetRepos, tickets };
 }
