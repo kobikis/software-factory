@@ -196,8 +196,15 @@ export interface VerifyingRound {
   /**
    * How many of the Target Repo's Holdout Suite scenarios (S1, S2, …) the
    * round checked after the Order's own, as the suite stood when it started.
+   * Only rounds started before #212 have it; later ones have `suite`.
    */
   readonly suiteScenarios?: number;
+  /**
+   * How many scenarios the round took from each Holdout Suite page it read
+   * (each Target Repo's, and the cross-repo one), as the suite stood when it
+   * started: Brain path → count. A page it doesn't name gave none.
+   */
+  readonly suite?: Readonly<Record<string, number>>;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
   /** Whether the app booted from its Run Recipe, if the Verifier said. */

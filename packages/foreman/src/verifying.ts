@@ -12,21 +12,23 @@ import {
   verifierPrompt,
   type HoldoutScenario,
   type ScenarioVerdict,
+  type VerifierPlace,
 } from "./holdout.ts";
-import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
+import { holdoutSuitePath, readOrderSuite, type SuiteTaken } from "./holdout-suite.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
 import type { HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
 import { ONBOARDING_FILES, repoIsOnboarded } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
-import { bootSteps } from "./run-recipe.ts";
-import { docsSection } from "./run-recipe-docs.ts";
+import { bootSteps, type BootSteps } from "./run-recipe.ts";
+import { docsSection, type DocsSection } from "./run-recipe-docs.ts";
 import { companionBoot, companionsSection } from "./run-recipe-companions.ts";
 import { evidenceByScenario } from "./evidence.ts";
 import type { CompanionApp, EvidenceFile, ForemanPorts, RunRequest } from "./ports/index.ts";
 import type { ModelRole } from "./settings.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
+import { orderTracker } from "./ticket-ids.ts";
 import { errorText, plural } from "./text.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
@@ -35,7 +37,7 @@ export interface VerifyingDeps extends Pick<ForemanContext, "now" | "order" | "s
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions" | "targetRepo"> & { readonly role: ModelRole },
   ): Promise<string | undefined>;
   /** The Repo image a Companion repo's app starts in, the one its own Runs would start in now: or why there is none yet. */
   companionImage(repo: string): Promise<{ readonly image: string } | { readonly wait: string } | { readonly unavailable: string }>;
@@ -75,7 +77,7 @@ export function createVerifying(deps: VerifyingDeps) {
    * the PM said without them, which is all the conversation ever sees.
    */
   async function keepScenarios(order: OrderView, summary: string): Promise<{ order: OrderView; rest: string }> {
-    const { rest, scenarios, problem } = takeHoldoutScenarios(summary);
+    const { rest, scenarios, problem } = takeHoldoutScenarios(summary, order.targetRepos);
     if (problem !== undefined) {
       const told = await deps.post(order, { author: "Factory", text: `The PM's Holdout Scenarios weren't kept: ${problem}` });
       return { order: told, rest };
@@ -109,25 +111,26 @@ export function createVerifying(deps: VerifyingDeps) {
     }
   }
 
-  /** The Target Repo's Holdout Suite: earlier closed Orders' scenarios, which every later Order is verified against too. */
-  async function suiteOf(order: OrderView): Promise<readonly HoldoutScenario[]> {
-    try {
-      return readHoldoutSuite(await ports.brainStore.read(holdoutSuitePath(order.targetRepo)));
-    } catch (error) {
-      console.error(`Foreman could not read the Holdout Suite of ${order.targetRepo}`, error);
-      return [];
-    }
-  }
-
-  /** What a round checks: the Order's own scenarios, then the first `suiteCount` of its repo's Holdout Suite. */
+  /**
+   * What a round checks: the Order's own scenarios, then the Holdout Suite of
+   * its Target Repos (earlier closed Orders' scenarios, the cross-repo ones
+   * naming any of its repos among them). A round under way checks the suite
+   * as it stood when the round started; `taken` says how much of it that is.
+   */
   async function roundScenarios(
     order: OrderView,
-    suiteCount?: number,
-  ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly fromSuite: number }> {
+    round?: VerifyingRound,
+  ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly taken: SuiteTaken }> {
     const own = await scenariosOf(order);
-    if (own.length === 0) return { scenarios: own, fromSuite: 0 };
-    const suite = (await suiteOf(order)).slice(0, suiteCount);
-    return { scenarios: [...own, ...suite], fromSuite: suite.length };
+    if (own.length === 0) return { scenarios: own, taken: {} };
+    const suite = await readOrderSuite((path) => ports.brainStore.read(path), order.targetRepos, round === undefined ? undefined : takenBy(order, round));
+    return { scenarios: [...own, ...suite.scenarios], taken: suite.taken };
+  }
+
+  /** The suite a round took when it started. A round started before #212 took only its one repo's suite, by count. */
+  function takenBy(order: OrderView, round: VerifyingRound): SuiteTaken {
+    if (round.suite !== undefined) return round.suite;
+    return round.suiteScenarios === undefined ? {} : { [holdoutSuitePath(order.targetRepo)]: round.suiteScenarios };
   }
 
   /**
@@ -136,7 +139,7 @@ export function createVerifying(deps: VerifyingDeps) {
    */
   async function startRound(orderId: string): Promise<void> {
     const order = deps.order(orderId);
-    const { scenarios, fromSuite: suiteScenarios } = await roundScenarios(order);
+    const { scenarios, taken } = await roundScenarios(order);
     if (scenarios.length === 0) {
       await deps.post(order, {
         author: "Factory",
@@ -146,7 +149,7 @@ export function createVerifying(deps: VerifyingDeps) {
     }
     const number = order.holdout!.rounds.length + 1;
     // The suite may grow while the round goes on; every attempt and the verdict use the suite as the round started.
-    withHoldout(order, { rounds: [...order.holdout!.rounds, { number, ...(suiteScenarios > 0 && { suiteScenarios }) }] });
+    withHoldout(order, { rounds: [...order.holdout!.rounds, { number, ...(Object.keys(taken).length > 0 && { suite: taken }) }] });
     await attempt(orderId, number);
   }
 
@@ -154,35 +157,25 @@ export function createVerifying(deps: VerifyingDeps) {
   async function attempt(orderId: string, number: number): Promise<void> {
     const order = deps.order(orderId);
     const round = roundOf(order, number);
-    const { scenarios } = await roundScenarios(order, round.suiteScenarios ?? 0);
-    let recipe: string | undefined;
-    try {
-      recipe = await ports.repoHost.readFile(order.targetRepo, ONBOARDING_FILES.runRecipe);
-    } catch (error) {
-      await attemptFailed(orderId, number, `Couldn't read the Run Recipe: ${errorText(error)}`, { retry: true });
+    const { scenarios } = await roundScenarios(order, round);
+    const setup = await runningTogether(order, scenarios);
+    if ("failed" in setup) {
+      await attemptFailed(orderId, number, setup.failed, { retry: setup.retry });
       return;
     }
-    const steps = recipe === undefined ? undefined : bootSteps(recipe);
-    if (steps === undefined) {
-      await attemptFailed(
-        orderId,
-        number,
-        `The Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check section, so the Verifier can't boot the app.`,
-        { retry: false },
-      );
-      return;
+    const { place, steps, docs, apps } = setup;
+    for (const repo of place.notRunning ?? []) {
+      await deps.post(deps.order(orderId), {
+        author: "Factory",
+        text: `${repo} isn't running beside the Verifier: no Run Recipe of the repos it checks names it under ## Companions with a port. Name it in the Companions section of the repo that calls it to have it started.`,
+      });
     }
-    const companions = await companionsOf(order, recipe!);
-    if ("failed" in companions) {
-      await attemptFailed(orderId, number, companions.failed, { retry: companions.retry });
-      return;
-    }
-    const { apps } = companions;
     const runId = await deps.startRun(order, {
       role: VERIFIER_ROLE,
-      prompt: verifierPrompt(order, scenarios, number, steps, docsSection(recipe).docs, apps),
+      prompt: verifierPrompt(order, scenarios, number, steps, docs, apps, place),
       collectsEvidence: true,
-      ...(order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
+      ...(place.repo !== order.targetRepo && { targetRepo: place.repo }),
+      ...(place.fromIntegrationBranch && order.integrationBranch !== undefined && { baseBranch: order.integrationBranch }),
       ...(apps.length > 0 && { companions: apps }),
     });
     if (runId === undefined) {
@@ -198,50 +191,139 @@ export function createVerifying(deps: VerifyingDeps) {
   }
 
   /**
-   * The Companion repos the Order's Target Repo's Run Recipe names (#203),
-   * each ready for the runner to start beside the Verifier: from its default
-   * branch, in its Repo image, booted with its own Run Recipe, with its own
-   * dev secrets. A line of the section that can't be read is told in the
-   * conversation and left out. Or why the Verifier can't start, naming the
-   * Companion repo: one that isn't onboarded, or whose Run Recipe can't boot
-   * its app, needs the owner (no retry); one whose image isn't ready yet, or
-   * whose recipe couldn't be read, is retried.
+   * Every app the round needs running together, read from their Run Recipes
+   * on their default branches (#203, #212). The round needs the Order's Target
+   * Repos and any other repo a scenario names. The Verifier works in the first
+   * of them that no other's Run Recipe names as a Companion repo (the app on
+   * top, such as web over its api), booting it itself: from the Integration
+   * Branch when the Order changes it, else from its default branch. Every
+   * Companion repo the needed repos' Run Recipes name starts beside it on the
+   * port named, from the Integration Branch when it is one of the Order's
+   * Target Repos, else from its default branch. A needed repo no Run Recipe
+   * names with a port can't be started: the Verifier is told, and goes on
+   * without it. A line of a Companions section that can't be read is told in
+   * the conversation and left out.
+   *
+   * Or why the Verifier can't start, naming the repo: one that isn't
+   * onboarded, whose Run Recipe can't boot its app, or that would clash on a
+   * port needs the owner (no retry); an image that isn't ready yet, or a
+   * recipe that couldn't be read, is retried.
    */
-  async function companionsOf(
+  async function runningTogether(
     order: OrderView,
-    recipe: string,
-  ): Promise<{ readonly apps: readonly CompanionApp[] } | { readonly failed: string; readonly retry: boolean }> {
-    const read = companionsSection(recipe, order.targetRepo);
-    if (read.problem !== undefined) await deps.post(order, { author: "Factory", text: read.problem });
-    const apps: CompanionApp[] = [];
-    for (const { repo, port } of read.companions ?? []) {
-      let companionRecipe: string | undefined;
+    scenarios: readonly HoldoutScenario[],
+  ): Promise<
+    | { readonly place: VerifierPlace; readonly steps: BootSteps; readonly docs?: DocsSection; readonly apps: readonly CompanionApp[] }
+    | { readonly failed: string; readonly retry: boolean }
+  > {
+    const needed = [...new Set([...order.targetRepos, ...scenarios.flatMap((scenario) => scenario.repos ?? [])])];
+    const recipes = new Map<string, string | undefined>();
+    for (const repo of needed) {
       try {
-        if (!(await repoIsOnboarded(ports, repo))) {
+        if (!order.targetRepos.includes(repo) && !(await repoIsOnboarded(ports, repo))) {
           return {
-            failed: `The Companion repo ${repo} isn't onboarded, so the Verifier can't start its app. Place an Order on ${repo} to onboard it, then retry.`,
+            failed: `The repo ${repo}, which a Holdout Scenario needs running, isn't onboarded, so the Verifier can't start its app. Place an Order on ${repo} to onboard it, then retry.`,
             retry: false,
           };
         }
-        companionRecipe = await ports.repoHost.readFile(repo, ONBOARDING_FILES.runRecipe);
+        recipes.set(repo, await ports.repoHost.readFile(repo, ONBOARDING_FILES.runRecipe));
       } catch (error) {
-        return { failed: `Couldn't read the Run Recipe of the Companion repo ${repo}: ${errorText(error)}`, retry: true };
+        return { failed: `Couldn't read the Run Recipe${repo === order.targetRepo ? "" : ` of ${repo}`}: ${errorText(error)}`, retry: true };
       }
-      const boot = companionRecipe === undefined ? undefined : companionBoot(companionRecipe);
-      if (boot === undefined) {
+    }
+    // Each Companion repo any needed repo's Run Recipe names, on the port the first to name it gives.
+    const named = new Map<string, number>();
+    const problems: string[] = [];
+    for (const repo of needed) {
+      const recipe = recipes.get(repo);
+      if (recipe === undefined) continue;
+      const read = companionsSection(recipe, repo);
+      if (read.problem !== undefined) problems.push(repo === order.targetRepo ? read.problem : `${repo}: ${read.problem}`);
+      for (const companion of read.companions ?? []) if (!named.has(companion.repo)) named.set(companion.repo, companion.port);
+    }
+    const home = needed.find((repo) => !named.has(repo)) ?? needed[0]!;
+    const recipe = recipes.get(home);
+    const steps = recipe === undefined ? undefined : bootSteps(recipe);
+    if (steps === undefined) {
+      return {
+        failed:
+          home === order.targetRepo
+            ? `The Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check section, so the Verifier can't boot the app.`
+            : `${home}'s Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check section, so the Verifier can't boot its app.`,
+        retry: false,
+      };
+    }
+    for (const problem of problems) await deps.post(order, { author: "Factory", text: problem });
+    const beside = [...named].filter(([repo]) => repo !== home);
+    for (const [index, [repo, port]] of beside.entries()) {
+      const clash = beside.slice(0, index).find(([, other]) => other === port);
+      if (clash !== undefined) {
         return {
-          failed: `The Companion repo ${repo}'s Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check command, so the Verifier can't start its app.`,
+          failed: `${clash[0]} and ${repo} would both listen on port ${port}, as the Run Recipes name them, so the Verifier can't start them together.`,
           retry: false,
         };
       }
-      const image = await deps.companionImage(repo);
-      if (!("image" in image)) {
-        return { failed: `The Companion repo ${repo} has no Repo image to start its app in: ${"wait" in image ? image.wait : image.unavailable}`, retry: true };
-      }
-      const secrets = await deps.companionSecrets(deps.order(order.id), repo);
-      apps.push({ repo, image: image.image, port, boot, ...(Object.keys(secrets).length > 0 && { secrets }) });
     }
-    return { apps };
+    const apps: CompanionApp[] = [];
+    for (const [repo, port] of beside) {
+      const app = await companionApp(order, repo, port);
+      if ("failed" in app) return app;
+      apps.push(app);
+    }
+    const ours = order.targetRepos.includes(home);
+    const notRunning = needed.filter((repo) => repo !== home && !named.has(repo));
+    return {
+      place: {
+        repo: home,
+        fromIntegrationBranch: ours,
+        ...(named.has(home) && { port: named.get(home)! }),
+        ...(notRunning.length > 0 && { notRunning }),
+        ...(order.targetRepos.length > 1 && { fixRepos: order.targetRepos }),
+      },
+      steps,
+      // The docs the Order changes: none in a repo it doesn't change.
+      ...(ours && { docs: docsSection(recipe!).docs }),
+      apps,
+    };
+  }
+
+  /**
+   * A Companion repo ready for the runner to start beside the Verifier (#203):
+   * in its Repo image, booted with its own Run Recipe, with its own dev
+   * secrets, from the Order's Integration Branch when the Order changes it
+   * (#212), else from its default branch.
+   */
+  async function companionApp(
+    order: OrderView,
+    repo: string,
+    port: number,
+  ): Promise<CompanionApp | { readonly failed: string; readonly retry: boolean }> {
+    let companionRecipe: string | undefined;
+    try {
+      if (!(await repoIsOnboarded(ports, repo))) {
+        return {
+          failed: `The Companion repo ${repo} isn't onboarded, so the Verifier can't start its app. Place an Order on ${repo} to onboard it, then retry.`,
+          retry: false,
+        };
+      }
+      companionRecipe = await ports.repoHost.readFile(repo, ONBOARDING_FILES.runRecipe);
+    } catch (error) {
+      return { failed: `Couldn't read the Run Recipe of the Companion repo ${repo}: ${errorText(error)}`, retry: true };
+    }
+    const boot = companionRecipe === undefined ? undefined : companionBoot(companionRecipe);
+    if (boot === undefined) {
+      return {
+        failed: `The Companion repo ${repo}'s Run Recipe (${ONBOARDING_FILES.runRecipe}) has no Boot or Health check command, so the Verifier can't start its app.`,
+        retry: false,
+      };
+    }
+    const image = await deps.companionImage(repo);
+    if (!("image" in image)) {
+      return { failed: `The Companion repo ${repo} has no Repo image to start its app in: ${"wait" in image ? image.wait : image.unavailable}`, retry: true };
+    }
+    const secrets = await deps.companionSecrets(deps.order(order.id), repo);
+    const changed = order.targetRepos.includes(repo) && order.integrationBranch !== undefined;
+    return { repo, ...(changed && { ref: order.integrationBranch! }), image: image.image, port, boot, ...(Object.keys(secrets).length > 0 && { secrets }) };
   }
 
   /**
@@ -322,7 +404,7 @@ export function createVerifying(deps: VerifyingDeps) {
   async function finishRound(orderId: string, runId: string, summary: string): Promise<void> {
     const order = deps.order(orderId);
     const round = order.holdout!.rounds.find((candidate) => candidate.runId === runId)!;
-    const { scenarios } = await roundScenarios(order, round.suiteScenarios ?? 0);
+    const { scenarios } = await roundScenarios(order, round);
     const verdict = parseVerdict(summary, scenarios);
     if ("error" in verdict) {
       await attemptFailed(orderId, round.number, `Couldn't read the Verifier's verdict: ${verdict.error}`, { retry: true });
@@ -336,14 +418,16 @@ export function createVerifying(deps: VerifyingDeps) {
     try {
       for (const failure of toFix) {
         const { title, body, roles } = fixTicket(failure, round.number, scenarios);
-        const ticket = await (ports.trackerFor?.(order.targetRepo) ?? ports.tracker).createTicket({
+        // A multi-repo Order's fix goes to the repo the Verifier names, if it is one of the Order's; else to its first.
+        const repo = order.targetRepos.find((candidate) => candidate === failure.fix?.repo) ?? order.targetRepo;
+        const ticket = await orderTracker(order, repo, ports.trackerFor?.(repo) ?? ports.tracker).createTicket({
           title,
           body,
           labels: [READY_FOR_AGENT, orderLabel(order.id), ...roles.map(roleLabel), HOLDOUT_FIX],
         });
         fixes.set(failure.scenarioId, {
           id: ticket.id,
-          targetRepo: order.targetRepo,
+          targetRepo: repo,
           title,
           roles,
           blockedBy: [],

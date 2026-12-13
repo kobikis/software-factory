@@ -39,9 +39,9 @@ import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./le
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
 import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
-import { HOLDOUT_REQUEST, readHoldoutPage } from "./holdout.ts";
+import { holdoutRequest, readHoldoutPage } from "./holdout.ts";
 import { PROPOSED_REPO_REQUEST, proposedRepoOf, takeProposedRepo, targetReposFixed } from "./proposed-repo.ts";
-import { holdoutSuitePath, readHoldoutSuite } from "./holdout-suite.ts";
+import { readOrderSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
   withRecentlyResolved,
@@ -184,7 +184,7 @@ type PmStep = "grilling" | "spec" | "tickets";
 /** The prompt that starts an Order's grilling, or resumes it after the owner rejected the spec. */
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
   // Once the spec is approved, the Order's Target Repos are fixed, so the PM isn't asked for more.
-  const requests = targetReposFixed(order) ? [HOLDOUT_REQUEST] : [HOLDOUT_REQUEST, PROPOSED_REPO_REQUEST];
+  const requests = targetReposFixed(order) ? [holdoutRequest(order)] : [holdoutRequest(order), PROPOSED_REPO_REQUEST];
   const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${requests.join("\n\n")}`;
   if (!rejection) return prompt;
   return [
@@ -818,7 +818,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           image,
           ...(versions.length > 0 && { skills: versions }),
           // A Run started for one of the Order's repos without a Ticket (Onboarding) has its Cost counted under that repo.
-          ...(request.ticketId === undefined && request.targetRepo !== undefined && { targetRepo: request.targetRepo }),
+          // Not a Verifier's: it works in one repo but checks the whole Order (#212).
+          ...(request.ticketId === undefined && request.targetRepo !== undefined && request.role !== VERIFIER_ROLE && { targetRepo: request.targetRepo }),
         },
       ],
     });
@@ -1245,7 +1246,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     options.supervisor,
   );
 
-  /** What the Supervisor must never see of the Order: its Holdout Scenarios, its repo's Holdout Suite and its Runs' secret values. */
+  /** What the Supervisor must never see of the Order: its Holdout Scenarios, its repos' Holdout Suite (cross-repo scenarios included) and its Runs' secret values. */
   async function hiddenFromSupervisor(order: OrderView): Promise<Hidden> {
     const read = async (path: string) => {
       try {
@@ -1255,7 +1256,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       }
     };
     const own = order.holdout === undefined ? [] : readHoldoutPage((await read(order.holdout.path)) ?? "");
-    const suite = readHoldoutSuite(await read(holdoutSuitePath(order.targetRepo)));
+    const { scenarios: suite } = await readOrderSuite(read, order.targetRepos);
     let secrets: readonly string[] = [];
     try {
       secrets = Object.values(await runSecrets.devValues(order, order.targetRepo));
@@ -1396,10 +1397,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** Starts a Run that works for the whole Order rather than one Ticket, e.g. the Verifier's, on its Role's model. */
   async function startOrderRun(
     order: OrderView,
-    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions"> & { readonly role: ModelRole },
+    request: Pick<RunRequest, "prompt" | "baseBranch" | "collectsEvidence" | "companions" | "targetRepo"> & { readonly role: ModelRole },
   ): Promise<string | undefined> {
-    // A Verifier exercises the app, so it gets the dev secrets like an Implementer.
-    const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order, order.targetRepo) : {};
+    // A Verifier exercises the app, so it gets the dev secrets like an Implementer: those of the repo it works in.
+    const secrets = request.role === VERIFIER_ROLE ? await runSecrets.devValues(order, request.targetRepo ?? order.targetRepo) : {};
     const started = await launchRun(
       orders.get(order.id)!,
       { ...request, ...(Object.keys(secrets).length > 0 && { secrets }) },

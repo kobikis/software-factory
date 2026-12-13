@@ -4,7 +4,7 @@ import type { BrainChanges } from "./brain-changes.ts";
 import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
 import { lessonBranch, lessonDeliveredBranch } from "./branches.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
-import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
+import { holdoutSuitePath, readOrderSuite, withScenariosInCrossSuite, withScenariosInSuite, CROSS_REPO_SUITE_PATH } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
 import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
@@ -194,6 +194,17 @@ function testCommandRequest(): string[] {
   ];
 }
 
+/** "Holdout Suite of a", or "Holdout Suites of a and b". */
+function suitesName(repos: readonly string[]): string {
+  if (repos.length === 1) return `Holdout Suite of ${repos[0]}`;
+  return `Holdout Suites of ${repos.slice(0, -1).join(", ")} and ${repos.at(-1)}`;
+}
+
+/** What the closing message says of the scenarios that joined the Holdout Suite: nothing when none did. */
+function joinedText({ added, repos }: { readonly added: number; readonly repos: readonly string[] }): string {
+  return added > 0 ? ` ${plural(added, "Holdout Scenario")} joined the ${suitesName(repos)}.` : "";
+}
+
 /**
  * After the merge Gate merges: a Retro Run on Matt Pocock's retro skill
  * proposes lessons, which wait in the Inbox (ADR-0003). When it ends, the
@@ -330,7 +341,7 @@ export function createRetro(deps: RetroDeps) {
   async function scenariosOf(order: OrderView): Promise<{ own: readonly HoldoutScenario[]; all: readonly HoldoutScenario[] }> {
     try {
       const own = order.holdout ? readHoldoutPage((await ports.brainStore.read(order.holdout.path)) ?? "") : [];
-      const suite = readHoldoutSuite(await ports.brainStore.read(holdoutSuitePath(order.targetRepo)));
+      const { scenarios: suite } = await readOrderSuite((path) => ports.brainStore.read(path), order.targetRepos);
       return { own, all: [...own, ...suite] };
     } catch (error) {
       console.error(`Foreman could not read the Holdout Scenarios of Order ${order.id}`, error);
@@ -354,7 +365,7 @@ export function createRetro(deps: RetroDeps) {
     );
     const closed = deps.save({ ...deps.order(orderId), phase: "Closed", closedAt: deps.now() });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
-    const suite = joined > 0 ? ` ${plural(joined, "Holdout Scenario")} joined the Holdout Suite of ${order.targetRepo}.` : "";
+    const suite = joinedText(joined);
     await deps.post(closed, { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });
   }
 
@@ -449,19 +460,49 @@ export function createRetro(deps: RetroDeps) {
     });
   }
 
-  /** The Order's scenarios that passed its last Verifying round join its Target Repo's Holdout Suite. Returns how many joined. */
-  async function growSuite(order: OrderView, own: readonly HoldoutScenario[]): Promise<number> {
+  /**
+   * The Order's scenarios that passed its last Verifying round join the
+   * Holdout Suite, in one commit: a scenario needing one repo that repo's
+   * suite page, one needing several the cross-repo suite, kept there once for
+   * every repo it names (#212). Returns how many joined and the repos whose
+   * suites they joined.
+   */
+  async function growSuite(order: OrderView, own: readonly HoldoutScenario[]): Promise<{ readonly added: number; readonly repos: readonly string[] }> {
+    const none = { added: 0, repos: [] };
     const last = [...(order.holdout?.rounds ?? [])].reverse().find((round) => round.results)?.results ?? [];
     const passing = own.filter((scenario) => last.some((result) => result.scenarioId === scenario.id && result.passed));
-    if (passing.length === 0) return 0;
+    if (passing.length === 0) return none;
+    // A scenario saved without repos needs only the Order's repo (it was saved before Orders had several).
+    const reposOf = (scenario: HoldoutScenario) => scenario.repos ?? [order.targetRepo];
     try {
-      const { page, added } = withScenariosInSuite(await brain.read(holdoutSuitePath(order.targetRepo)), order, passing);
-      if (added === 0) return 0;
-      await brain.commit({ message: `Add ${plural(added, "Holdout Scenario")} from "${order.request}" to the Holdout Suite of ${order.targetRepo}`, pages: [page] });
-      return added;
+      const pages = [];
+      let added = 0;
+      const repos = new Set<string>();
+      for (const repo of order.targetRepos) {
+        const joining = passing.filter((scenario) => reposOf(scenario).length === 1 && reposOf(scenario)[0] === repo);
+        if (joining.length === 0) continue;
+        const grown = withScenariosInSuite(await brain.read(holdoutSuitePath(repo)), repo, order, joining);
+        if (grown.added === 0) continue;
+        pages.push(grown.page);
+        added += grown.added;
+        repos.add(repo);
+      }
+      const crossRepo = passing.filter((scenario) => reposOf(scenario).length > 1);
+      if (crossRepo.length > 0) {
+        const grown = withScenariosInCrossSuite(await brain.read(CROSS_REPO_SUITE_PATH), order, crossRepo);
+        if (grown.added > 0) {
+          pages.push(grown.page);
+          added += grown.added;
+          for (const scenario of crossRepo) for (const repo of reposOf(scenario)) repos.add(repo);
+        }
+      }
+      if (added === 0) return none;
+      const joinedRepos = order.targetRepos.filter((repo) => repos.has(repo));
+      await brain.commit({ message: `Add ${plural(added, "Holdout Scenario")} from "${order.request}" to the ${suitesName(joinedRepos)}`, pages });
+      return { added, repos: joinedRepos };
     } catch (error) {
       await deps.post(order, { author: "Factory", text: `Couldn't add the Order's Holdout Scenarios to the Holdout Suite: ${errorText(error)}` });
-      return 0;
+      return none;
     }
   }
 
