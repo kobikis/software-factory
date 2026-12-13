@@ -390,7 +390,6 @@ export function isRepoLesson(
   return proposal.kind === "lesson" && proposal.scope === "repo";
 }
 
-/** One line saying what the owner is asked to approve. */
 /** A Target Repo as a lesson or decision names it: `owner/name`, or a Local repo's `local/…`. */
 function isRepoName(value: string): boolean {
   return value.length <= 200 && /^[\w.-]+\/[\w./-]+$/.test(value) && !value.includes("..");
@@ -425,6 +424,7 @@ export function lessonRepo(proposal: { readonly repo?: string }, order: Pick<Ord
   return proposal.repo ?? order.targetRepo;
 }
 
+/** One line saying what the owner is asked to approve. */
 function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string {
   switch (proposal.kind) {
     case "decision":
