@@ -107,7 +107,7 @@ describe("`assistant activity` in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
     const inThread = slack.messages().filter((message) => message.channel === "CWORK");
     expect(inThread).toEqual([expect.objectContaining({ threadTs: payload.event.ts, text: "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only." })]);
-    expect(slack.messages().filter((message) => message.channel === "UOWNER")).toEqual([
+    expect(slack.messages().filter((message) => message.channel === "DOWNER")).toEqual([
       expect.objectContaining({ text: expect.stringContaining("Gmail search “private words”") }),
     ]);
     expect(JSON.stringify(inThread)).not.toContain("private words");

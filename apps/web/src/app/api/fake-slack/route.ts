@@ -5,7 +5,11 @@ export const dynamic = "force-dynamic";
 // Test-only: exists when the server runs with FACTORY_FAKE_SLACK=1, so
 // end-to-end tests can act and look on the Slack side as Slack would.
 
-/** What the Slack Surface has posted and the modals it opened, and the fake bot's user id. */
+/**
+ * What the Slack Surface has posted and the modals it opened, and the fake
+ * bot's user id. A message posted to a user id shows in their DM channel, as
+ * in Slack (UOWNER's is DOWNER).
+ */
 export function GET(): Response {
   const slack = getFakeSlack();
   if (!slack) return new Response(null, { status: 404 });

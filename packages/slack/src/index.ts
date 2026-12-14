@@ -14,4 +14,4 @@ export type {
 export { checkSlackTokens, listSlackChannels, slackChannelName, slackUserName, slackWebCalls } from "./slack-connection.ts";
 export type { SlackChannel, SlackChannelList, SlackTokenCheck, SlackTokens, SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 export { webClientSlackApi } from "./slack-api.ts";
-export type { SlackApi, SlackBlock, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
+export type { PostedAt, SlackApi, SlackBlock, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";

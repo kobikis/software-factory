@@ -205,7 +205,7 @@ describe("asking for status", () => {
 
 describe("the real Slack Web API", () => {
   it("posts thread replies and new threads through chat.postMessage", async () => {
-    const postMessage = vi.fn().mockResolvedValue({ ok: true, ts: "1700000099.000100" });
+    const postMessage = vi.fn().mockResolvedValue({ ok: true, channel: "C1", ts: "1700000099.000100" });
     const api = webClientSlackApi({ chat: { postMessage } } as never);
 
     const reply = await api.postMessage({ channel: "C1", threadTs: "1.0", text: "in thread" });
@@ -215,8 +215,15 @@ describe("the real Slack Web API", () => {
       [{ channel: "C1", thread_ts: "1.0", text: "in thread" }],
       [{ channel: "C1", text: "new thread" }],
     ]);
-    expect(reply).toEqual({ ts: "1700000099.000100" });
-    expect(root).toEqual({ ts: "1700000099.000100" });
+    expect(reply).toEqual({ channel: "C1", ts: "1700000099.000100" });
+    expect(root).toEqual({ channel: "C1", ts: "1700000099.000100" });
+  });
+
+  it("says which DM channel a message to a user id landed in, since only that channel can update it", async () => {
+    const postMessage = vi.fn().mockResolvedValue({ ok: true, channel: "D0OWNER", ts: "1700000099.000200" });
+    const api = webClientSlackApi({ chat: { postMessage } } as never);
+
+    expect(await api.postMessage({ channel: "U0OWNER", text: "digest" })).toEqual({ channel: "D0OWNER", ts: "1700000099.000200" });
   });
 });
 

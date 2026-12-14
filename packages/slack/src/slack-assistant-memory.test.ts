@@ -52,7 +52,7 @@ describe("`assistant memory` in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
     const inThread = slack.messages().filter((posted) => posted.channel === "CWORK");
     expect(inThread).toEqual([expect.objectContaining({ threadTs: asked.event.ts, text: "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only." })]);
-    expect(slack.messages().filter((posted) => posted.channel === "UOWNER")).toEqual([expect.objectContaining({ text: expect.stringContaining("Private mail words") })]);
+    expect(slack.messages().filter((posted) => posted.channel === "DOWNER")).toEqual([expect.objectContaining({ text: expect.stringContaining("Private mail words") })]);
     expect(JSON.stringify(inThread)).not.toContain("Private mail words");
   });
 

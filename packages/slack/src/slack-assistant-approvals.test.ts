@@ -204,3 +204,70 @@ describe("Order suggestions in Slack", () => {
     expect(foreman.orders()).toEqual([expect.objectContaining({ targetRepos: ["kobikis/api", "kobikis/web"] })]);
   });
 });
+
+describe("Assistant items with no Slack thread", () => {
+  /** The Task is asked in the UI, so its items have no Slack thread of their own. */
+  async function setupAskedInUi({ ownerUserId }: { ownerUserId: string | undefined } = { ownerUserId: "UOWNER" }) {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId });
+    const asked = await foreman.execute({ type: "StartAssistantTask", text: "Anything urgent in my email?", from: "ui" });
+    if (!asked.ok) throw new Error(asked.error);
+    const inboxMessage = () => slack.messages().find((message) => message.text.startsWith("*Inbox:*"));
+    return { ports, foreman, slack, taskId: asked.taskId, inboxMessage };
+  }
+
+  function clickIn(channel: string, actionId: string, itemId: string, messageTs: string) {
+    return {
+      ...click(actionId, itemId, messageTs),
+      container: { type: "message", message_ts: messageTs, channel_id: channel, is_ephemeral: false },
+      channel: { id: channel },
+      message: { type: "message", ts: messageTs, text: "" },
+    };
+  }
+
+  it("go to the owner's DM with the bot, not the factory channel, and a click there resolves the item in place", async () => {
+    const { ports, foreman, slack, taskId, inboxMessage } = await setupAskedInUi();
+
+    await ports.assistant.proposeAction(taskId, "a1", { kind: "send", target: "dana@example.com", summary: "Reply to Dana", body: "Hi" });
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("Reply to Dana") }));
+    expect(inboxMessage()).not.toHaveProperty("threadTs");
+    const itemId = foreman.inbox()[0]!.id;
+
+    await slack.receive(clickIn("DOWNER", "inbox_approve", itemId, inboxMessage()!.ts));
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("*Approved* via Slack.") }));
+    expect(slack.messages().filter((message) => message.channel === "CFACTORY")).toEqual([]);
+  });
+
+  it("put an Order suggestion in the owner's DM, and resolving it in the UI updates that message", async () => {
+    const { ports, foreman, slack, taskId, inboxMessage } = await setupAskedInUi();
+
+    await ports.assistant.suggestOrder(taskId, "s1", { request: "Fix the CSV export crash", targetRepo: "kobikis/example-app", reason: "A customer emailed." });
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("Fix the CSV export crash") }));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "reject", from: "ui" });
+
+    await vi.waitFor(() => expect(inboxMessage()!.text).toContain("*Dismissed* via UI."));
+    expect(slack.messages()).toHaveLength(1);
+  });
+
+  it("go to the factory channel while no owner is set, so nothing is lost", async () => {
+    const { ports, foreman, taskId, inboxMessage } = await setupAskedInUi({ ownerUserId: undefined });
+
+    await ports.assistant.proposeAction(taskId, "a1", { kind: "send", target: "dana@example.com", summary: "Reply to Dana", body: "Hi" });
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "CFACTORY", text: expect.stringContaining("Reply to Dana") }));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "CFACTORY", text: expect.stringContaining("*Approved*") }));
+  });
+
+  it("leave factory items in the factory channel", async () => {
+    const { foreman, slack } = await setupAskedInUi();
+
+    await foreman.reportUnknownSender({ channel: "slack", senderId: "USTRANGER", senderLabel: "Slack user USTRANGER" });
+
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "CFACTORY", text: expect.stringContaining("*Inbox:*") })]));
+  });
+});

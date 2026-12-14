@@ -158,6 +158,20 @@ describe("schedules asked for in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts })]));
   });
 
+  it("asked for in the UI wait for approval in the owner's DM, and approving there updates the message", async () => {
+    const { slack, foreman } = await setup();
+
+    await foreman.execute({ type: "ScheduleFromChat", words: "every monday 9:00 week ahead", from: "ui" });
+
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("*Inbox:* Approve a schedule") })]));
+    expect(slack.messages()[0]).not.toHaveProperty("threadTs");
+
+    await slack.receive(click("inbox_approve", foreman.inbox()[0]!.id, "DOWNER", slack.messages()[0]!.ts));
+
+    expect(foreman.schedules()).toEqual([expect.objectContaining({ status: "Active" })]);
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("*Approved* via Slack.") })]));
+  });
+
   it("post the start of a late run as late", async () => {
     const { slack, foreman, ports } = await setup();
     await slack.receive(mention(slack.botUserId, "schedule every day at 8 summarise my mail"));
