@@ -1,5 +1,6 @@
 import {
   isAnswerItem,
+  type AssistantTaskView,
   proposedRepoOf,
   isSettledApproval,
   rejectionComment,
@@ -313,24 +314,31 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "AssistantTaskFailed": {
         // Only Tasks asked in Slack are answered there; the UI's Assistant chat shows them all.
         const { task } = event;
-        if (!task.slackThread) return;
-        const started =
-          task.scheduleId === undefined
-            ? ASSISTANT_WORKING
-            : renderScheduledTaskStarted(task, foreman.schedules().find((schedule) => schedule.id === task.scheduleId));
-        const text = event.type === "AssistantTaskStarted" ? started : renderAssistantTaskEnded(task);
-        await slack.postMessage({ ...task.slackThread, text });
+        const where = taskPlace(task);
+        if (!where) return;
+        if (event.type === "AssistantTaskStarted") {
+          // A run posted top-level says nothing until its answer, so each run is one new message.
+          if (where.threadTs === undefined) return;
+          const started =
+            task.scheduleId === undefined
+              ? ASSISTANT_WORKING
+              : renderScheduledTaskStarted(task, foreman.schedules().find((schedule) => schedule.id === task.scheduleId));
+          await slack.postMessage({ ...where, text: started });
+          return;
+        }
+        await slack.postMessage({ ...where, text: renderAssistantTaskEnded(task) });
         return;
       }
       case "AssistantNoticePosted":
         await slack.postMessage({ channel: assistantChannel(), text: renderAssistantNotice(event.notice) });
         return;
       case "AssistantApprovalChanged": {
-        // The decision shows on the item's own message; what came of an approved action goes to the Task's thread.
+        // The decision shows on the item's own message; what came of an approved action goes where the Task posts.
         const { task, itemId } = event;
         const approval = task.approvals?.find((candidate) => candidate.itemId === itemId);
-        if (!task.slackThread || approval === undefined || !isSettledApproval(approval.status)) return;
-        await slack.postMessage({ ...task.slackThread, text: renderAssistantApprovalSettled({ ...approval, status: approval.status }) });
+        const where = taskPlace(task);
+        if (!where || approval === undefined || !isSettledApproval(approval.status)) return;
+        await slack.postMessage({ ...where, text: renderAssistantApprovalSettled({ ...approval, status: approval.status }) });
         return;
       }
       case "OrderPhaseChanged":
@@ -373,11 +381,24 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule";
   }
 
-  /** The Slack thread of the Assistant Task an item came from, or of the schedule it approves, when it was asked in Slack. */
+  /**
+   * Where an Assistant Task asked in Slack posts: its thread, except that a
+   * scheduled Task set up in a DM posts top-level there, so each run arrives
+   * as a new message rather than under an old one's replies. A channel's
+   * runs keep their thread; its top level would be noisy.
+   */
+  function taskPlace(task: AssistantTaskView): { readonly channel: string; readonly threadTs?: string } | undefined {
+    if (!task.slackThread) return undefined;
+    if (task.scheduleId !== undefined && task.slackThread.channel.startsWith("D")) return { channel: task.slackThread.channel };
+    return task.slackThread;
+  }
+
+  /** Where an item goes: the Slack place of the Assistant Task it came from, or the thread of the schedule it approves, when asked in Slack. */
   function assistantThread(item: InboxItem) {
     if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
     if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
-    return foreman.assistantTasks().find((task) => task.id === item.taskId)?.slackThread;
+    const task = foreman.assistantTasks().find((candidate) => candidate.id === item.taskId);
+    return task && taskPlace(task);
   }
 
   /**
