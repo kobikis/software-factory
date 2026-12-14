@@ -254,3 +254,25 @@ describe("MCP calls outside a Claude Task", () => {
     expect(caller).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("Google not connected, while MCP connections are offered", () => {
+  // With Google for the Assistant disconnected, the model is told to say so
+  // at once. An MCP connection (Google's own Gmail MCP server, say) may still
+  // reach mail, the calendar or Drive, so it must look there first.
+  const MCP_MAY_REACH = "The tools from the owner's MCP connections below may still reach mail, the calendar or Drive";
+
+  it("is told to try the MCP connections' tools before saying Google isn't connected", async () => {
+    const { runtime, seen } = claudeCalling([]);
+    await task(runtime, { mcp: [NOTES], caller: answering({ isError: false, content: [] }) });
+
+    expect(seen.options!.systemPrompt).toContain("Not connected: Gmail, Calendar and Drive.");
+    expect(seen.options!.systemPrompt).toContain(MCP_MAY_REACH);
+  });
+
+  it("is told nothing of the kind without MCP connections", async () => {
+    const { runtime, seen } = claudeCalling([]);
+    await task(runtime);
+
+    expect(seen.options!.systemPrompt).not.toContain(MCP_MAY_REACH);
+  });
+});
