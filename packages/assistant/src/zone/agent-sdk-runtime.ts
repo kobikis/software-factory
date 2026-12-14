@@ -82,6 +82,20 @@ export const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
   ].join(" "),
 };
 
+/**
+ * The Google line of the prompt. Without Google for the Assistant, an MCP
+ * connection (Google's own Gmail, Calendar or Drive server, say) may still
+ * reach mail, the calendar or Drive, so the model looks there before saying
+ * Google isn't connected.
+ */
+function connectorPrompt(state: AssistantConnectorState, mcp: readonly TaskMcpConnection[] | undefined): string {
+  if (state === "connected" || state === "demo" || mcp === undefined || mcp.length === 0) return CONNECTOR_PROMPTS[state];
+  return `${CONNECTOR_PROMPTS[state]} ${MCP_MAY_REACH_GOOGLE}`;
+}
+
+const MCP_MAY_REACH_GOOGLE =
+  "The tools from the owner's MCP connections below may still reach mail, the calendar or Drive: when one does, use it, and say Google isn't connected only when none does.";
+
 /** What the model is told about the owner's GitHub, so it never mistakes "not connected" for "nothing there". */
 export const GITHUB_PROMPTS: Record<AssistantConnectorState, string> = {
   connected: [
@@ -425,7 +439,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${CONNECTOR_PROMPTS[this.#config.connectors ?? "not-connected"]}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${connectorPrompt(this.#config.connectors ?? "not-connected", mcp)}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
       tools: [...RESEARCH_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",
