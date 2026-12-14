@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory } from "./own-factory";
 
@@ -17,8 +20,10 @@ test("outside the always-on service, the factory says it can't restart itself", 
 
 test("under the service, Restart when idle waits for the Assistant Task at work, Cancel lifts it, and once idle the factory restarts", async ({ page }) => {
   test.slow();
-  // Each canned Assistant Task takes 8 seconds, so one is at work while the factory drains.
-  const factory = await startOwnFactory({ FACTORY_FAKE_SERVICE: "1", ASSISTANT_CANNED_DELAY_MS: "8000" });
+  // The canned Assistant Task answers only once the test writes this file, so it is at work for as long as the
+  // test needs (a fixed delay raced the steps below on a slow runner, and the factory restarted before Cancel).
+  const release = join(mkdtempSync(join(tmpdir(), "sf-e2e-hold-")), "release");
+  const factory = await startOwnFactory({ FACTORY_FAKE_SERVICE: "1", ASSISTANT_CANNED_HOLD_FILE: release });
   try {
     await page.goto(`${factory.url}/settings/factory`);
     const section = restart(page);
@@ -46,6 +51,7 @@ test("under the service, Restart when idle waits for the Assistant Task at work,
     // Again, and this time it waits for the Task to be answered, then restarts.
     await section.getByRole("button", { name: "Restart when idle" }).click();
     await expect(section.getByRole("status", { name: "Draining" })).toBeVisible();
+    writeFileSync(release, "");
     const restarting = section.getByRole("status", { name: "Restarting" });
     await expect(restarting).toBeVisible({ timeout: 20_000 });
     await expect(restarting.getByTestId("drain-text")).toContainText("Restarting: nothing is at work.");

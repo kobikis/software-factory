@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { InMemoryConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
@@ -68,5 +71,22 @@ describe("the canned Assistant, asked to draft on GitHub (ADR-0015)", () => {
       'Drafted a GitHub issue; it waits for your approval in the Inbox.\n<outbound-action>{"github":{"op":"open-issue","repo":"octo-org/gadgets","title":"Docs say v1","body":"They should say v2."}}</outbound-action>',
     );
     expect(await ask("open issue on octo-org/gadgets: Docs say v1")).toContain('"title":"Docs say v1","body":""');
+  });
+});
+
+describe("the canned Assistant, held by a test (ASSISTANT_CANNED_HOLD_FILE)", () => {
+  it("answers only once the hold file exists, so a test decides when its Task ends", async () => {
+    const holdFile = join(mkdtempSync(join(tmpdir(), "canned-hold-")), "release");
+    let answer: string | undefined;
+    const asked = new CannedResearchRuntime({ holdFile })
+      .research("TOML parsers", () => {})
+      .then((text) => (answer = text));
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(answer).toBeUndefined();
+
+    writeFileSync(holdFile, "");
+    await asked;
+    expect(answer).toContain("the canned Assistant looks nothing up");
   });
 });

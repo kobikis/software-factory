@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { shortSkillVersion, type TaskCost } from "../protocol.ts";
 import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
@@ -75,6 +75,18 @@ const ORDER_STATUS = /^\s*order status\s*(?::?\s*(\S+))?\s*$/i;
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
 
+/** Resolves once `file` exists, looking every 100 ms. */
+async function untilExists(file: string): Promise<void> {
+  for (;;) {
+    try {
+      await access(file);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
+
 /**
  * A stand-in for the model, for running the factory without credentials and
  * for tests: it researches nothing, and says so. On cue it reads the owner's
@@ -85,11 +97,16 @@ const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
  */
 export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
+  readonly #holdFile: string | undefined;
   readonly #connectors: Connectors;
   readonly #now: () => Date;
-  /** `connectors` are read only when a Task comes without its own lookups (the zone always gives them, watched by the access log). */
-  constructor(options: { delayMs?: number; connectors?: Connectors; now?: () => Date } = {}) {
+  /**
+   * `connectors` are read only when a Task comes without its own lookups (the zone always gives them, watched by the access log).
+   * With `holdFile` (tests), each Task answers only once that file exists, so a test decides when its Task ends.
+   */
+  constructor(options: { delayMs?: number; holdFile?: string; connectors?: Connectors; now?: () => Date } = {}) {
     this.#delayMs = options.delayMs ?? 0;
+    this.#holdFile = options.holdFile;
     this.#connectors = options.connectors ?? NO_CONNECTORS;
     this.#now = options.now ?? (() => new Date());
   }
@@ -201,6 +218,7 @@ export class CannedResearchRuntime implements AssistantRuntime {
 
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
+    if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
     const orderStatus = ORDER_STATUS.exec(text);

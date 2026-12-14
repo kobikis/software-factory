@@ -14,6 +14,7 @@
  * - ASSISTANT_MODEL (default claude-sonnet-5-5), ASSISTANT_TASK_BUDGET_USD (default 1): only a
  *   listed model and a budget from 0.05 to 20 count; anything else falls back to the default, with the reason logged;
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
+ * - ASSISTANT_CANNED_HOLD_FILE: a canned Task answers only once this file exists, so a test decides when it ends (tests);
  * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out);
  * - set by the factory only: ASSISTANT_CHANNEL=stdio in its container; ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
  *   Assistant gateway listens on loopback (or the relay's address, from its container) and the key it carries there
@@ -192,7 +193,8 @@ if (runtimeName === "agent-sdk") for (const problem of settings.problems) consol
 
 async function runtime(): Promise<AssistantRuntime> {
   if (runtimeName === "canned") {
-    return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0 });
+    const holdFile = env.ASSISTANT_CANNED_HOLD_FILE;
+    return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0, ...(holdFile && { holdFile }) });
   }
   if (runtimeName === "ollama") {
     const { localModelFetch, OllamaRuntime } = await import("./ollama-runtime.ts");
