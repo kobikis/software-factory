@@ -267,8 +267,17 @@ export function authorizationUrl(discovery: OAuthDiscovery, client: OAuthClient,
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("resource", discovery.resource);
   if (discovery.scopes.length > 0) url.searchParams.set("scope", discovery.scopes.join(" "));
+  if (sameIssuer(discovery.issuer, GOOGLE_ISSUER)) {
+    // Google knows no offline_access scope: it hands out a refresh token only
+    // for access_type=offline, and on a later sign-in only with fresh consent.
+    url.searchParams.set("access_type", "offline");
+    url.searchParams.set("prompt", "consent");
+  }
   return url.toString();
 }
+
+/** Google's authorization server, which Google's own MCP servers (Gmail, Calendar, Drive) name. */
+const GOOGLE_ISSUER = "https://accounts.google.com";
 
 /**
  * The client's proof at the token endpoint, added to a form and its

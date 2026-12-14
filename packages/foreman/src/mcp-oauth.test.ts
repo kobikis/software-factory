@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, mcpConnectionSecretName, type ConnectionSecretName, type ForemanEvent, type McpToolDefinition } from "./index.ts";
 import { createFakePorts, type FakePorts } from "./fakes/index.ts";
+import { authorizationUrl, type OAuthDiscovery } from "./mcp-oauth.ts";
 
 // An MCP connection signed in with OAuth (ADR-0017), as MCP's authorization
 // spec has it: the factory reads the server's protected-resource metadata,
@@ -405,5 +406,37 @@ describe("an OAuth sign-in over time (ADR-0017)", () => {
 
     expect(await secretsOf(ports)).toEqual({ refresh: undefined, client: undefined });
     expect(ports.assistant.mcpConnections[0]!.credential).toBeUndefined();
+  });
+});
+
+describe("signing in at Google's authorization server (ADR-0017)", () => {
+  // Google's own MCP servers (Gmail, Calendar, Drive) name accounts.google.com
+  // as their authorization server. Google doesn't know the offline_access
+  // scope: it hands out a refresh token only for access_type=offline, and
+  // again on a later sign-in only with prompt=consent.
+  const discovery = (issuer: string): OAuthDiscovery => ({
+    resource: "https://gmailmcp.googleapis.com/mcp/v1",
+    issuer,
+    authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenEndpoint: "https://oauth2.googleapis.com/token",
+    scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+    authMethods: ["client_secret_basic", "client_secret_post"],
+  });
+  const client = { clientId: "pasted.apps.googleusercontent.com", clientSecret: "pasted", clientAuth: "client_secret_basic" } as const;
+  const attempt = { redirectUri: REDIRECT, state: "state", verifier: "v".repeat(43) };
+
+  it("asks Google for offline access and fresh consent, so it hands over a refresh token", () => {
+    for (const issuer of ["https://accounts.google.com/", "https://accounts.google.com"]) {
+      const params = new URL(authorizationUrl(discovery(issuer), client, attempt)).searchParams;
+      expect(params.get("access_type")).toBe("offline");
+      expect(params.get("prompt")).toBe("consent");
+      expect(params.get("scope")).toBe("https://www.googleapis.com/auth/gmail.readonly");
+    }
+  });
+
+  it("sends neither to any other authorization server", () => {
+    const params = new URL(authorizationUrl({ ...discovery("https://mcp.notes.example"), authorizationEndpoint: "https://mcp.notes.example/authorize" }, client, attempt)).searchParams;
+    expect(params.has("access_type")).toBe(false);
+    expect(params.has("prompt")).toBe(false);
   });
 });
