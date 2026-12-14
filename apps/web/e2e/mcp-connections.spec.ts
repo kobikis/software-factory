@@ -56,6 +56,12 @@ test("the owner adds an MCP connection and sees its tools, each at Ask, with the
   const tools = notes.getByRole("list", { name: "Tools of notes" }).locator(":scope > li");
   await expect(tools).toHaveCount(3);
   const search = tools.filter({ hasText: "search_notes" });
+  // Each tool folds to its name and switch; its details open on request.
+  const details = search.getByRole("button", { name: "Details of search_notes" });
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(search.getByText("Search the owner's notes by words.")).toBeHidden();
+  await details.click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
   await expect(search).toContainText("Search the owner's notes by words.");
   await expect(search.getByRole("list", { name: "Inputs of search_notes" }).getByRole("listitem")).toHaveText([/query\s*string\s*required\s*Words to look for/]);
   await expect(search.getByRole("radiogroup", { name: "search_notes" }).getByRole("radio", { name: /^Ask/ })).toHaveAttribute("aria-checked", "true");
@@ -64,6 +70,25 @@ test("the owner adds an MCP connection and sees its tools, each at Ask, with the
   await expect(tooLong).toContainText("Its name is too long for the model");
   await expect(tooLong.getByRole("radiogroup")).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
+});
+
+test("the owner collapses a connection's card to its header and tool counts, and it stays collapsed after a reload", async ({ page }) => {
+  await open(page);
+  const notes = card(page, "notes");
+  const tools = notes.getByRole("list", { name: "Tools of notes" });
+  await expect(tools).toBeVisible();
+
+  await notes.getByRole("button", { name: "Collapse notes" }).click();
+
+  await expect(tools).toBeHidden();
+  await expect(notes.getByText(/^\d+ On · \d+ Ask · \d+ Off$/)).toBeVisible();
+  await expect(notes.getByText("https://mcp.notes.example/mcp")).toBeVisible();
+  await page.reload();
+  await expect(card(page, "notes").getByRole("button", { name: "Expand notes" })).toHaveAttribute("aria-expanded", "false");
+  await expect(card(page, "notes").getByRole("list", { name: "Tools of notes" })).toBeHidden();
+
+  await card(page, "notes").getByRole("button", { name: "Expand notes" }).click();
+  await expect(card(page, "notes").getByRole("list", { name: "Tools of notes" })).toBeVisible();
 });
 
 test("the owner switches a tool On and another Off, and the switches stay after a reload", async ({ page }) => {
