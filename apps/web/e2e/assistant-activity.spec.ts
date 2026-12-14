@@ -144,7 +144,7 @@ test("Slack's `assistant activity` shows the same entries, in the same words, by
   let reply: PostedMessage | undefined;
   await expect
     .poll(async () => {
-      reply = (await fakeSlack(api)).messages.findLast((message) => message.channel === "UOWNER" && message.text.startsWith("*What the Assistant read*"));
+      reply = (await fakeSlack(api)).messages.findLast((message) => message.channel === "DOWNER" && message.text.startsWith("*What the Assistant read*"));
       return reply?.text;
     })
     .toMatch(/^\*What the Assistant read\*, latest 10 of \d+:/);

@@ -72,7 +72,11 @@ import type { SlackApi } from "./slack-api.ts";
 export interface SlackSurfaceOptions {
   readonly foreman: SurfaceForeman;
   readonly slack: SlackApi;
-  /** Where Orders started on another Surface get their Slack thread. */
+  /**
+   * Where Orders started on another Surface get their Slack thread, and where
+   * factory Inbox items with no thread go. The Assistant's output with no
+   * thread goes to the owner's DM instead, and here only while no owner is set.
+   */
   readonly factoryChannel: string;
   /**
    * Where the Surface keeps which Slack message shows each open Inbox item,
@@ -319,7 +323,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       case "AssistantNoticePosted":
-        await slack.postMessage({ channel: factoryChannel, text: renderAssistantNotice(event.notice) });
+        await slack.postMessage({ channel: assistantChannel(), text: renderAssistantNotice(event.notice) });
         return;
       case "AssistantApprovalChanged": {
         // The decision shows on the item's own message; what came of an approved action goes to the Task's thread.
@@ -355,6 +359,20 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     }
   }
 
+  /**
+   * Where the Assistant's own output goes when it has no thread: the owner's
+   * DM with the bot (their user id as the channel), so the factory channel
+   * carries only factory work. With no owner set, the factory channel.
+   */
+  function assistantChannel(): string {
+    return owner()?.trim() || factoryChannel;
+  }
+
+  /** An item the Assistant raised: an action, an Order suggestion or a schedule to approve. */
+  function isAssistantItem(item: InboxItem): boolean {
+    return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule";
+  }
+
   /** The Slack thread of the Assistant Task an item came from, or of the schedule it approves, when it was asked in Slack. */
   function assistantThread(item: InboxItem) {
     if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
@@ -363,16 +381,18 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
   }
 
   /**
-   * Posts an open item in its Order's thread, an Assistant proposal in the
-   * thread its Task was asked in, and anything else in the factory channel.
+   * Posts an open item in its Order's thread, an Assistant item in the
+   * thread its Task (or schedule) was asked in, or in the owner's DM when it
+   * has none, and anything else in the factory channel.
    */
   async function postInboxItem(item: InboxItem, order: OrderView | undefined): Promise<void> {
     if (inboxMessages.has(item.id)) return;
     // An Order without a thread yet gets the item when its thread is linked.
     if (order && !order.slackThread) return;
-    const where = order?.slackThread ?? assistantThread(item) ?? { channel: factoryChannel };
-    const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item, foreman.orders()) });
-    inboxMessages.set(item.id, { channel: where.channel, ts });
+    const where = order?.slackThread ?? assistantThread(item) ?? { channel: isAssistantItem(item) ? assistantChannel() : factoryChannel };
+    // Slack says where it landed: a post to the owner's user id lands in a DM channel, which updating it needs.
+    const posted = await slack.postMessage({ ...where, ...renderInboxItem(item, foreman.orders()) });
+    inboxMessages.set(item.id, { channel: posted.channel, ts: posted.ts });
     await saveInboxMessages();
   }
 

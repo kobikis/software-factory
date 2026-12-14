@@ -1,7 +1,7 @@
 import { App, LogLevel, type Receiver, type ReceiverEvent } from "@slack/bolt";
 import type { StateStore, SurfaceForeman } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
-import type { SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
+import type { PostedAt, SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 import { createSlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
 
@@ -16,16 +16,29 @@ export interface OpenedModal {
   readonly view: SlackModal;
 }
 
-/** Records every message and modal instead of sending it; an update rewrites the message in place. */
+/**
+ * The DM channel a post to a user id lands in, as Slack does: `UOWNER`'s DM
+ * with the bot is `DOWNER`. Channel ids are kept as they are.
+ */
+export function fakeDmChannel(channel: string): string {
+  return /^[UW][A-Z0-9]+$/.test(channel) ? `D${channel.slice(1)}` : channel;
+}
+
+/**
+ * Records every message and modal instead of sending it; an update rewrites
+ * the message in place. A message posted to a user id is recorded in their DM
+ * channel, and only that channel can update it, as in Slack.
+ */
 export class InMemorySlackApi implements SlackApi {
   readonly messages: PostedMessage[] = [];
   readonly modals: OpenedModal[] = [];
   #next = 0;
-  async postMessage(message: SlackMessage): Promise<{ readonly ts: string }> {
+  async postMessage(message: SlackMessage): Promise<PostedAt> {
     this.#next += 1;
     const ts = `9000000000.${String(this.#next).padStart(6, "0")}`;
-    this.messages.push({ ...message, ts });
-    return { ts };
+    const channel = fakeDmChannel(message.channel);
+    this.messages.push({ ...message, channel, ts });
+    return { channel, ts };
   }
   async updateMessage({ channel, ts, text, blocks }: SlackMessageUpdate): Promise<void> {
     const index = this.messages.findIndex((message) => message.channel === channel && message.ts === ts);
