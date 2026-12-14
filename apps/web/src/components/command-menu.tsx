@@ -212,9 +212,9 @@ function OrderRow({ order, onSelect }: { order: OrderView; onSelect: () => void 
   const shortId = order.id.slice(0, 8);
   return (
     <Row
-      value={`${order.request} ${order.targetRepo} ${order.id}`}
+      value={`${order.request} ${order.targetRepos.join(" ")} ${order.id}`}
       icon={LayoutGrid}
-      hint={`${ORDER_PHASE_LABELS[order.phase]} · ${order.targetRepo} · #${shortId}`}
+      hint={`${ORDER_PHASE_LABELS[order.phase]} · ${order.targetRepos.join(", ")} · #${shortId}`}
       onSelect={onSelect}
     >
       {order.request}

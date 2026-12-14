@@ -392,8 +392,10 @@ export interface OutboundAction {
 export interface OrderSuggestion {
   /** The request the Order would start with. */
   readonly request: string;
-  /** The Target Repo, as `owner/name` or a local folder path, when the Assistant can tell. The Foreman resolves a path on approval. */
+  /** The Target Repo, as `owner/name` or a local folder path, when the Assistant can tell. The Foreman resolves a path on approval. With several, the first. */
   readonly targetRepo?: string;
+  /** Every Target Repo, first first, only when the suggestion names more than one (a multi-repo Order). */
+  readonly targetRepos?: readonly string[];
   /** Why the Assistant suggests it, such as the email it read. */
   readonly reason: string;
 }

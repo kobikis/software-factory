@@ -114,6 +114,10 @@ export class GitRepo implements Repo {
     return commitsBetween(dir, from, head);
   }
 
+  async tip(targetRepo: string, branch: string): Promise<string | undefined> {
+    return tip(await this.#repoDir(targetRepo), branch);
+  }
+
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
     const dir = await this.#repoDir(targetRepo);
     const main = await defaultBranch(dir);

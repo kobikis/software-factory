@@ -350,16 +350,20 @@ function githubTracker(): boolean {
 function trackers(github: boolean, fake: Tracker): (targetRepo: string) => Tracker {
   const folder = join(factoryDataDirFromEnv(process.env), process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "trackers" : "canned-trackers");
   const made = new Map<string, Tracker>();
-  return (targetRepo) => {
+  const trackerFor = (targetRepo: string): Tracker => {
     if (!isLocalRepo(targetRepo) && !github) return fake;
     if (!made.has(targetRepo)) {
       made.set(
         targetRepo,
-        isLocalRepo(targetRepo) ? new FileTracker({ dir: join(folder, ...targetRepo.split("/")) }) : new GitHubTracker({ repo: targetRepo }),
+        isLocalRepo(targetRepo)
+          ? // A blocker in another of the Order's Local repos (`local/name#n`) is read from that repo's files.
+            new FileTracker({ dir: join(folder, ...targetRepo.split("/")), repos: (repo) => (isLocalRepo(repo) ? trackerFor(repo) : undefined) })
+          : new GitHubTracker({ repo: targetRepo }),
       );
     }
     return made.get(targetRepo)!;
   };
+  return trackerFor;
 }
 
 /**

@@ -272,6 +272,11 @@ export class LocalRepoHost implements RepoHost {
     return { checks: [] };
   }
 
+  /** A Local repo has no CI on its default branch either: its Gates order by merge alone. */
+  async postMergeChecks(_targetRepo: string, _number: string): Promise<PullRequestChecks> {
+    return { checks: [] };
+  }
+
   /** A Delivered branch's size is in its `stat`, which the merge Gate reads; there is no host to ask. */
   async changeSize(_targetRepo: string, _number: string): Promise<ChangeSize | undefined> {
     return undefined;

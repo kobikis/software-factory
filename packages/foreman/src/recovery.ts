@@ -26,8 +26,11 @@ import { TICKET_ROLES } from "./tickets.ts";
  */
 export const CHECKPOINT_VERSION = 1;
 
-/** What a PM Run is for, and the owner's merge Gate comment when it cuts Tickets from one. */
-export type PmStepState = "grilling" | "spec" | "tickets" | { readonly feedback: string };
+/**
+ * What a PM Run is for, and the owner's merge Gate comment when it cuts
+ * Tickets from one (with the repo whose Gate it rejected, in a multi-repo Order).
+ */
+export type PmStepState = "grilling" | "spec" | "tickets" | { readonly feedback: string; readonly targetRepo?: string };
 
 /** Everything the Foreman keeps across a restart. Plain JSON; never a secret's value. */
 export interface Checkpoint {
@@ -91,11 +94,14 @@ function isOpenTicketState(state: TicketView["state"]): boolean {
  * of the Order (by its `order:` label) the Order doesn't know yet, e.g. one
  * published just before the factory died, joins it as Blocked for the
  * reconcile loop; and a Ticket closed on the tracker while it was still open
- * here is Done. Returns the Tickets, and whether anything changed.
+ * here is Done. `published` is what the tracker of the Order's Target Repo
+ * `targetRepo` holds: only that repo's Tickets are compared with it, and a
+ * Ticket that joins belongs to it. Returns the Tickets, and whether anything changed.
  */
-export function ticketsFromTracker(order: OrderView, published: readonly Ticket[]): { tickets: TicketView[]; changed: boolean } {
+export function ticketsFromTracker(order: OrderView, targetRepo: string, published: readonly Ticket[]): { tickets: TicketView[]; changed: boolean } {
   let changed = false;
   const tickets = order.tickets.map((ticket) => {
+    if (ticket.targetRepo !== targetRepo) return ticket;
     const tracked = published.find((candidate) => candidate.id === ticket.id);
     if (tracked?.state === "closed" && isOpenTicketState(ticket.state)) {
       changed = true;
@@ -105,10 +111,12 @@ export function ticketsFromTracker(order: OrderView, published: readonly Ticket[
     return ticket;
   });
   for (const tracked of published) {
-    if (tickets.some((ticket) => ticket.id === tracked.id) || order.spec?.ticketId === tracked.id) continue;
+    const spec = targetRepo === order.targetRepo && order.spec?.ticketId === tracked.id;
+    if (spec || tickets.some((ticket) => ticket.targetRepo === targetRepo && ticket.id === tracked.id)) continue;
     changed = true;
     tickets.push({
       id: tracked.id,
+      targetRepo,
       title: tracked.title,
       roles: tracked.labels.flatMap((label) => {
         const role = label.startsWith("role:") ? label.slice("role:".length) : undefined;

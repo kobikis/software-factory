@@ -24,3 +24,15 @@ export function parseCostCap(typed: string): CostCap {
   const capUsd = /^\d+(\.\d+)?$/.test(text) ? Number(text) : Number.NaN;
   return capUsd > 0 ? { ok: true, capUsd } : { ok: false, error: "The cost cap must be a positive dollar amount, like $20." };
 }
+
+/**
+ * What the Target Repo fields send with StartOrder (or an approved Order
+ * suggestion): one repo as the single `targetRepo`, as typed, as before;
+ * several as `targetRepos` (a multi-repo Order), first first. Empty extra
+ * fields are left out.
+ */
+export function typedTargetRepos(fields: readonly string[]): { readonly targetRepo: string } | { readonly targetRepos: readonly string[] } {
+  const filled = fields.map((field) => field.trim()).filter((field) => field !== "");
+  if (filled.length > 1) return { targetRepos: filled };
+  return { targetRepo: fields.find((field) => field.trim() !== "") ?? fields[0] ?? "" };
+}

@@ -1,10 +1,11 @@
 import { BRAIN_PATHS } from "./brain.ts";
 import { dossierPath } from "./dossier.ts";
 import type { OrderView } from "./orders.ts";
-import type { BrainPage } from "./ports/index.ts";
+import type { BrainPage, CompanionApp } from "./ports/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { BootSteps } from "./run-recipe.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
+import { readOnlyRepoPath } from "./read-only-repos.ts";
 import { isTicketRole, TICKET_ROLES, type TicketRole } from "./tickets.ts";
 
 /**
@@ -23,6 +24,19 @@ export interface HoldoutScenario {
   /** "H1", "H2", … */
   readonly id: string;
   readonly text: string;
+  /**
+   * The repos it needs running together (#212), in the Order's order. None
+   * for a scenario of a one-repo Order, or one saved before Orders had
+   * several repos: it needs only the repo its Order or suite is about.
+   */
+  readonly repos?: readonly string[];
+}
+
+/** A Holdout Scenario as the grilling PM wrote it, before it is numbered. */
+export interface WrittenScenario {
+  readonly text: string;
+  /** The repos it needs running: only for a multi-repo Order, where it is never empty. */
+  readonly repos?: readonly string[];
 }
 
 /** Where an Order's Holdout Scenarios live in the Brain: beside its Dossier's name, in the Verifier-only folder. */
@@ -41,13 +55,29 @@ export const HOLDOUT_REQUEST = [
 ].join("\n");
 
 /**
+ * What the grilling PM of the Order is asked for on top of grilling. A
+ * multi-repo Order's PM also names the repos each scenario needs running.
+ */
+export function holdoutRequest(order: Pick<OrderView, "targetRepos">): string {
+  if (order.targetRepos.length < 2) return HOLDOUT_REQUEST;
+  return [
+    HOLDOUT_REQUEST,
+    `This Order changes several repos (${order.targetRepos.join(", ")}). Name the repos a scenario needs running by writing it as an object, like {"text": "…", "repos": ["${order.targetRepos[0]}"]}; a plain string needs all of them.`,
+  ].join("\n");
+}
+
+/**
  * Takes the Holdout Scenarios out of the grilling PM's last words. The rest is
  * what the owner sees. Whatever was in the block never reaches `rest`, even
- * when it isn't usable.
+ * when it isn't usable. Of a multi-repo Order (`targetRepos`), each scenario
+ * names the repos it needs running, all of them unless the PM named some.
  */
-export function takeHoldoutScenarios(text: string): {
+export function takeHoldoutScenarios(
+  text: string,
+  targetRepos: readonly string[] = [],
+): {
   readonly rest: string;
-  readonly scenarios?: readonly string[];
+  readonly scenarios?: readonly WrittenScenario[];
   readonly problem?: string;
 } {
   const start = text.indexOf(OPEN_TAG);
@@ -57,35 +87,84 @@ export function takeHoldoutScenarios(text: string): {
   const after = end === -1 ? "" : text.slice(end + CLOSE_TAG.length);
   // Only the first block counts; any later one is dropped too.
   const rest = takeHoldoutScenarios(`${text.slice(0, start)}${after}`).rest.trim();
+  const multiRepo = targetRepos.length > 1;
+  const notArray = { rest, problem: multiRepo ? 'they weren\'t a JSON array of strings or {"text", "repos"} objects.' : "they weren't a JSON array of strings." };
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.trim());
   } catch {
-    return { rest, problem: "they weren't a JSON array of strings." };
+    return notArray;
   }
-  if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string" && item.trim() !== "")) {
-    return { rest, problem: "they weren't a JSON array of strings." };
+  if (!Array.isArray(parsed)) return notArray;
+  const scenarios: WrittenScenario[] = [];
+  for (const [index, item] of parsed.entries()) {
+    const written = writtenScenario(item);
+    if (written === undefined) return notArray;
+    const outside = written.repos?.find((repo) => !targetRepos.includes(repo));
+    if (outside !== undefined) {
+      return { rest, problem: `scenario ${index + 1} names ${outside}, which isn't one of the Order's Target Repos.` };
+    }
+    // Every repo of the Order unless the PM named some; in the Order's order. A one-repo Order's scenarios name none.
+    const repos = targetRepos.filter((repo) => written.repos === undefined || written.repos.includes(repo));
+    scenarios.push({ text: written.text, ...(multiRepo && { repos }) });
   }
-  const scenarios = parsed.map((item: string) => item.trim());
   if (scenarios.length < MIN_SCENARIOS || scenarios.length > MAX_SCENARIOS) {
     return { rest, problem: `there were ${scenarios.length}, and an Order needs ${MIN_SCENARIOS} to ${MAX_SCENARIOS}.` };
   }
   return { rest, scenarios };
 }
 
+/** One entry of the PM's block: a string, or {"text", "repos"} with at least one repo. Undefined if it is neither. */
+function writtenScenario(item: unknown): { readonly text: string; readonly repos?: readonly string[] } | undefined {
+  if (typeof item === "string") return item.trim() === "" ? undefined : { text: item.trim() };
+  if (typeof item !== "object" || item === null) return undefined;
+  const { text, repos } = item as Record<string, unknown>;
+  if (typeof text !== "string" || text.trim() === "") return undefined;
+  if (repos === undefined) return { text: text.trim() };
+  if (!Array.isArray(repos) || repos.length === 0 || !repos.every((repo) => typeof repo === "string" && repo.trim() !== "")) return undefined;
+  return { text: text.trim(), repos: repos.map((repo: string) => repo.trim()) };
+}
+
+/** The line under a scenario's heading that names the repos it needs running (#212). */
+const REPOS_LINE = /^Repos: (.+)$/;
+
+/** A scenario section's body: its `Repos:` line, if any, then its text. */
+export function scenarioBody(scenario: Pick<WrittenScenario, "text" | "repos">): string {
+  return scenario.repos === undefined ? scenario.text.trim() : `Repos: ${scenario.repos.join(", ")}\n\n${scenario.text.trim()}`;
+}
+
+/** Reads the `## <id>` sections of a scenario page whose headings match `heading` (capturing the id), with any `Repos:` line taken out of their text. */
+export function readScenarioSections(content: string, heading: RegExp): readonly HoldoutScenario[] {
+  // split() with a capture group alternates: text before the first heading, then id, text, id, text, …
+  const parts = content.split(heading);
+  const scenarios: HoldoutScenario[] = [];
+  for (let index = 1; index + 1 < parts.length; index += 2) {
+    const body = parts[index + 1]!.trim();
+    const [first, ...others] = body.split("\n");
+    const named = REPOS_LINE.exec(first ?? "");
+    const repos = named?.[1]!.split(",").map((repo) => repo.trim()).filter((repo) => repo !== "");
+    scenarios.push({
+      id: parts[index]!,
+      text: named ? others.join("\n").trim() : body,
+      ...(repos !== undefined && repos.length > 0 && { repos }),
+    });
+  }
+  return scenarios;
+}
+
 /** The Brain page that holds an Order's Holdout Scenarios, one section each. */
-export function holdoutPage(order: OrderView, scenarios: readonly string[]): BrainPage {
+export function holdoutPage(order: OrderView, scenarios: readonly WrittenScenario[]): BrainPage {
   return {
     path: holdoutPath(order),
     content: [
       `# Holdout Scenarios: ${order.request}`,
       "",
       `- Order: ${order.id}`,
-      `- Target Repo: ${order.targetRepo}`,
+      order.targetRepos.length > 1 ? `- Target Repos: ${order.targetRepos.join(", ")}` : `- Target Repo: ${order.targetRepo}`,
       "",
       "Written during grilling and hidden from Implementers and Reviewers (ADR-0006). Only the Verifier reads them.",
       "",
-      ...scenarios.flatMap((text, index) => [`## H${index + 1}`, "", text, ""]),
+      ...scenarios.flatMap((scenario, index) => [`## H${index + 1}`, "", scenarioBody(scenario), ""]),
     ].join("\n"),
   };
 }
@@ -97,10 +176,37 @@ export const EVIDENCE_DIR_VAR = "EVIDENCE_DIR";
 export const BOOT_ENTRY = "boot";
 
 /**
+ * Where the Verifier works and what else it is told about the apps running
+ * together (#212). By default: the Order's first repo, from its Integration
+ * Branch, as for a one-repo Order.
+ */
+export interface VerifierPlace {
+  /** The repo whose checkout the Verifier works in and whose app it boots itself. */
+  readonly repo: string;
+  /** False when the Order doesn't change that repo (only a scenario needs it): its checkout is its default branch. */
+  readonly fromIntegrationBranch: boolean;
+  /** The port other apps reach its app on, when another repo's Run Recipe names it as a Companion repo. */
+  readonly port?: number;
+  /** Repos the round needs that aren't running: no Run Recipe names them under Companions with a port. */
+  readonly notRunning?: readonly string[];
+  /** A multi-repo Order's Target Repos: each fix names the one whose code must change. */
+  readonly fixRepos?: readonly string[];
+  /** The Docs sections of the other repos the Order changes, whose docs the Verifier reads in their read-only copies (`readOnlyRepoPath`). */
+  readonly otherDocs?: readonly RepoDocs[];
+}
+
+/** A repo's Docs section, for the Verifier's docs check of a repo other than its checkout's. */
+export interface RepoDocs {
+  readonly repo: string;
+  readonly docs: DocsSection;
+}
+
+/**
  * The Verifier's prompt: the only prompt that ever carries Holdout Scenarios.
- * It works on a throwaway branch cut from the Order's Integration Branch: it
- * boots the app from the Target Repo's Run Recipe, waits for its health check,
- * then exercises each scenario with throwaway scripts, saving what it saw as
+ * It works on a throwaway branch cut from the Order's Integration Branch (or,
+ * in a repo the Order doesn't change, its default branch; `place`): it boots
+ * the app from that repo's Run Recipe, waits for its health check, then
+ * exercises each scenario with throwaway scripts, saving what it saw as
  * evidence files.
  */
 export function verifierPrompt(
@@ -109,14 +215,20 @@ export function verifierPrompt(
   round: number,
   recipe: BootSteps,
   docs?: DocsSection,
+  companions: readonly Pick<CompanionApp, "repo" | "port" | "ref">[] = [],
+  place: VerifierPlace = { repo: order.targetRepo, fromIntegrationBranch: true },
 ): string {
+  const { fixRepos } = place;
   return [
-    `You are the Verifier for the Order "${order.request}" on ${order.targetRepo}, Verifying round ${round}.`,
-    `Your checkout holds the Order's finished work from its Integration Branch${order.integrationBranch ? ` (${order.integrationBranch})` : ""}.`,
+    `You are the Verifier for the Order "${order.request}" on ${place.repo}, Verifying round ${round}.`,
+    place.fromIntegrationBranch
+      ? `Your checkout holds the Order's finished work from its Integration Branch${order.integrationBranch ? ` (${order.integrationBranch})` : ""}.`
+      : `Your checkout holds ${place.repo} from its default branch: the Order doesn't change it, but its Holdout Scenarios need its app running. The Order's work runs beside you, below.`,
     "You judge the work; you don't fix it. Don't change the app's code, and don't commit or push anything.",
     "",
-    "1. Boot the app inside this sandbox as the Target Repo's Run Recipe says: start Boot in the background, run Seed, then wait until the health check passes, no longer than the recipe allows.",
-    `   If the checkout's ${ONBOARDING_FILES.runRecipe} differs from the recipe below, the Order changed it on purpose: follow the checkout's.`,
+    `1. Boot the app inside this sandbox as ${place.fromIntegrationBranch ? "the Target Repo's" : "its"} Run Recipe says: start Boot in the background, run Seed, then wait until the health check passes, no longer than the recipe allows.`,
+    ...(place.fromIntegrationBranch ? [`   If the checkout's ${ONBOARDING_FILES.runRecipe} differs from the recipe below, the Order changed it on purpose: follow the checkout's.`] : []),
+    ...(place.port === undefined ? [] : [`   The other apps reach yours on localhost:${place.port}, as their Run Recipes say: make sure it listens there.`]),
     "",
     "## Boot",
     "",
@@ -130,6 +242,8 @@ export function verifierPrompt(
     "",
     recipe.healthCheck,
     "",
+    ...companionsRunning(companions),
+    ...notRunning(place.notRunning ?? []),
     "2. Exercise every Holdout Scenario below against the running app, as a person would, with throwaway Playwright or API scripts (Playwright with Chromium is installed: a CommonJS script can require(\"playwright\") from any folder). Judge what you observe, not what the code says.",
     "",
     "Holdout Scenarios:",
@@ -138,16 +252,48 @@ export function verifierPrompt(
     `3. Keep real evidence as files in the folder named by the ${EVIDENCE_DIR_VAR} environment variable, never in the checkout:`,
     `   ${BOOT_ENTRY}/ for the Boot, Seed and health-check output and the app's log;`,
     `   one folder per scenario, named by its id (${scenarios[0]?.id ?? "H1"}/, …), with the script you ran, its output, and the screenshots (.png) or HTTP responses (.json, .txt) it captured.`,
-    ...(docs === undefined ? [] : docsCheck(docs)),
+    ...docsCheck(docs, place.otherDocs ?? []),
     "",
     "End with your verdict as your final message: a JSON array in a ```json block. First an entry for booting,",
     `{"scenario": "${BOOT_ENTRY}", "passed": true, "evidence": "how you booted it and when the health check passed"},`,
     "then one entry per scenario, like",
     '{"scenario": "H1", "passed": true, "evidence": "what you did and what you saw, naming the evidence files"}.',
     `If the health check never passes, give the ${BOOT_ENTRY} entry "passed": false with a "fix", and don't check the scenarios.`,
-    `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`,
+    fixRepos === undefined || fixRepos.length < 2
+      ? `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`
+      : `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"], "repo": "${fixRepos[0]}"}, with Roles from ${TICKET_ROLES.join(", ")}, and "repo" the Target Repo whose code must change: one of ${fixRepos.join(", ")}.`,
     "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
   ].join("\n");
+}
+
+/** What the Verifier is told of repos the round needs that the factory couldn't start (#212). */
+function notRunning(repos: readonly string[]): string[] {
+  if (repos.length === 0) return [];
+  return [
+    ...repos.map(
+      (repo) =>
+        `- ${repo} isn't running: no Run Recipe of the repos here names it under ## Companions with a port, so the factory couldn't start it. Judge what you can through the apps that are running, and say in your evidence what you couldn't check.`,
+    ),
+    "",
+  ];
+}
+
+/**
+ * What the Verifier is told of the apps running beside it: its Companion repos
+ * (#203) and the Order's other Target Repos (#212). The factory has started
+ * each one beside its sandbox and waited for its health check, so the
+ * Verifier mustn't start them itself.
+ */
+function companionsRunning(companions: readonly Pick<CompanionApp, "repo" | "port" | "ref">[]): string[] {
+  if (companions.length === 0) return [];
+  return [
+    "The apps below are already running beside you, each from the branch it names: the factory started each one and waited for its health check. Don't start them, and don't change them.",
+    ...companions.map(
+      (companion) =>
+        `- ${companion.repo} is already running beside you, on localhost:${companion.port} (from ${companion.ref === undefined ? "its default branch" : `its branch ${companion.ref}`}).`,
+    ),
+    "",
+  ];
 }
 
 /**
@@ -155,29 +301,35 @@ export function verifierPrompt(
  * section (#196): the user docs and the Order's changelog entry must describe
  * what the Order built. A gap fails the scenario whose behaviour it leaves
  * out or gets wrong, with a fix that says what the docs must say, so it goes
- * through the same fix Tickets as any other failure.
+ * through the same fix Tickets as any other failure. A multi-repo Order's
+ * check covers each repo it changes (#212): the checkout's, and each other
+ * repo's in its read-only copy of the Order's Integration Branch.
  */
-function docsCheck(docs: DocsSection): string[] {
-  const where = [
-    ...(docs.docs.length === 0 ? [] : [`the user docs (${docs.docs.join(", ")})`]),
-    ...(docs.changelog === undefined ? [] : [`the Order's changelog entry in ${docs.changelog.path}`]),
-  ];
-  if (where.length === 0) return [];
+function docsCheck(docs: DocsSection | undefined, others: readonly RepoDocs[]): string[] {
+  const judge =
+    'judge whether they describe what this Order built, as you observed it: every user-visible change explained, accurately, where a reader would look. If they leave out or get wrong a behaviour a scenario exercises, fail that scenario even though the app behaves, with "evidence" saying what the docs get wrong and a "fix" whose body says what they must say instead.';
+  const own = docs === undefined ? [] : docsIn(docs, "the Order's");
+  const elsewhere = others.map((other) => ({ ...other, where: docsIn(other.docs, "its") })).filter(({ where }) => where.length > 0);
+  if (elsewhere.length === 0) return own.length === 0 ? [] : ["", `4. One standing check: read ${own.join(" and ")} and ${judge}`];
   return [
     "",
-    `4. One standing check: read ${where.join(" and ")} and judge whether they describe what this Order built, as you observed it: every user-visible change explained, accurately, where a reader would look. If they leave out or get wrong a behaviour a scenario exercises, fail that scenario even though the app behaves, with "evidence" saying what the docs get wrong and a "fix" whose body says what they must say instead.`,
+    `4. One standing check, for each repo the Order changes: read its docs below and ${judge} Name the repo whose docs must change as the fix's "repo".`,
+    ...(own.length === 0 ? [] : [`   - In your checkout: ${own.join(" and ")}.`]),
+    ...elsewhere.map(({ repo, where }) => `   - ${repo}, read-only at ${readOnlyRepoPath(repo)} (its Integration Branch): ${where.join(" and ")}.`),
+  ];
+}
+
+/** Where a Docs section's user docs and changelog entry are, in words: "the user docs (docs/**) and <whose> changelog entry in CHANGELOG.md". */
+function docsIn(docs: DocsSection, whose: string): string[] {
+  return [
+    ...(docs.docs.length === 0 ? [] : [`the user docs (${docs.docs.join(", ")})`]),
+    ...(docs.changelog === undefined ? [] : [`${whose} changelog entry in ${docs.changelog.path}`]),
   ];
 }
 
 /** Reads the scenarios back from their Brain page, in order. */
 export function readHoldoutPage(content: string): readonly HoldoutScenario[] {
-  // split() with a capture group alternates: text before the first heading, then id, text, id, text, …
-  const parts = content.split(/^## (H\d+)[ \t]*$/m);
-  const scenarios: HoldoutScenario[] = [];
-  for (let index = 1; index + 1 < parts.length; index += 2) {
-    scenarios.push({ id: parts[index]!, text: parts[index + 1]!.trim() });
-  }
-  return scenarios;
+  return readScenarioSections(content, /^## (H\d+)[ \t]*$/m);
 }
 
 /** The Verifier's verdict on one scenario, as the Foreman reads it from the Verifier Run. */
@@ -186,7 +338,7 @@ export interface ScenarioVerdict {
   readonly passed: boolean;
   readonly evidence: string;
   /** The Verifier's description of the failed behaviour, for a fix Ticket. */
-  readonly fix?: { readonly title?: string; readonly body?: string; readonly roles: readonly TicketRole[] };
+  readonly fix?: { readonly title?: string; readonly body?: string; readonly roles: readonly TicketRole[]; readonly repo?: string };
 }
 
 /** Evidence for a scenario the Verifier skipped. */
@@ -238,10 +390,11 @@ export function parseVerdict(
   };
 }
 
-function readFix({ title, body, roles }: Record<string, unknown>): NonNullable<ScenarioVerdict["fix"]> {
+function readFix({ title, body, roles, repo }: Record<string, unknown>): NonNullable<ScenarioVerdict["fix"]> {
   return {
     ...(typeof title === "string" && title.trim() !== "" && { title: title.trim() }),
     ...(typeof body === "string" && body.trim() !== "" && { body: body.trim() }),
+    ...(typeof repo === "string" && repo.trim() !== "" && { repo: repo.trim() }),
     roles: Array.isArray(roles) ? [...new Set(roles.filter(isTicketRole))] : [],
   };
 }

@@ -7,7 +7,7 @@ import { isLocalRepo } from "./target-repos.ts";
 import { errorText } from "./text.ts";
 
 /** What creating missing Target Repos needs from the Foreman it runs in. */
-export interface CreateRepoDeps extends Pick<ForemanContext, "now" | "order" | "post" | "openInboxItem" | "closeInboxItem"> {
+export interface CreateRepoDeps extends Pick<ForemanContext, "now" | "order" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly repoHost: RepoHost;
   /** Starts the Order where a new one starts: queued behind its repo's other Orders, or Onboarding or grilling. */
   start(order: OrderView): Promise<void>;
@@ -54,18 +54,20 @@ export function createRepoCreation(deps: CreateRepoDeps) {
       return { ok: true, missing: true };
     },
 
-    /** The new Order's repo is missing: it waits on the owner's Create or Cancel. */
-    async ask(order: OrderView): Promise<void> {
-      await deps.openInboxItem({
-        kind: "CreateRepo",
-        orderId: order.id,
-        targetRepo: order.targetRepo,
-        title: `${order.targetRepo} doesn't exist on GitHub. Create it as a private repo?`,
-      });
-      await deps.post(order, {
-        author: "Factory",
-        text: `${order.targetRepo} doesn't exist on GitHub, so the Order waits in the Inbox: create it, or cancel the Order.`,
-      });
+    /** Some of the new Order's repos are missing: it waits on the owner's Create or Cancel, one Inbox item per repo. */
+    async ask(order: OrderView, missing: readonly string[]): Promise<void> {
+      for (const targetRepo of missing) {
+        await deps.openInboxItem({
+          kind: "CreateRepo",
+          orderId: order.id,
+          targetRepo,
+          title: `${targetRepo} doesn't exist on GitHub. Create it as a private repo?`,
+        });
+        await deps.post(deps.order(order.id), {
+          author: "Factory",
+          text: `${targetRepo} doesn't exist on GitHub, so the Order waits in the Inbox: create it, or cancel the Order.`,
+        });
+      }
     },
 
     async resolve(item: CreateRepoItem, command: ResolveInboxItem): Promise<CommandResult<ResolveInboxItem>> {
@@ -92,6 +94,8 @@ export function createRepoCreation(deps: CreateRepoDeps) {
         text: `Created ${item.targetRepo} on GitHub as a private repo.`,
         from: command.from,
       });
+      // An Order with another missing repo starts once that one is created too.
+      if (deps.inbox().some((other) => other.kind === "CreateRepo" && other.orderId === order.id)) return { ok: true, orderId: order.id };
       await deps.start(created);
       return { ok: true, orderId: order.id };
     },

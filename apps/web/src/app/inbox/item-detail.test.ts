@@ -9,7 +9,7 @@ import { ItemDetail } from "./item-detail";
 // the labels from inbox.ts.
 
 const base = { openedAt: "2026-12-04T10:00:00.000Z", orderId: "o1" };
-const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", tickets: [] } as unknown as OrderView;
+const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", targetRepos: ["kobikis/turncall"], tickets: [] } as unknown as OrderView;
 const delivered: DeliveredBranch = {
   branch: "factory/order-71c2a0e4",
   folder: "/code/notes",
@@ -149,7 +149,8 @@ const SAMPLES: Readonly<
   OrderSuggestion: {
     item: { id: "i16", openedAt: base.openedAt, kind: "OrderSuggestion", title: "The Assistant suggests an Order", taskId: "t2", suggestionId: "s1", suggestion: { request: "Fix the CSV export", targetRepo: "kobikis/turncall", reason: "An email asked." } },
     shows: ["Why: An email asked.", "Request", "Fix the CSV export", "Target Repo"],
-    controls: ["Start Order", "Dismiss…"],
+    // The rewrite's Target Repo fields can take more repos, for a multi-repo Order.
+    controls: ["Add a Target Repo", "Start Order", "Dismiss…"],
   },
   CreateRepo: {
     item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },
@@ -160,6 +161,20 @@ const SAMPLES: Readonly<
     item: { ...base, id: "i18", kind: "DeliveryRefused", title: "Let the factory deliver", branch: "factory/order-1", reason: "It is checked out.", tries: 2, nextTryAt: "2026-12-04T10:05:00.000Z" },
     shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
     controls: ["Try now", "Stop…"],
+  },
+  PostMergeChecks: {
+    item: {
+      ...base,
+      id: "i40",
+      kind: "PostMergeChecks",
+      title: "kobikis/api's Checks failed on main after merging Export",
+      targetRepo: "kobikis/api",
+      pullRequest: { number: "7", url: "https://github.com/kobikis/api/pull/7" },
+      checks: [{ name: "publish image", state: "failed" }],
+      waiting: ["kobikis/web"],
+    },
+    shows: ["PR #7", "kobikis/api", "publish image", "kobikis/web"],
+    controls: ["Go on", "Stop…"],
   },
   SandboxGatewayDown: {
     item: {

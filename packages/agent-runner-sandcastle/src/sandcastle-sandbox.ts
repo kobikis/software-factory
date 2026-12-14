@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,7 @@ import {
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import {
   errorText,
+  type CompanionApp,
   EVIDENCE_DIR_VAR,
   FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
@@ -29,6 +31,9 @@ import {
   FINISH_CHECK_TIMEOUT_VAR,
   passDiffArgs,
   passHistoryArgs,
+  readOnlyRepoPath,
+  type ReadOnlyRepo,
+  timeLimitWords,
 } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import type { FactorySandboxes } from "./factory-sandboxes.ts";
@@ -46,6 +51,7 @@ import {
 } from "./sandbox-hardening.ts";
 import type { LockedSandboxNetwork } from "./sandbox-network.ts";
 import {
+  CompanionDown,
   SandboxRefused,
   SandboxStartFailed,
   type BranchWork,
@@ -68,6 +74,8 @@ export interface SandcastleSandboxOptions {
   readonly agentEnv?: Readonly<Record<string, string>>;
   /** Where each turn's private secrets folder is made and removed again. Default: the OS temp folder. */
   readonly secretsDir?: string;
+  /** Where each turn's read-only copies of other repos are checked out and removed again. Default: the OS temp folder. */
+  readonly readOnlyReposDir?: string;
   /** More `claude --print` flags, e.g. `["--plugin-dir", "/opt/skills"]`. */
   readonly extraArgs?: readonly string[];
   /** The Brain's MCP server as the sandbox reaches it, e.g. `http://host.docker.internal:3000/api/mcp`. Agents search the Brain through it. */
@@ -91,7 +99,7 @@ export interface SandcastleSandboxOptions {
   readonly docker?: (options: DockerOptions) => SandboxProvider;
   /** The files these commits changed in the host clone at `cwd`. Default: `git diff-tree` per commit. */
   readonly changedFiles?: (cwd: string, commits: readonly string[]) => Promise<readonly string[]>;
-  /** Runs read-only git in a host folder and returns its stdout; tests stand in a scripted one. */
+  /** Runs git in a host folder and returns its stdout; tests stand in a scripted one. */
   readonly git?: (cwd: string, args: readonly string[]) => Promise<string>;
   /** Locks on each clone's worktrees. Default: the process's own `CLONE_LOCKS`, shared by every sandbox. */
   readonly locks?: CloneLocks;
@@ -320,8 +328,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
    * (sandbox-hardening.ts): refused straight away when its mounts would expose
    * the owner's home, credentials or the Docker socket, and when it starts if
    * Sandcastle's own mounts would. `refusal` is that refusal, however Sandcastle reports it.
+   * `joining` is another container's network (`container:<name>`) the sandbox shares instead of its own.
    */
-  async function hardenedDocker(imageName: string, mounts: NonNullable<DockerOptions["mounts"]> = [], runId?: string) {
+  async function hardenedDocker(imageName: string, mounts: NonNullable<DockerOptions["mounts"]> = [], runId?: string, joining?: string) {
     const hardening = hardenedDockerOptions(options.limits ?? DEFAULT_SANDBOX_LIMITS, options.agentUser ?? hostAgentUser());
     await refuseForbiddenMounts(
       mounts.map((mount) => mount.hostPath),
@@ -334,12 +343,13 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     // `docker run -e`, which `docker inspect` shows, so nothing secret: where each tool reaches the outside when
     // locked, and the marks that say the container is this factory's (factory-sandboxes.ts).
     const env = { ...options.network?.env, ...options.sandboxes?.env(runId) };
+    // Locked: the internal network. Beside a Verifier's Companions: theirs, which is on it.
+    const network = joining ?? options.network?.name;
     const provider = dockerProvider({
       imageName,
       ...(mounts.length > 0 && { mounts }),
       ...hardening,
-      // Locked: the internal network.
-      ...(options.network !== undefined && { network: options.network.name }),
+      ...(network !== undefined && { network }),
       ...(Object.keys(env).length > 0 && { env }),
     });
     const refusing = refusingForbiddenMounts(provider, home, (refused) => (refusal = refused));
@@ -365,7 +375,19 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         // Locked, the network knows the admitted turn's credential too, so a Run's secret holding it is refused.
         refuseFactoryCredentials(secrets, options.network);
         secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
-        return await turn(invocation, cwd, secretsFolder);
+        // Other repos the agent reads are checked out first, and removed once the turn is over, however it ends.
+        const readOnly = await checkOutReadOnly(invocation.readOnlyRepos ?? []);
+        try {
+          // A Verifier's Companion repos come up first, and go once the turn is over, however it ends.
+          const companions = await startCompanions(invocation.companions ?? [], invocation.runId);
+          try {
+            return await turn(invocation, cwd, secretsFolder, companions.network, readOnly.mounts);
+          } finally {
+            await companions.stop();
+          }
+        } finally {
+          await readOnly.remove();
+        }
       } finally {
         admitted?.release();
         // Nothing of the turn's secrets stays on disk, production credentials least of all.
@@ -434,7 +456,171 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     }
   }
 
-  async function turn(invocation: SandboxInvocation, cwd: string, secretsFolder: string | undefined) {
+  /**
+   * A Verifier turn's Companion repos (#203), each started in turn by
+   * `startCompanion`: the first on the sandbox network, the others in its
+   * network, which the turn's sandbox then joins too, so every Companion's app
+   * is on `localhost:<port>` for the Verifier, as for each other. `network`
+   * is that network (none without Companions); `stop` stops them, the last
+   * started first. When one doesn't come up, those already up are stopped.
+   */
+  async function startCompanions(
+    companions: readonly CompanionApp[],
+    runId: string | undefined,
+  ): Promise<{ readonly network: string | undefined; stop(): Promise<void> }> {
+    const started: (() => Promise<void>)[] = [];
+    const stop = async () => {
+      for (const stopOne of started.reverse()) {
+        await stopOne().catch((error: unknown) => console.error("The factory could not stop a Companion repo's sandbox", error));
+      }
+    };
+    let network: string | undefined;
+    try {
+      for (const companion of companions) {
+        const app = await startCompanion(companion, runId, network);
+        started.push(app.stop);
+        network ??= `container:${app.container}`;
+      }
+    } catch (error) {
+      await stop();
+      throw error;
+    }
+    return { network, stop };
+  }
+
+  /**
+   * One Companion repo's app, with no agent: a sandbox of its own image on a
+   * throwaway branch of its clone, cut from `companion.ref` or else its
+   * default branch as its host has it now; Boot started in the background,
+   * then Seed, then its health check tried until it passes and something
+   * listens on its port, within its time limit. It gets only its own dev
+   * secrets, from a private file only its sandbox mounts. `joining` is the
+   * network it shares; none: its own on the sandbox network. Rejects with
+   * `CompanionDown` (after stopping it) when the app doesn't come up.
+   */
+  async function startCompanion(
+    companion: CompanionApp,
+    runId: string | undefined,
+    joining: string | undefined,
+  ): Promise<{ readonly container: string; stop(): Promise<void> }> {
+    const secrets = companion.secrets ?? {};
+    refuseUnlockingSecrets(secrets, options.network);
+    refuseFactoryCredentials(secrets, options.network);
+    const cwd = await options.repoDir(companion.repo);
+    await refuseSandcastleEnvFile(cwd);
+    let baseBranch: string;
+    try {
+      baseBranch = await companionBase(options.git ?? hostGit, cwd, companion.ref);
+    } catch (error) {
+      throw new SandboxStartFailed(`The Companion repo ${companion.repo}'s default branch couldn't be brought up to date: ${errorText(error)}`, { cause: error });
+    }
+    const branch = `sf-companion/${runId ?? "turn"}-${randomUUID().slice(0, 8)}`;
+    const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
+    const mounts = secretsFolder === undefined ? [] : [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }];
+    const lock = cloneLock(locks, cwd, () => false);
+    let handle: SandcastleSandboxHandle | undefined;
+    let container: string | undefined;
+    const stop = async () => {
+      let preserved: string | undefined;
+      try {
+        if (handle !== undefined) preserved = (await handle.close()).preservedWorktreePath;
+      } finally {
+        await lock.take();
+        try {
+          await (options.discardBranch ?? discardHostBranch)(cwd, branch, preserved);
+        } finally {
+          lock.release();
+          if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
+        }
+      }
+    };
+    try {
+      const sandbox = await hardenedDocker(companion.image, mounts, runId, joining);
+      await lock.take();
+      try {
+        handle = await (options.createSandbox ?? sandcastleCreateSandbox)({
+          branch,
+          baseBranch,
+          sandbox: holdingCloneLock(naming(sandbox.provider, (name) => (container = name)), lock),
+          cwd,
+        });
+      } catch (error) {
+        const refusal = sandbox.refusal();
+        if (refusal !== undefined) throw refusal;
+        throw new SandboxStartFailed(`The Companion repo ${companion.repo}'s sandbox failed to start: ${errorText(error)}`, { cause: error });
+      }
+      if (container === undefined) throw new SandboxStartFailed(`The Companion repo ${companion.repo}'s sandbox has no name, so the Verifier's sandbox can't share its network.`);
+      await bootCompanion(handle, companion, secretsFolder !== undefined);
+    } catch (error) {
+      await stop().catch((failure: unknown) => console.error(`The factory could not stop ${companion.repo}'s sandbox`, failure));
+      throw error;
+    }
+    return { container, stop };
+  }
+
+  /**
+   * A turn's read-only repos (#204, #208): each checked out on the host as a
+   * detached worktree of its clone (under the clone's lock, as Sandcastle
+   * makes its own), at its commit, else its branch, else its default branch
+   * fetched now, in a folder of its own, and mounted read-only at
+   * `readOnlyRepoPath(repo)`. `remove` removes them all. When one can't be
+   * checked out, those already are removed and the turn fails to start.
+   */
+  async function checkOutReadOnly(repos: readonly ReadOnlyRepo[]): Promise<{
+    readonly mounts: NonNullable<DockerOptions["mounts"]>;
+    remove(): Promise<void>;
+  }> {
+    const git = options.git ?? hostGit;
+    const copies: { readonly cwd: string; readonly folder: string; readonly path: string }[] = [];
+    const remove = async () => {
+      for (const { cwd, folder, path } of [...copies].reverse()) {
+        const lock = cloneLock(locks, cwd, () => false);
+        await lock.take();
+        try {
+          await git(cwd, ["worktree", "remove", "--force", path]).catch((error: unknown) =>
+            console.error(`The factory could not remove the read-only copy ${path}`, error),
+          );
+        } finally {
+          lock.release();
+          await rm(folder, { recursive: true, force: true });
+        }
+      }
+    };
+    try {
+      for (const readOnly of repos) {
+        const cwd = await options.repoDir(readOnly.repo);
+        const folder = await mkdtemp(join(options.readOnlyReposDir ?? tmpdir(), "sf-read-only-"));
+        const path = join(folder, "repo");
+        const lock = cloneLock(locks, cwd, () => false);
+        try {
+          const at = readOnly.commit ?? (await companionBase(git, cwd, readOnly.branch));
+          await lock.take();
+          await git(cwd, ["worktree", "add", "--detach", path, at]);
+        } catch (error) {
+          await rm(folder, { recursive: true, force: true });
+          throw new SandboxStartFailed(`The read-only copy of ${readOnly.repo} couldn't be checked out: ${errorText(error)}`, { cause: error });
+        } finally {
+          lock.release();
+        }
+        copies.push({ cwd, folder, path });
+      }
+    } catch (error) {
+      await remove();
+      throw error;
+    }
+    return {
+      mounts: repos.map((readOnly, index) => ({ hostPath: copies[index]!.path, sandboxPath: readOnlyRepoPath(readOnly.repo), readonly: true })),
+      remove,
+    };
+  }
+
+  async function turn(
+    invocation: SandboxInvocation,
+    cwd: string,
+    secretsFolder: string | undefined,
+    joining?: string,
+    readOnlyMounts: NonNullable<DockerOptions["mounts"]> = [],
+  ) {
     const env = {
       ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
       ...finishCheckEnv(invocation),
@@ -443,8 +629,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(invocation.evidenceDir !== undefined ? [{ hostPath: invocation.evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR }] : []),
       ...(secretsFolder !== undefined ? [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }] : []),
       ...(invocation.pluginDir !== undefined ? [{ hostPath: invocation.pluginDir, sandboxPath: SANDBOX_LIBRARY_DIR, readonly: true }] : []),
+      ...readOnlyMounts,
     ];
-    const sandbox = await hardenedDocker(invocation.image, mounts, invocation.runId);
+    const sandbox = await hardenedDocker(invocation.image, mounts, invocation.runId, joining);
     const claude = claudeCode(invocation.model, {
       ...(Object.keys(env).length > 0 && { env }),
       ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
@@ -532,6 +719,91 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(changedFiles !== undefined && { changedFiles }),
     };
   }
+}
+
+/** Where a Companion's app writes its output in its sandbox, for the reason it didn't come up. */
+const COMPANION_LOG = "/tmp/companion-app.log";
+
+/** How long a Companion's Seed may run. */
+export const COMPANION_SEED_SECONDS = 10 * 60;
+
+/** How much of a Companion's output a failure quotes: its end. */
+const COMPANION_OUTPUT = 4000;
+
+/** Exits 0 once something accepts a TCP connection on 127.0.0.1 at the port given as its one argument. With Node, which every sandbox image has. */
+const PORT_PROBE = 'const s = require("net").connect(Number(process.argv[1]), "127.0.0.1"); s.on("connect", () => process.exit(0)); s.on("error", () => process.exit(1));';
+
+/**
+ * Where a Companion repo's throwaway branch is cut from: `ref`, a branch of
+ * its clone (e.g. the Order's Integration Branch, #212), else its default
+ * branch as its host has it now, fetched first. A clone without a remote
+ * default branch: its HEAD.
+ */
+async function companionBase(git: (cwd: string, args: readonly string[]) => Promise<string>, cwd: string, ref: string | undefined): Promise<string> {
+  if (ref !== undefined) return `refs/heads/${ref}`;
+  let remoteHead: string;
+  try {
+    remoteHead = (await git(cwd, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])).trim();
+  } catch {
+    return "HEAD";
+  }
+  const name = remoteHead.replace(/^refs\/remotes\/origin\//, "");
+  if (remoteHead === "" || name === remoteHead) return "HEAD";
+  await git(cwd, ["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${name}:refs/remotes/origin/${name}`]);
+  return remoteHead;
+}
+
+/**
+ * Brings a Companion's app up in its sandbox, as its Run Recipe says: Boot in
+ * the background (its output in COMPANION_LOG), then Seed, then its health
+ * check tried every 2 seconds until it passes and something listens on its
+ * port, within its time limit. Each command runs from the repo's root under
+ * no_new_privs, after sourcing its secrets file when it has one. Rejects with
+ * `CompanionDown`, naming the repo and quoting the end of its output.
+ */
+async function bootCompanion(handle: SandcastleSandboxHandle, companion: CompanionApp, sourcesSecrets: boolean): Promise<void> {
+  const source = sourcesSecrets ? `. ${SANDBOX_SECRETS_DIR}/env && ` : "";
+  const { boot, seed, healthCheck, healthCheckSeconds } = companion.boot;
+  const down = (what: string, output: string) =>
+    new CompanionDown(
+      `The Companion repo ${companion.repo}'s ${what}, so the Verifier didn't start.${output.trim() === "" ? "" : ` The end of its output:\n\n${output.trim().slice(-COMPANION_OUTPUT)}`}`,
+    );
+  const log = async () => {
+    try {
+      return (await handle.exec(`tail -c ${COMPANION_OUTPUT} ${COMPANION_LOG}`)).stdout;
+    } catch {
+      return "";
+    }
+  };
+  const started = await handle.exec(`${NO_NEW_PRIVILEGES} sh -c ${shellQuote(`${source}nohup sh -c ${shellQuote(boot)} > ${COMPANION_LOG} 2>&1 < /dev/null &`)}`);
+  if (started.exitCode !== 0) throw down(`Boot couldn't start (exit ${started.exitCode})`, `${started.stdout}${started.stderr}`);
+  if (seed !== undefined) {
+    const seeded = await handle.exec(`${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${COMPANION_SEED_SECONDS} sh -c ${shellQuote(`${source}${seed}`)} 2>&1`);
+    if (seeded.exitCode !== 0) throw down(`Seed failed (exit ${seeded.exitCode})`, `${seeded.stdout}${seeded.stderr}`);
+  }
+  const probe = `node -e ${shellQuote(PORT_PROBE)} ${companion.port}`;
+  const seconds = Math.max(1, Math.round(healthCheckSeconds));
+  const healthy = await handle.exec(
+    `${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${seconds} sh -c ${shellQuote(`until (${source}${healthCheck}) >/dev/null 2>&1 && ${probe} >/dev/null 2>&1; do sleep 2; done`)} 2>&1`,
+  );
+  if (healthy.exitCode !== 0) {
+    throw down(`app didn't pass its health check and listen on port ${companion.port} within ${timeLimitWords(seconds)}`, await log());
+  }
+}
+
+/** The sandbox provider, telling `named` the name Sandcastle gives the container it starts (its `sandboxId`). */
+function naming(provider: SandboxProvider, named: (name: string) => void): SandboxProvider {
+  type Handle = { readonly sandboxId?: string };
+  const inner = provider as unknown as { create(options: unknown): Promise<Handle> };
+  const wrapped = {
+    ...provider,
+    async create(createOptions: unknown): Promise<Handle> {
+      const handle = await inner.create(createOptions);
+      if (handle.sandboxId !== undefined) named(handle.sandboxId);
+      return handle;
+    },
+  };
+  return wrapped as unknown as SandboxProvider;
 }
 
 /**

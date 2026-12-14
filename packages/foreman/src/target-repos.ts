@@ -57,3 +57,40 @@ export async function chooseTargetRepo(localRepos: LocalRepos, typed: string): P
   }
   return { ok: true, targetRepo: input };
 }
+
+export type TargetReposChoice =
+  | {
+      readonly ok: true;
+      /** The repos the Order works on, in the order given, each once. */
+      readonly targetRepos: readonly string[];
+      /** The folder path the owner typed for the first repo, when they gave one. */
+      readonly localPath?: string;
+    }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * An Order's Target Repos as the owner typed them, each through
+ * `chooseTargetRepo`. Refused: none at all, one that isn't a repo (named in
+ * the error when there are several), and GitHub repos mixed with Local repos
+ * (ADR-0020: a Local repo's merge Gate can't wait for Checks). Two names for
+ * the same repo (a folder path and its name) count once, where it came first.
+ */
+export async function chooseTargetRepos(localRepos: LocalRepos, typed: readonly string[]): Promise<TargetReposChoice> {
+  if (typed.length === 0) return { ok: false, error: "An Order needs at least one Target Repo." };
+  const chosen: { readonly targetRepo: string; readonly localPath?: string }[] = [];
+  for (const input of typed) {
+    const choice = await chooseTargetRepo(localRepos, input);
+    if (!choice.ok) return typed.length === 1 ? choice : { ok: false, error: `${input.trim()}: ${choice.error}` };
+    if (!chosen.some(({ targetRepo }) => targetRepo === choice.targetRepo)) chosen.push(choice);
+  }
+  const github = chosen.find(({ targetRepo }) => !isLocalRepo(targetRepo));
+  const local = chosen.find(({ targetRepo }) => isLocalRepo(targetRepo));
+  if (github !== undefined && local !== undefined) {
+    return {
+      ok: false,
+      error: `An Order's Target Repos must all be on GitHub or all be Local repos, since a Local repo's merge Gate can't wait for Checks: ${github.targetRepo} is on GitHub and ${local.targetRepo} is a Local repo.`,
+    };
+  }
+  const [first] = chosen;
+  return { ok: true, targetRepos: chosen.map(({ targetRepo }) => targetRepo), ...(first?.localPath !== undefined && { localPath: first.localPath }) };
+}

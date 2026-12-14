@@ -1,5 +1,6 @@
 import {
   isAnswerItem,
+  proposedRepoOf,
   isSettledApproval,
   rejectionComment,
   scheduleWords,
@@ -64,6 +65,7 @@ import {
   renderRefusal,
   renderStatus,
   unescapeMrkdwn,
+  proposedRepoDecision,
 } from "./render.ts";
 import type { SlackApi } from "./slack-api.ts";
 
@@ -193,6 +195,8 @@ export interface SlackSurface {
 
 const MENTION = /<@[A-Z0-9]+>/g;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
+/** Every `repo:` in a mention: repeating it names several Target Repos (a multi-repo Order). */
+const TARGET_REPOS = /(?:^|\s)repo:(\S+)/gi;
 const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
 /** `cap $40` in an Order's thread sets its cap. */
@@ -335,6 +339,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "OrderCapChanged":
       case "OrderHeld":
       case "OrderReleased":
+      // An added Target Repo is told in the thread by the Factory's message.
+      case "TargetRepoAdded":
       case "SettingsChanged":
       case "AssistantConnectorsReported":
       // A schedule's approval reaches Slack as an Inbox item and its runs as Tasks; skips are only logged.
@@ -374,7 +380,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
   interface DecisionDetails {
     readonly comment?: string;
     readonly backTo?: string;
-    readonly rewrite?: { readonly request: string; readonly targetRepo: string };
+    readonly rewrite?: { readonly request: string } & ({ readonly targetRepo: string } | { readonly targetRepos: readonly string[] });
   }
 
   async function decide(
@@ -643,12 +649,13 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAbandonRefusal(result.error) });
         return;
       }
-      const targetRepo = TARGET_REPO.exec(text)?.[1] ?? "";
-      const request = text.replace(TARGET_REPO, " ").replace(/\s+/g, " ").trim();
+      const repos = [...text.matchAll(TARGET_REPOS)].map((match) => match[1]!);
+      const request = text.replace(TARGET_REPOS, " ").replace(/\s+/g, " ").trim();
       const result = await foreman.execute({
         type: "StartOrder",
         request,
-        targetRepo,
+        // One repo (or none) goes as it always has; a repeated repo: makes one Order on all of them.
+        ...(repos.length > 1 ? { targetRepos: repos } : { targetRepo: repos[0] ?? "" }),
         slackThread: { channel: event.channel, threadTs },
       });
       if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderRefusal(result.error) });
@@ -683,10 +690,14 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
           return;
         }
         if (!(await fromOwner(event.user, "change", { channel: event.channel, threadTs: event.thread_ts }))) return;
+        const text = unescapeMrkdwn(event.text);
+        // Only a round proposing a Target Repo reads “accept repo” / “decline repo” as the decision on it.
+        const decision = proposedRepoOf(order) === undefined ? undefined : proposedRepoDecision(text);
         const result = await foreman.execute({
           type: "Answer",
           orderId: order.id,
-          text: unescapeMrkdwn(event.text),
+          text,
+          ...(decision !== undefined && { proposedRepo: decision }),
           from: "slack",
         });
         if (!result.ok) {
@@ -788,7 +799,9 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (!(await fromOwner(userId, "change", context))) return;
-      await decide("approve", context.itemId, context, { rewrite: { request, targetRepo } });
+      // Several Target Repos are typed separated by commas; one is passed on as typed, as before.
+      const repos = targetRepo.split(",").map((repo) => repo.trim()).filter((repo) => repo !== "");
+      await decide("approve", context.itemId, context, { rewrite: { request, ...(repos.length > 1 ? { targetRepos: repos } : { targetRepo }) } });
     },
     stop: unsubscribe,
   };

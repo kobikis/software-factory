@@ -186,7 +186,11 @@ export {
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
-export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
+export { ORDER_PHASES, ORIGIN_NAMES, ticketRepo } from "./orders.ts";
+export { proposedRepoOf } from "./proposed-repo.ts";
+export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
+export { gateWaitsFor, hasRepoGates, mergeGateIn, orderRepoGates, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
+export type { RepoGateRow } from "./repo-gates.ts";
 export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
 export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
 export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
@@ -298,12 +302,15 @@ export type { RepoImageState, SandboxImageView } from "./sandbox-images.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
+export { READ_ONLY_REPOS_DIR, readOnlyRepoPath } from "./read-only-repos.ts";
 export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { warmInputPath, warmStep } from "./run-recipe.ts";
 export type { WarmStep } from "./run-recipe.ts";
 export { docsSection, finishCheckCommand } from "./run-recipe-docs.ts";
 export type { DocsSection, DocsSectionRead } from "./run-recipe-docs.ts";
+export { companionBoot, companionsSection } from "./run-recipe-companions.ts";
+export type { CompanionDeclaration, CompanionsSectionRead } from "./run-recipe-companions.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
 export type * from "./diff-check.ts";
@@ -445,7 +452,7 @@ export {
   mcpToolInputs,
   type McpToolInput,
 } from "./mcp-connection-words.ts";
-export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
-export type { CapEstimate } from "./cap-estimate.ts";
+export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, orderCapEstimate, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
+export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
 export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

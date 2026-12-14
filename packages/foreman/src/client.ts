@@ -41,7 +41,11 @@ export {
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
-export { ORIGIN_NAMES } from "./orders.ts";
+export { ORIGIN_NAMES, ticketRepo } from "./orders.ts";
+export { proposedRepoOf } from "./proposed-repo.ts";
+export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
+export { gateWaitsFor, hasRepoGates, mergeGateIn, orderRepoGates, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
+export type { RepoGateRow } from "./repo-gates.ts";
 export { crowdedAssistantSkills, crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
 export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export {
@@ -212,6 +216,7 @@ export {
   durationText,
   finishCheckText,
   orderCapUse,
+  orderCostByRepo,
   orderCostByRole,
   orderOrigin,
   orderPhaseSteps,
@@ -234,7 +239,7 @@ export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMo
 export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { ticketSequence } from "./touches.ts";
 export { capEstimateText } from "./cap-estimate.ts";
-export type { CapEstimate } from "./cap-estimate.ts";
+export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,

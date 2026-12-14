@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OrderView, TicketView } from "./index.ts";
-import { capEstimate, capEstimateText, ticketsCap } from "./cap-estimate.ts";
+import { capEstimate, capEstimateText, orderCapEstimate, ticketsCap } from "./cap-estimate.ts";
 
 const REPO = "kobikis/turncall";
 
@@ -11,6 +11,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: `order-${nextId}`,
     request: `Request ${nextId}`,
     targetRepo: REPO,
+    targetRepos: [fields.targetRepo ?? REPO],
     phase: "Closed",
     createdAt: "2026-12-01T10:00:00.000Z",
     conversation: [],
@@ -23,9 +24,9 @@ function order(fields: Partial<OrderView> = {}): OrderView {
   };
 }
 
-function ticket(state: TicketView["state"]): TicketView {
+function ticket(state: TicketView["state"], targetRepo = REPO): TicketView {
   nextId += 1;
-  return { id: `${nextId}`, title: "A Ticket", roles: ["backend"], blockedBy: [], state };
+  return { id: `${nextId}`, targetRepo, title: "A Ticket", roles: ["backend"], blockedBy: [], state };
 }
 
 /** A closed Order of the repo that landed `landed` Tickets for `usd` in all, closed on `day` of December. */
@@ -85,6 +86,107 @@ describe("the cap estimate at the spec Gate", () => {
     expect(capEstimateText({ targetRepo: REPO, perLandedTicketUsd: 8, orders: 1, defaultCapUsd: 20 })).toContain("over the last closed Order of kobikis/turncall");
     expect(capEstimateText({ targetRepo: REPO, orders: 0, defaultCapUsd: 20 })).toBe(
       "Estimate: none yet, kobikis/turncall has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies.",
+    );
+  });
+});
+
+const WEB = "kobikis/turncall-web";
+const usdCost = (estimatedUsd: number) => ({ inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd });
+
+/** A closed Order of REPO and WEB: what each repo's Runs spent, what the whole Order's Runs spent, and the Tickets each landed. */
+function closedMultiRepo(spent: { repo: number; web: number; orderWide: number }, landed: { repo: number; web: number }, day: number): OrderView {
+  const total = spent.repo + spent.web + spent.orderWide;
+  return order({
+    targetRepos: [REPO, WEB],
+    closedAt: `2026-12-${String(day).padStart(2, "0")}T12:00:00.000Z`,
+    tickets: [
+      ...Array.from({ length: landed.repo }, () => ticket("Done")),
+      ...Array.from({ length: landed.web }, () => ticket("Done", WEB)),
+      ticket("Failed", WEB),
+    ],
+    cost: {
+      total: usdCost(total),
+      byRole: [],
+      byRepo: [
+        { targetRepo: REPO, cost: usdCost(spent.repo) },
+        { targetRepo: WEB, cost: usdCost(spent.web) },
+      ],
+      orderWide: usdCost(spent.orderWide),
+    },
+  });
+}
+
+describe("each repo's share of a multi-repo Order", () => {
+  it("is what its Runs spent plus the whole Order's Runs split by the Tickets each repo landed", () => {
+    // REPO: ($4 + $4 × 2 of 4 landed) / 2 = $3; WEB: ($2 + $4 × 2 of 4) / 2 = $2.
+    const orders = [closedMultiRepo({ repo: 4, web: 2, orderWide: 4 }, { repo: 2, web: 2 }, 1)];
+
+    expect(capEstimate(orders, REPO, 20)).toEqual({ targetRepo: REPO, perLandedTicketUsd: 3, orders: 1, defaultCapUsd: 20 });
+    expect(capEstimate(orders, WEB, 20)).toEqual({ targetRepo: WEB, perLandedTicketUsd: 2, orders: 1, defaultCapUsd: 20 });
+  });
+
+  it("counts toward the median with the repo's own Orders", () => {
+    const orders = [closed(9, 1, 1, { targetRepo: WEB, targetRepos: [WEB], tickets: [ticket("Done", WEB)] }), closedMultiRepo({ repo: 1, web: 3, orderWide: 0 }, { repo: 1, web: 1 }, 2)];
+
+    expect(capEstimate(orders, WEB, 20)).toEqual({ targetRepo: WEB, perLandedTicketUsd: 6, orders: 2, defaultCapUsd: 20 });
+  });
+
+  it("says nothing about a repo that landed no Ticket in it", () => {
+    const orders = [closedMultiRepo({ repo: 5, web: 1, orderWide: 1 }, { repo: 1, web: 0 }, 1)];
+
+    expect(capEstimate(orders, WEB, 20)).toEqual({ targetRepo: WEB, orders: 0, defaultCapUsd: 20 });
+    expect(capEstimate(orders, REPO, 20).perLandedTicketUsd).toBe(6);
+  });
+});
+
+describe("a multi-repo Order's estimate", () => {
+  it("has each repo's own, first repo first", () => {
+    const orders = [closed(2, 1, 1), closed(9, 3, 2, { targetRepo: WEB, targetRepos: [WEB], tickets: [ticket("Done", WEB), ticket("Done", WEB), ticket("Done", WEB)] })];
+
+    expect(orderCapEstimate(orders, [REPO, WEB], 20)).toEqual({
+      targetRepo: REPO,
+      perLandedTicketUsd: 2,
+      orders: 1,
+      defaultCapUsd: 20,
+      byRepo: [
+        { targetRepo: REPO, perLandedTicketUsd: 2, orders: 1 },
+        { targetRepo: WEB, perLandedTicketUsd: 3, orders: 1 },
+      ],
+    });
+    expect(orderCapEstimate(orders, [REPO], 20)).toEqual(capEstimate(orders, REPO, 20));
+  });
+
+  it("says what each repo's is based on, and that the cap is their sum", () => {
+    expect(
+      capEstimateText({
+        targetRepo: REPO,
+        perLandedTicketUsd: 2,
+        orders: 1,
+        defaultCapUsd: 20,
+        byRepo: [
+          { targetRepo: REPO, perLandedTicketUsd: 2, orders: 1 },
+          { targetRepo: WEB, perLandedTicketUsd: 3, orders: 4 },
+        ],
+      }),
+    ).toBe(
+      "Estimate: $2.00 per landed Ticket for kobikis/turncall (the median over the last closed Order of it) and $3.00 per landed Ticket for kobikis/turncall-web (the median over the last 4 closed Orders of it). Without a cap of your own, the cap becomes the sum over the repos of 1.5 × that repo's Ticket count × its cost per landed Ticket when the Tickets are cut.",
+    );
+  });
+
+  it("says which repos have no history, so the default cap applies", () => {
+    expect(
+      capEstimateText({
+        targetRepo: REPO,
+        perLandedTicketUsd: 2,
+        orders: 1,
+        defaultCapUsd: 20,
+        byRepo: [
+          { targetRepo: REPO, perLandedTicketUsd: 2, orders: 1 },
+          { targetRepo: WEB, orders: 0 },
+        ],
+      }),
+    ).toBe(
+      "Estimate: none yet, kobikis/turncall-web has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies.",
     );
   });
 });

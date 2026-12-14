@@ -480,8 +480,10 @@ export interface AssistantActionProposal {
 /** An Order the Assistant suggests. Its text is untrusted: only the owner's approval or rewrite makes it an Order. */
 export interface AssistantOrderSuggestion {
   readonly request: string;
-  /** As `owner/name`, when the Assistant can tell. */
+  /** As `owner/name`, when the Assistant can tell. With several Target Repos, the first of them. */
   readonly targetRepo?: string;
+  /** Every Target Repo, first first, only when the suggestion names more than one (a multi-repo Order). */
+  readonly targetRepos?: readonly string[];
   /** Why it suggests it, such as the email it read. For the owner's eyes only. */
   readonly reason: string;
 }

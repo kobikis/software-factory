@@ -43,6 +43,15 @@ export interface RepoHost {
    */
   checks(targetRepo: string, number: string): Promise<PullRequestChecks>;
   /**
+   * The Checks on the default branch's commit that the merged pull request
+   * became (its merge commit), such as an image publish that runs on every
+   * push to main, with that commit as `head` when the host says. A
+   * multi-repo Order's Gates that depend on the repo wait for them. A host
+   * that registers CI late may report none right after the merge. A repo
+   * without CI on its default branch, or a Local repo, has none.
+   */
+  postMergeChecks(targetRepo: string, number: string): Promise<PullRequestChecks>;
+  /**
    * How big the pull request is: files changed, lines added and removed (on
    * GitHub, the PR's `changed_files`, `additions` and `deletions`). None where
    * the host doesn't say: a Delivered branch's size is in its `stat`.

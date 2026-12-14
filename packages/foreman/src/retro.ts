@@ -1,22 +1,24 @@
 import type { ForemanContext } from "./context.ts";
 import { BRAIN_PATHS } from "./brain.ts";
-import type { BrainChanges } from "./brain-changes.ts";
+import { lessonRepo, type BrainChanges } from "./brain-changes.ts";
 import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
 import { lessonBranch, lessonDeliveredBranch } from "./branches.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
-import { holdoutSuitePath, readHoldoutSuite, withScenariosInSuite } from "./holdout-suite.ts";
+import { holdoutSuitePath, readOrderSuite, withScenariosInCrossSuite, withScenariosInSuite, CROSS_REPO_SUITE_PATH } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
 import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
-import { ruleName, ruleRequest, shouldEnforce, takeDiffCheckRules, withDiffCheckRule, type ProposedRule } from "./lesson-rules.ts";
+import { hasRepoGates } from "./repo-gates.ts";
+import { blockAttribute, ruleName, ruleRequest, shouldEnforce, takeDiffCheckRules, withDiffCheckRule, type ProposedRule } from "./lesson-rules.ts";
 import { lineDiff } from "./line-diff.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
 import { testCommand, testSection, withTestSection } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
-import { errorText, plural, usd } from "./text.ts";
+import { errorText, listed, plural, usd } from "./text.ts";
+import { sameRepo, ticketName } from "./ticket-ids.ts";
 import { orderTimeReport, timeReportLines } from "./time-report.ts";
 
 import { RETRO_ROLE } from "./phase-roles.ts";
@@ -29,15 +31,19 @@ export const AGENT_INSTRUCTIONS = ["CLAUDE.md", "AGENTS.md"] as const;
 /** The title of the Retro's proposal to give a Run Recipe without one a Test section. */
 export const TEST_SECTION_LESSON = "Add a Test section to the Run Recipe";
 
-/** The block in which a Retro Run names the test command the Order's work left the repo with. */
-const TEST_COMMAND_BLOCK = /<test-command>([\s\S]*?)<\/test-command>/g;
+/** The block in which a Retro Run names the test command the Order's work left the repo with (a multi-repo Order's naming the repo). */
+const TEST_COMMAND_BLOCK = /<test-command((?:\s+[a-z]+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/test-command>/g;
 
-/** The test command a Retro Run named, if any, and its retro without the block. */
-function takeTestCommand(summary: string): { retro: string; command?: string } {
-  const named = [...summary.matchAll(TEST_COMMAND_BLOCK)].map((match) => match[1]!.trim());
-  const retro = summary.replace(TEST_COMMAND_BLOCK, "").trim();
-  const command = named.find((candidate) => candidate !== "" && !/^none\.?$/i.test(candidate));
-  return command === undefined ? { retro } : { retro, command };
+/** The test commands a Retro Run named, the first for each repo (none named: the Order's first), and its retro without the blocks. */
+function takeTestCommands(summary: string): { retro: string; commands: { readonly repo?: string; readonly command: string }[] } {
+  const commands: { repo?: string; command: string }[] = [];
+  for (const match of summary.matchAll(TEST_COMMAND_BLOCK)) {
+    const command = match[2]!.trim();
+    const repo = blockAttribute(match[1] ?? "", "repo") || undefined;
+    if (command === "" || /^none\.?$/i.test(command) || commands.some((named) => named.repo === repo)) continue;
+    commands.push({ ...(repo !== undefined && { repo }), command });
+  }
+  return { retro: summary.replace(TEST_COMMAND_BLOCK, "").trim(), commands };
 }
 
 /** True if the Run Recipe has no Test section that runs a command, so the finish check is skipped on the repo. */
@@ -64,9 +70,9 @@ export interface RetroDeps extends Pick<ForemanContext, "now" | "order" | "save"
 }
 
 /** The Run as one line of the record: who, on what, how it ended, and what it cost. */
-function runLine(run: RunView): string {
+function runLine(order: OrderView, run: RunView): string {
   const who = `${run.role.toUpperCase()}${run.reviewer ? " Reviewer" : ""}`;
-  const on = run.ticketId === undefined ? "" : ` on #${run.ticketId}${run.attempt !== undefined ? ` (attempt ${run.attempt})` : ""}`;
+  const on = run.ticketId === undefined ? "" : ` on ${ticketName(order, run.ticketId)}${run.attempt !== undefined ? ` (attempt ${run.attempt})` : ""}`;
   const verdict = run.verdict === undefined ? "" : `, ${run.verdict === "Passed" ? "passed" : "requested changes"}`;
   const failure = run.failure === undefined ? "" : `: ${run.failure}`;
   return `- ${run.id} ${who}${on}: ${run.status}${verdict}${failure} (${usd(run.cost?.estimatedUsd ?? 0)})`;
@@ -84,7 +90,7 @@ function ticketLines(order: OrderView): string[] {
       ...(ticket.fixesVerifyingRound !== undefined ? [`fixes Verifying round ${ticket.fixesVerifyingRound}`] : []),
       usd(ticket.cost?.estimatedUsd ?? 0),
     ];
-    return `- #${ticket.id} ${ticket.title} (${ticket.roles.join(", ")}): ${parts.join(", ")}`;
+    return `- ${ticketName(order, ticket.id)} ${ticket.title} (${ticket.roles.join(", ")}): ${parts.join(", ")}`;
   });
 }
 
@@ -113,8 +119,9 @@ function roundSummaries(order: OrderView): string[] {
  * the Dossier in the Brain for the rest. It never carries a Holdout Scenario.
  */
 export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}): string {
+  const multiRepo = order.targetRepos.length > 1;
   return [
-    skillPrompt("retro", `the Software Factory Order "${order.request}" on ${order.targetRepo}`),
+    skillPrompt("retro", `the Software Factory Order "${order.request}" on ${listed(order.targetRepos)}`),
     "",
     `The owner just merged this Order into main. Its Runs' sessions aren't on this machine, so your primary sources are the Order's record below${order.dossier ? `, its Dossier in the Brain at ${order.dossier} (read it with read_brain_page; it starts with the grilling transcript)` : ""} and its Tickets on the tracker.`,
     "You are read-only: don't change, commit or push anything. The owner isn't watching, so don't ask questions.",
@@ -122,14 +129,14 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     "## The Order's record",
     "",
     `- Request: ${order.request}`,
-    `- Target Repo: ${order.targetRepo}`,
+    multiRepo ? `- Target Repos: ${listed(order.targetRepos)}` : `- Target Repo: ${order.targetRepo}`,
     ...(order.spec ? [`- Spec: ${order.spec.title} (${order.spec.url})`] : []),
     "",
     "### Tickets",
     ...ticketLines(order),
     "",
     "### Runs",
-    ...order.runs.map(runLine),
+    ...order.runs.map((run) => runLine(order, run)),
     "",
     "### Verifying",
     ...roundSummaries(order),
@@ -140,8 +147,10 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     "## Lessons",
     "",
     "Propose each improvement worth keeping as a lesson, one block each in your final message:",
-    '<brain-proposal>{"kind": "lesson", "scope": "repo", "title": "…", "text": "markdown"}</brain-proposal>',
-    `Use "scope": "repo" for a lesson about ${order.targetRepo} alone: the owner gets it as a pull request against the repo's agent instructions (${AGENT_INSTRUCTIONS.join(" or ")}). Add "path": "<a markdown file in the repo>", e.g. "CODING_STANDARDS.md", to target another file instead.`,
+    ...(multiRepo ? repoLessonRequest(order) : [
+      '<brain-proposal>{"kind": "lesson", "scope": "repo", "title": "…", "text": "markdown"}</brain-proposal>',
+      `Use "scope": "repo" for a lesson about ${order.targetRepo} alone: the owner gets it as a pull request against the repo's agent instructions (${AGENT_INSTRUCTIONS.join(" or ")}). Add "path": "<a markdown file in the repo>", e.g. "CODING_STANDARDS.md", to target another file instead.`,
+    ]),
     'Use "scope": "factory" for a lesson about how the factory works across repos: it is kept in the Brain, and only the agents it is aimed at read it. Aim it with "audience" and "areas":',
     '<brain-proposal>{"kind": "lesson", "scope": "factory", "title": "…", "text": "markdown", "audience": ["implementer", "backend"], "areas": ["auth"]}</brain-proposal>',
     `- "audience": who reads it, any of ${LESSON_AUDIENCES.join(", ")}. A kind of Run (pm, implementer, reviewer, verifier) reaches every Run of that kind; a Role (backend, frontend, data, devops) reaches that Role's Implementers and Reviewers; a Lens (security, privacy, doubt, docs) reaches that Lens. Leave it out for everyone.`,
@@ -149,11 +158,32 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     "The owner approves or rejects each one.",
     "",
     // A lesson due a rule is offered only for the rule, so its count stops rising.
-    ...knownLessons((options.lessons ?? []).filter((lesson) => !(options.enforce?.lessons ?? []).some((due) => due.path === lesson.path))),
+    ...knownLessons(
+      (options.lessons ?? []).filter(
+        (lesson) => ![...(options.enforce?.lessons ?? []), ...(options.enforceIn ?? []).flatMap((due) => due.lessons)].some((due) => due.path === lesson.path),
+      ),
+    ),
     ...(options.enforce ? ruleRequest(options.enforce.lessons, order.targetRepo, options.enforce.settings, options.enforce.promoteAfter) : []),
+    ...(options.enforceIn ?? []).flatMap((due) => ruleRequest(due.lessons, due.targetRepo, due.settings, due.promoteAfter, true)),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
+    ...((options.testCommandRepos ?? []).length > 0 ? testCommandsRequest(options.testCommandRepos!) : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
   ].join("\n");
+}
+
+/**
+ * How a multi-repo Order's Retro files lessons: each repo lesson names the
+ * repo it is about, and a lesson about the contract between repos is a
+ * cross-repo decision, kept once in the Brain.
+ */
+function repoLessonRequest(order: OrderView): string[] {
+  const repos = order.targetRepos;
+  return [
+    `<brain-proposal>{"kind": "lesson", "scope": "repo", "repo": "${repos[0]}", "title": "…", "text": "markdown"}</brain-proposal>`,
+    `Use "scope": "repo" for a lesson about one of the Order's repos alone, and name that repo in "repo" (one of ${listed(repos)}): the owner gets it as a pull request against that repo's agent instructions (${AGENT_INSTRUCTIONS.join(" or ")}). Add "path": "<a markdown file in the repo>", e.g. "CODING_STANDARDS.md", to target another file instead.`,
+    "A lesson about the contract between two of the Order's repos (an endpoint and its caller, a payload's shape, the order they merge in) belongs to neither repo alone: propose it as a cross-repo decision, kept once in the Brain's decisions and naming the repos it binds:",
+    `<brain-proposal>{"kind": "decision", "repos": [${repos.slice(0, 2).map((repo) => JSON.stringify(repo)).join(", ")}], "title": "…", "text": "markdown"}</brain-proposal>`,
+  ];
 }
 
 /** What the Retro prompt asks for besides lessons. */
@@ -164,6 +194,10 @@ export interface RetroPromptOptions {
   readonly lessons?: readonly BrainLesson[];
   /** Lessons that recurred `promoteAfter` times, for which the Retro is asked for Diff check rules against the Run Recipe's settings. */
   readonly enforce?: { readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number };
+  /** A multi-repo Order's: the repos whose Run Recipe has no Test section, for each of which the Retro is asked for the test command. */
+  readonly testCommandRepos?: readonly string[];
+  /** A multi-repo Order's `enforce`, per repo: the lessons due a rule there, against that repo's Run Recipe's settings. */
+  readonly enforceIn?: readonly { readonly targetRepo: string; readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number }[];
 }
 
 /** The Brain's lessons by id, the most-recurring first, and how to say this Order repeated one. */
@@ -194,6 +228,30 @@ function testCommandRequest(): string[] {
   ];
 }
 
+/** Asks a multi-repo Order's Retro Run for the test command of each of `repos`, whose Run Recipes have no Test section. */
+function testCommandsRequest(repos: readonly string[]): string[] {
+  return [
+    "## The Run Recipes' Test sections",
+    "",
+    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) of ${listed(repos)} on main has no Test section, so every Implementer Run on ${repos.length === 1 ? "that repo" : "those repos"} finishes without the factory's finish check.`,
+    "For each of them whose merged code now has a way to run its tests (a `test` script in package.json, pytest, a Makefile `test` target, ...), name the one command that runs them from a fresh clone inside the sandbox, installing what it needs, in a block of its own in your final message naming the repo:",
+    `<test-command repo="${repos[0]}">npm ci && npm test</test-command>`,
+    "Name only a command the code on main really has, and leave the block out for a repo that has no tests. The owner approves adding it to that repo's Run Recipe as its Test section.",
+    "",
+  ];
+}
+
+/** "Holdout Suite of a", or "Holdout Suites of a and b". */
+function suitesName(repos: readonly string[]): string {
+  if (repos.length === 1) return `Holdout Suite of ${repos[0]}`;
+  return `Holdout Suites of ${repos.slice(0, -1).join(", ")} and ${repos.at(-1)}`;
+}
+
+/** What the closing message says of the scenarios that joined the Holdout Suite: nothing when none did. */
+function joinedText({ added, repos }: { readonly added: number; readonly repos: readonly string[] }): string {
+  return added > 0 ? ` ${plural(added, "Holdout Scenario")} joined the ${suitesName(repos)}.` : "";
+}
+
 /**
  * After the merge Gate merges: a Retro Run on Matt Pocock's retro skill
  * proposes lessons, which wait in the Inbox (ADR-0003). When it ends, the
@@ -210,12 +268,9 @@ export function createRetro(deps: RetroDeps) {
     await deps.startWhenAllowed(deps.order(orderId), async () => {
       const order = deps.order(orderId);
       if (order.phase !== "Retro") return;
-      const recipe = await runRecipe(order.targetRepo);
       const lessons = await readBrainLessons(brain);
       const promoteAfter = deps.promoteAfter();
-      const settings = diffCheckSettings(recipe);
-      const enforce = { lessons: lessons.filter((lesson) => shouldEnforce(lesson, order.targetRepo, promoteAfter, settings)), settings, promoteAfter };
-      const prompt = retroPrompt(order, { asksForTestCommand: lacksTestSection(recipe), lessons, enforce });
+      const prompt = retroPrompt(order, await retroAsks(order, lessons, promoteAfter));
       const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt, readOnly: true });
       if (runId === undefined) {
         await close(orderId, "The Retro Run couldn't start, so there is no retro.");
@@ -223,6 +278,26 @@ export function createRetro(deps: RetroDeps) {
       }
       retroRuns.set(runId, orderId);
     });
+  }
+
+  /** What the Retro is asked besides lessons, from each Target Repo's Run Recipe: a Test section where it has none, Diff check rules for lessons due them there. */
+  async function retroAsks(order: OrderView, lessons: readonly BrainLesson[], promoteAfter: number): Promise<RetroPromptOptions> {
+    if (order.targetRepos.length === 1) {
+      const recipe = await runRecipe(order.targetRepo);
+      const settings = diffCheckSettings(recipe);
+      const enforce = { lessons: lessons.filter((lesson) => shouldEnforce(lesson, order.targetRepo, promoteAfter, settings)), settings, promoteAfter };
+      return { asksForTestCommand: lacksTestSection(recipe), lessons, enforce };
+    }
+    const testCommandRepos: string[] = [];
+    const enforceIn: NonNullable<RetroPromptOptions["enforceIn"]>[number][] = [];
+    for (const targetRepo of order.targetRepos) {
+      const recipe = await runRecipe(targetRepo);
+      if (lacksTestSection(recipe)) testCommandRepos.push(targetRepo);
+      const settings = diffCheckSettings(recipe);
+      const due = lessons.filter((lesson) => shouldEnforce(lesson, targetRepo, promoteAfter, settings));
+      if (due.length > 0) enforceIn.push({ targetRepo, lessons: due, settings, promoteAfter });
+    }
+    return { lessons, testCommandRepos, enforceIn };
   }
 
   /** True if the Run is a Retro Run. */
@@ -233,8 +308,8 @@ export function createRetro(deps: RetroDeps) {
   /** The Retro Run finished: what it said is the retro, and a test command or Diff check rules it named may become proposals. */
   async function finished(orderId: string, runId: string, summary: string): Promise<void> {
     retroRuns.delete(runId);
-    const named = takeTestCommand(summary);
-    if (named.command !== undefined) await proposeTestSection(orderId, runId, named.command);
+    const named = takeTestCommands(summary);
+    for (const { command, repo } of named.commands) await proposeTestSection(orderId, runId, command, repo);
     const { retro, rules } = takeDiffCheckRules(named.retro);
     for (const rule of rules) await proposeRule(orderId, runId, rule);
     await close(orderId, retro === "" ? "The Retro Run finished without a retro." : retro);
@@ -250,7 +325,8 @@ export function createRetro(deps: RetroDeps) {
     const order = deps.order(orderId);
     const run = order.runs.find((candidate) => candidate.id === runId);
     if (run === undefined) return;
-    const checked = await checkRule(order, rule);
+    const targetRepo = repoNamed(order, rule.repo);
+    const checked = targetRepo === undefined ? { ok: false as const, why: `${rule.repo} isn't one of the Order's Target Repos` } : await checkRule(order, rule, targetRepo);
     if (!checked.ok) {
       await deps.post(order, { author: "Factory", text: `Ignored the Diff check rule the Retro Run proposed for the lesson ${rule.lesson || "it didn't name"}: ${checked.why}.` });
       return;
@@ -259,7 +335,15 @@ export function createRetro(deps: RetroDeps) {
     await deps.brainChanges.queueFromFactory(
       order,
       run,
-      { kind: "lesson", scope: "repo", path: ONBOARDING_FILES.runRecipe, title: lesson.title, text: changed.line, enforces: rule.lesson },
+      {
+        kind: "lesson",
+        scope: "repo",
+        path: ONBOARDING_FILES.runRecipe,
+        title: lesson.title,
+        text: changed.line,
+        enforces: rule.lesson,
+        ...(order.targetRepos.length > 1 && { repo: targetRepo! }),
+      },
       { path: ONBOARDING_FILES.runRecipe, lines: lineDiff(recipe, changed.recipe) },
     );
   }
@@ -268,6 +352,7 @@ export function createRetro(deps: RetroDeps) {
   async function checkRule(
     order: OrderView,
     rule: ProposedRule,
+    targetRepo: string,
   ): Promise<{ ok: true; lesson: BrainLesson; recipe: string; changed: { recipe: string; line: string } } | { ok: false; why: string }> {
     const path = isLessonId(rule.lesson) ? lessonPagePath(rule.lesson) : undefined;
     const page = path === undefined ? undefined : await brain.read(path);
@@ -275,11 +360,17 @@ export function createRetro(deps: RetroDeps) {
     const lesson = readLessonPage(path, page);
     const promoteAfter = deps.promoteAfter();
     if (lesson.recurrences < promoteAfter) return { ok: false, why: `it recurred ${plural(lesson.recurrences, "time")}, fewer than the ${promoteAfter} that make a rule` };
-    const recipe = await runRecipe(order.targetRepo);
-    if (!shouldEnforce(lesson, order.targetRepo, promoteAfter, diffCheckSettings(recipe))) return { ok: false, why: `the Run Recipe of ${order.targetRepo} already enforces it` };
-    if (recipe === undefined) return { ok: false, why: `${order.targetRepo} has no Run Recipe to add it to` };
+    const recipe = await runRecipe(targetRepo);
+    if (!shouldEnforce(lesson, targetRepo, promoteAfter, diffCheckSettings(recipe))) return { ok: false, why: `the Run Recipe of ${targetRepo} already enforces it` };
+    if (recipe === undefined) return { ok: false, why: `${targetRepo} has no Run Recipe to add it to` };
     const changed = withDiffCheckRule(recipe, rule.line);
     return changed.ok ? { ok: true, lesson, recipe, changed } : { ok: false, why: changed.error };
+  }
+
+  /** The Target Repo a Retro block names, as the Order spells it (none named: the Order's first), or undefined if it isn't one of the Order's. */
+  function repoNamed(order: OrderView, repo: string | undefined): string | undefined {
+    if (repo === undefined) return order.targetRepo;
+    return order.targetRepos.find((candidate) => sameRepo(candidate, repo));
   }
 
   /** The Target Repo's Run Recipe on its default branch, or undefined if it has none or it can't be read. */
@@ -297,10 +388,15 @@ export function createRetro(deps: RetroDeps) {
    * If the Run Recipe on the default branch still has no Test section, adding
    * one waits in the Inbox like any repo lesson.
    */
-  async function proposeTestSection(orderId: string, runId: string, command: string): Promise<void> {
+  async function proposeTestSection(orderId: string, runId: string, command: string, named?: string): Promise<void> {
     const order = deps.order(orderId);
     const run = order.runs.find((candidate) => candidate.id === runId);
-    if (run === undefined || !lacksTestSection(await runRecipe(order.targetRepo))) return;
+    const targetRepo = repoNamed(order, named);
+    if (targetRepo === undefined) {
+      await deps.post(order, { author: "Factory", text: `Ignored the test command the Retro Run named for ${named}: it isn't one of the Order's Target Repos.` });
+      return;
+    }
+    if (run === undefined || !lacksTestSection(await runRecipe(targetRepo))) return;
     if (/```|~~~/.test(command) || command.length > 1000) {
       await deps.post(order, { author: "Factory", text: "Ignored the test command the Retro Run named: it isn't a plain command." });
       return;
@@ -311,6 +407,8 @@ export function createRetro(deps: RetroDeps) {
       path: ONBOARDING_FILES.runRecipe,
       title: TEST_SECTION_LESSON,
       text: testSection(command),
+      // A multi-repo Order's goes to the repo the Retro named, whose Run Recipe has no Test section.
+      ...(order.targetRepos.length > 1 && { repo: targetRepo }),
     });
   }
 
@@ -330,7 +428,7 @@ export function createRetro(deps: RetroDeps) {
   async function scenariosOf(order: OrderView): Promise<{ own: readonly HoldoutScenario[]; all: readonly HoldoutScenario[] }> {
     try {
       const own = order.holdout ? readHoldoutPage((await ports.brainStore.read(order.holdout.path)) ?? "") : [];
-      const suite = readHoldoutSuite(await ports.brainStore.read(holdoutSuitePath(order.targetRepo)));
+      const { scenarios: suite } = await readOrderSuite((path) => ports.brainStore.read(path), order.targetRepos);
       return { own, all: [...own, ...suite] };
     } catch (error) {
       console.error(`Foreman could not read the Holdout Scenarios of Order ${order.id}`, error);
@@ -346,15 +444,18 @@ export function createRetro(deps: RetroDeps) {
     await finishDossier(order, retro, all);
     const joined = await growSuite(order, own);
     const pullRequest = order.mergeGate?.pullRequest;
+    // A multi-repo Order's Dossier lists each repo's PR under this line.
     await deps.brainChanges.closeDossierOf(
       deps.order(orderId),
-      !pullRequest
-        ? "Closed"
-        : `Merged into main from ${pullRequestName(pullRequest, "parenthesized")}; closed`,
+      hasRepoGates(order)
+        ? "Merged into main; closed"
+        : !pullRequest
+          ? "Closed"
+          : `Merged into main from ${pullRequestName(pullRequest, "parenthesized")}; closed`,
     );
     const closed = deps.save({ ...deps.order(orderId), phase: "Closed", closedAt: deps.now() });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
-    const suite = joined > 0 ? ` ${plural(joined, "Holdout Scenario")} joined the Holdout Suite of ${order.targetRepo}.` : "";
+    const suite = joinedText(joined);
     await deps.post(closed, { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });
   }
 
@@ -375,7 +476,7 @@ export function createRetro(deps: RetroDeps) {
         "",
         "## Run outcomes",
         "",
-        ...order.runs.map(runLine),
+        ...order.runs.map((run) => runLine(order, run)),
         "",
         "## Verifying rounds",
         "",
@@ -441,7 +542,7 @@ export function createRetro(deps: RetroDeps) {
         `### Round ${round.number}: ${passed} of ${round.results.length} Holdout Scenarios passed`,
         "",
         ...round.results.map((result) => {
-          const fix = result.fixTicketId === undefined ? "" : ` Fix Ticket #${result.fixTicketId}.`;
+          const fix = result.fixTicketId === undefined ? "" : ` Fix Ticket ${ticketName(order, result.fixTicketId)}.`;
           return `- ${result.scenarioId}: ${result.passed ? "passed" : "failed"}. ${withholdScenarioText(result.evidence, scenarios)}${fix}`;
         }),
         "",
@@ -449,19 +550,49 @@ export function createRetro(deps: RetroDeps) {
     });
   }
 
-  /** The Order's scenarios that passed its last Verifying round join its Target Repo's Holdout Suite. Returns how many joined. */
-  async function growSuite(order: OrderView, own: readonly HoldoutScenario[]): Promise<number> {
+  /**
+   * The Order's scenarios that passed its last Verifying round join the
+   * Holdout Suite, in one commit: a scenario needing one repo that repo's
+   * suite page, one needing several the cross-repo suite, kept there once for
+   * every repo it names (#212). Returns how many joined and the repos whose
+   * suites they joined.
+   */
+  async function growSuite(order: OrderView, own: readonly HoldoutScenario[]): Promise<{ readonly added: number; readonly repos: readonly string[] }> {
+    const none = { added: 0, repos: [] };
     const last = [...(order.holdout?.rounds ?? [])].reverse().find((round) => round.results)?.results ?? [];
     const passing = own.filter((scenario) => last.some((result) => result.scenarioId === scenario.id && result.passed));
-    if (passing.length === 0) return 0;
+    if (passing.length === 0) return none;
+    // A scenario saved without repos needs only the Order's repo (it was saved before Orders had several).
+    const reposOf = (scenario: HoldoutScenario) => scenario.repos ?? [order.targetRepo];
     try {
-      const { page, added } = withScenariosInSuite(await brain.read(holdoutSuitePath(order.targetRepo)), order, passing);
-      if (added === 0) return 0;
-      await brain.commit({ message: `Add ${plural(added, "Holdout Scenario")} from "${order.request}" to the Holdout Suite of ${order.targetRepo}`, pages: [page] });
-      return added;
+      const pages = [];
+      let added = 0;
+      const repos = new Set<string>();
+      for (const repo of order.targetRepos) {
+        const joining = passing.filter((scenario) => reposOf(scenario).length === 1 && reposOf(scenario)[0] === repo);
+        if (joining.length === 0) continue;
+        const grown = withScenariosInSuite(await brain.read(holdoutSuitePath(repo)), repo, order, joining);
+        if (grown.added === 0) continue;
+        pages.push(grown.page);
+        added += grown.added;
+        repos.add(repo);
+      }
+      const crossRepo = passing.filter((scenario) => reposOf(scenario).length > 1);
+      if (crossRepo.length > 0) {
+        const grown = withScenariosInCrossSuite(await brain.read(CROSS_REPO_SUITE_PATH), order, crossRepo);
+        if (grown.added > 0) {
+          pages.push(grown.page);
+          added += grown.added;
+          for (const scenario of crossRepo) for (const repo of reposOf(scenario)) repos.add(repo);
+        }
+      }
+      if (added === 0) return none;
+      const joinedRepos = order.targetRepos.filter((repo) => repos.has(repo));
+      await brain.commit({ message: `Add ${plural(added, "Holdout Scenario")} from "${order.request}" to the ${suitesName(joinedRepos)}`, pages });
+      return { added, repos: joinedRepos };
     } catch (error) {
       await deps.post(order, { author: "Factory", text: `Couldn't add the Order's Holdout Scenarios to the Holdout Suite: ${errorText(error)}` });
-      return 0;
+      return none;
     }
   }
 
@@ -475,8 +606,9 @@ export function createRetro(deps: RetroDeps) {
     if (proposal.kind !== "lesson") throw new Error("Only a lesson goes to a Target Repo.");
     const order = deps.order(item.orderId);
     if (proposal.enforces !== undefined) return deliverRule(order, { ...proposal, enforces: proposal.enforces }, item, approval);
-    const path = proposal.path ?? (await instructionsFile(order.targetRepo));
-    const existing = (await ports.repoHost.readFile(order.targetRepo, path)) ?? "";
+    const targetRepo = lessonRepo(proposal, order);
+    const path = proposal.path ?? (await instructionsFile(targetRepo));
+    const existing = (await ports.repoHost.readFile(targetRepo, path)) ?? "";
     let content: string;
     if (isTestSectionLesson(proposal, path)) {
       if (!lacksTestSection(existing)) throw new Error("the Run Recipe on the default branch already has a Test section; reject this proposal");
@@ -486,9 +618,9 @@ export function createRetro(deps: RetroDeps) {
       content = existing.trim() === "" ? section : `${existing.trimEnd()}\n\n${section}`;
     }
     const branch = lessonBranch(order.id, item.id);
-    await ports.repo.commitFiles(order.targetRepo, { branch, message: `Add a lesson: ${proposal.title}`, files: { [path]: content } });
+    await ports.repo.commitFiles(targetRepo, { branch, message: `Add a lesson: ${proposal.title}`, files: { [path]: content } });
     const pullRequest = await ports.repoHost.proposeBranch({
-      targetRepo: order.targetRepo,
+      targetRepo,
       branch,
       title: `Lesson: ${proposal.title}`,
       body: [
@@ -504,7 +636,7 @@ export function createRetro(deps: RetroDeps) {
       author: "Factory",
       text: isDelivered(pullRequest)
         ? deliveredText(`the lesson "${proposal.title}"`, pullRequest.delivered)
-        : `Opened PR #${pullRequest.number} on ${order.targetRepo} with the lesson "${proposal.title}".`,
+        : `Opened PR #${pullRequest.number} on ${targetRepo} with the lesson "${proposal.title}".`,
       from: approval.from,
     });
     return pullRequest;
@@ -523,14 +655,15 @@ export function createRetro(deps: RetroDeps) {
     approval: { readonly at: string; readonly from: Surface },
   ): Promise<RepoPullRequest> {
     const path = ONBOARDING_FILES.runRecipe;
-    const recipe = await ports.repoHost.readFile(order.targetRepo, path);
-    if (recipe === undefined) throw new Error(`${order.targetRepo} has no Run Recipe on its default branch any more`);
+    const targetRepo = lessonRepo(proposal, order);
+    const recipe = await ports.repoHost.readFile(targetRepo, path);
+    if (recipe === undefined) throw new Error(`${targetRepo} has no Run Recipe on its default branch any more`);
     const changed = withDiffCheckRule(recipe, proposal.text);
     if (!changed.ok) throw new Error(`the rule no longer fits the Run Recipe on the default branch (${changed.error}); reject this proposal`);
     const branch = lessonBranch(order.id, item.id);
-    await ports.repo.commitFiles(order.targetRepo, { branch, message: `Add a Diff check rule: ${proposal.title}`, files: { [path]: changed.recipe } });
+    await ports.repo.commitFiles(targetRepo, { branch, message: `Add a Diff check rule: ${proposal.title}`, files: { [path]: changed.recipe } });
     const pullRequest = await ports.repoHost.proposeBranch({
-      targetRepo: order.targetRepo,
+      targetRepo,
       branch,
       title: `Diff check rule: ${proposal.title}`,
       body: [
@@ -545,11 +678,11 @@ export function createRetro(deps: RetroDeps) {
     const what = `the Diff check rule for the lesson "${proposal.title}"`;
     await deps.post(deps.order(order.id), {
       author: "Factory",
-      text: isDelivered(pullRequest) ? deliveredText(what, pullRequest.delivered) : `Opened PR #${pullRequest.number} on ${order.targetRepo} with ${what}.`,
+      text: isDelivered(pullRequest) ? deliveredText(what, pullRequest.delivered) : `Opened PR #${pullRequest.number} on ${targetRepo} with ${what}.`,
       from: approval.from,
     });
     try {
-      await deps.brainChanges.markEnforced(proposal.enforces, order.targetRepo, ruleName(changed.line));
+      await deps.brainChanges.markEnforced(proposal.enforces, targetRepo, ruleName(changed.line));
     } catch (error) {
       await deps.post(deps.order(order.id), { author: "Factory", text: `Couldn't mark the lesson "${proposal.title}" enforced in the Brain: ${errorText(error)}` });
     }

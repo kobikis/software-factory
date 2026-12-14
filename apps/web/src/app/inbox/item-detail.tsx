@@ -28,6 +28,7 @@ import {
   scheduleWhen,
   usd,
   SETTINGS_PAGES,
+  ticketName,
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
@@ -40,6 +41,7 @@ import { ItemControls, type ItemControlsHandle } from "./item-controls";
 import { TONE_CLASSES } from "@/lib/tones";
 import { kindStyle } from "./kind-style";
 import { MergeGateDetail } from "./merge-gate-detail";
+import { ChecksList } from "../checks-list";
 
 /**
  * The selected item in full: its kind, title and Order, what it holds (each
@@ -81,7 +83,8 @@ export function ItemDetail({
           {order && (
             <>
               <span aria-hidden>·</span>
-              <span className="font-mono text-foreground/80">{order.targetRepo}</span>
+              {/* A multi-repo Order's merge Gate is about one of its repos. */}
+              <span className="font-mono text-foreground/80">{item.kind === "MergeGate" && item.targetRepo !== undefined ? item.targetRepo : order.targetRepo}</span>
             </>
           )}
           <span aria-hidden>·</span>
@@ -172,6 +175,13 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             </a>
             : {item.spec.title}
           </Para>
+          {item.targetRepos && <Para testId="spec-gate-repos">Target Repos: {item.targetRepos.join(", ")}</Para>}
+          {item.mergeOrder && (
+            <div data-testid="spec-gate-merge-order" className="flex flex-col gap-1">
+              <Para>Merge order, and why each repo is safe on its own in it:</Para>
+              <Markdown source={item.mergeOrder} renderLink={webLink} />
+            </div>
+          )}
           {item.estimate && <Para testId="spec-gate-estimate">{capEstimateText(item.estimate)}</Para>}
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
             <Markdown source={item.spec.body} renderLink={webLink} />
@@ -184,7 +194,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         <div className="flex flex-col gap-3">
           {item.kind === "Question" && (
             <Para>
-              Ticket #{item.ticketId} · the Run waits for your answer.
+              Ticket {order ? ticketName(order, item.ticketId) : `#${item.ticketId}`} · the Run waits for your answer.
             </Para>
           )}
           {item.preamble && <Prose source={item.preamble} />}
@@ -386,6 +396,19 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           Couldn&apos;t deliver branch <code className="font-mono text-sm">{item.branch}</code> into your folder ({plural(item.tries, "try", "tries")}):{" "}
           {item.reason} The factory tries again at <When at={item.nextTryAt} testId="delivery-next-try" />.
         </Para>
+      );
+    case "PostMergeChecks":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="post-merge-checks">
+            <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+              PR #{item.pullRequest.number}
+            </a>{" "}
+            merged into <code className="font-mono text-sm">{item.targetRepo}</code>&apos;s main, and its Checks there didn&apos;t pass. The merge Gate of{" "}
+            {item.waiting.join(" and ")} waits for them.
+          </Para>
+          <ChecksList checks={item.checks} />
+        </div>
       );
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;

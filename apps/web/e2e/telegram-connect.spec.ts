@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
@@ -215,6 +216,24 @@ test("approval buttons: only the owner's press counts, and the decision reaches 
   await expect
     .poll(async () => (await fakeTelegram(api)).messages.find((message) => message.messageId === suggestion.messageId)?.text)
     .toMatch(/\nDismissed\. Resolved in Telegram\.$/);
+});
+
+test("a repeated repo: makes one Order suggestion on every repo, and Start Order starts one Order on all of them", async ({ page, request: api }) => {
+  const id = randomUUID().slice(0, 8);
+  const [apiRepo, webRepo] = [`kobikis/tg-api-${id}`, `kobikis/tg-web-${id}`];
+  await say(api, OWNER, `suggest an Order: Add a CSV export ${id} repo:${apiRepo} repo:${webRepo}`);
+  const suggestion = await proposal(api, `Add a CSV export ${id}`);
+  expect(suggestion.text).toContain(`Target Repos: ${apiRepo}, ${webRepo}`);
+
+  await press(api, OWNER, suggestion.messageId, suggestion.buttons![0]![0]!.callback_data);
+
+  await expect
+    .poll(async () => (await fakeTelegram(api)).messages.find((message) => message.messageId === suggestion.messageId)?.text)
+    .toMatch(/\nOrder started\. Resolved in Telegram\.$/);
+  await page.goto(`${factory.url}/`);
+  const row = page.getByRole("listitem").filter({ hasText: `Add a CSV export ${id}` });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByTestId("target-repo")).toHaveText(`${apiRepo}, ${webRepo}`);
 });
 
 test("urgent news from the Assistant's heartbeat comes to the owner's chat", async ({ request: api }) => {

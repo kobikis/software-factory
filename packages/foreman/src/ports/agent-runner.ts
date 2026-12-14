@@ -221,6 +221,77 @@ export interface RunRequest {
    * branch aren't the Run's: the runner leaves them out of `RunFinished.commits`.
    */
   readonly mergeAtStart?: string;
+  /**
+   * A Verifier Run's Companion repos (#203): the apps of other repos its
+   * Target Repo's app needs running, from its Run Recipe's Companions
+   * section. Before each of the Run's turns, the runner starts each one in a
+   * sandbox of its own, from `ref`, in `image`, booted with `boot`, and
+   * waits until it passes its health check and listens on `port`, where the
+   * Run's own sandbox reaches it as `localhost:<port>`; it stops them when
+   * the turn ends. One that doesn't come up fails the Run with
+   * a reason naming its repo. Finish checks and other Runs have none.
+   */
+  readonly companions?: readonly CompanionApp[];
+  /**
+   * Other repos the Run may read but never change, such as a multi-repo
+   * Order's other Target Repos for its PM (#204) and Implementers (#208).
+   * Before each of the Run's turns, the runner checks each one out as it
+   * stands then, from its `commit`, else its `branch`, else its default
+   * branch, and mounts it read-only at `readOnlyRepoPath(repo)`; it removes
+   * the copy when the turn ends. None: the Run sees only its Target Repo.
+   */
+  readonly readOnlyRepos?: readonly ReadOnlyRepo[];
+}
+
+/** A repo a Run reads but never changes, mounted read-only in its sandbox at `readOnlyRepoPath(repo)`. */
+export interface ReadOnlyRepo {
+  /** The repo, as `owner/name` or a Local repo's `local/…`. */
+  readonly repo: string;
+  /**
+   * A branch of the repo's clone to read it from, such as the Order's
+   * Integration Branch there. None: its default branch as its host has it
+   * when the turn starts.
+   */
+  readonly branch?: string;
+  /** The exact commit to read it at, which wins over `branch`: a copy pinned to where the repo stood when the Run started. */
+  readonly commit?: string;
+}
+
+/** A Companion repo's app, as a Verifier Run's runner starts it beside the Run's sandbox. */
+export interface CompanionApp {
+  /** The Companion repo, as `owner/name`. */
+  readonly repo: string;
+  /**
+   * The branch of the Companion repo its app runs from. None: the repo's
+   * default branch as it is on its host when the turn starts. (A Companion
+   * repo the Order changes will run from the Order's Integration Branch
+   * there, #212.)
+   */
+  readonly ref?: string;
+  /** Its Repo image (ADR-0018): the image its own Runs start in now. */
+  readonly image: string;
+  /** The port its app must listen on, from the Companions section. */
+  readonly port: number;
+  /** How its app is started, from its own Run Recipe on its default branch. */
+  readonly boot: CompanionBoot;
+  /**
+   * The dev values of its own Run Recipe's Required secrets, by name: for
+   * its app's process only, never the Verifier's, and never saved, logged or
+   * baked into an image (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+/** The shell commands that start a Companion repo's app, from its Run Recipe, run from its repo's root. */
+export interface CompanionBoot {
+  /** Its Boot command, which keeps running: started in the background. */
+  readonly boot: string;
+  /** Its Seed command, run once Boot has started; none when the recipe says None. */
+  readonly seed?: string;
+  /** Its Health check command, tried until it passes. */
+  readonly healthCheck: string;
+  /** How long the health check may take to pass, in seconds. */
+  readonly healthCheckSeconds: number;
 }
 
 /** What a resumed turn gets besides the owner's reply. */
@@ -457,6 +528,12 @@ export type BrainProposal =
       readonly title: string;
       readonly text: string;
       readonly corrects?: string;
+      /**
+       * The Order's Target Repos the decision is about, two or more: a
+       * contract between them (an endpoint and its caller, the merge order).
+       * Only a multi-repo Order's Runs name them.
+       */
+      readonly repos?: readonly string[];
     }
   | {
       /** A new line for the owner's working preferences. */
@@ -475,6 +552,12 @@ export type BrainProposal =
       readonly text: string;
       readonly scope?: LessonScope;
       readonly path?: string;
+      /**
+       * The Target Repo a repo lesson is about. A multi-repo Order's repo
+       * lesson must name one of its repos; a one-repo Order's defaults to its
+       * repo, and the Foreman leaves the field out then.
+       */
+      readonly repo?: string;
       /** Who a Brain lesson is for; untagged means everyone. A repo lesson has none: every agent reads the repo's instructions. */
       readonly audience?: readonly LessonAudience[];
       /** Which areas of code a Brain lesson applies to; untagged means all. */

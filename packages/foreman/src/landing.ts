@@ -1,16 +1,17 @@
 import type { ForemanContext } from "./context.ts";
 import { landTicketRun } from "./integration.ts";
-import type { OrderView, TicketView } from "./orders.ts";
+import { ticketRepo, type OrderView, type TicketView } from "./orders.ts";
 import type { CommitSummary, Repo, Ticket, Tracker } from "./ports/index.ts";
 import type { ConflictPass, ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
 import { conflictSignature, sameSignature } from "./failure-signatures.ts";
 import type { FailRunOptions } from "./retries.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export interface LandingDeps extends Pick<ForemanContext, "order" | "post"> {
   readonly repo: Repo;
   /** The tracker of an Order's Target Repo. */
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   /** Starts the Run now if the Order may start Runs, or holds it until it may. */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /** Starts another Implementer pass of the Ticket's current attempt for this reason. Returns its Run's id, or undefined. */
@@ -74,10 +75,10 @@ export function createLanding(deps: LandingDeps) {
     let outcome;
     try {
       outcome = await deps.repo.refreshBranch(
-        order.targetRepo,
+        ticket.targetRepo,
         branch,
         into,
-        `Merge the Integration Branch into Ticket #${ticket.id}'s branch\n\nFrom ${into}, before ${ticket.title} lands.`,
+        `Merge the Integration Branch into Ticket ${ticketName(order, ticket.id)}'s branch\n\nFrom ${into}, before ${ticket.title} lands.`,
       );
     } catch (error) {
       const reason = `Couldn't merge the Integration Branch ${into} into ${branch}: ${errorText(error)}`;
@@ -103,15 +104,15 @@ export function createLanding(deps: LandingDeps) {
     const sorted = signature.subject;
     const inARow = conflictPassesInARow(order, ticketId, implementerRunId, sorted);
     if (inARow >= MAX_CONFLICT_PASSES_IN_A_ROW || (await unresolved(order, ticketId, implementerRunId, sorted))) {
-      const reason = `Its conflict pass ended with Ticket #${ticketId}'s branch still conflicting with the Integration Branch in ${sorted.join(", ")}.`;
+      const reason = `Its conflict pass ended with Ticket ${ticketName(order, ticketId)}'s branch still conflicting with the Integration Branch in ${sorted.join(", ")}.`;
       await deps.failRun(implementerRunId, reason, { signature, repeated: true, ...(inARow > 2 && { times: inARow }) });
       return;
     }
     const ticket = ticketOf(order, ticketId);
-    const text = `Ticket #${ticketId}'s branch conflicts with the Integration Branch in ${sorted.join(", ")}. A conflict pass resolves it, with the merge in progress; that isn't a failed attempt.`;
+    const text = `Ticket ${ticketName(order, ticketId)}'s branch conflicts with the Integration Branch in ${sorted.join(", ")}. A conflict pass resolves it, with the merge in progress; that isn't a failed attempt.`;
     const posted = await deps.post(order, { author: "Factory", text });
     try {
-      await deps.trackerOf(posted).comment(ticketId, text);
+      await deps.ticketTracker(posted, ticketId).comment(ticketId, text);
     } catch (error) {
       console.error(`Foreman could not comment the conflict on Ticket ${ticketId}`, error);
     }
@@ -154,14 +155,15 @@ export function createLanding(deps: LandingDeps) {
   /** The Tickets whose landed work, on the Integration Branch but not yet on `branch`, changed any of `paths`. */
   async function changedBy(order: OrderView, ticketId: string, branch: string, into: string, paths: readonly string[]): Promise<ConflictPass["tickets"]> {
     try {
-      const incoming = new Set((await deps.repo.log(order.targetRepo, into, branch)).map((commit) => commit.sha));
-      const tickets: { id: string; title: string; paths: string[] }[] = [];
-      for (const other of order.tickets) {
+      const targetRepo = ticketRepo(order, ticketId);
+      const incoming = new Set((await deps.repo.log(targetRepo, into, branch)).map((commit) => commit.sha));
+      const tickets: { id: string; name: string; title: string; paths: string[] }[] = [];
+      for (const other of order.tickets.filter((candidate) => candidate.targetRepo === targetRepo)) {
         const shas = (other.commits ?? []).map((commit) => commit.sha).filter((sha) => incoming.has(sha));
         if (other.id === ticketId || shas.length === 0) continue;
-        const changed = new Set(await deps.repo.changedFiles(order.targetRepo, shas));
+        const changed = new Set(await deps.repo.changedFiles(targetRepo, shas));
         const touched = paths.filter((path) => changed.has(path));
-        if (touched.length > 0) tickets.push({ id: other.id, title: other.title, paths: touched });
+        if (touched.length > 0) tickets.push({ id: other.id, name: ticketName(order, other.id), title: other.title, paths: touched });
       }
       return tickets;
     } catch (error) {
@@ -184,7 +186,7 @@ export function createLanding(deps: LandingDeps) {
     const run = order.runs.find((candidate) => candidate.id === due.implementerRunId);
     let tracked: Ticket | undefined;
     try {
-      tracked = await deps.trackerOf(order).getTicket(ticketId);
+      tracked = await deps.ticketTracker(order, ticketId).getTicket(ticketId);
     } catch (error) {
       console.error(`Foreman could not read Ticket ${ticketId} for its conflict pass`, error);
     }
@@ -192,7 +194,7 @@ export function createLanding(deps: LandingDeps) {
     const passId = tracked && (await deps.startPass(deps.order(orderId), tracked, { conflict: { integrationBranch: into, paths: due.paths, tickets, ...(due.again === true && { again: true }) } }));
     if (!passId) {
       await withoutConflict(orderId, ticketId);
-      await deps.failRun(due.implementerRunId, `Couldn't start a conflict pass on Ticket #${ticketId}.`);
+      await deps.failRun(due.implementerRunId, `Couldn't start a conflict pass on Ticket ${ticketName(order, ticketId)}.`);
       return;
     }
     await withoutConflict(orderId, ticketId, { state: "Running", runId: passId });

@@ -17,6 +17,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: `order-${nextId}`,
     request: "Add a dark mode toggle",
     targetRepo: "kobikis/example-app",
+    targetRepos: [fields.targetRepo ?? "kobikis/example-app"],
     phase: "Building",
     createdAt: "2026-12-01T10:00:00.000Z",
     conversation: [],
@@ -133,6 +134,17 @@ describe("the Target Repos", () => {
       { name: "kobikis/turncall", openOrders: 2 },
       { name: "local/notes", openOrders: 0 },
       { name: "kobikis/old", openOrders: 0 },
+    ]);
+  });
+
+  it("lists a multi-repo Order under each of its repos", () => {
+    const orders = [
+      order({ targetRepo: "kobikis/api", targetRepos: ["kobikis/api", "kobikis/web"], phase: "Building", createdAt: "2026-12-02T10:00:00.000Z" }),
+      order({ targetRepo: "kobikis/web", phase: "Grilling", createdAt: "2026-12-01T10:00:00.000Z" }),
+    ];
+    expect(targetRepoSummaries(orders)).toEqual([
+      { name: "kobikis/api", openOrders: 1 },
+      { name: "kobikis/web", openOrders: 2 },
     ]);
   });
 });

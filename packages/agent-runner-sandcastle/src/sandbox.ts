@@ -1,4 +1,4 @@
-import type { DiffCheckRules, FinishCheckRequest } from "@software-factory/foreman";
+import type { CompanionApp, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -152,6 +152,24 @@ export interface SandboxInvocation {
    * reported as the turn's.
    */
   readonly mergeAtStart?: string;
+  /**
+   * A Verifier's Companion repos (#203): each is started in a sandbox of its
+   * own before the turn, from its branch (its default branch when it names
+   * none), in its own image, booted with its own Run Recipe's commands, and
+   * stopped when the turn ends. The turn's sandbox shares their network, so
+   * each Companion's app is on `localhost:<port>` there. One that doesn't
+   * come up fails the turn with `CompanionDown`, before the agent starts.
+   */
+  readonly companions?: readonly CompanionApp[];
+  /**
+   * Other repos the agent may read but never change (#204): before the turn,
+   * each is checked out on the host from its clone, at its commit, else its
+   * branch, else its default branch as its host has it now, and mounted
+   * read-only at `readOnlyRepoPath(repo)`; the copy is removed when the turn
+   * ends. One that can't be checked out fails the turn with
+   * `SandboxStartFailed`, before the agent starts.
+   */
+  readonly readOnlyRepos?: readonly ReadOnlyRepo[];
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
@@ -204,4 +222,15 @@ export class SandboxGatewayDown extends Error {
  */
 export class SandboxStartFailed extends Error {
   override readonly name = "SandboxStartFailed";
+}
+
+/**
+ * A Companion repo's app didn't come up for a Verifier's turn (#203): its Boot
+ * or Seed failed, or it didn't pass its health check and listen on its port
+ * in time. The turn never started its agent. The message names the Companion
+ * repo and ends with the end of its output. The runner fails the Run with it,
+ * as a failed attempt of the Verifying round.
+ */
+export class CompanionDown extends Error {
+  override readonly name = "CompanionDown";
 }

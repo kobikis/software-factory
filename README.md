@@ -23,13 +23,17 @@ The factory adds the coordination around them: the Foreman, the Inbox and its ap
 
 ## How it works
 
-You start an **Order**: a request plus the repo it's for (the **Target Repo**). From then on, the factory moves it through these steps:
+You start an **Order**: a request plus the repo it's for (the **Target Repo**), or several repos when one change spans them (say an api and the web app that calls it). From then on, the factory moves it through these steps:
 
 ```text
  1. Grilling     A PM agent asks you rounds of questions, each with a suggested answer.
+                 It may propose another repo the change needs; it's added
+                 only if you accept.
  2. Spec         The PM writes a spec.                          → you approve it   ✋
  3. Tickets      The spec is cut into small Tickets, in order. Tickets that
-                 change the same files are built one after another.
+                 change the same files are built one after another. In an
+                 Order on several repos, each Ticket changes one of them,
+                 and a Ticket can wait for one in another repo.
  4. Building     For each Ticket:
                    an Implementer writes the code and tests, and can't stop
                    until the repo's tests pass,
@@ -37,10 +41,24 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**). 
                    Reviewers read it and send it back if needed,
                    then it joins the Order's branch. If it clashes with work
                    that landed meanwhile, an agent resolves the conflict.
+                 On several repos, each repo has its own branch for the
+                 Order, and an Implementer reads the other repos' branches
+                 (as they stood when it started) but writes only its own.
  5. Verifying    A Verifier runs the app and tries secret test scenarios
-                 that the builders never saw.
+                 that the builders never saw. On several repos, they all
+                 run together, each from the Order's branch. A scenario
+                 that needs several repos is re-checked by later Orders
+                 on any of them.
  6. Merge        One pull request, with evidence and cost.      → you approve it   ✋
+                 On several repos, one per repo, each approved on its own.
+                 A repo that depends on another opens its Gate only after
+                 that one merged and its checks on main passed. The
+                 Order's page shows each repo's branch, pull request,
+                 checks and Gate side by side, and what a Gate waits for.
  7. Retro        The factory notes what it learned, for next time.
+                 On several repos, each lesson goes to the repo it's
+                 about; one about the contract between them is kept
+                 in the Brain as a cross-repo decision.
 ```
 
 Everything that needs you lands in the **Inbox**: approvals (✋), agents' questions, and anything that went wrong. You can answer from the web page or from Slack. If something stops an Order on you for more than a minute, Telegram tells your phone.
@@ -54,12 +72,12 @@ Agents work inside locked-down Docker containers on your Mac. They can't see you
 | Word | What it means |
 | --- | --- |
 | **Order** | One request you gave the factory, from first question to merged PR. |
-| **Target Repo** | The repo an Order changes: `owner/name` on GitHub, or a folder on your Mac. |
-| **Ticket** | One small piece of the work, built and reviewed on its own. |
+| **Target Repo** | A repo an Order changes: `owner/name` on GitHub, or a folder on your Mac. An Order has one or more. |
+| **Ticket** | One small piece of the work, built and reviewed on its own, in one Target Repo. |
 | **Run** | One agent working on one step, in its own sandbox. |
 | **PM, Implementer, Reviewer, Verifier** | The agents' jobs: plan, build, review, test. |
 | **Lens** | An extra Reviewer for security, privacy or doubt, added when a Ticket is risky. |
-| **Gate** | A step that waits for your approval: the spec, and the merge. |
+| **Gate** | A step that waits for your approval: the spec, and the merge (one per Target Repo). |
 | **Inbox** | Everything waiting on you, in one list. |
 | **Brain** | The factory's long-term memory: decisions, lessons and one page per Order, in a git folder. |
 | **Run Recipe** | A file in your repo telling agents how to boot, test and check it. |
@@ -85,7 +103,7 @@ make dev            # opens the factory at http://127.0.0.1:3000
 
 Then, in the browser:
 
-1. Press **N** (or **New Order**). Write any request, and a repo such as `you/demo` (it doesn't need to exist).
+1. Press **N** (or **New Order**). Write any request, and a repo such as `you/demo` (it doesn't need to exist). **Add a Target Repo** adds another, for a change that spans several repos.
 2. Answer the PM's questions on the Order's page.
 3. Open the **Inbox** and approve the spec. Tickets appear and move along on their own.
 4. One agent will ask you a question; answer it in the Inbox.
@@ -145,8 +163,8 @@ To use it from your phone, install [Tailscale](https://tailscale.com) on both an
 The sidebar keeps the factory and the Assistant apart: the **Inbox** at the top, then a **Factory** group (Orders, Brain, Factory settings, your Target Repos and the month's Cost), an **Assistant** group (Assistant, Assistant settings), and **General settings** at the bottom.
 
 - **Orders**: every Order, with its step and cost. Press **N** for a new one.
-- **An Order's page**: what's happening now, what waits on you and what's next; then the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one.
-- **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
+- **An Order's page**: what's happening now, what waits on you and what's next; then the conversation, the spec, its Tickets and agents live, the test evidence, and what it cost. **Abandon Order** stops an open one; on several repos, the repos that already merged stay merged, and its Dossier says which did.
+- **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it in each of its repos, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
 - **Inbox**: everything waiting on you, from both sides. **All / Factory / Assistant** narrows it to one side; your browser remembers the choice.
 - **Brain**: what the factory remembers. Read-only.
 - **Assistant**: chat with your Assistant, see its digests, its schedules and what it looked up. What it remembers is in **Memory**, on **Assistant settings**.
@@ -163,7 +181,7 @@ Press **⌘K** for the command menu and **?** for keyboard shortcuts.
 
 Connect it under **General settings → Slack**: the page walks you through making the Slack app and pasting its tokens. Then:
 
-- **Mention the bot** with a request and `repo:owner/name` to start an Order. Each Order gets its own thread.
+- **Mention the bot** with a request and `repo:owner/name` to start an Order. Repeat `repo:` for an Order that changes several repos. Each Order gets its own thread.
 - **Answer and approve** in the thread, with buttons.
 - `status?` shows what's going on. `ask …` or a direct message goes to the Assistant.
 - **Only you** can change anything. Set yourself as the owner with **Claim from Slack** on the Slack card: it shows a code to send the bot in a direct message. Anyone else who tries gets a polite no, and you get told who it was.
@@ -210,6 +228,7 @@ Each Target Repo gets a **Run Recipe** at `docs/agents/run-recipe.md`, written f
 | `## Test (failed first)` | Optional: a command that reruns only the tests that failed last time, so a fix is checked quickly before the full run. |
 | `## Warm`, `## Warm inputs` | Optional: a script that installs the dependencies (or builds a test database) once, into the repo's sandbox image, and the files it needs. Then each test run starts in seconds instead of installing everything again. |
 | `## Diff check` | Limits and forbidden patterns, checked automatically before review. |
+| `## Companions` | Optional: other repos whose apps this one needs running to be checked, and the port each listens on (`- kobikis/my-api: port 8000`). The Verifier starts them beside your app, each from its own main branch (or from the Order's branch when the Order changes that repo too); tests never do. |
 | `## Required secrets` | The settings the app needs (like an API key). Agents get test values; a real value only when you approve it, for one step. |
 
 The factory always reads these from your main branch, so a Ticket can't loosen its own checks.
@@ -235,7 +254,7 @@ You can also type a **folder on your Mac** instead of `owner/name` once `FACTORY
 Every Run reports what it cost, and you see totals per Order, per day and per month.
 
 - **Per Run:** a Run that reaches **$5** is stopped.
-- **Per Order:** an Order that reaches its cap pauses and asks whether to continue. When you approve the spec, the Inbox shows what a Ticket has cost on this repo lately. Type a cap there, or leave it empty and the factory sets one when the Tickets are cut (1.5 × the number of Tickets × that cost). With no history, or if you set a cap yourself, the cap stays as it is (**$20** by default).
+- **Per Order:** an Order that reaches its cap pauses and asks whether to continue. When you approve the spec, the Inbox shows what a Ticket has cost on this repo lately. Type a cap there, or leave it empty and the factory sets one when the Tickets are cut (1.5 × the number of Tickets × that cost). With no history, or if you set a cap yourself, the cap stays as it is (**$20** by default). An Order on several repos is costed per repo: each repo's own cost per Ticket, summed, and its page shows what each repo cost.
 - **Per month:** at **$300** no new work starts until you say so.
 - **Working hours:** by default, no new Runs start on weekdays 09:00–19:00, so agents don't compete with you. Change or turn this off in Factory settings.
 - **Your pause:** **Pause new Runs** in the command menu stops new work until you resume.
@@ -281,7 +300,7 @@ All of these are in **Factory settings**.
 
 Warp's [Open Factory Spec](https://www.warp.dev/open-source/open-factory-spec) is a file format for describing a software factory: its agents, a graph of stages with human gates, triggers, runners, scorers and benchmarks, all in version control. This factory is something else: a runtime with one fixed pipeline, set up through Settings and files in each repo. So it doesn't read or write that format.
 
-Much of the same ground is covered under other names: one foreman starts all the work, human gates, secrets by name only, network limits, Skills and LLM judges. The factory goes further on cost limits, checks before review and recovery after a crash. It has no declarable pipeline, no event triggers, no webhooks, no Orders that span several repos, and no benchmarks. The point-by-point comparison is in [docs/open-factory-spec.md](docs/open-factory-spec.md).
+Much of the same ground is covered under other names: one foreman starts all the work, human gates, secrets by name only, network limits, Skills and LLM judges. The factory goes further on cost limits, checks before review and recovery after a crash. An Order may change several repos, each merged through a Gate of its own. It has no declarable pipeline, no event triggers, no webhooks and no benchmarks. The point-by-point comparison is in [docs/open-factory-spec.md](docs/open-factory-spec.md).
 
 ---
 

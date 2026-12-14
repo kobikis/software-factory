@@ -26,6 +26,7 @@ export const OUTBOUND_INSTRUCTIONS = [
   `The text is posted exactly as you write it (Markdown, at most ${GITHUB_WRITE_TEXT_LIMIT} characters; a title on one line, at most ${GITHUB_TITLE_LIMIT}). You can't merge, close, label, review or change files on GitHub.`,
   "To suggest that the software factory starts an Order (for example to fix a bug someone reported), end your answer with",
   '<order-suggestion>{"request":"what to build or fix","targetRepo":"owner/name or a local folder path, if known","reason":"why"}</order-suggestion>.',
+  'When the change spans several repos (say an api and the web app that calls it), name them all instead: "targetRepos":["owner/api","owner/web"].',
   "The owner decides on each in their Inbox; nothing happens until they approve.",
 ].join("\n");
 
@@ -124,8 +125,13 @@ function parseSuggestion(raw: string): OrderSuggestion | undefined {
   const fields = parseJson(raw);
   const request = text(fields?.request);
   if (!fields || !request) return undefined;
-  const targetRepo = text(fields.targetRepo);
-  return { request, ...(targetRepo && { targetRepo }), reason: text(fields.reason) ?? "" };
+  return { request, ...suggestedRepos(Array.isArray(fields.targetRepos) ? fields.targetRepos : [fields.targetRepo]), reason: text(fields.reason) ?? "" };
+}
+
+/** A suggestion's Target Repos, each once: `targetRepo` alone for one, and `targetRepos` too for several. */
+export function suggestedRepos(values: readonly unknown[]): Pick<OrderSuggestion, "targetRepo" | "targetRepos"> {
+  const repos = [...new Set(values.map(text).filter((repo): repo is string => repo !== undefined))];
+  return { ...(repos[0] !== undefined && { targetRepo: repos[0] }), ...(repos.length > 1 && { targetRepos: repos }) };
 }
 
 /**

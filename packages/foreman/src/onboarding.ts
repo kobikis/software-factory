@@ -144,7 +144,7 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "Then also write:",
     `1. \`${ONBOARDING_FILES.sandboxImage}\`, only if this repo needs something to build or test it that the factory's sandbox base image doesn't have. Every Run of the repo works in the base image, or in the image built on it from this file. The base image is Debian bookworm (\`node:22-bookworm\`) with Node 22 and npm, git, curl, jq, the GitHub CLI, Playwright with Chromium, Debian's Python 3.11 and the usual build tools (gcc, make). If the base image has everything the repo needs, write no \`${ONBOARDING_FILES.sandboxImage}\`. Otherwise write it in the short form below and add only what the repo needs: system packages after \`USER root\`, tools the agent installs for itself (uv and its Pythons, rustup) after \`USER agent\`; replace the commented-out placeholders and drop a section the repo doesn't need. Keep the first two lines as they are, with no \`# syntax=\` or other parser directive above them and no second \`FROM\`. Nothing else from the factory goes in it (no hardening, finish check, npm config, Claude Code, skills plugin, \`agent\` user or \`ENTRYPOINT\`: the base image has them), and nothing is copied from the repo (the build sees only the Dockerfile). No \`|| true\` on an install: a package that doesn't exist must fail the build. If you write it, add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
-    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests).`,
+    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests). If the app needs another GitHub repo's app running to work (say its dev server proxies \`/api\` to an api on \`localhost:8000\`), add \`## Companions\`: one bullet per such repo, \`- owner/name: port <n>\`, the port that app listens on; the Verifier starts each one beside this app, from its own Run Recipe.`,
     "   Installing packages in Boot and Test: the image's npm runs no dependency's install scripts and installs no version published under 3 days ago. If the repo needs a package's install script (a native module, say), run `npm rebuild --ignore-scripts=false <package>` after installing, for that package only, and say why in the Run Recipe; never turn install scripts back on for every package. For Python, use `pip install --only-binary :all:` (wheels only, so no package's build script runs at install); a package with no wheel gets `--no-binary <package>` and a line saying why.",
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
@@ -298,8 +298,8 @@ export interface OnboardingContext
   failRun(runId: string, reason: string): Promise<void>;
   order(id: string): OrderView | undefined;
   orders(): readonly OrderView[];
-  /** Starts a Run for one of the Order's phases. Returns the Order with the Run last, or undefined if it couldn't start. */
-  startRun(order: OrderView, role: string, prompt: string): Promise<OrderView | undefined>;
+  /** Starts a Run for one of the Order's phases, in `targetRepo`'s clone (default: the Order's first repo). Returns the Order with the Run last, or undefined if it couldn't start. */
+  startRun(order: OrderView, role: string, prompt: string, targetRepo?: string): Promise<OrderView | undefined>;
   /** Starts a Run for the Order now, or holds it while the Order may not start Runs (its cap, the monthly ceiling). */
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
   /** Onboarding is over for this Order: on to grilling. */
@@ -388,6 +388,38 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
   const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
 
+  /** The first of the Order's Target Repos that isn't onboarded yet, if any. One that can't be told is onboarded again. */
+  async function notOnboarded(order: OrderView): Promise<string | undefined> {
+    for (const targetRepo of order.targetRepos) {
+      try {
+        if (!(await isOnboarded(targetRepo))) return targetRepo;
+      } catch (error) {
+        console.error(`Foreman could not tell whether ${targetRepo} is onboarded; onboarding it`, error);
+        return targetRepo;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The Order waits in Onboarding for `targetRepo`: its Onboarding Run starts
+   * on that repo, unless another Order onboards it already, which this one
+   * then waits for.
+   */
+  async function onboard(order: OrderView, targetRepo: string): Promise<void> {
+    const { onboardingRepo: _, ...rest } = context.order(order.id)!;
+    const waiting = context.save({ ...rest, phase: "Onboarding", ...(targetRepo !== order.targetRepo && { onboardingRepo: targetRepo }) });
+    if (order.phase !== "Onboarding") await context.emit({ type: "OrderPhaseChanged", at: context.now(), order: waiting });
+    if (inProgress(targetRepo, waiting.id)) {
+      await context.post(waiting, {
+        author: "Factory",
+        text: `Waiting for ${targetRepo}'s Onboarding, which another Order started.`,
+      });
+    } else {
+      await startOnboardingRunWhenAllowed(waiting);
+    }
+  }
+
   /**
    * Whether the Run Recipe the Onboarding leaves the repo with has a runnable
    * Test section: read on the Run's branch, or on the default branch when the
@@ -416,11 +448,12 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     }
   }
 
-  /** True while an Order is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
-  function inProgress(targetRepo: string): boolean {
+  /** True while an Order (other than `except`) is onboarding the repo: its Onboarding Run waits to start or is working, or its PR waits in the Inbox. */
+  function inProgress(targetRepo: string, except?: string): boolean {
     return context.orders().some(
       (order) =>
-        order.targetRepo === targetRepo &&
+        order.id !== except &&
+        repoOf(order) === targetRepo &&
         order.phase === "Onboarding" &&
         (held.has(order.id) ||
           checking.has(order.id) ||
@@ -439,11 +472,11 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   }
 
   async function startOnboardingRun(order: OrderView, rejection?: OnboardingRejection): Promise<void> {
-    const started = await context.startRun(order, ONBOARDING_ROLE, onboardingPrompt(order.targetRepo, rejection));
+    const started = await context.startRun(order, ONBOARDING_ROLE, onboardingPrompt(repoOf(order), rejection), repoOf(order));
     if (!started) {
       await context.post(context.order(order.id)!, {
         author: "Factory",
-        text: `Couldn't start the Onboarding Run for ${order.targetRepo}.`,
+        text: `Couldn't start the Onboarding Run for ${repoOf(order)}.`,
       });
       return;
     }
@@ -461,15 +494,15 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     if (proposal !== undefined) {
       try {
         pullRequest = await ports.repoHost.proposeBranch({
-          targetRepo: order.targetRepo,
+          targetRepo: repoOf(order),
           branch: proposal.branch,
-          title: `Onboard ${order.targetRepo} to the Software Factory`,
-          body: pullRequestBody(order.targetRepo, summary, proposal.check),
+          title: `Onboard ${repoOf(order)} to the Software Factory`,
+          body: pullRequestBody(repoOf(order), summary, proposal.check),
           deliverAs: ONBOARDING_DELIVERED_BRANCH,
         });
       } catch (error) {
-        const what = isLocalRepo(order.targetRepo) ? "deliver the Onboarding of" : "open the Onboarding PR for";
-        await context.post(order, { author: "Factory", text: `Couldn't ${what} ${order.targetRepo}: ${errorText(error)}` });
+        const what = isLocalRepo(repoOf(order)) ? "deliver the Onboarding of" : "open the Onboarding PR for";
+        await context.post(order, { author: "Factory", text: `Couldn't ${what} ${repoOf(order)}: ${errorText(error)}` });
         return;
       }
       pullRequests.set(order.id, pullRequest);
@@ -477,20 +510,20 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     const posted = await context.post(order, {
       author: "Factory",
       text: !pullRequest
-        ? `The Onboarding Run found nothing to change in ${order.targetRepo}.`
+        ? `The Onboarding Run found nothing to change in ${repoOf(order)}.`
         : isDelivered(pullRequest)
-          ? deliveredText(`the Onboarding of ${order.targetRepo}`, pullRequest.delivered)
-          : `Onboarding PR for ${order.targetRepo}: ${pullRequest.url}`,
+          ? deliveredText(`the Onboarding of ${repoOf(order)}`, pullRequest.delivered)
+          : `Onboarding PR for ${repoOf(order)}: ${pullRequest.url}`,
     });
     await context.openInboxItem({
       kind: "Onboarding",
       orderId: posted.id,
       title: !pullRequest
-        ? `Confirm ${order.targetRepo} is onboarded as it is`
+        ? `Confirm ${repoOf(order)} is onboarded as it is`
         : isDelivered(pullRequest)
-          ? `Merge the Onboarding of ${order.targetRepo} (${pullRequestName(pullRequest)}) into ${pullRequest.delivered.defaultBranch}`
-          : `Approve onboarding ${order.targetRepo} (merges ${pullRequestName(pullRequest)})`,
-      targetRepo: order.targetRepo,
+          ? `Merge the Onboarding of ${repoOf(order)} (${pullRequestName(pullRequest)}) into ${pullRequest.delivered.defaultBranch}`
+          : `Approve onboarding ${repoOf(order)} (merges ${pullRequestName(pullRequest)})`,
+      targetRepo: repoOf(order),
       summary,
       ...(pullRequest && { pullRequest }),
     });
@@ -528,7 +561,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
    */
   async function check(checked: Checked): Promise<void> {
     const order = context.order(checked.orderId)!;
-    const { targetRepo } = order;
+    const targetRepo = repoOf(order);
     checking.set(checked.orderId, checked.runId);
     let dockerfile: string | undefined;
     let recipe: string | undefined;
@@ -589,11 +622,11 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       discard(proof.image);
       return passed(checked, proof);
     }
-    await say(order, `Checking the Onboarding of ${order.targetRepo} before its PR: running its Test command (\`${test.command}\`) in ${imageName(proof.image)}.`);
+    await say(order, `Checking the Onboarding of ${repoOf(order)} before its PR: running its Test command (\`${test.command}\`) in ${imageName(proof.image)}.`);
     const ended = (result: TestRunResult) => context.serially(() => tested(checked, proof, result));
     try {
       await ports.agentRunner.runTests(
-        { orderId: order.id, targetRepo: order.targetRepo, branch: checked.branch, testBranch: onboardingTestsBranch(order.id), test, image: proof.image.image },
+        { orderId: order.id, targetRepo: repoOf(order), branch: checked.branch, testBranch: onboardingTestsBranch(order.id), test, image: proof.image.image },
         ended,
       );
     } catch (error) {
@@ -677,25 +710,9 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
   return {
     async admit(order) {
-      let onboarded: boolean;
-      try {
-        onboarded = await isOnboarded(order.targetRepo);
-      } catch (error) {
-        console.error(`Foreman could not tell whether ${order.targetRepo} is onboarded; onboarding it`, error);
-        onboarded = false;
-      }
-      if (onboarded) return false;
-
-      const waiting = context.save({ ...context.order(order.id)!, phase: "Onboarding" });
-      await context.emit({ type: "OrderPhaseChanged", at: context.now(), order: waiting });
-      if (inProgress(order.targetRepo)) {
-        await context.post(waiting, {
-          author: "Factory",
-          text: `Waiting for ${order.targetRepo}'s Onboarding, which another Order started.`,
-        });
-      } else {
-        await startOnboardingRunWhenAllowed(waiting);
-      }
+      const targetRepo = await notOnboarded(order);
+      if (targetRepo === undefined) return false;
+      await onboard(order, targetRepo);
       return true;
     },
 
@@ -709,15 +726,15 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
     async retry(order) {
       if (order.phase !== "Onboarding") return;
-      if (inProgress(order.targetRepo)) {
-        await context.post(order, { author: "Factory", text: `Waiting for ${order.targetRepo}'s Onboarding, which another Order started.` });
+      if (inProgress(repoOf(order))) {
+        await context.post(order, { author: "Factory", text: `Waiting for ${repoOf(order)}'s Onboarding, which another Order started.` });
         return;
       }
       await startOnboardingRunWhenAllowed(order);
     },
 
     async runFinished(order, event) {
-      const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(order.targetRepo, event));
+      const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(repoOf(order), event));
       // A resumed Run's branch has the commits of its earlier turns, whether or not this one added any.
       if (event.branch !== undefined && ((event.commits?.length ?? 0) > 0 || retries.has(event.runId))) {
         await check({ orderId: order.id, runId: event.runId, branch: event.branch, summary });
@@ -780,7 +797,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       }
       const waiting = context
         .orders()
-        .filter((candidate) => candidate.targetRepo === item.targetRepo && candidate.phase === "Onboarding");
+        .filter((candidate) => repoOf(candidate) === item.targetRepo && candidate.phase === "Onboarding");
       for (const { id } of waiting) {
         // A failed Onboarding Run's Retry is moot once the repo is onboarded.
         for (const failed of context.inbox().filter((candidate) => candidate.kind === "RunFailed" && candidate.orderId === id && candidate.step === "onboarding")) {
@@ -791,13 +808,20 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
           text: `${item.targetRepo} is onboarded.`,
           ...(from && { from }),
         });
-        await context.startGrilling(posted);
+        // A multi-repo Order onboards its next repo that needs it, and grills once none does.
+        const next = await notOnboarded(posted);
+        if (next !== undefined) {
+          await onboard(posted, next);
+          continue;
+        }
+        const { onboardingRepo: _, ...onboarded } = posted;
+        await context.startGrilling(posted.onboardingRepo === undefined ? posted : context.save(onboarded));
       }
       return {};
     },
 
     async recover(order) {
-      if (order.phase !== "Onboarding" || inProgress(order.targetRepo)) return;
+      if (order.phase !== "Onboarding" || inProgress(repoOf(order))) return;
       await startOnboardingRunWhenAllowed(order);
     },
 
@@ -817,16 +841,21 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       if (pullRequest) {
         pullRequests.delete(order.id);
         try {
-          await ports.repoHost.closePullRequest(order.targetRepo, pullRequest.number, "Its Order was abandoned.");
+          await ports.repoHost.closePullRequest(repoOf(order), pullRequest.number, "Its Order was abandoned.");
         } catch (error) {
           console.error(`Foreman could not close the Onboarding PR #${pullRequest.number}`, error);
         }
       }
-      if (inProgress(order.targetRepo)) return;
+      if (inProgress(repoOf(order))) return;
       const next = context
         .orders()
-        .find((candidate) => candidate.targetRepo === order.targetRepo && candidate.phase === "Onboarding");
+        .find((candidate) => repoOf(candidate) === repoOf(order) && candidate.phase === "Onboarding");
       if (next) await startOnboardingRunWhenAllowed(next);
     },
   };
+}
+
+/** The repo the Order is onboarding now: a multi-repo Order onboards its repos one after another, the first by default. */
+function repoOf(order: OrderView): string {
+  return order.onboardingRepo ?? order.targetRepo;
 }

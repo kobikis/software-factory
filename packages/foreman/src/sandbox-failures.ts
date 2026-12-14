@@ -2,6 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { latestAttempt, withRun, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { duration } from "./retries.ts";
 import type { Clock } from "./ports/index.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * Sandbox start failures: a Run that failed before its agent started, while its
@@ -105,7 +106,7 @@ export function createSandboxFailures(deps: SandboxFailuresDeps) {
       }
       // The Ticket moved on meanwhile, e.g. its Order was abandoned.
       if (ticket.state !== "Running" && ticket.state !== "InReview") return;
-      await say(`Sandbox failed to start, not a failed attempt: the ${run.role.toUpperCase()} Run of Ticket #${ticket.id} starts again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}. ${reason}`);
+      await say(`Sandbox failed to start, not a failed attempt: the ${run.role.toUpperCase()} Run of Ticket ${ticketName(order, ticket.id)} starts again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}. ${reason}`);
       if (run.reviewer === true) {
         deps.clock.setTimer(SANDBOX_RETRY_BACKOFF_MS, () => deps.serially(() => deps.retryReviewer(order.id, ticket.id, run.id)));
         return;

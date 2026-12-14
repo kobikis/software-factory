@@ -57,16 +57,19 @@ export function touchOverlap(earlier: readonly string[], later: readonly string[
  * The edges touches add to a plan: each Ticket waits for every earlier one
  * whose touches overlap, unless it already names it as a blocker. Edges only
  * point to earlier Tickets, so they never make a cycle. A Ticket without
- * touches gets none, and no Ticket waits for it.
+ * touches gets none, and no Ticket waits for it. Touches are paths in a
+ * Ticket's own repo, so Tickets of different repos never overlap.
  */
-export function derivedEdges<T extends { readonly key: string; readonly touches: readonly string[]; readonly blockedBy: readonly string[] }>(
+export function derivedEdges<
+  T extends { readonly key: string; readonly repo?: string; readonly touches: readonly string[]; readonly blockedBy: readonly string[] },
+>(
   plan: readonly T[],
 ): Map<string, TouchEdge[]> {
   const edges = new Map<string, TouchEdge[]>();
   plan.forEach((ticket, index) => {
     const derived: TouchEdge[] = [];
     for (const earlier of plan.slice(0, index)) {
-      if (ticket.blockedBy.includes(earlier.key)) continue;
+      if (ticket.blockedBy.includes(earlier.key) || earlier.repo !== ticket.repo) continue;
       const reason = touchOverlap(earlier.touches, ticket.touches);
       if (reason !== undefined) derived.push({ after: earlier.key, reason });
     }
@@ -85,16 +88,20 @@ export interface TicketSequence {
 }
 
 /** What a Ticket touches and what it waits for: the PM's blockers apart from the ones its touches added, which say why. */
-export function ticketSequence(ticket: {
-  readonly touches?: readonly string[];
-  readonly blockedBy: readonly string[];
-  readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
-}): TicketSequence {
+export function ticketSequence(
+  ticket: {
+    readonly touches?: readonly string[];
+    readonly blockedBy: readonly string[];
+    readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
+  },
+  /** Names a Ticket: "#554", or with its repo on a multi-repo Order (ticketName). */
+  name: (ticketId: string) => string = (ticketId) => `#${ticketId}`,
+): TicketSequence {
   const derived = ticket.sequencedAfter ?? [];
   return {
     touches: ticket.touches ?? [],
     blockedBy: ticket.blockedBy.filter((id) => !derived.some((edge) => edge.ticketId === id)),
-    after: derived.map((edge) => `After #${edge.ticketId}: ${edge.reason}`),
+    after: derived.map((edge) => `After ${name(edge.ticketId)}: ${edge.reason}`),
   };
 }
 

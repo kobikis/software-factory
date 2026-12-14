@@ -5,6 +5,9 @@ import type { NewRunsStatus } from "./factory-summary.ts";
 import { isOpenOrder, ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { durationText, holdNote, orderRuns } from "./order-page.ts";
 import type { OrderView, TicketProgress, TicketView } from "./orders.ts";
+import { pullRequestName } from "./delivered-branches.ts";
+import { orderRepoGates } from "./repo-gates.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * An Order's status at a glance (spec #175, change 10), as the top of its
@@ -27,7 +30,7 @@ export interface StatusRun {
   readonly runId: string;
   readonly ticketId?: string;
   readonly role: string;
-  /** "Ticket #3 · backend", "Ticket #3 · backend review", "PM", "Verifier", … as the Runs tab names it. */
+  /** "Ticket #3 · backend", "Ticket #3 · backend review", "PM", "Verifier", … as the Runs tab names it; a multi-repo Order's Ticket as "owner/name#3". */
   readonly name: string;
   /** A Ticket Run's attempt and pass: "attempt 2", "attempt 1, pass 2". */
   readonly pass?: string;
@@ -57,7 +60,8 @@ export interface StatusTicket {
   readonly state: TicketProgress;
   /**
    * One line, e.g. "Waits for #3 (working)", "Waits for #3 (working; both touch CLAUDE.md)", "Waiting for a free Run",
-   * "On hold at its cap", "Conflict pass due on CLAUDE.md · On hold at its cap".
+   * "On hold at its cap", "Conflict pass due on CLAUDE.md · On hold at its cap". A multi-repo Order's blockers are
+   * named with their repos: "Waits for owner/name#3 (working)".
    */
   readonly blockedOn: string;
 }
@@ -105,7 +109,7 @@ export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: 
     if (message?.round) waits.push({ kind: "Grilling", title: `Answer the PM's grilling round ${message.round.number}`, ...since(message.at) });
   }
   for (const item of orderInboxItems(order, inbox)) {
-    const blocks = orderBlockedNotice(item)?.reason;
+    const blocks = orderBlockedNotice(item, order)?.reason;
     waits.push({ itemId: item.id, kind: INBOX_KIND_LABELS[item.kind], title: item.title, ...(blocks !== undefined && { blocks }), ...since(item.openedAt) });
   }
   const next = order.tickets
@@ -124,7 +128,7 @@ function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: New
       // A blocker the Foreman derived from shared paths (touches.ts) says why, as the Ticket card does.
       const why = ticket.sequencedAfter?.find((edge) => edge.ticketId === id)?.reason;
       const notes = [...(blocker ? [BLOCKER_WORDS[blocker.state]] : []), ...(why !== undefined ? [why] : [])];
-      return [`#${id}${notes.length > 0 ? ` (${notes.join("; ")})` : ""}`];
+      return [`${ticketName(order, id)}${notes.length > 0 ? ` (${notes.join("; ")})` : ""}`];
     });
     return open.length === 0 ? "Its blockers are done; it starts soon" : `Waits for ${open.join(", ")}`;
   }
@@ -144,7 +148,8 @@ function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: New
  * are durations, so no time zone is needed.
  */
 export function orderStatusText(order: OrderView, status: OrderStatus): string {
-  const lines = [`Order ${order.id.slice(0, 8)} "${order.request}" on ${order.targetRepo}: ${ORDER_PHASE_LABELS[order.phase]}.`, `Page: /orders/${order.id}`, "", "Now:"];
+  const repos = order.targetRepos.length < 2 ? order.targetRepo : `${order.targetRepos.slice(0, -1).join(", ")} and ${order.targetRepos.at(-1)}`;
+  const lines = [`Order ${order.id.slice(0, 8)} "${order.request}" on ${repos}: ${ORDER_PHASE_LABELS[order.phase]}.`, `Page: /orders/${order.id}`, "", "Now:"];
   lines.push(...listed(status.now.map((run) => `${run.name}${run.pass ? `, ${run.pass}` : ""}: working for ${durationText(run.forMs)}`), "Nothing is working."));
   lines.push("", "Waiting on you:");
   lines.push(
@@ -156,7 +161,13 @@ export function orderStatusText(order: OrderView, status: OrderStatus): string {
     ),
   );
   lines.push("", "Next:");
-  lines.push(...listed(status.next.map((ticket) => `#${ticket.ticketId} ${ticket.title}: ${ticket.blockedOn}`), "No Ticket waits to start."));
+  lines.push(...listed(status.next.map((ticket) => `${ticketName(order, ticket.ticketId)} ${ticket.title}: ${ticket.blockedOn}`), "No Ticket waits to start."));
+  // A multi-repo Order has a merge Gate per Target Repo (#210): each one's state.
+  const gates = orderRepoGates(order);
+  if (gates.length > 0) {
+    lines.push("", "Merge Gates:");
+    lines.push(...listed(gates.map((gate) => `${gate.targetRepo}: ${gate.label}. ${gate.text}${gate.pullRequest ? ` ${pullRequestName(gate.pullRequest, "parenthesized")}` : ""}`), ""));
+  }
   return lines.join("\n");
 }
 

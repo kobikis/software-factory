@@ -120,15 +120,20 @@ export interface TargetRepoSummary {
   readonly openOrders: number;
 }
 
-/** Each Target Repo the Orders work on, once: those with open Orders first, then by their newest Order. */
+/**
+ * Each Target Repo the Orders work on, once: those with open Orders first, then by their newest Order.
+ * A multi-repo Order counts under each of its repos.
+ */
 export function targetRepoSummaries(orders: readonly OrderView[]): TargetRepoSummary[] {
   const repos = new Map<string, { openOrders: number; newest: string }>();
   for (const order of orders) {
-    const repo = repos.get(order.targetRepo) ?? { openOrders: 0, newest: order.createdAt };
-    repos.set(order.targetRepo, {
-      openOrders: repo.openOrders + (isOpenOrder(order) ? 1 : 0),
-      newest: order.createdAt > repo.newest ? order.createdAt : repo.newest,
-    });
+    for (const targetRepo of order.targetRepos) {
+      const repo = repos.get(targetRepo) ?? { openOrders: 0, newest: order.createdAt };
+      repos.set(targetRepo, {
+        openOrders: repo.openOrders + (isOpenOrder(order) ? 1 : 0),
+        newest: order.createdAt > repo.newest ? order.createdAt : repo.newest,
+      });
+    }
   }
   return [...repos]
     .sort(([, a], [, b]) => Number(b.openOrders > 0) - Number(a.openOrders > 0) || b.newest.localeCompare(a.newest))

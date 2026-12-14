@@ -167,6 +167,49 @@ describe("GitHubRepoHost", () => {
     expect(await host.changeSize(REPO, "1")).toEqual({ files: 6, insertions: 120, deletions: 14 });
   });
 
+  it("reads the Checks on main after a merge: the merge commit's check runs and commit statuses", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    await host.mergePullRequest(REPO, "1");
+    const commit = github.pull(1)!.mergeCommit!;
+    github.setCommitChecks(commit, {
+      checkRuns: [
+        { name: "publish image", status: "completed", conclusion: "success", html_url: "https://ci/publish" },
+        { name: "deploy docs", status: "in_progress", conclusion: null, html_url: "https://ci/docs" },
+        { name: "smoke", status: "completed", conclusion: "timed_out", html_url: "https://ci/smoke" },
+        { name: "lint", status: "completed", conclusion: "skipped", html_url: "" },
+      ],
+      statuses: [
+        { context: "license", state: "success", target_url: "" },
+        { context: "preview", state: "pending", target_url: "https://preview" },
+        { context: "security", state: "error", target_url: null },
+      ],
+    });
+
+    expect(await host.postMergeChecks(REPO, "1")).toEqual({
+      head: commit,
+      checks: [
+        { name: "publish image", state: "passed", url: "https://ci/publish" },
+        { name: "deploy docs", state: "pending", url: "https://ci/docs" },
+        { name: "smoke", state: "failed", url: "https://ci/smoke" },
+        { name: "lint", state: "passed" },
+        { name: "license", state: "passed" },
+        { name: "preview", state: "pending", url: "https://preview" },
+        { name: "security", state: "failed" },
+      ],
+    });
+  });
+
+  it("reads no Checks on main for a repo without CI there, and refuses for a PR not merged yet", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    await expect(host.postMergeChecks(REPO, "1")).rejects.toThrow(/isn't merged/);
+
+    await host.mergePullRequest(REPO, "1");
+
+    expect(await host.postMergeChecks(REPO, "1")).toEqual({ head: github.pull(1)!.mergeCommit, checks: [] });
+  });
+
   it("reads no Checks for a repo without CI", async () => {
     const { host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });

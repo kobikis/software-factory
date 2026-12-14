@@ -2,6 +2,7 @@ import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { SandboxGatewayDownItem } from "./inbox.ts";
 import { withRun, type OrderView, type RunView, type TicketView } from "./orders.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export interface SandboxGatewayDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit" | "post" | "openInboxItem" | "closeInboxItem"> {
   readonly changeTicket: (order: OrderView, ticketId: string, change: Partial<TicketView>) => Promise<OrderView>;
@@ -31,7 +32,7 @@ export function createSandboxGateway(deps: SandboxGatewayDeps) {
       const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
       const failed = deps.save(withRun(order, run.id, { status: "SandboxFailed", failure: reason }));
       await deps.emit({ type: "RunFailed", at: deps.now(), order: failed, runId: run.id, reason });
-      const which = ticket === undefined ? `the ${run.role.toUpperCase()} Run` : `the ${run.role.toUpperCase()} Run of Ticket #${ticket.id}`;
+      const which = ticket === undefined ? `the ${run.role.toUpperCase()} Run` : `the ${run.role.toUpperCase()} Run of Ticket ${ticketName(order, ticket.id)}`;
       let current = await deps.post(failed, { author: "Factory", text: `${capitalized(which)} didn't start: ${reason} It waits for you in the Inbox.` });
       // An Implementer's Ticket waits, as Retrying with no time set, for the owner's Retry; a Reviewer's stays in review.
       if (ticket !== undefined && run.reviewer !== true && (ticket.state === "Running" || ticket.state === "InReview")) {

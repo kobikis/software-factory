@@ -12,9 +12,14 @@ import { GhError, GitHubRepoHost, GitHubTracker, runGh } from "./index.ts";
  *   SF_GITHUB_CONTRACT_REPO=<you>/sf-tracker-test npx vitest run packages/tracker-github
  *   gh repo delete <you>/sf-tracker-test --yes
  *
+ * The cross-repo blocker cases (`owner/name#n`, multi-repo Orders) also need
+ * a second throwaway repo, SF_GITHUB_CONTRACT_OTHER_REPO=<you>/sf-tracker-other;
+ * without it they are skipped. They make issues in both.
+ *
  * There is deliberately no default repo.
  */
 const repo = process.env.SF_GITHUB_CONTRACT_REPO;
+const otherRepo = process.env.SF_GITHUB_CONTRACT_OTHER_REPO;
 const PROTECTED = new Set(["kobikis/software-factory"]);
 
 if (!repo) {
@@ -22,12 +27,18 @@ if (!repo) {
     it.skip("is opt-in", () => {});
   });
 } else {
-  if (PROTECTED.has(repo.toLowerCase())) {
-    throw new Error(`Refusing to run the GitHub contract test against ${repo}: use a throwaway repo`);
+  for (const name of [repo, otherRepo]) {
+    if (name !== undefined && PROTECTED.has(name.toLowerCase())) {
+      throw new Error(`Refusing to run the GitHub contract test against ${name}: use a throwaway repo`);
+    }
   }
   trackerContract(
     `GitHubTracker against ${repo}`,
-    () => ({ tracker: new GitHubTracker({ repo }), prepareBranch: (name) => pushBranch(repo, name) }),
+    () => ({
+      tracker: new GitHubTracker({ repo }),
+      prepareBranch: (name) => pushBranch(repo, name),
+      ...(otherRepo !== undefined && { otherRepo: { repo: otherRepo, tracker: new GitHubTracker({ repo: otherRepo }) } }),
+    }),
     { timeout: 120_000 },
   );
 
@@ -49,6 +60,21 @@ if (!repo) {
       const opened = await new GitHubTracker({ repo }).openPullRequest({ head, base, title: "Change size", body: "Contract test" });
 
       expect(await host.changeSize(repo, opened.id)).toEqual({ files: 1, insertions: 1, deletions: 0 });
+    });
+
+    // A multi-repo Order's later Gates wait for an earlier repo's Checks on main after its merge (#210).
+    // This merges a one-file PR into the throwaway repo's default branch.
+    it("reads the Checks on the merge commit after merging a pull request", { timeout: 120_000 }, async () => {
+      const { head, base } = await pushBranch(repo, `sf-merged-${randomUUID().slice(0, 8)}`);
+      const opened = await new GitHubTracker({ repo }).openPullRequest({ head, base, title: "Post-merge Checks", body: "Contract test" });
+      await expect(host.postMergeChecks(repo, opened.id)).rejects.toThrow(/isn't merged/);
+
+      await host.mergePullRequest(repo, opened.id);
+      const read = await host.postMergeChecks(repo, opened.id);
+
+      expect(read.head).toMatch(/^[0-9a-f]{40}$/);
+      expect(read.head).toBe((await gh(["api", `repos/${repo}/git/ref/heads/${base}`, "--jq", ".object.sha"])).trim());
+      for (const check of read.checks) expect(["pending", "passed", "failed"]).toContain(check.state);
     });
   });
 }

@@ -284,6 +284,8 @@ export interface ResolveInboxItem {
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
   readonly targetRepo?: string;
+  /** Approving an Order suggestion only: several Target Repos (first first) instead of the ones the Assistant named. Wins over `targetRepo`. */
+  readonly targetRepos?: readonly string[];
   /** Approving a Brain lesson only: who it's for, instead of the audience the Retro proposed. */
   readonly audience?: readonly LessonAudience[];
   /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */
@@ -306,9 +308,17 @@ export interface Answer {
   readonly type: "Answer";
   readonly orderId: string;
   readonly text: string;
+  /**
+   * The owner's decision on the Target Repo the round proposes adding
+   * (`GrillingRound.proposedRepo`): required when it proposes one, refused when
+   * it doesn't. Accepting adds the repo; declining leaves the list as it was.
+   */
+  readonly proposedRepo?: ProposedRepoDecision;
   /** The Surface the owner answered on, so the others can mirror it. */
   readonly from: Surface;
 }
+
+export type ProposedRepoDecision = "accept" | "decline";
 
 /** Stops an open Order for good, along with its Runs. */
 export interface AbandonOrder {
@@ -335,8 +345,14 @@ export interface StartOrder {
   readonly type: "StartOrder";
   /** The owner's request, in their words. */
   readonly request: string;
-  /** The Target Repo, as `owner/name`. */
-  readonly targetRepo: string;
+  /**
+   * The Order's Target Repos, in order: the first is where its spec issue
+   * lives. Each is `owner/name`, a folder path or a Local repo's `local/…`;
+   * all on GitHub or all Local. A repo named twice counts once.
+   */
+  readonly targetRepos?: readonly string[];
+  /** The one Target Repo of a single-repo Order, as callers gave it before Orders had several. Used when `targetRepos` is absent. */
+  readonly targetRepo?: string;
   /** Set when the Order was started from Slack: the thread that becomes the Order's thread. */
   readonly slackThread?: SlackThread;
 }

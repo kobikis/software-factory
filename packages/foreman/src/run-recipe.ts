@@ -116,7 +116,7 @@ export const MAX_TEST_TIME_LIMIT_SECONDS = 15 * 60;
 const TIME_LIMIT = /time limit\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i;
 
 /** A section's command: its first code block, else its first inline code, else its first line. Undefined if empty or None. */
-function sectionCommand(text: string): string | undefined {
+export function sectionCommand(text: string): string | undefined {
   const command = codeBlock(text) ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
   return saysNone(command) ? undefined : command;
 }

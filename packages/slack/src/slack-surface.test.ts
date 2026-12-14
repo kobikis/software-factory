@@ -70,6 +70,31 @@ describe("Slack payload to Foreman command", () => {
     ]);
   });
 
+  it("starts one Order on every repo a repeated repo: names, and says so in the thread", async () => {
+    const { commands, slack, foreman } = setup();
+    const payload = mention(slack.botUserId, "Add a CSV export repo:kobikis/turncall-builder-api repo:kobikis/turncall-builder-web");
+
+    await slack.receive(payload);
+
+    expect(commands).toEqual([
+      {
+        type: "StartOrder",
+        request: "Add a CSV export",
+        targetRepos: ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"],
+        slackThread: { channel: "CWORK", threadTs: payload.event.ts },
+      },
+    ]);
+    expect(foreman.orders()).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(slack.messages()).toEqual([
+        expect.objectContaining({
+          threadTs: payload.event.ts,
+          text: "Order started: *Add a CSV export* on `kobikis/turncall-builder-api`, `kobikis/turncall-builder-web`. Phase: Intake.",
+        }),
+      ]),
+    );
+  });
+
   it("tells the owner in the thread why the Foreman refused to start the Order", async () => {
     const { foreman, slack } = setup();
     const payload = mention(slack.botUserId, "Add a dark mode toggle");
@@ -361,6 +386,81 @@ describe("the Order's conversation in its Slack thread", () => {
     );
   });
 
+  describe("a round proposing another Target Repo", () => {
+    const API = "kobikis/turncall-builder-api";
+
+    async function proposingFromSlack() {
+      const context = setup();
+      const payload = mention(context.slack.botUserId, "Add an Export button repo:kobikis/example-app");
+      await context.slack.receive(payload);
+      const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+      await context.ports.agentRunner.ask(
+        "run-1",
+        [{ question: "Archived orders too?", recommendedAnswer: "No." }],
+        `A few questions first.\n<proposed-repo>${API}: the endpoint lives there</proposed-repo>`,
+      );
+      return { ...context, thread, orderId: context.foreman.orders()[0]!.id };
+    }
+
+    it("shows the proposed repo and how to accept or decline it", async () => {
+      const { slack, thread } = await proposingFromSlack();
+
+      await vi.waitFor(() =>
+        expect(slack.messages().at(-1)).toEqual({
+          ...thread,
+          ts: expect.any(String),
+          text: [
+            "*Grilling round 1*",
+            "A few questions first.",
+            "*1.* Archived orders too?",
+            "      _Recommended:_ No.",
+            `*Proposed Target Repo:* ${API}: the endpoint lives there`,
+            "_Reply in this thread to answer, e.g. “1 yes, 2 no”, and say “accept repo” or “decline repo” for the proposed repo._",
+          ].join("\n"),
+        }),
+      );
+    });
+
+    it("turns “accept repo” in the reply into accepting it", async () => {
+      const { commands, slack, thread, orderId, foreman } = await proposingFromSlack();
+
+      await slack.receive(threadReply(thread, "1 no, accept repo"));
+
+      expect(commands.at(-1)).toEqual({ type: "Answer", orderId, text: "1 no, accept repo", proposedRepo: "accept", from: "slack" });
+      expect(foreman.orders()[0]!.targetRepos).toEqual(["kobikis/example-app", API]);
+    });
+
+    it("turns “decline repo” in the reply into declining it", async () => {
+      const { commands, slack, thread, orderId } = await proposingFromSlack();
+
+      await slack.receive(threadReply(thread, "1 no. Decline repo"));
+
+      expect(commands.at(-1)).toEqual({ type: "Answer", orderId, text: "1 no. Decline repo", proposedRepo: "decline", from: "slack" });
+    });
+
+    it("says why when the reply neither accepts nor declines it", async () => {
+      const { slack, thread } = await proposingFromSlack();
+
+      await slack.receive(threadReply(thread, "1 no"));
+
+      await vi.waitFor(() =>
+        expect(slack.messages().at(-1)).toEqual({
+          ...thread,
+          ts: expect.any(String),
+          text: `Couldn't take that answer: This round proposes adding ${API} as a Target Repo. Accept or decline it with your answer.`,
+        }),
+      );
+    });
+  });
+
+  it("sends no decision when the round proposes no repo", async () => {
+    const { commands, slack, thread, orderId } = await grillingFromSlack();
+
+    await slack.receive(threadReply(thread, "1 yes, accept repo"));
+
+    expect(commands.at(-1)).toEqual({ type: "Answer", orderId, text: "1 yes, accept repo", from: "slack" });
+  });
+
   it("ignores replies in threads that aren't an Order's", async () => {
     const { commands, slack } = await grillingFromSlack();
     const before = commands.length;
@@ -587,6 +687,45 @@ describe("the spec Gate in the Order's Slack thread", () => {
       "_Estimate: none yet, kobikis/example-app has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies._",
     );
     expect(detail!.indexOf("Estimate:")).toBeLessThan(detail!.indexOf("A toggle in the header."));
+  });
+
+  it("names a multi-repo Order's Target Repos above the spec", async () => {
+    const context = setup();
+    await context.foreman.execute({
+      type: "StartOrder",
+      request: "Export orders as CSV",
+      targetRepos: ["kobikis/example-api", "kobikis/example-web"],
+      slackThread: { channel: "CWORK", threadTs: "1700000000.000100" },
+    });
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish("run-2", SPEC);
+    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+
+    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    expect(sections.find((text) => text.includes("A toggle in the header."))).toContain("_Target Repos: kobikis/example-api, kobikis/example-web_");
+  });
+
+  it("shows a multi-repo Order's merge order, and why each repo is safe on its own, above the spec", async () => {
+    const context = setup();
+    await context.foreman.execute({
+      type: "StartOrder",
+      request: "Export orders as CSV",
+      targetRepos: ["kobikis/example-api", "kobikis/example-web"],
+      slackThread: { channel: "CWORK", threadTs: "1700000000.000100" },
+    });
+    await context.ports.agentRunner.finish("run-1");
+    await context.ports.agentRunner.finish(
+      "run-2",
+      `${SPEC}\n\n## Merge order\n\n1. kobikis/example-api: new endpoint, safe alone.\n2. kobikis/example-web: calls it once it's on main.`,
+    );
+    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+
+    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    const detail = sections.find((text) => text.includes("A toggle in the header."))!;
+    expect(detail).toContain("*Merge order*\\n1. kobikis/example-api: new endpoint, safe alone.\\n2. kobikis/example-web: calls it once it's on main.");
+    expect(detail.indexOf("*Merge order*")).toBeLessThan(detail.indexOf("A toggle in the header."));
   });
 
   it("approves the spec when the owner clicks Approve, and replaces the buttons with the outcome", async () => {

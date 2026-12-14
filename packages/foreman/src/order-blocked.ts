@@ -1,8 +1,10 @@
 import type { OrderBlocked } from "./events.ts";
 import type { InboxItem } from "./inbox.ts";
+import type { OrderView } from "./orders.ts";
 import type { Clock, Timer } from "./ports/index.ts";
 import { FAILURE_KIND_WORDS, timesInARow } from "./failure-signatures.ts";
 import { plural, usd } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * How long an Inbox item that stops an Order stays open before the owner's
@@ -28,20 +30,21 @@ export interface OrderBlockedNotice {
  * The notice for a Question, an OrderCap or a FailedTicket item; undefined
  * for every other kind, which doesn't stop an Order on the owner.
  */
-export function orderBlockedNotice(item: InboxItem): OrderBlockedNotice | undefined {
-  const reason = blockingReason(item);
+export function orderBlockedNotice(item: InboxItem, order?: Pick<OrderView, "targetRepo" | "targetRepos">): OrderBlockedNotice | undefined {
+  const reason = blockingReason(item, (ticketId) => (order === undefined ? `#${ticketId}` : ticketName(order, ticketId)));
   return reason === undefined ? undefined : { itemId: item.id, orderId: item.orderId!, title: item.title, reason };
 }
 
-function blockingReason(item: InboxItem): string | undefined {
+/** `name` names a Ticket: "#3", or with its repo on a multi-repo Order ("owner/name#3"). */
+function blockingReason(item: InboxItem, name: (ticketId: string) => string): string | undefined {
   switch (item.kind) {
     case "Question":
       return "Order paused until you answer";
     case "OrderCap":
       return `Order held at its ${usd(item.capUsd)} cap`;
     case "FailedTicket":
-      if (item.repeated !== undefined) return `Ticket #${item.ticketId} stopped after the same ${FAILURE_KIND_WORDS[item.repeated.kind]} ${timesInARow(item.repeated)}`;
-      return `Ticket #${item.ticketId} stopped after ${plural(item.attempts.length, "attempt")}`;
+      if (item.repeated !== undefined) return `Ticket ${name(item.ticketId)} stopped after the same ${FAILURE_KIND_WORDS[item.repeated.kind]} ${timesInARow(item.repeated)}`;
+      return `Ticket ${name(item.ticketId)} stopped after ${plural(item.attempts.length, "attempt")}`;
     default:
       return undefined;
   }
@@ -54,6 +57,8 @@ export interface OrderBlockedDeps {
   readonly clock: Clock;
   /** The item, while it is still open. */
   readonly openItem: (itemId: string) => InboxItem | undefined;
+  /** The item's Order, so a multi-repo Order's Ticket is named with its repo. */
+  readonly orderOf?: (orderId: string) => OrderView | undefined;
   /** Runs a timer's work as one Foreman step, so the checkpoint follows it. */
   readonly serially: (task: () => Promise<void>) => Promise<void>;
   readonly emit: (event: OrderBlocked) => Promise<void>;
@@ -84,7 +89,7 @@ export function createOrderBlockedNotices(deps: OrderBlockedDeps) {
   async function announce(itemId: string): Promise<void> {
     waiting.delete(itemId);
     const item = deps.openItem(itemId);
-    const notice = item === undefined ? undefined : orderBlockedNotice(item);
+    const notice = item === undefined ? undefined : orderBlockedNotice(item, item.orderId === undefined ? undefined : deps.orderOf?.(item.orderId));
     if (notice === undefined || announced.has(itemId)) return;
     announced.add(itemId);
     await deps.emit({ type: "OrderBlocked", at: deps.clock.now().toISOString(), notice });

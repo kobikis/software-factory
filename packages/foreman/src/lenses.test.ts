@@ -183,6 +183,7 @@ describe("the area globs, from the Run Recipe's Diff check section", () => {
 describe("a Ticket's Lenses, as its card shows them", () => {
   const ticket = (lenses?: readonly RoutedLens[]): TicketView => ({
     id: "7",
+    targetRepo: "kobikis/example-app",
     title: "Sign-in form",
     roles: ["backend"],
     blockedBy: [],

@@ -1,14 +1,15 @@
 import { integrationBranchOf, runBranch } from "./branches.ts";
 import type { ForemanContext } from "./context.ts";
 import { acceptanceCriteria, checkEvidenceMap } from "./evidence-map.ts";
-import { attemptPasses, withRun, type OrderView, type TicketView } from "./orders.ts";
+import { attemptPasses, ticketRepo, withRun, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, Ticket, Tracker } from "./ports/index.ts";
 import type { ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save"> {
   readonly repo: Repo;
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may. */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /** Starts another Implementer pass of the Ticket's current attempt for this reason (its prompt built by the Foreman), Diff-checked like every pass. Returns its Run's id, or undefined if it couldn't start. */
@@ -34,7 +35,7 @@ export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save
 export function createEvidenceChecks(deps: EvidenceChecksDeps) {
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.trackerOf(order).comment(ticketId, body);
+      await deps.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment the evidence map check on Ticket ${ticketId}`, error);
     }
@@ -47,7 +48,7 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
     const passId = await deps.startPass(order, tracked, { evidenceProblems: problems });
     if (passId === undefined) {
-      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its evidence map.`);
+      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket ${ticketName(order, ticketId)} to fix its evidence map.`);
       return;
     }
     await deps.changeTicket(deps.order(orderId), ticketId, { state: "Running", runId: passId });
@@ -63,12 +64,12 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     async implementerFinished(order: OrderView, runId: string, ticketId: string, summary: string, again = false): Promise<string | undefined> {
       let tracked: Ticket | undefined;
       try {
-        tracked = await deps.trackerOf(order).getTicket(ticketId);
+        tracked = await deps.ticketTracker(order, ticketId).getTicket(ticketId);
       } catch (error) {
         console.error(`Foreman could not read Ticket ${ticketId} to check its evidence map`, error);
       }
       if (!tracked) {
-        await deps.failRun(runId, `Couldn't read Ticket #${ticketId} from the tracker to check its evidence map.`);
+        await deps.failRun(runId, `Couldn't read Ticket ${ticketName(order, ticketId)} from the tracker to check its evidence map.`);
         return undefined;
       }
       const criteria = acceptanceCriteria(tracked.body);
@@ -81,8 +82,9 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
       let commits: readonly string[];
       let changedFiles: readonly string[];
       try {
-        commits = (await deps.repo.log(order.targetRepo, branch, integrationBranch)).map((commit) => commit.sha);
-        changedFiles = await deps.repo.changedFiles(order.targetRepo, commits);
+        const targetRepo = ticketRepo(order, ticketId);
+        commits = (await deps.repo.log(targetRepo, branch, integrationBranch)).map((commit) => commit.sha);
+        changedFiles = await deps.repo.changedFiles(targetRepo, commits);
       } catch (error) {
         await deps.failRun(runId, `Couldn't read what the commits on ${branch} changed to check its evidence map: ${errorText(error)}`);
         return undefined;

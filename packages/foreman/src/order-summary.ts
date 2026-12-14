@@ -1,6 +1,8 @@
 import { INBOX_KIND_LABELS, RUN_FAILED_STEP_WORDS, type InboxItem } from "./inbox.ts";
 import { checksSummary, orderInboxItems, verifyingRoundSummary } from "./inbox-view.ts";
 import type { OrderPhase, OrderView } from "./orders.ts";
+import { hasRepoGates, orderRepoGates } from "./repo-gates.ts";
+import { ticketName } from "./ticket-ids.ts";
 import { plural, usd } from "./text.ts";
 
 /**
@@ -105,7 +107,7 @@ export function summarizeOrder(order: OrderView, inbox: readonly InboxItem[]): O
   const items = orderInboxItems(order, inbox);
   const group: OrderGroup = items.length > 0 || order.awaitingAnswer ? "NeedsYou" : isOpenOrder(order) ? "Working" : "Done";
   const detail = items[0]
-    ? waitingOn(items[0])
+    ? waitingOn(items[0], order)
     : order.awaitingAnswer
       ? `Waiting on your answer to round ${latestRound(order)}`
       : order.hold && isOpenOrder(order)
@@ -153,6 +155,7 @@ function phaseActivity(order: OrderView): string {
       return round ? `Verifying · round ${round.number}` : "Verifying · starting the Verifier";
     }
     case "MergeGate":
+      if (hasRepoGates(order)) return repoGatesActivity(order);
       return order.mergeGate ? `Merge Gate · waiting on Checks, ${checksSummary(order.mergeGate.checks).text}` : "Merge Gate · opening the pull request";
     case "Retro":
       return "Merged · writing the Retro";
@@ -168,19 +171,28 @@ function phaseActivity(order: OrderView): string {
   }
 }
 
+/** A multi-repo Order's Gates: a repo whose PR's Checks run, else how many of the repos with a Gate merged. */
+function repoGatesActivity(order: OrderView): string {
+  const gates = orderRepoGates(order).filter((gate) => gate.state !== "unchanged");
+  const checking = gates.find((gate) => gate.checking);
+  if (checking) return `Merge Gate · ${checking.targetRepo} waiting on Checks, ${checksSummary(checking.checks).text}`;
+  const merged = gates.filter((gate) => gate.state === "merged").length;
+  return `Merge Gates · ${merged} of ${plural(gates.length, "repo")} merged`;
+}
+
 /** The Ticket Runs working, or what Building waits for. */
 function buildingActivity(order: OrderView): string {
   const working = order.runs.filter((run) => run.status === "Running" && run.ticketId !== undefined);
   const [only] = working;
   if (working.length === 1 && only) {
-    return `Ticket #${only.ticketId} · ${only.role} ${only.lens ? "Lens" : only.reviewer ? "Reviewer" : "Implementer"}, attempt ${only.attempt ?? 1}`;
+    return `Ticket ${ticketName(order, only.ticketId!)} · ${only.role} ${only.lens ? "Lens" : only.reviewer ? "Reviewer" : "Implementer"}, attempt ${only.attempt ?? 1}`;
   }
   if (working.length > 1) {
-    const tickets = [...new Set(working.map((run) => `#${run.ticketId}`))];
+    const tickets = [...new Set(working.map((run) => ticketName(order, run.ticketId!)))];
     return `${working.length} Runs working · ${tickets.length === 1 ? "Ticket" : "Tickets"} ${tickets.join(", ")}`;
   }
   const retrying = order.tickets.find((ticket) => ticket.state === "Retrying");
-  if (retrying) return `Ticket #${retrying.id} · retrying after a failed attempt`;
+  if (retrying) return `Ticket ${ticketName(order, retrying.id)} · retrying after a failed attempt`;
   if (order.tickets.some((ticket) => ticket.state === "Ready")) return "Waiting for a free Run";
   return "Building";
 }
@@ -191,14 +203,16 @@ export function ticketProgress(order: OrderView): { readonly done: number; reado
 }
 
 /** What the owner's item asks of them, in a few words. */
-function waitingOn(item: InboxItem): string {
+function waitingOn(item: InboxItem, order: OrderView): string {
   switch (item.kind) {
     case "SpecGate":
       return "Spec Gate · spec ready to approve";
     case "MergeGate":
+      // A multi-repo Order's Gate names its repo.
+      if (item.targetRepo !== undefined) return `Merge Gate · ${item.targetRepo} ${item.checks.length === 0 ? "ready to merge" : checksSummary(item.checks).text}`;
       return item.checks.length === 0 ? "Merge Gate · ready to merge" : `Merge Gate · ${checksSummary(item.checks).text}`;
     case "Question":
-      return `Ticket #${item.ticketId} · Question waiting on your answer`;
+      return `Ticket ${ticketName(order, item.ticketId)} · Question waiting on your answer`;
     case "SeamCheck":
       return "Spec · seam check waiting on your answer";
     case "Onboarding":
@@ -212,7 +226,7 @@ function waitingOn(item: InboxItem): string {
     case "ClaudeAccount":
       return CLAUDE_ACCOUNT_HOLD;
     case "FailedTicket":
-      return `Ticket #${item.ticketId} · failed ${plural(item.attempts.length, "attempt")}`;
+      return `Ticket ${ticketName(order, item.ticketId)} · failed ${plural(item.attempts.length, "attempt")}`;
     case "VerifyingEscalation":
       return `Verifying · ${plural(item.failedRounds, "round")} failed, ${item.passed} of ${item.scenarioCount} Holdout Scenarios passed`;
     case "VerifierFailed":
@@ -223,6 +237,8 @@ function waitingOn(item: InboxItem): string {
       return `New repo · ${item.targetRepo} doesn't exist yet`;
     case "DeliveryRefused":
       return "Delivery refused · trying again";
+    case "PostMergeChecks":
+      return `Checks after merge · ${item.targetRepo}'s failed on main`;
     case "SandboxGatewayDown":
       return `Sandbox gateway down · the ${item.role.toUpperCase()} Run didn't start`;
     case "RunFailed":

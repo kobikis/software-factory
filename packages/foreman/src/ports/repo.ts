@@ -47,6 +47,12 @@ export interface Repo {
    * doesn't exist. Nothing checked out is touched. Refuses the default branch.
    */
   commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary>;
+  /**
+   * The sha of `branch`'s tip in the factory's clone, or undefined if there's
+   * no such branch: e.g. where another repo's Integration Branch stands when a
+   * Run starts, to pin its read-only copy there. Reads only.
+   */
+  tip(targetRepo: string, branch: string): Promise<string | undefined>;
   /** The text of the file at `path` on `branch`'s tip, or undefined if the branch or the file isn't there. Reads only. */
   readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined>;
   /**

@@ -12,6 +12,11 @@ export interface FakeGitHubOptions {
   readonly dependencies?: "native" | "unavailable";
   /** How many blockers `--json blockedBy` returns before truncating. */
   readonly blockedByPageSize?: number;
+  /**
+   * The other repos on the same GitHub, by "owner/name": a command about one
+   * of them goes to it, and an issue here can be blocked by an issue there.
+   */
+  readonly others?: (repo: string) => FakeGitHub | undefined;
 }
 
 interface FakeIssue {
@@ -20,7 +25,10 @@ interface FakeIssue {
   body: string;
   labels: string[];
   state: "open" | "closed";
+  /** Native blockers in this repo, by number. */
   blockedBy: number[];
+  /** Native blockers in other repos, as `owner/name#n`. */
+  crossRepoBlockedBy: string[];
   comments: { author: string; body: string }[];
 }
 
@@ -37,6 +45,14 @@ interface FakePull {
   statusCheckRollup: Record<string, unknown>[];
   /** The REST pull request's size fields. */
   size: { additions: number; deletions: number; changed_files: number };
+  /** The commit on the default branch it merged as, once merged (`gh pr view --json mergeCommit`). */
+  mergeCommit?: string;
+}
+
+/** A commit's Checks as the REST API gives them: its check runs and its commit statuses. */
+export interface FakeCommitChecks {
+  readonly checkRuns: readonly { name: string; status: string; conclusion: string | null; html_url: string }[];
+  readonly statuses: readonly { context: string; state: string; target_url: string | null }[];
 }
 
 const LOGIN = "factory-bot";
@@ -50,6 +66,8 @@ export class FakeGitHub {
   readonly #files = new Map<string, string>();
   /** Pull requests GitHub refuses to merge, with why. */
   readonly #unmergeable = new Map<number, string>();
+  /** The Checks on each commit, by sha, as the REST API reports them. */
+  readonly #commitChecks = new Map<string, FakeCommitChecks>();
   #nextNumber = 1;
 
   constructor(repo: string, options: FakeGitHubOptions = {}) {
@@ -74,6 +92,11 @@ export class FakeGitHub {
     pull.statusCheckRollup = rollup;
   }
 
+  /** Sets the check runs and commit statuses GitHub reports on a commit, such as a merge commit on main. */
+  setCommitChecks(sha: string, checks: FakeCommitChecks): void {
+    this.#commitChecks.set(sha, checks);
+  }
+
   /** Moves the pull request's head to `sha`, as a push to its branch does once GitHub has taken it in. */
   setHead(number: number, sha: string): void {
     const pull = this.#pulls.get(number);
@@ -94,6 +117,11 @@ export class FakeGitHub {
   }
 
   /** The stored issue, for assertions about what reached GitHub. */
+  /** True if `repo` names this repo: GitHub's owner and repo names ignore case. */
+  #isMine(repo: string | undefined): boolean {
+    return repo !== undefined && repo.toLowerCase() === this.#repo.toLowerCase();
+  }
+
   issue(number: number): Readonly<FakeIssue> | undefined {
     return this.#issues.get(number);
   }
@@ -101,8 +129,11 @@ export class FakeGitHub {
   readonly gh: GhExec = async (args, options = {}) => {
     const command = parse(args);
     const [group, verb] = command.positional;
+    const repo = group === "api" ? /^repos\/([^/]+\/[^/?]+)/.exec(command.positional[1] ?? "")?.[1] : command.flag("repo");
+    const other = repo === undefined || this.#isMine(repo) ? undefined : this.#options.others?.(repo);
+    if (other) return other.gh(args, options);
     if (group === "api") return this.#api(command, options.stdin ?? "");
-    if (command.flag("repo") !== this.#repo) return fail(`unexpected repo in: gh ${args.join(" ")}`);
+    if (!this.#isMine(command.flag("repo"))) return fail(`unexpected repo in: gh ${args.join(" ")}`);
     if (group === "issue" && verb === "list") return this.#issueList(command);
     if (group === "issue" && verb === "view") return this.#issueView(command);
     if (group === "issue" && verb === "edit") return this.#issueEdit(command);
@@ -164,9 +195,18 @@ export class FakeGitHub {
       if (this.#options.dependencies === "unavailable") {
         return fail("GraphQL: Issue dependencies are not available for this repository (addBlockedBy)");
       }
-      for (const blocker of value.split(",").map(Number)) {
-        if (!this.#issues.has(blocker)) return fail(`GraphQL: Could not resolve to an issue with the number of ${blocker}`);
-        if (!issue.blockedBy.includes(blocker)) issue.blockedBy.push(blocker);
+      for (const reference of value.split(",")) {
+        // By number in this repo, or by URL, which may be another repo's issue.
+        const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(reference);
+        const repo = url?.[1] ?? this.#repo;
+        const blocker = Number(url?.[2] ?? reference);
+        const github = this.#isMine(repo) ? this : this.#options.others?.(repo);
+        if (github === undefined || !github.#issues.has(blocker)) return fail(`GraphQL: Could not resolve to an issue with the number of ${blocker}`);
+        if (github === this) {
+          if (!issue.blockedBy.includes(blocker)) issue.blockedBy.push(blocker);
+        } else if (!issue.crossRepoBlockedBy.includes(`${repo}#${blocker}`)) {
+          issue.crossRepoBlockedBy.push(`${repo}#${blocker}`);
+        }
       }
     }
     return ok(this.#url("issues", issue.number), false);
@@ -195,6 +235,7 @@ export class FakeGitHub {
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
     pull.state = "merged";
+    pull.mergeCommit = createHash("sha1").update(`${this.#repo}#${number} merged`).digest("hex");
     return ok(`✓ Merged pull request ${this.#repo}#${number}`, false);
   }
 
@@ -213,11 +254,11 @@ export class FakeGitHub {
     const path = command.positional[1] ?? "";
     const method = command.flag("method") ?? "GET";
     const input = stdin ? (JSON.parse(stdin) as Record<string, unknown>) : {};
-    if (method === "GET" && path === `repos/${this.#repo}`) {
+    if (method === "GET" && path.toLowerCase() === `repos/${this.#repo}`.toLowerCase()) {
       return ok({ full_name: this.#repo, default_branch: "main" });
     }
     const prefix = `repos/${this.#repo}/`;
-    if (!path.startsWith(prefix)) return fail(`unexpected api path ${path}`);
+    if (!path.toLowerCase().startsWith(prefix.toLowerCase())) return fail(`unexpected api path ${path}`);
     const route = path.slice(prefix.length).split("/");
 
     if (method === "GET" && route[0] === "git" && route[1] === "trees" && route.slice(2).join("/") === "main?recursive=1") {
@@ -243,6 +284,7 @@ export class FakeGitHub {
         labels: [...new Set((input.labels as string[] | undefined) ?? [])],
         state: "open",
         blockedBy: [],
+        crossRepoBlockedBy: [],
         comments: [],
       };
       this.#issues.set(issue.number, issue);
@@ -276,6 +318,11 @@ export class FakeGitHub {
       });
     }
 
+    if (method === "GET" && route[0] === "commits" && route.length === 3) {
+      const checks = this.#commitChecks.get(route[1]!) ?? { checkRuns: [], statuses: [] };
+      if (route[2] === "check-runs?per_page=100") return ok({ total_count: checks.checkRuns.length, check_runs: checks.checkRuns });
+      if (route[2] === "status") return ok({ sha: route[1], state: "pending", statuses: checks.statuses });
+    }
     if (method === "GET" && route.length === 2 && route[0] === "pulls") {
       const pull = this.#pulls.get(Number(route[1]));
       if (!pull) return fail("gh: Not Found (HTTP 404)");
@@ -311,8 +358,7 @@ export class FakeGitHub {
     }
     if (method === "GET" && rest === "dependencies/blocked_by") {
       if (this.#options.dependencies === "unavailable") return fail("gh: Not Found (HTTP 404)");
-      const blockers = issue.blockedBy.map((number) => this.#issues.get(number)).filter((b) => b !== undefined);
-      return ok(pages(blockers.map((blocker) => this.#restIssue(blocker))));
+      return ok(pages(this.#blockers(issue).flatMap(({ github, blocker }) => (blocker === undefined ? [] : [github.#restIssue(blocker)]))));
     }
     return fail(`FakeGitHub does not understand: ${method} ${path}`);
   }
@@ -335,17 +381,16 @@ export class FakeGitHub {
         url: this.#url("issues", issue.number),
         labels: issue.labels.map((name) => ({ id: `LA_${name}`, name, description: "", color: "ededed" })),
         blockedBy: {
-          nodes: issue.blockedBy.slice(0, pageSize).map((number) => {
-            const blocker = this.#issues.get(number);
-            return {
+          nodes: this.#blockers(issue)
+            .slice(0, pageSize)
+            .map(({ github, number, blocker }) => ({
               id: `I_${number}`,
               number,
               state: blocker?.state.toUpperCase(),
               title: blocker?.title,
-              url: this.#url("issues", number),
-            };
-          }),
-          totalCount: issue.blockedBy.length,
+              url: github.#url("issues", number),
+            })),
+          totalCount: issue.blockedBy.length + issue.crossRepoBlockedBy.length,
         },
         comments: issue.comments.map((comment) => ({
           id: "IC_x",
@@ -356,6 +401,18 @@ export class FakeGitHub {
       },
       fields,
     );
+  }
+
+  /** The issue's native blockers, this repo's first, each with the GitHub that holds it. */
+  #blockers(issue: FakeIssue): { github: FakeGitHub; number: number; blocker: FakeIssue | undefined }[] {
+    const here = issue.blockedBy.map((number) => ({ github: this as FakeGitHub, number, blocker: this.#issues.get(number) }));
+    const elsewhere = issue.crossRepoBlockedBy.flatMap((id) => {
+      const at = id.lastIndexOf("#");
+      const github = this.#options.others?.(id.slice(0, at));
+      const number = Number(id.slice(at + 1));
+      return github === undefined ? [] : [{ github, number, blocker: github.#issues.get(number) }];
+    });
+    return [...here, ...elsewhere];
   }
 
   #restIssue(issue: FakeIssue): Record<string, unknown> {
@@ -380,6 +437,7 @@ export class FakeGitHub {
       state: pull.state.toUpperCase(),
       headRefOid: pull.headRefOid,
       statusCheckRollup: pull.statusCheckRollup,
+      mergeCommit: pull.mergeCommit === undefined ? null : { oid: pull.mergeCommit },
     };
   }
 

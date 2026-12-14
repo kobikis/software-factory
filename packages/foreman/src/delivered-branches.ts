@@ -36,7 +36,7 @@ export function deliveredText(what: string, delivered: DeliveredBranch): string 
 
 /** The Target Repo a Delivered branch's item delivered it into. */
 export function deliveredTargetRepo(item: DeliveredItem, orderTargetRepo: (orderId: string) => string): string {
-  return item.kind === "Onboarding" ? item.targetRepo : orderTargetRepo(item.orderId);
+  return item.kind === "Onboarding" ? item.targetRepo : (item.targetRepo ?? orderTargetRepo(item.orderId));
 }
 
 export interface MergeDetectionDeps {

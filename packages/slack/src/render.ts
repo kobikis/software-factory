@@ -66,6 +66,7 @@ import {
   usd,
   capEstimateText,
   type ConversationMessage,
+  type ProposedRepoDecision,
   type DeliveredBranch,
   type FactoryStatus,
   type InboxDecision,
@@ -101,10 +102,11 @@ export function unescapeMrkdwn(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-/** The Order's Target Repo; when the owner typed a folder path, the path and what it resolved to. */
-function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "localPath">): string {
+/** The Order's Target Repos; when the owner typed a folder path, the path and what it resolved to. */
+function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "targetRepos" | "localPath">): string {
   const repo = `\`${escapeMrkdwn(order.targetRepo)}\``;
-  return order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  const first = order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  return [first, ...order.targetRepos.slice(1).map((other) => `\`${escapeMrkdwn(other)}\``)].join(", ");
 }
 
 export function renderOrderStarted(order: OrderView): string {
@@ -378,10 +380,23 @@ function connectionPages(connections: readonly ConnectionView[], uiUrl: string |
     .join("; ");
 }
 
+/** What the owner says in a grilling reply to accept or decline the round's proposed Target Repo. */
+export const ACCEPT_REPO = "accept repo";
+export const DECLINE_REPO = "decline repo";
+
+/** The owner's decision on a proposed Target Repo in a thread reply: one of the two phrases, anywhere, in any case. Neither or both decide nothing. */
+export function proposedRepoDecision(reply: string): ProposedRepoDecision | undefined {
+  const accept = /\baccept\s+repo\b/i.test(reply);
+  const decline = /\bdecline\s+repo\b/i.test(reply);
+  if (accept === decline) return undefined;
+  return accept ? "accept" : "decline";
+}
+
 /** One conversation message as it reads in the Order's thread. */
 export function renderMessage(message: ConversationMessage): string {
   const text = escapeMrkdwn(message.text);
   if (message.round) {
+    const proposed = message.round.proposedRepo;
     return [
       `*Grilling round ${message.round.number}*`,
       ...(text === "" ? [] : [text]),
@@ -391,7 +406,12 @@ export function renderMessage(message: ConversationMessage): string {
           ? []
           : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
       ]),
-      "_Reply in this thread to answer, e.g. “1 yes, 2 no”._",
+      ...(proposed === undefined
+        ? ["_Reply in this thread to answer, e.g. “1 yes, 2 no”._"]
+        : [
+            `*Proposed Target Repo:* ${escapeMrkdwn(proposed.targetRepo)}${proposed.reason === undefined ? "" : `: ${escapeMrkdwn(proposed.reason)}`}`,
+            `_Reply in this thread to answer, e.g. “1 yes, 2 no”, and say “${ACCEPT_REPO}” or “${DECLINE_REPO}” for the proposed repo._`,
+          ]),
     ].join("\n");
   }
   switch (message.author) {
@@ -429,6 +449,8 @@ export const REJECT_BACK_TO = "back_to";
 
 /** Slack caps a section's text at 3000 characters. */
 const SECTION_LIMIT = 2900;
+/** At most this much of a spec Gate's merge order goes above the spec, so the spec still shows. */
+const MERGE_ORDER_LIMIT = 1000;
 
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
@@ -462,6 +484,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "PostMergeChecks":
     case "SandboxGatewayDown":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
@@ -475,8 +498,11 @@ function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate": {
       // Approve here sets no ceiling: the cap follows the estimate (the web Inbox takes one).
+      const repos = item.targetRepos === undefined ? "" : `_Target Repos: ${escapeMrkdwn(item.targetRepos.join(", "))}_\n\n`;
+      const mergeOrder = item.mergeOrder === undefined ? "" : `*Merge order*\n${escapeMrkdwn(truncate(item.mergeOrder, MERGE_ORDER_LIMIT))}\n\n`;
       const estimate = item.estimate === undefined ? "" : `_${escapeMrkdwn(capEstimateText(item.estimate))}_\n\n`;
-      return estimate + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - estimate.length));
+      const lead = repos + mergeOrder + estimate;
+      return lead + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - lead.length));
     }
     case "Onboarding": {
       const lead = !item.pullRequest
@@ -555,11 +581,13 @@ function inboxDetail(item: InboxItem): string {
       return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
     }
     case "OrderSuggestion": {
-      const { request, targetRepo, reason } = item.suggestion;
+      const { request, targetRepo, targetRepos, reason } = item.suggestion;
       return truncate(
         [
           `*Request:* ${escapeMrkdwn(request)}`,
-          `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`,
+          targetRepos === undefined
+            ? `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`
+            : `*Target Repos:* ${targetRepos.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(", ")}`,
           ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
           "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
         ].join("\n"),
@@ -582,6 +610,15 @@ function inboxDetail(item: InboxItem): string {
     case "DeliveryRefused":
       return truncate(
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
+        SECTION_LIMIT,
+      );
+    case "PostMergeChecks":
+      return truncate(
+        [
+          `${link(item.pullRequest.url, `PR #${item.pullRequest.number}`)} merged into \`${escapeMrkdwn(item.targetRepo)}\`'s main, and its Checks there didn't pass.`,
+          `*Checks on main:* ${item.checks.length === 0 ? "none read" : item.checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+          `*Waiting:* the merge Gate of ${item.waiting.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(" and ")}`,
+        ].join("\n"),
         SECTION_LIMIT,
       );
     case "SandboxGatewayDown":
@@ -635,7 +672,7 @@ function mergeGateDetail(item: MergeGateItem): string {
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
-      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to ${item.targetRepo === undefined ? "main" : `\`${escapeMrkdwn(item.targetRepo)}\`'s main`}.`,
     ...(size ? [`*Change:* ${changeSizeText(size)}`] : []),
     checks.length === 0
       ? "*Checks:* none on this repo."
@@ -884,7 +921,10 @@ export function rejectModal(context: RejectContext, kind?: DecisionItemKind): Sl
  * Holds an Order suggestion's request and Target Repo for the owner to
  * rewrite. Submitting starts the Order with what the fields hold.
  */
-export function rewriteModal(context: RejectContext, suggestion: { readonly request: string; readonly targetRepo?: string }): SlackModal {
+export function rewriteModal(
+  context: RejectContext,
+  suggestion: { readonly request: string; readonly targetRepo?: string; readonly targetRepos?: readonly string[] },
+): SlackModal {
   const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
     type: "input" as const,
     block_id: id,
@@ -906,7 +946,7 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo)", suggestion.targetRepo, false),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo; several separated by commas)", suggestion.targetRepos?.join(", ") ?? suggestion.targetRepo, false),
     ],
   };
 }

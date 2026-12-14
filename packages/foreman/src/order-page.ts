@@ -1,3 +1,4 @@
+import { runRepo } from "./costs.ts";
 import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import { foundBeforeTestsText } from "./finish-check-hook.ts";
@@ -7,7 +8,9 @@ import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { CHANGELOG_ROLE, ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+import { orderRepoGates, waitsForText } from "./repo-gates.ts";
 import { clockTime } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * One Order at a glance, as a Surface shows it on the Order's own page: where
@@ -80,7 +83,7 @@ export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): Phas
 
 /** How far an abandoned Order got, from what it left behind. */
 function furthestStep(order: OrderView): Step {
-  if (order.mergeGate) return "MergeGate";
+  if (order.mergeGate || order.mergeGates?.some((gate) => gate.mergeGate !== undefined || gate.state === "merged")) return "MergeGate";
   if (order.runs.some((run) => run.role === VERIFIER_ROLE)) return "Verifying";
   if (order.tickets.length > 0) return "Building";
   if (order.spec) return "SpecGate";
@@ -106,7 +109,10 @@ export function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): 
 /** One Run as the Order's Run list shows it. */
 export interface RunSummary {
   readonly run: RunView;
-  /** "Ticket #3 · backend", "Ticket #3 · frontend review", "Ticket #3 · security Lens", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
+  /**
+   * "Ticket #3 · backend", "Ticket #3 · frontend review", "Ticket #3 · security Lens" (on a multi-repo Order
+   * "Ticket owner/name#3 · backend"), or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro".
+   */
   readonly name: string;
   /** A Ticket Run's attempt: "attempt 2", or "attempt 2, pass 2" for a later pass after its Reviewers' findings. */
   readonly attempt?: string;
@@ -135,7 +141,7 @@ const PHASE_RUN_NAMES: Readonly<Record<string, string>> = {
 };
 
 /** Every Run the Order started, newest first. */
-export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary[] {
+export function orderRuns(order: Pick<OrderView, "runs" | "targetRepo" | "targetRepos">, now: Date): RunSummary[] {
   return order.runs
     .map((run, index): RunSummary => {
       const earlier = order.runs.slice(0, index);
@@ -143,7 +149,7 @@ export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary
       const attempt = run.ticketId === undefined ? undefined : attemptText(run, earlier);
       return {
         run,
-        name: runName(run, order.runs, earlier),
+        name: runName(order, run, earlier),
         ...(attempt !== undefined && { attempt }),
         status: RUN_STATUS_TEXT[run.status],
         ...(durationMs !== undefined && { durationMs }),
@@ -152,8 +158,9 @@ export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary
     .toReversed();
 }
 
-function runName(run: RunView, all: readonly RunView[], earlier: readonly RunView[]): string {
-  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.lens ? " Lens" : run.reviewer ? " review" : ""}`;
+function runName(order: Pick<OrderView, "runs" | "targetRepo" | "targetRepos">, run: RunView, earlier: readonly RunView[]): string {
+  const all = order.runs;
+  if (run.ticketId !== undefined) return `Ticket ${ticketName(order, run.ticketId)} · ${run.role}${run.lens ? " Lens" : run.reviewer ? " review" : ""}`;
   const name = PHASE_RUN_NAMES[run.role] ?? run.role;
   const sameRole = (candidate: RunView) => candidate.ticketId === undefined && candidate.role === run.role;
   if (all.filter(sameRole).length === 1) return name;
@@ -353,7 +360,21 @@ function factoryReason(order: OrderView): string {
   }
   if (order.hold?.reason === "OrderCap") return "It reached its cap and starts no new Runs until you continue it or raise the cap.";
   if (order.mergeGate?.checking) return "The PR's Checks are running. The Merge Gate opens when they finish.";
+  const gates = order.phase === "MergeGate" ? repoGatesReason(order) : "";
+  if (gates !== "") return gates;
   return [working(order.runs), nextDecision(order)].filter((part) => part !== "").join(" ");
+}
+
+/** What a multi-repo Order's Gates wait for that isn't the owner: a PR's Checks, Checks on main after a merge, an earlier repo. */
+function repoGatesReason(order: OrderView): string {
+  return orderRepoGates(order)
+    .flatMap((gate) => {
+      if (gate.checking) return [`${gate.targetRepo}'s PR Checks are running. Its Merge Gate opens when they finish.`];
+      if (gate.afterMerge?.state === "checking") return [`Reading ${gate.targetRepo}'s Checks on main.`];
+      if (gate.state === "waiting" && gate.waitsFor) return [`${gate.targetRepo}'s merge Gate waits for ${waitsForText(gate.waitsFor)}.`];
+      return [];
+    })
+    .join(" ");
 }
 
 function working(runs: readonly RunView[]): string {
@@ -420,6 +441,36 @@ export function orderCostByRole(order: Pick<OrderView, "runs" | "cost">): RoleCo
   return order.cost.byRole.map(({ role, cost }) => ({
     role,
     runs: order.runs.filter((run) => run.role === role).length,
+    cost,
+    share: total > 0 ? cost.estimatedUsd / total : 0,
+  }));
+}
+
+export interface RepoCost {
+  /** The Target Repo; none for the Runs of the whole Order (grilling, the spec, Ticketing, Verifying, the Retro). */
+  readonly targetRepo?: string;
+  /** How many of the Order's Runs count under it. */
+  readonly runs: number;
+  readonly cost: Cost;
+  /** Its share of the Order's estimated total, from 0 to 1. */
+  readonly share: number;
+}
+
+/** A multi-repo Order's Cost by Target Repo, first repo first, then the whole Order's Runs. None for a one-repo Order. */
+export function orderCostByRepo(order: Pick<OrderView, "targetRepo" | "tickets" | "runs" | "cost">): RepoCost[] {
+  const { byRepo, orderWide } = order.cost;
+  if (byRepo === undefined) return [];
+  const total = order.cost.total.estimatedUsd;
+  const repos = byRepo.map((entry) => entry.targetRepo);
+  const runsOf = (targetRepo: string | undefined) =>
+    order.runs.filter((run) => {
+      const repo = runRepo(order, run);
+      return targetRepo === undefined ? repo === undefined || !repos.includes(repo) : repo === targetRepo;
+    }).length;
+  const entries = [...byRepo, ...(orderWide ? [{ targetRepo: undefined, cost: orderWide }] : [])];
+  return entries.map(({ targetRepo, cost }) => ({
+    ...(targetRepo !== undefined && { targetRepo }),
+    runs: runsOf(targetRepo),
     cost,
     share: total > 0 ? cost.estimatedUsd / total : 0,
   }));

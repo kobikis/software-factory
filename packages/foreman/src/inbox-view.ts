@@ -53,6 +53,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   ClaudeAccount: "factory",
   CreateRepo: "factory",
   DeliveryRefused: "factory",
+  PostMergeChecks: "factory",
   SandboxGatewayDown: "factory",
   SandboxBuildFailed: "factory",
   SandboxDockerfileOldForm: "factory",
@@ -190,7 +191,7 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
     case "lesson":
       if (proposal.repeats !== undefined) return `${BRAIN_PATHS.lessons}/${proposal.repeats}.md`;
       if (proposal.scope !== "repo") return `${BRAIN_PATHS.lessons}/`;
-      return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in the Target Repo`;
+      return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in ${proposal.repo ?? "the Target Repo"}`;
   }
 }
 

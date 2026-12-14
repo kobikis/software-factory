@@ -7,6 +7,7 @@ import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /** How many times a Ticket's Reviewers may send its work back before the Ticket fails. */
 export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
@@ -42,12 +43,13 @@ export function reviewerPrompt(
   finishCheck?: FinishCheck,
   evidenceMap?: EvidenceMap,
   contradiction?: string,
+  name = `#${ticket.id}`,
 ): string {
   const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
   return [
-    skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket #${ticket.id}: ${ticket.title}, ${perspective}`),
+    skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket ${name}: ${ticket.title}, ${perspective}`),
     "",
-    `You are the ${reviewerName(role)} of Ticket #${ticket.id}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
+    `You are the ${reviewerName(role)} of Ticket ${name}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
     `As the ${reviewerName(role)}, look hardest at ${reviewFocusOf(role)}.`,
     "",
     "The Ticket, which is the spec for this review:",
@@ -73,7 +75,7 @@ export interface Review {
 
 export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "save" | "emit"> {
   /** The tracker of an Order's Target Repo. */
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Role Reviewers (see lens-routing.ts). */
   readonly lensesFor: (order: OrderView, ticketId: string, implementerRunId: string) => Promise<readonly Lens[]>;
   readonly maxRounds: number;
@@ -121,7 +123,7 @@ export function createReviews(deps: ReviewsDeps) {
 
   async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
     try {
-      return await deps.trackerOf(order).getTicket(ticketId);
+      return await deps.ticketTracker(order, ticketId).getTicket(ticketId);
     } catch (error) {
       console.error(`Foreman could not read Ticket ${ticketId} for review`, error);
       return undefined;
@@ -130,7 +132,7 @@ export function createReviews(deps: ReviewsDeps) {
 
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.trackerOf(order).comment(ticketId, body);
+      await deps.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment a review on Ticket ${ticketId}`, error);
     }
@@ -149,7 +151,7 @@ export function createReviews(deps: ReviewsDeps) {
     // Unreviewed work never lands: without the Ticket's text there is nothing to review against.
     const tracked = await published(order, ticketId);
     if (!tracked) {
-      await failAttempt(order, ticketId, implementerRunId, `Couldn't read Ticket #${ticketId} from the tracker to review its work.`);
+      await failAttempt(order, ticketId, implementerRunId, `Couldn't read Ticket ${ticketName(order, ticketId)} from the tracker to review its work.`);
       return;
     }
     const inReview = await deps.changeTicket(order, ticketId, { state: "InReview" });
@@ -176,7 +178,7 @@ export function createReviews(deps: ReviewsDeps) {
     for (const role of [...ticket.roles, ...lenses]) {
       const runId = await startReviewer(orderId, role, tracked, review);
       if (runId === undefined) {
-        await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId}.`);
+        await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket ${ticketName(order, ticketId)}.`);
         return;
       }
       reviewerRunIds.push(runId);
@@ -203,6 +205,7 @@ export function createReviews(deps: ReviewsDeps) {
           order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
           order.tickets.find((ticket) => ticket.id === tracked.id)?.evidenceMap,
           contradiction,
+          ticketName(order, tracked.id),
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },
@@ -241,7 +244,7 @@ export function createReviews(deps: ReviewsDeps) {
       const tracked = await published(deps.order(orderId), ticketId);
       const runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
       if (!runId) {
-        await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket #${ticketId} again.`);
+        await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket ${ticketName(deps.order(orderId), ticketId)} again.`);
         return;
       }
       askingAgain.delete(previousRunId);
@@ -288,7 +291,7 @@ export function createReviews(deps: ReviewsDeps) {
     }
     const tracked = await published(order, ticketId);
     if (!tracked) {
-      await failAttempt(order, ticketId, review.implementerRunId, `Couldn't read Ticket #${ticketId} to send its Reviewers' findings back.`);
+      await failAttempt(order, ticketId, review.implementerRunId, `Couldn't read Ticket ${ticketName(order, ticketId)} to send its Reviewers' findings back.`);
       return;
     }
     // The round is over; the next pass starts when the Order may start Runs. The review is kept until it does, so a restart can start it.
@@ -306,7 +309,7 @@ export function createReviews(deps: ReviewsDeps) {
       .join("\n\n");
     const runId = await deps.startPass(order, tracked, { findings });
     if (runId === undefined) {
-      await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket #${ticketId}.`);
+      await failAttempt(order, ticketId, review.implementerRunId, `Couldn't start another Implementer pass on Ticket ${ticketName(order, ticketId)}.`);
       return;
     }
     reviews.delete(key(order.id, ticketId));
