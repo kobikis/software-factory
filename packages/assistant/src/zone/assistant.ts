@@ -9,13 +9,14 @@ import {
   type StartTaskMessage,
   type TaskCost,
 } from "../protocol.ts";
-import { describedQuery, InMemoryAccessLog, recordApprovedMcpCall, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
+import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
+import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 import type { WebPage } from "../web-fetch.ts";
@@ -44,6 +45,13 @@ export interface AssistantOptions {
    * the gateway is down: nothing reaches a server any other way.
    */
   readonly mcp?: McpCaller;
+  /**
+   * The model-free reads of the owner's mail and calendar (spec #225), for
+   * the heartbeat, the digest and a schedule's skip check: through the
+   * owner's MCP connections to Google's Gmail and Calendar servers, by the
+   * gateway. By default the gateway is down, and neither is connected.
+   */
+  readonly mcpReads?: McpReads;
   /** Where every lookup is recorded, shape only (access-log.ts). By default, in memory. */
   readonly accessLog?: AccessLog;
   readonly now: () => Date;
@@ -136,8 +144,8 @@ function mcpProposals(task: StartTaskMessage) {
  * The Assistant inside its own trust zone (ADR-0004). It takes Tasks from the
  * factory, does read-only research on them, remembers them privately and
  * reports back the answer and the Cost. On each heartbeat it checks the
- * owner's connectors for the digest and for anything urgent. Every lookup it
- * makes goes in its access log, which the factory may read (entries only,
+ * owner's mail and calendar (through their MCP connections) and GitHub for
+ * the digest and for anything urgent. Every lookup it makes goes in its access log, which the factory may read (entries only,
  * never contents) or clear. Anything it would do outside itself, and any
  * Order it would start, goes back as a proposal for the owner; an action is
  * carried out only once the owner approves it. Anything else the factory
@@ -151,6 +159,7 @@ export function createAssistant({
   githubNotifications,
   web,
   mcp = MCP_GATEWAY_DOWN,
+  mcpReads = MCP_READS_GATEWAY_DOWN,
   accessLog = new InMemoryAccessLog(),
   now,
   send,
@@ -198,8 +207,9 @@ export function createAssistant({
       const forHeartbeat = watched({ source: "heartbeat", sourceId: message.heartbeatId });
       const forDigest = watched({ source: "digest", sourceId: message.heartbeatId });
       const outcome = await heartbeat(message, {
-        connectors: forHeartbeat.connectors,
-        digestConnectors: forDigest.connectors,
+        // Mail and the calendar through the owner's MCP connections to Google, never the built-in connectors (spec #225).
+        connectors: watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now),
+        digestConnectors: watchMcpReads(mcpReads, accessLog, { source: "digest", sourceId: message.heartbeatId }, now),
         githubNotifications: forHeartbeat.githubNotifications,
         digestGitHubNotifications: forDigest.githubNotifications,
         memory,
@@ -221,26 +231,20 @@ export function createAssistant({
   }
 
   /**
-   * A schedule's skip check: unread mail from a sender and/or with some words, counted without the model.
-   * It reads mail, so it is in the access log too: one Gmail search for the schedule, with how many matched.
+   * A schedule's skip check: unread mail from a sender and/or with some words, counted without the model,
+   * through the owner's Gmail MCP connection (spec #225). It is in the access log too: one search_threads
+   * call for the schedule, with how many matched. Not connected, it fails, and the factory lets the run go ahead.
    */
   async function onCount(message: CountUnreadMailMessage): Promise<void> {
-    const from = message.from?.toLowerCase();
-    const query = describedQuery(message.matching, message.from !== undefined && `from ${message.from}`, "unread only");
     try {
-      const count = await watchedLookup(
-        accessLog,
-        { source: "schedule", sourceId: message.countId },
-        "gmail_search",
-        query,
-        async () => {
-          const unread = await connectors.mail.search({ unreadOnly: true, limit: MAIL_COUNT_LIMIT, ...(message.matching !== undefined && { text: message.matching }) });
-          return unread.filter((mail) => mail.unread && (from === undefined || mail.from.toLowerCase().includes(from))).length;
-        },
-        (matched) => matched,
-        now,
-      );
-      send({ type: "UnreadMailCounted", countId: message.countId, count });
+      const { mail } = watchMcpReads(mcpReads, accessLog, { source: "schedule", sourceId: message.countId }, now);
+      const unread = await mail.search({
+        unreadOnly: true,
+        limit: MAIL_COUNT_LIMIT,
+        ...(message.from !== undefined && { from: message.from }),
+        ...(message.matching !== undefined && { text: message.matching }),
+      });
+      send({ type: "UnreadMailCounted", countId: message.countId, count: unread.filter((found) => found.unread).length });
     } catch (error) {
       send({ type: "UnreadMailCountFailed", countId: message.countId, reason: error instanceof Error ? error.message : String(error) });
     }

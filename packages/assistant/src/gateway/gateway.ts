@@ -34,7 +34,13 @@
  * (`listMcpTools`), so the factory never connects to an MCP server itself
  * (mcp-client.ts). The Assistant calls a connection's tool on `/mcp/<name>`,
  * which the gateway makes only for an On tool, pinned, whose definition the
- * server still lists unchanged, on a connection that is on.
+ * server still lists unchanged, on a connection that is on. The same checks
+ * hold for the model-free reads of the owner's mail and calendar on
+ * `/mcp-reads/mail` and `/mcp-reads/calendar` (spec #225): a fixed query,
+ * whose arguments the gateway writes itself for `search_threads` on the
+ * connection to Google's Gmail server or `list_events` on the one to its
+ * Calendar server, with Google's answer mapped to messages and events
+ * (mcp-google-reads.ts).
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
@@ -47,6 +53,7 @@ import {
   GATEWAY_GITHUB_PATH,
   GATEWAY_GOOGLE_PATH,
   GATEWAY_MCP_PATH,
+  GATEWAY_MCP_READS_PATH,
   GATEWAY_OLLAMA_PATH,
   GATEWAY_REFUSAL_HEADER,
   GATEWAY_WEB_PATH,
@@ -69,7 +76,6 @@ import {
   type GatewayMcpConnection,
   type McpCallAnswer,
   type McpCallRefusal,
-  type McpCallResult,
   type McpApprovedCallResult,
   type McpProposedCall,
   type McpSignInRefused,
@@ -79,12 +85,20 @@ import {
   type McpToolsResult,
   mcpPinHolds,
   mcpToolDrift,
+  CALENDAR_MCP_HOST,
+  CALENDAR_MCP_LIST_TOOL,
+  calendarListArguments,
+  GMAIL_MCP_HOST,
+  GMAIL_MCP_SEARCH_TOOL,
+  gmailSearchArguments,
+  type McpReadResult,
 } from "../gateway-protocol.ts";
 import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
 import { fetchPublicPage, isPublicWebUrl, NotOnPublicWeb, type WebPage, type WebTransport } from "../web-fetch.ts";
 import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
-import { callMcpTool, listMcpTools as listTools, type McpTransport } from "./mcp-client.ts";
+import { callMcpTool, listMcpTools as listTools, type McpCallOutcome, type McpTransport } from "./mcp-client.ts";
+import { checkCalendarRange, checkMailQuery, eventsFromAnswer, mailFromAnswer, UnreadableAnswer } from "./mcp-google-reads.ts";
 import { createMcpSignIn, type McpRefreshTokenRenewal } from "./mcp-oauth.ts";
 import { loopbackMcpTransport, pinnedMcpTransport } from "./mcp-transport.ts";
 import { pinnedWebTransport } from "./web-transport.ts";
@@ -511,6 +525,11 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(page));
       return;
     }
+    if (path.startsWith(`${GATEWAY_MCP_READS_PATH}/`)) {
+      const answer = await mcpReadRoute(request, path.slice(GATEWAY_MCP_READS_PATH.length + 1));
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+      return;
+    }
     if (path.startsWith(`${GATEWAY_MCP_PATH}/`)) {
       const answer = await mcpRoute(request, path.slice(GATEWAY_MCP_PATH.length + 1));
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
@@ -521,7 +540,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     else if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API, the local model, public web pages and calls to MCP connections.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API, the local model, public web pages, calls to MCP connections and its model-free reads through them.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -728,10 +747,10 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
    * the server still lists it exactly as pinned. Logged by connection, tool
    * and outcome alone: never the arguments or the result.
    */
-  async function callTool(name: string, tool: string, args: { readonly [key: string]: unknown }, may: "on" | "approved"): Promise<McpCallResult> {
+  async function callTool(name: string, tool: string, args: { readonly [key: string]: unknown }, may: "on" | "approved"): Promise<McpCallOutcome> {
     const which = mcpNameForLog(name);
     const toolName = mcpToolForLog(tool);
-    const refuse = (refusal: McpCallRefusal, reason: string): McpCallResult => {
+    const refuse = (refusal: McpCallRefusal, reason: string): McpCallOutcome => {
       log(`The Assistant gateway refused a call to MCP connection ${which}, tool ${toolName}: ${refusal}`);
       const signInRefusal = MCP_SIGN_IN_REFUSALS.find((known) => known === refusal);
       if (signInRefusal !== undefined) options.onMcpSignInRefused?.({ name, refusal: signInRefusal, reason });
@@ -787,7 +806,76 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
     }
     // Spent before anything is awaited, so two approvals arriving together make one call.
     called.set(callId, digest);
-    return callTool(call.connection, call.tool, call.arguments, "approved");
+    const result = await callTool(call.connection, call.tool, call.arguments, "approved");
+    // Only the answer the Assistant could have had goes back to the factory.
+    return result.ok ? { ok: true, isError: result.isError, content: result.content } : result;
+  }
+
+  /**
+   * The connection a model-free read uses: of the owner's connections on
+   * Google's `host`, the first that is on with `tool` On, else the first
+   * there is (whose refusal says why it can't be used), else none.
+   */
+  function googleConnection(host: string, tool: string): GatewayMcpConnection | undefined {
+    const onHost = mcpConnections.filter((connection) => {
+      try {
+        return new URL(connection.url).hostname === host;
+      } catch {
+        return false;
+      }
+    });
+    return onHost.find((connection) => connection.enabled && connection.tools.some((setting) => setting.name === tool && setting.switch === "on")) ?? onHost[0];
+  }
+
+  /**
+   * One model-free read (spec #225): the tool's arguments written here from
+   * the checked query, the call made only as an On tool's would be
+   * (`callTool`), and Google's answer mapped by `map`. Never a refusal on
+   * HTTP for what the owner set: the answer says why nothing was read.
+   */
+  async function googleRead<T>(
+    host: string,
+    tool: string,
+    args: { readonly [key: string]: unknown },
+    map: (result: Extract<McpCallOutcome, { ok: true }>) => T[],
+  ): Promise<McpReadResult<T>> {
+    const connection = googleConnection(host, tool);
+    if (connection === undefined) {
+      log(`The Assistant gateway read nothing with ${tool}: no MCP connection on ${host}`);
+      return { ok: false, refusal: "no-connection", reason: `There is no MCP connection on ${host}.`, tool, arguments: args };
+    }
+    const failed = (refusal: McpCallRefusal, reason: string): McpReadResult<T> => ({ ok: false, refusal, reason, connection: connection.name, tool, arguments: args });
+    const result = await callTool(connection.name, tool, args, "on");
+    if (!result.ok) return failed(result.refusal, result.reason);
+    if (result.isError) return failed("server-error", `Google's server said ${tool} failed on the MCP connection ${connection.name}.`);
+    try {
+      return { ok: true, connection: connection.name, tool, arguments: args, items: map(result) };
+    } catch (error) {
+      if (error instanceof UnreadableAnswer) return failed("server-error", error.message);
+      throw error;
+    }
+  }
+
+  /** `POST /mcp-reads/mail` and `/mcp-reads/calendar`: a model-free read of the owner's mail or calendar, from a fixed query. */
+  async function mcpReadRoute(request: IncomingMessage, kind: string): Promise<McpReadResult<unknown>> {
+    if (request.method !== "POST" || (kind !== "mail" && kind !== "calendar")) {
+      throw new Refusal(405, "refused-api", "The Assistant gateway takes a model-free read as a POST to /mcp-reads/mail or /mcp-reads/calendar, and nothing else.");
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse((await readBody(request, MAX_MCP_CALL_BYTES)).toString("utf8"));
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      body = undefined;
+    }
+    if (kind === "mail") {
+      const query = checkMailQuery(body);
+      if (typeof query === "string") throw new Refusal(400, "refused-api", query);
+      return googleRead(GMAIL_MCP_HOST, GMAIL_MCP_SEARCH_TOOL, gmailSearchArguments(query), (result) => mailFromAnswer(result, query, now()));
+    }
+    const range = checkCalendarRange(body);
+    if (typeof range === "string") throw new Refusal(400, "refused-api", range);
+    return googleRead(CALENDAR_MCP_HOST, CALENDAR_MCP_LIST_TOOL, calendarListArguments(range), (result) => eventsFromAnswer(result, range));
   }
 
   /** `POST /mcp/<name>`: the Assistant's call to an On tool, as one tool name and its arguments. */

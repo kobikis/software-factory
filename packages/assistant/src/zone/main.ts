@@ -15,7 +15,8 @@
  *   listed model and a budget from 0.05 to 20 count; anything else falls back to the default, with the reason logged;
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
  * - ASSISTANT_CANNED_HOLD_FILE: a canned Task answers only once this file exists, so a test decides when it ends (tests);
- * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out);
+ * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out), which the heartbeat,
+ *   the digest and a skip check read as if through MCP connections (the real ones read through the gateway's `/mcp-reads/…`);
  * - set by the factory only: ASSISTANT_CHANNEL=stdio in its container; ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
  *   Assistant gateway listens on loopback (or the relay's address, from its container) and the key it carries there
  *   (in its container, the key comes as the first line on stdin instead); ASSISTANT_GATEWAY_GOOGLE=1
@@ -59,6 +60,7 @@ import type { WebPage } from "../web-fetch.ts";
 import { openChannel } from "./channel.ts";
 import { gatewayWeb, type WebFetchFn } from "./web-gateway.ts";
 import { gatewayMcp, MCP_GATEWAY_DOWN, type McpCaller, type McpFetchFn } from "./mcp-gateway.ts";
+import { connectorMcpReads, gatewayMcpReads, MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 
 const env = process.env;
 const dataDir = env.ASSISTANT_DATA_DIR;
@@ -256,6 +258,24 @@ function ownerMcp(): McpCaller {
   }
 }
 
+/**
+ * Its model-free reads of the owner's mail and calendar, for the heartbeat,
+ * the digest and a schedule's skip check (spec #225): only through the
+ * gateway's `/mcp-reads/…` route, on the owner's MCP connections to
+ * Google's Gmail and Calendar servers. With demo connectors, their made-up
+ * mail and meeting instead. Without a gateway, neither is connected.
+ */
+function ownerMcpReads(): McpReads {
+  if (env.ASSISTANT_CONNECTORS === "demo") return connectorMcpReads(connectors);
+  if (gateway === undefined) return MCP_READS_GATEWAY_DOWN;
+  try {
+    return gatewayMcpReads(globalThis.fetch as McpFetchFn, gateway.url, gateway.key);
+  } catch (error) {
+    console.error(`The Assistant reads no mail or calendar without a model: ${error instanceof Error ? error.message : String(error)}`);
+    return MCP_READS_GATEWAY_DOWN;
+  }
+}
+
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
@@ -265,6 +285,7 @@ const assistant = createAssistant({
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   ...(web !== undefined && { web }),
   mcp: ownerMcp(),
+  mcpReads: ownerMcpReads(),
   // What it looked up, never what it read: the factory reads it only by asking (README "What the Assistant read").
   accessLog: new FileAccessLog(join(dataDir, "access-log.jsonl")),
   now: () => new Date(),

@@ -1,4 +1,4 @@
-import { FakeMcpServer } from "@software-factory/assistant/fake-mcp";
+import { fakeMcpServerFor, type FakeMcpServer } from "@software-factory/assistant/fake-mcp";
 import type { HostResolver } from "@software-factory/foreman";
 import { lookup } from "node:dns/promises";
 import type { Env } from "./connection-changes";
@@ -36,12 +36,16 @@ export function mcpLaunchEnv(env: Env): Env {
 
 const holder = globalThis as typeof globalThis & { __softwareFactoryFakeMcp?: Map<string, FakeMcpServer> };
 
-/** The test-only fake MCP server for one host name: one per host, per process. */
+/**
+ * The test-only fake MCP server for one host name: one per host, per
+ * process. On Google's Gmail and Calendar hosts it is Gmail- and
+ * Calendar-shaped, with a little made-up mail and a meeting (spec #225).
+ */
 export function getFakeMcp(host: string): FakeMcpServer {
   holder.__softwareFactoryFakeMcp ??= new Map();
   let server = holder.__softwareFactoryFakeMcp.get(host);
   if (server === undefined) {
-    server = new FakeMcpServer();
+    server = fakeMcpServerFor(host);
     holder.__softwareFactoryFakeMcp.set(host, server);
   }
   return server;

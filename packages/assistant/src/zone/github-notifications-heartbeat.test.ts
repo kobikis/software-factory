@@ -70,11 +70,11 @@ function setup(githubNotifications: GitHubNotificationsConnector | undefined) {
   return { heartbeat, memory, accessLog };
 }
 
+/** Without Gmail and Calendar MCP connections it may read through (spec #225). */
 const GOOGLE_NOT_CONNECTED = [
   "• Calendar: not connected.",
   "• Mail: not connected.",
-  "• Drive: not connected.",
-  "Connect Google for the Assistant on the Assistant settings page to see them here.",
+  "Set search_threads On on a Gmail MCP connection, and list_events On on a Google Calendar one, in Assistant settings to see them here.",
 ];
 
 describe("the heartbeat, with GitHub notifications", () => {

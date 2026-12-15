@@ -1,7 +1,8 @@
-import type { McpProposedCall } from "../gateway-protocol.ts";
+import { MCP_READ_NOT_CONNECTED, type McpProposedCall, type McpReadResult } from "../gateway-protocol.ts";
 import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessMcpCall, type AccessSource, type AccessTool } from "../protocol.ts";
-import { NotConnectedError, type Connectors } from "./connectors.ts";
+import { NotConnectedError, type CalendarConnector, type Connectors, type MailConnector } from "./connectors.ts";
 import { jsonlStore } from "./jsonl-store.ts";
+import type { McpReads } from "./mcp-reads.ts";
 import type { Lookups } from "./runtime.ts";
 
 /** How long the access log keeps an entry. */
@@ -203,6 +204,44 @@ function watchedMcpCall(
       throw error;
     },
   );
+}
+
+/**
+ * The model-free reads of the owner's mail and calendar (spec #225) as the
+ * heartbeat, the digest and a skip check use them, watched: each call to a
+ * connection's tool records one `mcp_call` entry for `context`, with the
+ * connection and tool, the arguments sent as the query, and how many came
+ * back or why none did (never what came back). A read that found no
+ * connection to call records nothing, since nothing was called. Off, Ask
+ * or no connection throws NotConnectedError, so the source counts as not
+ * connected; any other refusal is a failure.
+ */
+export function watchMcpReads(
+  reads: McpReads,
+  log: AccessLog,
+  context: AccessContext,
+  now: () => Date = () => new Date(),
+): { readonly mail: MailConnector; readonly calendar: CalendarConnector } {
+  async function watched<T>(read: () => Promise<McpReadResult<T>>): Promise<readonly T[]> {
+    const result = await read();
+    const notConnected = !result.ok && MCP_READ_NOT_CONNECTED.includes(result.refusal);
+    if (result.connection !== undefined) {
+      await recordLookup(
+        log,
+        context,
+        "mcp_call",
+        JSON.stringify(result.arguments),
+        { ...(result.ok ? { results: result.items.length } : { results: 0, outcome: notConnected ? ("not-connected" as const) : ("failed" as const) }), mcp: { connection: result.connection, tool: result.tool } },
+        now,
+      );
+    }
+    if (result.ok) return result.items;
+    throw notConnected ? new NotConnectedError(result.reason, "") : new Error(result.reason);
+  }
+  return {
+    mail: { search: (query) => watched(() => reads.mail(query)) },
+    calendar: { events: (range) => watched(() => reads.calendar(range)) },
+  };
 }
 
 /**

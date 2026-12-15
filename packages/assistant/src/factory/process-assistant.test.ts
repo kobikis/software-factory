@@ -102,7 +102,7 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
       async (report) => void reports.push(report),
     );
 
-    // Without Google credentials its digest says Gmail, Calendar and Drive aren't connected.
+    // Without Gmail and Calendar MCP connections (and so no gateway) its digest says mail and the calendar aren't connected.
     await vi.waitFor(() =>
       expect(reports).toEqual([
         {
@@ -113,8 +113,7 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
             "Good morning. Your digest for Friday 4 December:",
             "• Calendar: not connected.",
             "• Mail: not connected.",
-            "• Drive: not connected.",
-            "Connect Google for the Assistant on the Assistant settings page to see them here.",
+            "Set search_threads On on a Gmail MCP connection, and list_events On on a Google Calendar one, in Assistant settings to see them here.",
           ].join("\n"),
         },
       ]),
@@ -185,7 +184,8 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
 
       try {
         expect(await instance.connectors()).toBe("connected");
-        await instance.heartbeat({ heartbeatId: "h1", at: "2026-12-04T06:00:00.000Z", digest: false, timeZone: "UTC" }, async () => {});
+        // A Task's Gmail search: the heartbeat reads mail through MCP connections now (spec #225), never these connectors.
+        await instance.startTask({ taskId: "t1", text: "look up mail: invoice" }, collect().onReport);
 
         await vi.waitFor(() => expect(heard).toEqual(["refused"]));
         expect(await instance.connectors()).toBe("refused");
@@ -239,7 +239,10 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
   });
 
   it("says why it couldn't count unread mail", async () => {
-    await expect(assistant({}, mode).instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow("Gmail isn't connected");
+    await expect(assistant({}, mode).instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow(
+      // As a process it has no gateway without MCP connections; in its container it has one, holding no Gmail connection.
+      /gateway-down|There is no MCP connection on gmailmcp\.googleapis\.com/,
+    );
   });
 
   it("fails the Tasks in flight when its process dies, and starts again for the next Task", async () => {

@@ -18,8 +18,6 @@ import { startOwnFactory, type OwnFactory } from "./own-factory";
 // contacts Google.
 
 const CLIENT = { id: "fake-assistant-client.apps.googleusercontent.com", secret: "fake-assistant-client-secret" };
-const URGENT_MAIL = "Urgent mail from Dana <dana@example.com>: URGENT: the fake Google invoice is overdue";
-const MEETING = /Fake Google standup starts at \d\d:\d\d, in \d+ minutes\./;
 
 test.describe.configure({ mode: "serial" });
 
@@ -165,12 +163,10 @@ test("the owner connects, the Assistant restarts and reads the fake mail and cal
     expect(text).not.toContain(CLIENT.secret);
   }
 
-  // The restarted Assistant says it reads Gmail, Calendar and Drive, and its heartbeat finds the fake mail and meeting.
+  // The restarted Assistant says it reads Gmail, Calendar and Drive. Its heartbeat reads mail and the calendar
+  // only through MCP connections now (spec #225; assistant-mcp-reads.spec.ts), never this connection.
   await page.goto(`${factory.url}/assistant`);
   await expect(page.getByRole("region", { name: "What the Assistant can do" })).toContainText("Gmail, Calendar, Drive: read-only");
-  const notices = page.getByRole("list", { name: "Assistant notices" }).getByRole("listitem");
-  await expect(notices.filter({ hasText: URGENT_MAIL })).toHaveCount(1, { timeout: 30_000 });
-  await expect(notices.filter({ hasText: MEETING })).toHaveCount(1, { timeout: 30_000 });
 
   // It answers mail, calendar and Drive questions from the fake Google, which it reaches only through its
   // Assistant gateway: its own process holds neither the refresh token nor any access token.

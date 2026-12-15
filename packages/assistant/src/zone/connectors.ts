@@ -6,39 +6,10 @@
  * Assistant's own credentials; the factory never sees them.
  */
 
-/** A mail message as the Assistant sees it: headers and a snippet, never attachments. */
-export interface MailMessage {
-  readonly id: string;
-  readonly from: string;
-  readonly subject: string;
-  readonly snippet: string;
-  /** ISO-8601. */
-  readonly receivedAt: string;
-  readonly unread: boolean;
-  /** Gmail marked it important. */
-  readonly important: boolean;
-  readonly link?: string;
-}
+import type { CalendarEvent, CalendarRange, MailMessage, MailQuery } from "../gateway-protocol.ts";
 
-export interface MailQuery {
-  /** Words to look for, in Gmail's search syntax for the real connector. */
-  readonly text?: string;
-  readonly unreadOnly?: boolean;
-  /** ISO-8601: only mail received at or after this. */
-  readonly since?: string;
-  readonly limit?: number;
-}
-
-export interface CalendarEvent {
-  readonly id: string;
-  readonly title: string;
-  /** ISO-8601; for an all-day event, the start of its day in UTC. */
-  readonly start: string;
-  readonly end: string;
-  readonly allDay: boolean;
-  readonly location?: string;
-  readonly link?: string;
-}
+// The model-free reads through Google's MCP servers (spec #225) map to these shapes in the gateway, so they live beside its protocol.
+export type { CalendarEvent, CalendarRange, MailMessage, MailQuery };
 
 export interface DriveFile {
   readonly id: string;
@@ -64,7 +35,7 @@ export interface MailConnector {
 
 export interface CalendarConnector {
   /** Events that start in [from, to), soonest first. */
-  events(range: { readonly from: string; readonly to: string }): Promise<readonly CalendarEvent[]>;
+  events(range: CalendarRange): Promise<readonly CalendarEvent[]>;
 }
 
 export interface DriveConnector {
@@ -114,9 +85,10 @@ export class InMemoryConnectors implements Connectors {
   }
 
   readonly mail: MailConnector = {
-    search: async ({ text, unreadOnly, since, limit }) =>
+    search: async ({ text, from, unreadOnly, since, limit }) =>
       this.#mail
         .filter((message) => matches(text, message.from, message.subject, message.snippet))
+        .filter((message) => !from || message.from.toLowerCase().includes(from.toLowerCase()))
         .filter((message) => !unreadOnly || message.unread)
         .filter((message) => !since || message.receivedAt >= since)
         .toSorted((a, b) => b.receivedAt.localeCompare(a.receivedAt))
@@ -155,7 +127,7 @@ export const CONNECT_GOOGLE_HINT = "The owner can connect Google for the Assista
  */
 export class NotConnectedError extends Error {
   constructor(what: string, hint = CONNECT_GOOGLE_HINT) {
-    super(`${what} ${hint}`);
+    super(hint === "" ? what : `${what} ${hint}`);
     this.name = "NotConnectedError";
   }
 }

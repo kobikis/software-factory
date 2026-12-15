@@ -124,8 +124,17 @@ export async function listMcpTools(connection: GatewayMcpConnection, transport: 
 }
 
 /**
+ * A tool call's outcome inside the gateway: what the Assistant gets
+ * (`McpCallResult`), and the server's `structuredContent`, when it sent
+ * one, which only the gateway's model-free reads use (mcp-google-reads.ts)
+ * and which never leaves the gateway.
+ */
+export type McpCallOutcome = (Extract<McpCallResult, { ok: true }> & { readonly structuredContent?: unknown }) | Extract<McpCallResult, { ok: false }>;
+
+/**
  * Calls one of the connection's tools with `args` within `timeoutMs`: the
- * server's answer, text only (anything else is named by its type alone), or
+ * server's answer, text only (anything else is named by its type alone, and
+ * structured content is kept for the gateway alone), or
  * why not. Whether the call may be made at all is the gateway's to decide
  * before it asks (gateway.ts).
  */
@@ -135,14 +144,18 @@ export async function callMcpTool(
   args: { readonly [key: string]: unknown },
   transport: McpTransport,
   timeoutMs: number,
-): Promise<McpCallResult> {
+): Promise<McpCallOutcome> {
   const called = await inSession(connection, transport, timeoutMs, async (session) => callAnswer(await session.call("tools/call", { name: tool, arguments: args })));
   return called.ok ? { ok: true, ...called.value } : called;
 }
 
 /** A `tools/call` result as the gateway hands it on: its text content, the type alone of anything else, and whether the tool failed. */
-function callAnswer(result: unknown): McpCallAnswer {
-  const { content, isError } = (typeof result === "object" && result !== null ? result : {}) as { content?: unknown; isError?: unknown };
+function callAnswer(result: unknown): McpCallAnswer & { readonly structuredContent?: unknown } {
+  const { content, isError, structuredContent } = (typeof result === "object" && result !== null ? result : {}) as {
+    content?: unknown;
+    isError?: unknown;
+    structuredContent?: unknown;
+  };
   if (!Array.isArray(content)) throw new McpFailure("server-error", "The MCP server's answer to the call wasn't one an MCP server sends.");
   return {
     isError: isError === true,
@@ -151,6 +164,7 @@ function callAnswer(result: unknown): McpCallAnswer {
       if (type === "text" && typeof text === "string") return { type: "text", text };
       return { type: typeof type === "string" && /^[\x21-\x7e]{1,40}$/.test(type) ? type : "unknown" };
     }),
+    ...(structuredContent !== undefined && { structuredContent }),
   };
 }
 

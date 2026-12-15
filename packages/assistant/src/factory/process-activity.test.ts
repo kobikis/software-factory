@@ -69,9 +69,8 @@ describe("what the Assistant read, as the factory asks for it", () => {
       { sourceId: "t2", tool: "drive_search", query: "plan · limit 5", results: 1 },
       { sourceId: "t1", tool: "gmail_search", query: "demo · limit 5", results: 1 },
     ]);
-    // Calendar, mail, Drive and the demo's GitHub notifications for the digest; calendar, mail and notifications for the urgent check.
+    // Calendar, mail (as through the demo's MCP connections) and the demo's GitHub notifications, for the digest and for the urgent check: no Drive.
     expect(entries.filter((entry) => entry.sourceId === "h1").map((entry) => entry.source).toSorted()).toEqual([
-      "digest",
       "digest",
       "digest",
       "digest",

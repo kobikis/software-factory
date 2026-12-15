@@ -257,3 +257,194 @@ export async function startFakeMcpServer(server = new FakeMcpServer()): Promise<
       }),
   };
 }
+
+/**
+ * The tools of Google's Gmail MCP server (gmailmcp.googleapis.com) that the
+ * fakes stand in for: the reads, with arguments as Google names them.
+ */
+export const FAKE_GMAIL_MCP_TOOLS: readonly McpToolDefinition[] = [
+  {
+    name: "search_threads",
+    description: "Search the user's Gmail threads with Gmail's search syntax.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "A Gmail search query, such as is:unread from:someone@example.com." },
+        pageSize: { type: "integer", description: "The most threads to return, at most 50." },
+        pageToken: { type: "string" },
+        includeTrash: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "get_thread",
+    description: "Get one Gmail thread with its messages.",
+    inputSchema: {
+      type: "object",
+      properties: { threadId: { type: "string" }, messageFormat: { type: "string", enum: ["PLAIN_TEXT", "MINIMAL", "METADATA_ONLY", "FULL_CONTENT"] } },
+      required: ["threadId"],
+    },
+  },
+  { name: "list_labels", description: "List the user's Gmail labels.", inputSchema: { type: "object", properties: {} } },
+];
+
+/** The tools of Google's Calendar MCP server (calendarmcp.googleapis.com) that the fakes stand in for. */
+export const FAKE_CALENDAR_MCP_TOOLS: readonly McpToolDefinition[] = [
+  {
+    name: "list_events",
+    description: "List the events on one of the user's calendars between two times.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        calendarId: { type: "string", description: "The calendar; primary by default." },
+        startTime: { type: "string", description: "ISO-8601." },
+        endTime: { type: "string", description: "ISO-8601." },
+        pageSize: { type: "integer" },
+        pageToken: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "search_events",
+    description: "Search the user's events by words.",
+    inputSchema: { type: "object", properties: { query: { type: "string" }, calendarId: { type: "string" } }, required: ["query"] },
+  },
+  { name: "list_calendars", description: "List the user's calendars.", inputSchema: { type: "object", properties: {} } },
+];
+
+/** One message in the fake Gmail, in the fields Google's search_threads answers with. */
+export interface FakeGmailMessage {
+  readonly id: string;
+  /** Its thread: its own id unless given. */
+  readonly threadId?: string;
+  readonly sender: string;
+  readonly subject: string;
+  readonly snippet: string;
+  /** ISO-8601: when it arrived. */
+  readonly date: string;
+  /** Gmail's labels: UNREAD, IMPORTANT, INBOX… */
+  readonly labelIds: readonly string[];
+}
+
+/** One event in the fake Calendar, in the fields Google's list_events answers with. */
+export interface FakeCalendarEvent {
+  readonly id: string;
+  readonly summary: string;
+  /** `dateTime` (ISO-8601) for a timed event, `date` (YYYY-MM-DD) for an all-day one. */
+  readonly start: { readonly dateTime: string } | { readonly date: string };
+  readonly end: { readonly dateTime: string } | { readonly date: string };
+  readonly location?: string;
+  readonly htmlLink?: string;
+}
+
+/** A tool's structured answer, as Google's servers send one: the JSON as structuredContent, and again as text. */
+function structured(value: unknown): FakeMcpCallResult {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+}
+
+/** Whether a message matches a Gmail query, for the parts of Gmail's syntax the factory writes: is:unread, after:, newer_than:, from: and words. */
+function gmailMatches(message: FakeGmailMessage, query: string, now: number): boolean {
+  const tokens = query.match(/from:\([^)]*\)|\S+/g) ?? [];
+  const arrived = Date.parse(message.date);
+  return tokens.every((token) => {
+    const lower = token.toLowerCase();
+    if (lower === "is:unread") return message.labelIds.includes("UNREAD");
+    if (lower === "is:important") return message.labelIds.includes("IMPORTANT");
+    if (lower.startsWith("after:")) {
+      const value = token.slice(6);
+      const at = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value.replaceAll("/", "-"));
+      return arrived >= at;
+    }
+    const newer = /^newer_than:(\d+)([dhm])$/.exec(lower);
+    if (newer) return arrived >= now - Number(newer[1]) * { d: 86_400_000, h: 3_600_000, m: 60_000 }[newer[2] as "d" | "h" | "m"];
+    if (lower.startsWith("from:")) return message.sender.toLowerCase().includes(lower.slice(5).replace(/^\(|\)$/g, "").trim());
+    return `${message.sender} ${message.subject} ${message.snippet}`.toLowerCase().includes(lower);
+  });
+}
+
+/**
+ * A fake of Google's Gmail MCP server: its tools, and `search_threads`
+ * answering from `mailbox` with Gmail's own query syntax (as far as the
+ * factory writes it) and Google's answer's shape, each thread with its
+ * messages, newest first.
+ */
+export class FakeGmailMcpServer extends FakeMcpServer {
+  mailbox: FakeGmailMessage[];
+  readonly #now: () => number;
+
+  constructor(options: { mailbox?: readonly FakeGmailMessage[]; now?: () => number } = {}) {
+    super({ tools: FAKE_GMAIL_MCP_TOOLS });
+    this.mailbox = [...(options.mailbox ?? [])];
+    this.#now = options.now ?? Date.now;
+    this.results.set("search_threads", (args) => {
+      const { query = "", pageSize = 20 } = (args ?? {}) as { query?: unknown; pageSize?: unknown };
+      const found = this.mailbox
+        .filter((message) => gmailMatches(message, String(query), this.#now()))
+        .toSorted((a, b) => Date.parse(b.date) - Date.parse(a.date));
+      const threads = new Map<string, FakeGmailMessage[]>();
+      for (const message of found) threads.set(message.threadId ?? message.id, [...(threads.get(message.threadId ?? message.id) ?? []), message]);
+      return structured({
+        threads: [...threads].slice(0, Number(pageSize) || 20).map(([id, messages]) => ({
+          id,
+          snippet: messages[0]!.snippet,
+          messages: messages.toReversed().map((message) => ({ ...message, threadId: id, viewUrl: `https://mail.google.com/mail/u/0/#all/${id}` })),
+        })),
+      });
+    });
+  }
+}
+
+/**
+ * A fake of Google's Calendar MCP server: its tools, and `list_events`
+ * answering from `events` as Google's Calendar does, with each event that
+ * overlaps [startTime, endTime), soonest first.
+ */
+export class FakeCalendarMcpServer extends FakeMcpServer {
+  events: FakeCalendarEvent[];
+
+  constructor(options: { events?: readonly FakeCalendarEvent[] } = {}) {
+    super({ tools: FAKE_CALENDAR_MCP_TOOLS });
+    this.events = [...(options.events ?? [])];
+    const time = (at: FakeCalendarEvent["start"]) => Date.parse("dateTime" in at ? at.dateTime : `${at.date}T00:00:00.000Z`);
+    this.results.set("list_events", (args) => {
+      const { startTime, endTime } = (args ?? {}) as { startTime?: unknown; endTime?: unknown };
+      const from = typeof startTime === "string" ? Date.parse(startTime) : Number.NEGATIVE_INFINITY;
+      const to = typeof endTime === "string" ? Date.parse(endTime) : Number.POSITIVE_INFINITY;
+      return structured({
+        events: this.events.filter((event) => time(event.end) > from && time(event.start) < to).toSorted((a, b) => time(a.start) - time(b.start)),
+      });
+    });
+  }
+}
+
+/**
+ * The test-only fake MCP server for a host (FACTORY_FAKE_MCP=1): Gmail- and
+ * Calendar-shaped on Google's hosts, with a little made-up mail and a
+ * meeting around `now` (one unread urgent mail, a newsletter, a design
+ * review later today), else the everyday fake.
+ */
+export function fakeMcpServerFor(host: string, now: () => number = Date.now): FakeMcpServer {
+  const at = (minutes: number) => new Date(now() + minutes * 60_000).toISOString();
+  if (host === "gmailmcp.googleapis.com") {
+    return new FakeGmailMcpServer({
+      now,
+      mailbox: [
+        {
+          id: "demo-urgent",
+          sender: "ops@example.com",
+          subject: "URGENT: the demo server is down",
+          snippet: "The demo server stopped answering.",
+          date: at(-1),
+          labelIds: ["INBOX", "UNREAD", "IMPORTANT"],
+        },
+        { id: "demo-newsletter", sender: "news@example.com", subject: "This week in Node", snippet: "…", date: at(-120), labelIds: ["INBOX", "UNREAD"] },
+      ],
+    });
+  }
+  if (host === "calendarmcp.googleapis.com") {
+    return new FakeCalendarMcpServer({
+      events: [{ id: "demo-review", summary: "Design review", start: { dateTime: at(180) }, end: { dateTime: at(240) }, htmlLink: "https://calendar.google.com/calendar/event?eid=demo-review" }],
+    });
+  }
+  return new FakeMcpServer();
+}

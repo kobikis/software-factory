@@ -752,3 +752,118 @@ export type FromGateway =
    * rotates them), so the factory keeps the new one in the Keychain.
    */
   | { readonly type: "McpRefreshTokenRenewed"; readonly name: string; readonly refreshToken: string; readonly replaces: string };
+
+/**
+ * The model-free reads of the owner's mail and calendar (spec #225): the
+ * heartbeat's urgent news, the digest and a schedule's skip check read
+ * Gmail and Calendar through the owner's MCP connections to Google's own
+ * servers, never through a model. The Assistant posts a fixed query to
+ * `POST /mcp-reads/mail` (`MailQuery`) or `POST /mcp-reads/calendar`
+ * (`CalendarRange`); the gateway finds the connection on
+ * GMAIL_MCP_HOST or CALENDAR_MCP_HOST, writes the tool's arguments itself
+ * (`gmailSearchArguments`, `calendarListArguments`), calls the tool only as
+ * it would call any On tool (the connection on, the tool On, pinned and
+ * unchanged), and answers `McpReadResult` as JSON: the messages or events,
+ * mapped from Google's answer, or why not.
+ */
+export const GATEWAY_MCP_READS_PATH = "/mcp-reads";
+/** Google's Gmail MCP server's host, and the tool that searches the owner's mail. */
+export const GMAIL_MCP_HOST = "gmailmcp.googleapis.com";
+export const GMAIL_MCP_SEARCH_TOOL = "search_threads";
+/** Google's Calendar MCP server's host, and the tool that lists the owner's events. */
+export const CALENDAR_MCP_HOST = "calendarmcp.googleapis.com";
+export const CALENDAR_MCP_LIST_TOOL = "list_events";
+
+/** A mail message as the Assistant sees it: headers and a snippet, never attachments. */
+export interface MailMessage {
+  readonly id: string;
+  readonly from: string;
+  readonly subject: string;
+  readonly snippet: string;
+  /** ISO-8601. */
+  readonly receivedAt: string;
+  readonly unread: boolean;
+  /** Gmail marked it important. */
+  readonly important: boolean;
+  readonly link?: string;
+}
+
+export interface MailQuery {
+  /** Words to look for, in Gmail's search syntax. */
+  readonly text?: string;
+  /** Part of the sender: Gmail's `from:`. */
+  readonly from?: string;
+  readonly unreadOnly?: boolean;
+  /** ISO-8601: only mail received at or after this. */
+  readonly since?: string;
+  readonly limit?: number;
+}
+
+export interface CalendarEvent {
+  readonly id: string;
+  readonly title: string;
+  /** ISO-8601; for an all-day event, the start of its day in UTC. */
+  readonly start: string;
+  readonly end: string;
+  readonly allDay: boolean;
+  readonly location?: string;
+  readonly link?: string;
+}
+
+/** Events that start in [from, to), both ISO-8601. */
+export interface CalendarRange {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** The most messages one mail read asks for: Gmail's search_threads takes a page of at most 50. */
+export const MCP_MAIL_READ_LIMIT = 50;
+/** How many messages a mail read asks for when the query names no limit. */
+const MCP_MAIL_READ_DEFAULT = 20;
+
+/** `search_threads`' arguments for a query: Gmail's search syntax, written by the factory, never by a model. */
+export function gmailSearchArguments(query: MailQuery): { readonly query: string; readonly pageSize: number } {
+  const words = query.text?.trim();
+  const from = query.from?.trim();
+  const since = query.since === undefined ? Number.NaN : Date.parse(query.since);
+  const parts = [
+    ...(query.unreadOnly === true ? ["is:unread"] : []),
+    ...(Number.isNaN(since) ? [] : [`after:${Math.floor(since / 1000)}`]),
+    ...(from ? [`from:(${from.replace(/[()]/g, " ").trim()})`] : []),
+    ...(words ? [words] : []),
+  ];
+  const limit = Number.isSafeInteger(query.limit) && query.limit! > 0 ? Math.min(query.limit!, MCP_MAIL_READ_LIMIT) : MCP_MAIL_READ_DEFAULT;
+  return { query: parts.join(" "), pageSize: limit };
+}
+
+/** `list_events`' arguments for a range of the owner's primary calendar. */
+export function calendarListArguments(range: CalendarRange): { readonly calendarId: "primary"; readonly startTime: string; readonly endTime: string } {
+  return { calendarId: "primary", startTime: range.from, endTime: range.to };
+}
+
+/**
+ * The refusals that mean a model-free read's source isn't connected: no
+ * connection on Google's host, the connection off, or the tool Off, Ask or
+ * never pinned. The heartbeat and the digest skip it, and a skip check lets
+ * the run go ahead. Any other refusal is a failure.
+ */
+export const MCP_READ_NOT_CONNECTED: readonly McpCallRefusal[] = ["no-connection", "connection-off", "off", "ask-only", "not-pinned"];
+
+/** What came of one model-free read: the connection and tool it used and the arguments it sent, with what it found or why not. */
+export type McpReadResult<T> =
+  | {
+      readonly ok: true;
+      readonly connection: string;
+      readonly tool: string;
+      readonly arguments: { readonly [key: string]: unknown };
+      readonly items: readonly T[];
+    }
+  | {
+      readonly ok: false;
+      readonly refusal: McpCallRefusal;
+      readonly reason: string;
+      /** The connection it would have used, when there is one on Google's host. */
+      readonly connection?: string;
+      readonly tool: string;
+      readonly arguments: { readonly [key: string]: unknown };
+    };

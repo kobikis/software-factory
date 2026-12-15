@@ -74,8 +74,8 @@ test("the Activity tab lists each Task's lookups, newest first, without anything
     /Drive search “plan · limit 5”: 1 result$/,
   ]);
   await expect(taskGroup(page, mailTask).getByRole("listitem")).toHaveText([/Gmail search “demo · limit 5”: 1 result$/]);
-  // Heartbeats look things up too, under their own heading.
-  await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" }).first()).toContainText("Gmail search “unread only · since");
+  // Heartbeats look things up too, under their own heading: mail as a call on the (demo's) Gmail MCP connection (spec #225).
+  await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" }).first()).toContainText("MCP gmail-demo · search_threads “{\"query\":\"is:unread after:");
 
   const shown = await activity(page).innerText();
   for (const content of DEMO_CONTENTS) expect(shown).not.toContain(content);

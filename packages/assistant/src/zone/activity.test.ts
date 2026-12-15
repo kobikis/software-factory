@@ -10,6 +10,7 @@ import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { InMemoryConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
+import { connectorMcpReads, type McpReads } from "./mcp-reads.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools, type AssistantToolbox } from "./tools.ts";
 import type { WebPage } from "../web-fetch.ts";
@@ -67,12 +68,13 @@ function toolCallingRuntime(calls: readonly (readonly [string, Record<string, un
   };
 }
 
-async function setup(runtime: AssistantRuntime, connectors: Connectors = world()) {
+// The heartbeat's, the digest's and the skip check's mail and calendar come as through MCP connections (spec #225), over the same world.
+async function setup(runtime: AssistantRuntime, connectors: Connectors = world(), mcpReads: McpReads = connectorMcpReads(connectors)) {
   const accessLog = new InMemoryAccessLog({ now: () => NOW });
   const memory = new InMemoryAssistantMemory();
   await memory.remember({ taskId: "t0", text: "pizza near the office", at: "2026-12-01T10:00:00.000Z", result: PLANTED.answer });
   const sent: FromAssistant[] = [];
-  const zone = createAssistant({ runtime, memory, connectors, web, accessLog, now: () => NOW, send: (message) => sent.push(message) });
+  const zone = createAssistant({ runtime, memory, connectors, mcpReads, web, accessLog, now: () => NOW, send: (message) => sent.push(message) });
   return { zone, accessLog, sent };
 }
 
@@ -204,8 +206,9 @@ describe("the access log: one entry per lookup, the shape and never the contents
     });
     await zone.handle({ type: "Heartbeat", heartbeatId: "h1", at: NOW.toISOString(), digest: true, timeZone: "UTC" });
     const entries = await accessLog.entries();
-    expect(entries.filter((entry) => entry.source === "heartbeat").map((entry) => entry.tool).toSorted()).toEqual(["calendar_events", "gmail_search"]);
-    expect(entries.filter((entry) => entry.source === "digest").map((entry) => entry.tool).toSorted()).toEqual(["calendar_events", "drive_search", "gmail_search"]);
+    const tools = (source: string) => entries.filter((entry) => entry.source === source).map((entry) => `${entry.tool} ${entry.mcp?.tool}`).toSorted();
+    expect(tools("heartbeat")).toEqual(["mcp_call list_events", "mcp_call search_threads"]);
+    expect(tools("digest")).toEqual(["mcp_call list_events", "mcp_call search_threads"]);
     expect(entries.every((entry) => entry.sourceId === "h1")).toBe(true);
     expectNothingPlanted(JSON.stringify(entries));
   });
@@ -219,7 +222,7 @@ describe("the access log: one entry per lookup, the shape and never the contents
       return record(entry);
     };
     const sent: FromAssistant[] = [];
-    const zone = createAssistant({ runtime: { research: async () => "" }, memory, connectors: world(), accessLog: slowLog, now: () => NOW, send: (message) => sent.push(message) });
+    const zone = createAssistant({ runtime: { research: async () => "" }, memory, mcpReads: connectorMcpReads(world()), accessLog: slowLog, now: () => NOW, send: (message) => sent.push(message) });
 
     await Promise.all([
       zone.handle({ type: "Heartbeat", heartbeatId: "h1", at: NOW.toISOString(), digest: false, timeZone: "UTC" }),
@@ -231,7 +234,7 @@ describe("the access log: one entry per lookup, the shape and never the contents
     expect(new Set(urgent).size).toBe(urgent.length);
   });
 
-  it("logs a schedule's skip check as one Gmail search for the schedule, with how many matched", async () => {
+  it("logs a schedule's skip check as one search_threads call for the schedule, with how many matched", async () => {
     const { zone, accessLog, sent } = await setup({
       async research() {
         throw new Error("A skip check never calls the model.");
@@ -244,20 +247,41 @@ describe("the access log: one entry per lookup, the shape and never the contents
       { type: "UnreadMailCounted", countId: "c1", count: 2 },
       { type: "UnreadMailCounted", countId: "c2", count: 0 },
     ]);
+    const call = { connection: "gmail-demo", tool: "search_threads" };
     expect(await accessLog.entries()).toEqual([
-      { at: NOW.toISOString(), source: "schedule", sourceId: "c2", tool: "gmail_search", query: "from nobody@example.com · unread only", results: 0 },
-      { at: NOW.toISOString(), source: "schedule", sourceId: "c1", tool: "gmail_search", query: "invoice · from planted-sender · unread only", results: 2 },
+      { at: NOW.toISOString(), source: "schedule", sourceId: "c2", tool: "mcp_call", query: JSON.stringify({ query: "is:unread from:(nobody@example.com)", pageSize: 50 }), results: 0, mcp: call },
+      { at: NOW.toISOString(), source: "schedule", sourceId: "c1", tool: "mcp_call", query: JSON.stringify({ query: "is:unread from:(planted-sender) invoice", pageSize: 50 }), results: 2, mcp: call },
     ]);
     expect(JSON.stringify(await accessLog.entries())).not.toContain(PLANTED.subject);
     expect(JSON.stringify(await accessLog.entries())).not.toContain(PLANTED.snippet);
   });
 
-  it("logs a skip check that couldn't read mail as not connected", async () => {
-    const { zone, accessLog, sent } = await setup({ research: async () => "" }, NO_CONNECTORS);
+  it("logs a skip check that couldn't read mail, its search_threads set to Ask, as not connected", async () => {
+    const asks: McpReads = {
+      ...connectorMcpReads(NO_CONNECTORS),
+      mail: async () => ({
+        ok: false,
+        refusal: "ask-only",
+        reason: "The owner set search_threads on the MCP connection gmail to Ask.",
+        connection: "gmail",
+        tool: "search_threads",
+        arguments: { query: "is:unread invoice", pageSize: 50 },
+      }),
+    };
+    const { zone, accessLog, sent } = await setup({ research: async () => "" }, NO_CONNECTORS, asks);
     await zone.handle({ type: "CountUnreadMail", countId: "c1", matching: "invoice" });
-    expect(sent).toEqual([{ type: "UnreadMailCountFailed", countId: "c1", reason: expect.any(String) }]);
+    expect(sent).toEqual([{ type: "UnreadMailCountFailed", countId: "c1", reason: "The owner set search_threads on the MCP connection gmail to Ask." }]);
     expect(await accessLog.entries()).toEqual([
-      { at: NOW.toISOString(), source: "schedule", sourceId: "c1", tool: "gmail_search", query: "invoice · unread only", results: 0, outcome: "not-connected" },
+      {
+        at: NOW.toISOString(),
+        source: "schedule",
+        sourceId: "c1",
+        tool: "mcp_call",
+        query: JSON.stringify({ query: "is:unread invoice", pageSize: 50 }),
+        results: 0,
+        outcome: "not-connected",
+        mcp: { connection: "gmail", tool: "search_threads" },
+      },
     ]);
   });
 
@@ -281,9 +305,9 @@ describe("the access log: one entry per lookup, the shape and never the contents
     expect(sent).toHaveLength(1);
     const read = sent[0] as Extract<FromAssistant, { type: "AccessLogRead" }>;
     expect(read).toMatchObject({ type: "AccessLogRead", requestId: "r1" });
-    expect(read.entries).toHaveLength(11);
+    expect(read.entries).toHaveLength(10);
     for (const entry of read.entries) expect(Object.keys(entry).toSorted()).toEqual(expect.arrayContaining(["at", "query", "results", "source", "sourceId", "tool"]));
-    for (const entry of read.entries) expect(Object.keys(entry).every((key) => ["at", "source", "sourceId", "tool", "query", "results", "outcome"].includes(key))).toBe(true);
+    for (const entry of read.entries) expect(Object.keys(entry).every((key) => ["at", "source", "sourceId", "tool", "query", "results", "outcome", "mcp"].includes(key))).toBe(true);
     expectNothingPlanted(JSON.stringify(sent));
   });
 

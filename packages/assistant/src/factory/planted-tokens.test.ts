@@ -172,7 +172,8 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     expect(answers["t-mail"]).toBe('Mail matching "invoice":\n• Dana <dana@example.com>: URGENT: invoice overdue');
     expect(answers["t-calendar"]).toMatch(/^Calendar, the next 24 hours:\n• \S+ Gateway standup$/);
     expect(answers["t-drive"]).toBe('Drive files matching "plan":\n• Gateway plan\n\nGateway plan says: Hold the tokens.');
-    expect(heartbeats[0]).toMatchObject({ type: "HeartbeatReported", urgent: expect.arrayContaining([expect.stringContaining("URGENT: invoice overdue")]) });
+    // The heartbeat reads mail and the calendar through MCP connections only (spec #225): with none, it beats with nothing urgent.
+    expect(heartbeats[0]).toMatchObject({ type: "HeartbeatReported", urgent: [] });
 
     // The Assistant's process: started once, with the gateway's address and key and none of the tokens.
     const [assistant] = assistantLaunch();
