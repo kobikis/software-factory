@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { gatewayMcp, MCP_GATEWAY_DOWN, type McpFetchFn } from "./mcp-gateway.ts";
 
 // The Assistant's calls to an MCP connection's On tools (ADR-0017): only

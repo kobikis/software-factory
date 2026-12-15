@@ -1,29 +1,25 @@
 /**
  * What the factory, the Assistant gateway and the Assistant agree on
  * (ADR-0004, amendment). The gateway is a process of its own that holds the
- * Assistant's Google refresh token and Claude token; the Assistant gets only
- * the gateway's loopback address and a key for it, which stands in for both
- * tokens.
+ * Assistant's GitHub and Claude tokens; the Assistant gets only
+ * the gateway's loopback address and a key for it, which stands in for them.
  *
  * - The factory hands the gateway its tokens as one JSON line on stdin
  *   (`GatewayConfig`), never in its env or on its command line, and hears
  *   back over IPC where it listens (`FromGateway`).
- * - The Assistant sends every Google read to `<url>/google/…`, every GitHub
- *   read to `<url>/github/…`, every web page it reads to `<url>/web?url=…`, every
+ * - The Assistant sends every GitHub read to `<url>/github/…`, every web page it reads to `<url>/web?url=…`, every
  *   Claude request to `<url>/anthropic/…` (as ANTHROPIC_BASE_URL), and on a
  *   local model every Ollama request to `<url>/ollama/…`, and every call to
  *   an MCP connection's On tool to `<url>/mcp/<name>` (ADR-0017), carrying
  *   the key as `authorization: Bearer <key>` or `x-api-key: <key>`. The
  *   gateway swaps it for the real credential, or refuses.
  * - A refusal from the gateway itself carries the `x-sf-gateway` header with
- *   one of `GatewayRefusal`, so the Assistant can tell it from Google's or
+ *   one of `GatewayRefusal`, so the Assistant can tell it from GitHub's or
  *   Claude's own answer.
  *
  * This file imports nothing, so all three can share it without reaching into each other.
  */
 
-/** Where the gateway forwards Google reads: Gmail, Calendar and Drive under the same paths as Google's own. */
-export const GATEWAY_GOOGLE_PATH = "/google";
 /** Where the gateway forwards the Anthropic API: the Assistant's ANTHROPIC_BASE_URL. */
 export const GATEWAY_ANTHROPIC_PATH = "/anthropic";
 /** Where the gateway forwards GitHub reads: GitHub's REST API paths on its allow-list, under the same paths as GitHub's own. */
@@ -52,19 +48,17 @@ export const GATEWAY_REFUSAL_HEADER = "x-sf-gateway";
 /**
  * Why the gateway answered itself rather than forwarding:
  * - `unauthorized`: the caller didn't carry the gateway's key;
- * - `refused-write`: anything but a GET to Google or GitHub;
- * - `refused-api`: a Google API other than reading Gmail, Calendar and Drive, a GitHub path off its allow-list, or an Anthropic path other than its API;
+ * - `refused-write`: anything but a GET to GitHub;
+ * - `refused-api`: a GitHub path off its allow-list, or an Anthropic path other than its API;
  * - `refused-path`: anywhere else (another host, an odd path);
  * - `refused-mcp-servers`: a Claude request whose body carries `mcp_servers` (even an empty list), which would have Anthropic's servers reach an MCP server out of the gateway's sight (ADR-0017);
  * - `refused-model`: a local-model request naming no model, or one of Ollama's cloud models (which run on ollama.com);
- * - `not-held`: the gateway holds no credential for that (no Google grant, no GitHub token, no Claude token);
- * - `google-refused`: Google refused the refresh token (the grant was revoked or has expired);
- * - `google-scope`: Google says the token can do more than read, so the gateway won't use it;
+ * - `not-held`: the gateway holds no credential for that (no GitHub token, no Claude token);
  * - `github-refused`: GitHub refused the Assistant's token (revoked, expired or deleted);
  * - `github-notifications-refused`: GitHub refused the Assistant's notifications token (revoked, expired or deleted);
  * - `github-scope`: GitHub says the notifications token isn't a classic token with only the `notifications` scope, so the gateway won't use it;
  * - `not-public`: a web page that isn't http or https on the public web, by its name or by any address it resolves to (or redirects to);
- * - `upstream-failed`: Google, GitHub, Anthropic, the local model or a web page couldn't be reached (or took too long);
+ * - `upstream-failed`: GitHub, Anthropic, the local model or a web page couldn't be reached (or took too long);
  * - on `/mcp/<name>`, any of `McpCallRefusal`: why a call to an MCP connection's tool wasn't made (ADR-0017).
  */
 export type GatewayRefusal =
@@ -76,8 +70,6 @@ export type GatewayRefusal =
   | "refused-mcp-servers"
   | "refused-model"
   | "not-held"
-  | "google-refused"
-  | "google-scope"
   | "github-refused"
   | "github-notifications-refused"
   | "github-scope"
@@ -91,14 +83,6 @@ export type GatewayClaudeKind = "api-key" | "oauth-token";
 export interface GatewayConfig {
   /** The key the Assistant carries instead of the tokens. Fresh for each gateway. */
   readonly key: string;
-  /** The Assistant's own read-only Google access. */
-  readonly google?: {
-    readonly clientId: string;
-    readonly clientSecret: string;
-    readonly refreshToken: string;
-    /** The test-only fake Google on loopback (plain http), instead of Google. */
-    readonly apiBase?: string;
-  };
   /** The Assistant's own GitHub token (a fine-grained personal access token), for the reads on the gateway's allow-list. */
   readonly github?: {
     readonly token: string;
@@ -752,3 +736,123 @@ export type FromGateway =
    * rotates them), so the factory keeps the new one in the Keychain.
    */
   | { readonly type: "McpRefreshTokenRenewed"; readonly name: string; readonly refreshToken: string; readonly replaces: string };
+
+/**
+ * The model-free reads of the owner's mail and calendar (spec #225): the
+ * heartbeat's urgent news, the digest and a schedule's skip check read
+ * Gmail and Calendar through the owner's MCP connections to Google's own
+ * servers, never through a model. The Assistant posts a fixed query to
+ * `POST /mcp-reads/mail` (`MailQuery`) or `POST /mcp-reads/calendar`
+ * (`CalendarRange`); the gateway finds the connection on
+ * GMAIL_MCP_HOST or CALENDAR_MCP_HOST, writes the tool's arguments itself
+ * (`gmailSearchArguments`, `calendarListArguments`), calls the tool only as
+ * it would call any On tool (the connection on, the tool On, pinned and
+ * unchanged), and answers `McpReadResult` as JSON: the messages or events,
+ * mapped from Google's answer, or why not.
+ */
+export const GATEWAY_MCP_READS_PATH = "/mcp-reads";
+/** Google's Gmail MCP server's host, and the tool that searches the owner's mail. */
+export const GMAIL_MCP_HOST = "gmailmcp.googleapis.com";
+export const GMAIL_MCP_SEARCH_TOOL = "search_threads";
+/** Google's Calendar MCP server's host, and the tool that lists the owner's events. */
+export const CALENDAR_MCP_HOST = "calendarmcp.googleapis.com";
+export const CALENDAR_MCP_LIST_TOOL = "list_events";
+
+/** A mail message as the Assistant sees it: headers and a snippet, never attachments. */
+export interface MailMessage {
+  readonly id: string;
+  readonly from: string;
+  readonly subject: string;
+  readonly snippet: string;
+  /** ISO-8601. */
+  readonly receivedAt: string;
+  readonly unread: boolean;
+  /** Gmail marked it important. */
+  readonly important: boolean;
+  readonly link?: string;
+}
+
+export interface MailQuery {
+  /** Words to look for, in Gmail's search syntax. */
+  readonly text?: string;
+  /** Part of the sender: Gmail's `from:`. */
+  readonly from?: string;
+  readonly unreadOnly?: boolean;
+  /** ISO-8601: only mail received at or after this. */
+  readonly since?: string;
+  readonly limit?: number;
+}
+
+export interface CalendarEvent {
+  readonly id: string;
+  readonly title: string;
+  /** ISO-8601; for an all-day event, the start of its day in UTC. */
+  readonly start: string;
+  readonly end: string;
+  readonly allDay: boolean;
+  readonly location?: string;
+  readonly link?: string;
+}
+
+/** Events that start in [from, to), both ISO-8601. */
+export interface CalendarRange {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** The most messages one mail read asks for: Gmail's search_threads takes a page of at most 50. */
+export const MCP_MAIL_READ_LIMIT = 50;
+/** How many messages a mail read asks for when the query names no limit. */
+const MCP_MAIL_READ_DEFAULT = 20;
+
+/** `search_threads`' arguments for a query: Gmail's search syntax, written by the factory, never by a model. */
+export function gmailSearchArguments(query: MailQuery): { readonly query: string; readonly pageSize: number } {
+  const words = query.text?.trim();
+  const from = query.from?.trim();
+  const since = query.since === undefined ? Number.NaN : Date.parse(query.since);
+  const parts = [
+    ...(query.unreadOnly === true ? ["is:unread"] : []),
+    ...(Number.isNaN(since) ? [] : [`after:${Math.floor(since / 1000)}`]),
+    ...(from ? [`from:(${from.replace(/[()]/g, " ").trim()})`] : []),
+    ...(words ? [words] : []),
+  ];
+  const limit = Number.isSafeInteger(query.limit) && query.limit! > 0 ? Math.min(query.limit!, MCP_MAIL_READ_LIMIT) : MCP_MAIL_READ_DEFAULT;
+  return { query: parts.join(" "), pageSize: limit };
+}
+
+/** `list_events`' arguments for a range of the owner's primary calendar, soonest first (Google's `orderBy: "startTime"`). */
+export function calendarListArguments(range: CalendarRange): {
+  readonly calendarId: "primary";
+  readonly startTime: string;
+  readonly endTime: string;
+  readonly orderBy: "startTime";
+} {
+  return { calendarId: "primary", startTime: range.from, endTime: range.to, orderBy: "startTime" };
+}
+
+/**
+ * The refusals that mean a model-free read's source isn't connected: no
+ * connection on Google's host, the connection off, or the tool Off, Ask or
+ * never pinned. The heartbeat and the digest skip it, and a skip check lets
+ * the run go ahead. Any other refusal is a failure.
+ */
+export const MCP_READ_NOT_CONNECTED: readonly McpCallRefusal[] = ["no-connection", "connection-off", "off", "ask-only", "not-pinned"];
+
+/** What came of one model-free read: the connection and tool it used and the arguments it sent, with what it found or why not. */
+export type McpReadResult<T> =
+  | {
+      readonly ok: true;
+      readonly connection: string;
+      readonly tool: string;
+      readonly arguments: { readonly [key: string]: unknown };
+      readonly items: readonly T[];
+    }
+  | {
+      readonly ok: false;
+      readonly refusal: McpCallRefusal;
+      readonly reason: string;
+      /** The connection it would have used, when there is one on Google's host. */
+      readonly connection?: string;
+      readonly tool: string;
+      readonly arguments: { readonly [key: string]: unknown };
+    };

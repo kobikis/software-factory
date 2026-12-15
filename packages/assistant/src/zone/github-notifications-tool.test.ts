@@ -10,7 +10,6 @@ import { InMemoryAccessLog } from "./access-log.ts";
 import { AgentSdkRuntime, GITHUB_NOTIFICATIONS_PROMPTS } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { InMemoryConnectors } from "./connectors.ts";
 import { InMemoryGitHub } from "./github-connector.ts";
 import { InMemoryGitHubNotifications, NO_GITHUB_NOTIFICATIONS, type GitHubNotification, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import { InMemoryAssistantMemory, listMemory } from "./memory.ts";
@@ -59,7 +58,6 @@ async function task(runtime: AssistantRuntime, text: string, reach: GitHubNotifi
   const zone = createAssistant({
     runtime,
     memory,
-    connectors: new InMemoryConnectors(),
     github: new InMemoryGitHub(),
     githubNotifications: reach,
     web,
@@ -210,7 +208,6 @@ describe("github_notifications, on a local model", () => {
       model: "llama3.2:3b",
       gateway: { url: gatewayUrl, key: KEY },
       fetch: localModelFetch((url, init) => globalThis.fetch(url, init), gatewayUrl),
-      connectors: "connected",
       github: () => "connected",
       githubNotifications: () => "connected",
     });

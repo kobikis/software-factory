@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
-import { InMemoryConnectors, NO_CONNECTORS, type Connectors, type MailMessage } from "./connectors.ts";
+import { inMemoryMcpReads, MCP_READS_GATEWAY_DOWN, type MailMessage, type McpReads } from "./mcp-reads.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools } from "./tools.ts";
@@ -16,7 +16,7 @@ const mail = (id: string, from: string, subject: string, unread = true): MailMes
   important: false,
 });
 
-const CONNECTORS = new InMemoryConnectors({
+const MAILBOX = inMemoryMcpReads({
   mail: [
     mail("1", "Dana <dana@example.com>", "Invoice for November"),
     mail("22", "dana@example.com", "Lunch?"),
@@ -25,7 +25,8 @@ const CONNECTORS = new InMemoryConnectors({
   ],
 });
 
-function zone(connectors: Connectors = CONNECTORS) {
+// Counted as through the owner's Gmail MCP connection (spec #225), here over a made-up mailbox; mcp-reads.test.ts counts through the gateway and the fake Gmail.
+function zone(mcpReads: McpReads = MAILBOX) {
   const sent: FromAssistant[] = [];
   const asked: string[] = [];
   const runtime: AssistantRuntime = {
@@ -34,7 +35,7 @@ function zone(connectors: Connectors = CONNECTORS) {
       return "answer";
     },
   };
-  const assistant = createAssistant({ runtime, memory: new InMemoryAssistantMemory(), connectors, now: () => new Date("2026-12-04T10:00:00Z"), send: (message) => sent.push(message) });
+  const assistant = createAssistant({ runtime, memory: new InMemoryAssistantMemory(), mcpReads, now: () => new Date("2026-12-04T10:00:00Z"), send: (message) => sent.push(message) });
   return { assistant, sent, asked };
 }
 
@@ -56,12 +57,12 @@ describe("counting unread mail for a schedule's skip check", () => {
     expect(asked).toEqual([]);
   });
 
-  it("says why it couldn't count, such as Gmail not being connected", async () => {
-    const { assistant, sent } = zone(NO_CONNECTORS);
+  it("says why it couldn't count, such as mail not being readable", async () => {
+    const { assistant, sent } = zone(MCP_READS_GATEWAY_DOWN);
 
     await assistant.handle({ type: "CountUnreadMail", countId: "c1", from: "dana" });
 
-    expect(sent).toEqual([{ type: "UnreadMailCountFailed", countId: "c1", reason: expect.stringContaining("Gmail isn't connected") }]);
+    expect(sent).toEqual([{ type: "UnreadMailCountFailed", countId: "c1", reason: expect.stringContaining("gateway-down") }]);
   });
 
   it("refuses a count without an id, or with anything but text to look for", async () => {
@@ -76,9 +77,9 @@ describe("counting unread mail for a schedule's skip check", () => {
 
 describe("what the Assistant can't do", () => {
   it("has no tool to make a schedule: its tools only look things up", () => {
-    const tools = assistantTools({ connectors: CONNECTORS, recall: async () => [], web: async () => ({ url: "", status: 200, text: "", truncated: false }) });
+    const tools = assistantTools({ recall: async () => [], web: async () => ({ url: "", status: 200, text: "", truncated: false }) });
 
-    expect(tools.map((tool) => tool.name)).toEqual(["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["web_fetch", "memory_recall"]);
     expect(tools.filter((tool) => /schedul|remind|cron|timer/i.test(`${tool.name} ${tool.description}`))).toEqual([]);
   });
 

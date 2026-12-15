@@ -8,29 +8,26 @@ import { FAKE_TELEGRAM_TOKENS, FakeTelegram } from "@software-factory/telegram/f
 import { afterEach, describe, expect, it } from "vitest";
 import { createAssistantModelConnection } from "./assistant-model";
 import type { Env } from "./connection-changes";
-import { FakeGoogle } from "./fake-google";
 import { assistantLaunchEnv } from "./assistant-launch-env";
-import { createGoogleAssistantConnection } from "./google-assistant";
 import { createFactoryClaudeConnection } from "./factory-claude";
 import { startFactory } from "./start-connections";
 import { createTelegramConnector, type TelegramConnector } from "./telegram-connector";
 
-const READ_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.readonly",
-  "https://www.googleapis.com/auth/calendar.readonly",
-  "https://www.googleapis.com/auth/drive.readonly",
-];
-
-/** What the owner saved from the Connections page before the factory restarted. */
-const SAVED = {
+/**
+ * What the retired Google for the Assistant kept (spec #225), which an
+ * upgraded factory deletes as it starts. Built at run time.
+ */
+const RETIRED_GOOGLE = {
   "google-assistant-client-id": "1234-abc.apps.googleusercontent.com",
-  "google-assistant-client-secret": "GOCSPX-saved-PLANTED",
-  "google-assistant-refresh": "1//saved-refresh-PLANTED",
-  "google-assistant-grant": JSON.stringify({
-    account: "owner@example.com",
-    scopes: READ_SCOPES,
-    grantedAt: "2026-12-04T09:00:00.000Z",
-  }),
+  "google-assistant-client-secret": ["GOCSPX-", "saved-PLANTED"].join(""),
+  "google-assistant-refresh": ["1//", "saved-refresh-PLANTED"].join(""),
+  "google-assistant-grant": JSON.stringify({ account: "owner@example.com", scopes: [], grantedAt: "2026-12-04T09:00:00.000Z" }),
+  "google-assistant-testing": "true",
+} as const;
+
+/** What the owner saved from the Connections page before the factory restarted, with what the old factory's Google card kept. */
+const SAVED = {
+  ...RETIRED_GOOGLE,
   "assistant-runtime": "agent-sdk",
   "assistant-claude-token": "sk-ant-oat01-saved-PLANTED",
   "assistant-model-id": "claude-opus-5-5",
@@ -69,7 +66,7 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
     setConnectionEnv: (next: Env) => void (connectionEnv = next),
     restartAssistant: async () => {
       await assistant.restart();
-      await foreman.refreshAssistantConnectors();
+      await foreman.refreshAssistantGitHub();
     },
     now,
   });
@@ -95,11 +92,6 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
         checkCredential: async () => ({ ok: true, message: "Claude took the API key." }),
         checks: new InMemoryStateStore(),
       }),
-      google: createGoogleAssistantConnection({
-        ...context(built),
-        provider: new FakeGoogle({ now: () => now().getTime() }),
-        log: () => {},
-      }),
       model: createAssistantModelConnection({
         ...context(built),
         assistantRunning: () => assistant.running(),
@@ -114,21 +106,16 @@ async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionS
   });
   const card = <N extends ConnectionView["name"]>(name: N) =>
     foreman.connections().find((view) => view.name === name) as Extract<ConnectionView, { name: N }>;
-  return { foreman, assistant, card, events, connectionEnv: () => connectionEnv, dataDir };
+  return { foreman, assistant, card, events, secrets, connectionEnv: () => connectionEnv, dataDir };
 }
 
 describe("a factory starting with values saved from the Connections page", () => {
-  it("starts the Assistant with the Keychain's values: it reads Google and runs Claude on the saved model and budget, and the cards say just that", async () => {
+  it("starts the Assistant with the Keychain's values: it runs Claude on the saved model and budget, and the cards say just that", async () => {
     const { foreman, assistant, card } = await startWith(SAVED);
 
-    // The Assistant's own word: its first process already had the saved grant and runtime.
-    expect(foreman.assistantConnectors()).toBe("connected");
+    // The Assistant's own word: its first process already had the saved runtime.
     expect(await assistant.running()).toEqual({ runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5 });
-    expect(card("google-assistant")).toMatchObject({
-      state: "connected",
-      details: { account: "owner@example.com", scopes: READ_SCOPES },
-    });
-    expect(card("google-assistant")).not.toHaveProperty("problem");
+    expect(foreman.connections().map((view) => view.name)).not.toContain("google-assistant");
     expect(card("assistant-model")).toMatchObject({
       state: "connected",
       details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
@@ -143,7 +130,6 @@ describe("a factory starting with values saved from the Connections page", () =>
       "factory-claude: start",
       "slack: start",
       "telegram: start",
-      "google-assistant: start",
       "assistant-model: start",
     ]);
     expect(JSON.stringify(events)).not.toContain("PLANTED");
@@ -173,12 +159,48 @@ describe("a factory starting with values saved from the Connections page", () =>
     expect(card("telegram")).toMatchObject({ state: "needs-attention", problem: expect.stringMatching(/^Telegram refused the bot token/) });
   });
 
-  it("with nothing saved, starts the Assistant canned and without Google, and no card claims otherwise", async () => {
+  it("deletes the retired Google for the Assistant's secrets through the ConnectionSecrets port, and none reaches the Assistant (spec #225)", async () => {
+    const { secrets, connectionEnv, dataDir, events } = await startWith(SAVED);
+
+    for (const name of Object.keys(RETIRED_GOOGLE) as (keyof typeof RETIRED_GOOGLE)[]) expect(await secrets.read(name)).toBeUndefined();
+    // The rest of what the owner saved stays.
+    expect(await secrets.read("assistant-claude-token")).toBe(SAVED["assistant-claude-token"]);
+    const launched = JSON.stringify({ connection: connectionEnv(), assistant: assistantProcessEnv(assistantLaunchEnv(connectionEnv()), dataDir), events });
+    for (const value of Object.values(RETIRED_GOOGLE).slice(1, 3)) expect(launched).not.toContain(value);
+  });
+
+  it("tells the owner once that Google may still list the old grant, and that removing it there can sign out MCP connections, never saying a token", async () => {
+    const { foreman, events } = await startWith(SAVED);
+
+    const notices = foreman.assistantNotices();
+    expect(notices).toEqual([{ id: expect.any(String), kind: "Notice", at: expect.any(String), text: expect.stringContaining("https://myaccount.google.com/permissions") }]);
+    expect(notices[0]!.text).toMatch(/MCP connections/);
+    expect(notices[0]!.text).toMatch(/same Google Cloud project/);
+    expect(events.filter((event) => event.type === "AssistantNoticePosted")).toHaveLength(1);
+    const told = JSON.stringify({ notices, events });
+    for (const value of Object.values(RETIRED_GOOGLE).slice(1, 3)) expect(told).not.toContain(value);
+  });
+
+  it("says nothing of a grant when there was none to delete: none saved, or only the old Google app's registration", async () => {
+    for (const saved of [{ "assistant-runtime": "canned" }, { "google-assistant-client-id": RETIRED_GOOGLE["google-assistant-client-id"], "google-assistant-client-secret": RETIRED_GOOGLE["google-assistant-client-secret"] }]) {
+      const { foreman } = await startWith(saved);
+      expect(foreman.assistantNotices()).toEqual([]);
+    }
+  });
+
+  it("starts the same with nothing of Google's left to delete, as at every later start", async () => {
+    const { secrets, card, foreman } = await startWith({ "assistant-runtime": "canned" });
+
+    expect(await secrets.read("google-assistant-refresh")).toBeUndefined();
+    expect(card("assistant-model")).toMatchObject({ details: { runtime: "canned" } });
+    expect(foreman.assistantNotices()).toEqual([]);
+  });
+
+  it("with nothing saved, starts the Assistant canned, and no card claims otherwise", async () => {
     const { foreman, assistant, card } = await startWith({});
 
-    expect(foreman.assistantConnectors()).toBe("not-connected");
     expect((await assistant.running()).runtime).toBe("canned");
-    expect(card("google-assistant")).toMatchObject({ state: "not-connected" });
+    expect(foreman.connections().map((view) => view.name)).not.toContain("google-assistant");
     expect(card("assistant-model")).toMatchObject({
       state: "not-connected",
       details: { runtime: "canned" },

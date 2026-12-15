@@ -66,9 +66,10 @@ export function mcpTokenHeaderText(header: string | undefined): string {
 }
 
 /** What a card says while the Assistant runs on a local model. */
-export const MCP_LOCAL_MODEL_NOTE = "Not used on a local model: the Assistant runs on Ollama, which never gets MCP tools, so what it reads stays on this Mac.";
+export const MCP_LOCAL_MODEL_NOTE =
+  "Not in Tasks on a local model: the Assistant runs on Ollama, which never gets MCP tools. The heartbeat, the digest and a schedule's skip check still call search_threads and list_events here, without a model, while they're On.";
 
-/** Whether the Assistant runs on a local model, as its model card says: then no MCP connection is used. */
+/** Whether the Assistant runs on a local model, as its model card says: then a Task uses no MCP connection (the model-free reads still do). */
 export function assistantRunsOnLocalModel(connections: readonly ConnectionView[]): boolean {
   return connections.some((connection) => connection.name === "assistant-model" && connection.details.runtime === "ollama");
 }

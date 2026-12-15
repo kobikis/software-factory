@@ -1,104 +1,47 @@
-import { describe, expect, it, vi } from "vitest";
-import { assistantConnectorsSummary } from "./client.ts";
-import { createFakePorts } from "./fakes/index.ts";
-import { createForeman, type ForemanEvent } from "./index.ts";
+import { describe, expect, it } from "vitest";
+import { assistantReachSummary } from "./client.ts";
+import type { McpConnectionView, McpToolView } from "./mcp-connections.ts";
 
-function factory() {
-  const ports = createFakePorts();
-  const foreman = createForeman(ports);
-  const events: ForemanEvent[] = [];
-  foreman.subscribe((event) => events.push(event));
-  return { ports, foreman, events };
+// The Assistant page's "What the Assistant can do" names the owner's MCP
+// connections, through which it reaches Google's Gmail, Calendar and Drive
+// (spec #225): never "Gmail, Calendar, Drive: not connected".
+
+function tool(name: string, toolSwitch: McpToolView["switch"]): McpToolView {
+  return { name, inputSchema: { type: "object" }, switch: toolSwitch, pinned: toolSwitch !== "off" };
 }
 
-describe("whether the Assistant reads the owner's Gmail, Calendar and Drive", () => {
-  it.each(["connected", "demo", "not-connected", "refused"] as const)("is %s as the Assistant says, and every Surface hears it", async (state) => {
-    const { ports, foreman, events } = factory();
-    expect(foreman.assistantConnectors()).toBeUndefined();
+function connection(name: string, tools: readonly McpToolView[], fields: Partial<McpConnectionView> = {}): McpConnectionView {
+  return { name, url: `https://${name}.example.com/mcp`, signIn: "none", enabled: true, status: "connected", tools, localModel: false, ...fields } as McpConnectionView;
+}
 
-    ports.assistant.reportConnectors(state);
+describe("what the Assistant can reach, as the Assistant page says it", () => {
+  it("names the connections that are on with a tool On or Ask", () => {
+    const summary = assistantReachSummary([
+      connection("gmail", [tool("search_threads", "on"), tool("send_message", "off")]),
+      connection("calendar", [tool("list_events", "ask")]),
+      connection("drive", [tool("search_files", "off")]),
+      connection("notes", [tool("search_notes", "on")], { enabled: false }),
+    ]);
 
-    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe(state));
-    expect(events).toEqual([{ type: "AssistantConnectorsReported", at: expect.any(String), connectors: state }]);
+    expect(summary.status).toBe("MCP connections: gmail, calendar");
+    expect(summary.hint).toBe("Each tool runs only as its switch on the Assistant settings page says: On, or Ask for your approval of each call.");
   });
 
-  it("hears the Assistant say, while it runs, that Google refused its token, and tells every Surface", async () => {
-    const { ports, foreman, events } = factory();
-    ports.assistant.reportConnectors("connected");
-    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("connected"));
+  it("says where to add one when none is on, and never that Google isn't connected", () => {
+    for (const connections of [[], [connection("drive", [tool("search_files", "off")])]]) {
+      const summary = assistantReachSummary(connections);
 
-    ports.assistant.changeConnectors("refused");
-
-    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("refused"));
-    expect(events.map((event) => event.type === "AssistantConnectorsReported" && event.connectors)).toEqual(["connected", "refused"]);
+      expect(summary.status).toBe("MCP connections: none on");
+      expect(summary.hint).toContain("Add an MCP connection on the Assistant settings page");
+      expect(JSON.stringify(summary)).not.toMatch(/Google isn't connected|Gmail, Calendar, Drive/);
+    }
   });
 
-  it("asks the Assistant again when told to (after a restart), and says so only when the answer changed", async () => {
-    const { ports, foreman, events } = factory();
-    ports.assistant.reportConnectors("not-connected");
-    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("not-connected"));
-
-    ports.assistant.restartWithConnectors("connected");
-    expect(await foreman.refreshAssistantConnectors()).toBe("connected");
-    expect(await foreman.refreshAssistantConnectors()).toBe("connected");
-
-    expect(foreman.assistantConnectors()).toBe("connected");
-    expect(events.map((event) => event.type === "AssistantConnectorsReported" && event.connectors)).toEqual(["not-connected", "connected"]);
-  });
-
-  it("keeps what it knew when asking again fails", async () => {
-    const { ports, foreman } = factory();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    ports.assistant.reportConnectors("connected");
-    await vi.waitFor(() => expect(foreman.assistantConnectors()).toBe("connected"));
-
-    ports.assistant.failConnectors(new Error("The Assistant has been stopped."));
-
-    expect(await foreman.refreshAssistantConnectors()).toBe("connected");
-  });
-
-  it("stays unknown when the Assistant can't say", async () => {
-    const { ports, foreman, events } = factory();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    ports.assistant.failConnectors(new Error("The Assistant's process stopped before it was ready."));
-
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(foreman.assistantConnectors()).toBeUndefined();
-    expect(events).toEqual([]);
-  });
-});
-
-describe("the Assistant's connectors, as the Assistant page says them", () => {
-  it("shows Google connected as read-only", () => {
-    expect(assistantConnectorsSummary("connected")).toEqual({ status: "Gmail, Calendar, Drive: read-only" });
-  });
-
-  it("labels demo connectors as demo data", () => {
-    expect(assistantConnectorsSummary("demo")).toEqual({
-      status: "Gmail, Calendar, Drive: demo data",
-      hint: "Made-up mail, events and files (ASSISTANT_CONNECTORS=demo), read-only.",
+  it("says a local model's Tasks use none, while the heartbeat, the digest and a skip check still read through them", () => {
+    expect(assistantReachSummary([connection("gmail", [tool("search_threads", "on")], { localModel: true })])).toEqual({
+      status: "MCP connections: gmail, not in a local model's Tasks",
+      hint: "A Task on a local model uses no MCP connection. The heartbeat, the digest and a schedule's skip check still read mail and the calendar through them, without a model, while search_threads and list_events are On.",
     });
-  });
-
-  it("says when Google isn't connected, and how to connect it", () => {
-    expect(assistantConnectorsSummary("not-connected")).toEqual({
-      status: "Gmail, Calendar, Drive: not connected",
-      hint: "Connect Google for the Assistant on the Assistant settings page to use them.",
-    });
-  });
-
-  it("says when Google refused the Assistant's token, and where to reconnect", () => {
-    expect(assistantConnectorsSummary("refused")).toEqual({
-      status: "Gmail, Calendar, Drive: Google refused access",
-      hint: "Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on the Assistant settings page.",
-    });
-  });
-
-  it("says so while the Assistant hasn't told yet", () => {
-    expect(assistantConnectorsSummary(undefined)).toEqual({
-      status: "Gmail, Calendar, Drive: not known yet",
-      hint: "The Assistant says once its process is up.",
-    });
+    expect(assistantReachSummary([connection("gmail", [tool("search_threads", "off")], { localModel: true })]).status).toBe("MCP connections: none on, and none in a local model's Tasks");
   });
 });

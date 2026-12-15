@@ -4,8 +4,7 @@ import { redirect } from "next/navigation";
 /**
  * The old Connections page. Its cards are on each side's Settings page now
  * (CONNECTION_SETTINGS_PAGES); most are the Assistant's, so an old link (or a
- * bookmark) lands on Assistant settings, with its query (Google's `?google=`
- * outcome) kept.
+ * bookmark) lands on Assistant settings, with its query kept.
  */
 export default async function ConnectionsPage({ searchParams }: PageProps<"/settings/connections">) {
   redirect(`${SETTINGS_PAGES.assistant.path}${queryOf(await searchParams)}`);

@@ -23,8 +23,8 @@ export function defaultAssistantHeartbeat(timeZone: string): AssistantHeartbeatS
 /** Something the Assistant tells the owner unasked, on every Surface. Plain JSON so it can cross the wire. */
 export interface AssistantNotice {
   readonly id: string;
-  /** The morning digest, or urgent news from a heartbeat. */
-  readonly kind: "Digest" | "Urgent";
+  /** The morning digest, urgent news from a heartbeat, or a one-off word from the factory (after an upgrade, say). */
+  readonly kind: "Digest" | "Urgent" | "Notice";
   readonly text: string;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
@@ -57,8 +57,34 @@ export function nextDigestAt(after: Date, time: string, timeZone: string): Date 
   throw new Error(`No weekday ${time} in ${timeZone}.`);
 }
 
+/**
+ * The Assistant's notices: posted to every Surface (as an event), and the
+ * latest kept for Surfaces that connect later and across a restart.
+ */
+export function createAssistantNotices(host: { now(): string; emit(event: ForemanEvent): Promise<void> }) {
+  const notices: AssistantNotice[] = [];
+  return {
+    async post(kind: AssistantNotice["kind"], text: string): Promise<void> {
+      const notice: AssistantNotice = { id: randomUUID(), kind, text, at: host.now() };
+      notices.push(notice);
+      notices.splice(0, notices.length - KEPT_NOTICES);
+      await host.emit({ type: "AssistantNoticePosted", at: notice.at, notice });
+    },
+    /** The latest notices, oldest first. */
+    all(): readonly AssistantNotice[] {
+      return [...notices];
+    },
+    /** Puts back the notices kept before a restart, so Surfaces that connect later still see them. */
+    restore(kept: readonly AssistantNotice[]): void {
+      notices.splice(0, notices.length, ...kept.slice(-KEPT_NOTICES));
+    },
+  };
+}
+
 export interface AssistantHeartbeatHost {
   readonly assistant: AssistantPort;
+  /** Posts what the heartbeat has to tell the owner (`createAssistantNotices`). */
+  post(kind: AssistantNotice["kind"], text: string): Promise<void>;
   readonly clock: Clock;
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
@@ -79,15 +105,8 @@ export interface AssistantHeartbeatHost {
  * (no MCP tool is called).
  */
 export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule: AssistantHeartbeatSchedule) {
-  const notices: AssistantNotice[] = [];
   let timer: Timer | undefined;
-
-  async function post(kind: AssistantNotice["kind"], text: string): Promise<void> {
-    const notice: AssistantNotice = { id: randomUUID(), kind, text, at: host.now() };
-    notices.push(notice);
-    notices.splice(0, notices.length - KEPT_NOTICES);
-    await host.emit({ type: "AssistantNoticePosted", at: notice.at, notice });
-  }
+  const post = (kind: AssistantNotice["kind"], text: string) => host.post(kind, text);
 
   const digestFailed = (reason: string) => post("Digest", `The Assistant couldn't put together today's digest: ${reason}`);
 
@@ -127,14 +146,6 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
   return {
     start(): void {
       if (!timer) scheduleNext();
-    },
-    /** The latest notices, oldest first. */
-    notices(): readonly AssistantNotice[] {
-      return [...notices];
-    },
-    /** Puts back the notices kept before a restart, so Surfaces that connect later still see them. */
-    restore(kept: readonly AssistantNotice[]): void {
-      notices.splice(0, notices.length, ...kept.slice(-KEPT_NOTICES));
     },
   };
 }

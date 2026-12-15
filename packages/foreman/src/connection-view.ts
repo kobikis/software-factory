@@ -13,7 +13,6 @@ export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
   "factory-claude": "Claude for the factory",
   slack: "Slack",
   telegram: "Telegram",
-  "google-assistant": "Google for the Assistant",
   "github-assistant": "GitHub for the Assistant",
   "assistant-model": "The Assistant's model",
 };
@@ -23,7 +22,6 @@ export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
   "factory-claude": "The Anthropic API key the factory's coding agents and its Supervisor run on, billed to your Claude Console account. Only the sandbox gateway and the Supervisor get it: no sandbox, and not the Assistant.",
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
   telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
-  "google-assistant": "Lets the Assistant read your Gmail, Calendar and Drive. Read-only: it can't send, change or delete anything.",
   "github-assistant": "Lets the Assistant search and read your issues and pull requests on GitHub, with a token of its own that the Assistant gateway holds. It can't write anything itself.",
   "assistant-model": "Canned answers, Claude with credentials of the Assistant's own (never the factory's), or a local model on Ollama, where what it reads goes to no model provider.",
 };
@@ -33,15 +31,6 @@ export const CONNECTION_STATE_LABELS: Readonly<Record<ConnectionState, string>> 
   "not-connected": "Not connected",
   "needs-attention": "Needs attention",
   "from-env": "Set in the env file",
-};
-
-/** The Google scopes the Assistant may hold, in words. Others show as Google names them. */
-const SCOPE_WORDS: Readonly<Record<string, string>> = {
-  "https://www.googleapis.com/auth/gmail.readonly": "Read Gmail",
-  "https://www.googleapis.com/auth/calendar.readonly": "Read Calendar",
-  "https://www.googleapis.com/auth/drive.readonly": "Read Drive",
-  "https://www.googleapis.com/auth/userinfo.email": "See your email address",
-  email: "See your email address",
 };
 
 export interface ConnectionDetailRow {
@@ -88,22 +77,6 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       const { bot, owner, fake } = connection.details;
       add("Bot", bot === undefined ? undefined : `@${bot}${fake ? " (the fake Telegram the end-to-end tests use)" : ""}`);
       if (bot !== undefined || owner !== undefined) add("Owner", owner === undefined ? "Not paired yet" : `Telegram user ${owner}`);
-      break;
-    }
-    case "google-assistant": {
-      const { account, scopes, testing, expiresAt, client, demo } = connection.details;
-      add("Data", demo ? "Made-up mail, calendar and Drive (demo)" : undefined);
-      add("Account", account);
-      add("Permissions", scopes === undefined ? undefined : scopes.map((scope) => SCOPE_WORDS[scope] ?? scope).join(", "));
-      add(
-        "Consent screen",
-        expiresAt !== undefined
-          ? `In Testing: Google ends this grant on ${dayAndTime(expiresAt, timeZone)}`
-          : testing
-            ? "In Testing: Google ends the grant after 7 days"
-            : undefined,
-      );
-      add("Client", client && account === undefined ? "Your own Desktop app client is saved" : undefined);
       break;
     }
     case "github-assistant": {
@@ -214,12 +187,6 @@ export function factoryClaudeNotice(connection: ConnectionView): string | undefi
   );
 }
 
-/** The Google card's warning while a grant from a consent screen in Testing is in use: when Google ends it. */
-export function googleTestingWarning(connection: ConnectionView, { timeZone }: { readonly timeZone?: string } = {}): string | undefined {
-  if (connection.name !== "google-assistant" || connection.state !== "connected" || connection.details.expiresAt === undefined) return undefined;
-  return `Google ends this grant on ${dayAndTime(connection.details.expiresAt, timeZone)}, because your consent screen is in Testing. Reconnect before then, or publish the app to production in Google Cloud.`;
-}
-
 /** "4 Dec at 09:30", in `timeZone` or the viewer's own. */
 function dayAndTime(at: string, timeZone: string | undefined): string {
   const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", ...(timeZone !== undefined && { timeZone }) }).format(new Date(at));
@@ -276,11 +243,6 @@ function summaryParts(connection: ConnectionView): string[] {
       const { bot, owner } = connection.details;
       if (bot === undefined && owner === undefined) return [];
       return [owner === undefined ? "not paired yet" : "paired with its owner"];
-    }
-    case "google-assistant": {
-      const { account, demo } = connection.details;
-      if (demo) return ["made-up mail, calendar and Drive (demo)"];
-      return account === undefined ? [] : [`reading ${account}`];
     }
     case "github-assistant": {
       const { repoCount, repos, demo } = connection.details;

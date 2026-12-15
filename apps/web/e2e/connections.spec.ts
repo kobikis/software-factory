@@ -3,7 +3,7 @@ import { expectAccessibleInBothThemes } from "./axe";
 import { forTestingFold, openForTesting } from "./for-testing";
 
 // The connection cards, each on its own side's Settings page: Claude for the
-// factory on Factory settings; Google, GitHub and the Assistant's model on
+// factory on Factory settings; GitHub and the Assistant's model on
 // Assistant settings; Slack and Telegram on General settings. The e2e server
 // runs on the fake Slack, the Assistant's demo connectors and its canned
 // runtime, all set in its env, so those cards show "Set in the env file" with
@@ -16,7 +16,6 @@ function card(page: Page, title: string) {
 /** The Settings page each card is on. */
 const CARD_PAGES: Readonly<Record<string, string>> = {
   "Claude for the factory": "/settings/factory",
-  "Google for the Assistant": "/settings/assistant",
   "GitHub for the Assistant": "/settings/assistant",
   "The Assistant's model": "/settings/assistant",
   Slack: "/settings",
@@ -54,13 +53,7 @@ test("each connection's card is on its own side's Settings page, as the server f
   await expect(page.getByRole("note", { name: "Where secrets are kept" })).toContainText("won't survive a restart");
 
   await page.goto("/settings/assistant");
-  const google = card(page, "Google for the Assistant");
-  await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
-  await expect(google).toContainText("Made-up mail, calendar and Drive (demo)");
-  await expect(google).toContainText("ASSISTANT_CONNECTORS");
-  await expect(google.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
-
-  // The same demo gives the Assistant made-up issues and pull requests in place of GitHub.
+  // The demo (ASSISTANT_CONNECTORS=demo) gives the Assistant made-up issues and pull requests in place of GitHub.
   const github = card(page, "GitHub for the Assistant");
   await expect(github.getByText("Set in the env file", { exact: true })).toBeVisible();
   await expect(github).toContainText("Made-up issues and pull requests (demo)");
@@ -114,7 +107,7 @@ test("a card set in the env file is read-only and looks it, on every card, the A
   test.slow();
   const fromEnv: Record<string, unknown>[] = STATES.map((connection) => ({ ...connection, state: "from-env", envVariables: ["SOME_VARIABLE"] }));
   // On Claude, so its model and budget show too.
-  fromEnv[2] = { ...fromEnv[2], details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2 } };
+  fromEnv[1] = { ...fromEnv[1], details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2 } };
   await openStubbed(page, "/settings/assistant", snapshot(fromEnv));
 
   const model = card(page, "The Assistant's model");
@@ -145,8 +138,8 @@ test("a card set in the env file is read-only and looks it, on every card, the A
     }),
   );
   await expectAccessibleInBothThemes(page);
-  // Slack's and Google's cards offer nothing to change from the env file: whatever they show is locked too.
-  for (const title of ["Google for the Assistant", "GitHub for the Assistant", "Claude for the factory", "Slack"]) {
+  // Slack's and GitHub's cards offer nothing to change from the env file: whatever they show is locked too.
+  for (const title of ["GitHub for the Assistant", "Claude for the factory", "Slack"]) {
     if (page.url() !== new URL(CARD_PAGES[title]!, page.url()).href) await openStubbed(page, CARD_PAGES[title]!, snapshot(fromEnv));
     await expect(card(page, title).getByText("Set in the env file", { exact: true })).toBeVisible();
     await expectLocked(card(page, title), { except: "section[aria-label='Slack owner']" });
@@ -158,7 +151,7 @@ test("a card set in the env file is read-only and looks it, on every card, the A
 
 test("a model or budget the env file sets is read-only on its own and names its variable, while the rest of the card works", async ({ page }) => {
   const states: unknown[] = [...STATES];
-  states[2] = {
+  states[1] = {
     name: "assistant-model",
     state: "connected",
     details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1, settingsFromEnv: ["ASSISTANT_MODEL"] },
@@ -185,7 +178,7 @@ test("on Claude, the Assistant's model card keeps Canned in a closed For testing
   // Axe in both themes, twice: up to 29 s on CI's two workers beside the other connection tests.
   test.slow();
   const states: unknown[] = [...STATES];
-  states[2] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
+  states[1] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
   await openStubbed(page, "/settings/assistant", snapshot(states));
 
   const model = card(page, "The Assistant's model");
@@ -220,21 +213,23 @@ test("on Canned, the Assistant's model card opens its For testing fold and says 
   await expectAccessibleInBothThemes(page);
 });
 
-test("Google for the Assistant set in the env file can't be connected, changed or disconnected from the page", async ({ page }) => {
+test("there is no Google for the Assistant: no card, and its routes are gone; the Assistant reaches Google only through MCP connections (spec #225)", async ({ page }) => {
   await page.goto("/settings/assistant");
-  const google = card(page, "Google for the Assistant");
-  await expect(google.getByText("Set in the env file", { exact: true })).toBeVisible();
-  await expect(google.getByRole("button", { name: "Connect Google" })).toHaveCount(0);
-  await expect(google.getByLabel("Client ID")).toHaveCount(0);
+  await expect(card(page, "GitHub for the Assistant")).toBeVisible();
+  await expect(card(page, "Google for the Assistant")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Connect Google" })).toHaveCount(0);
+  await expect(card(page, "MCP connections")).toContainText("Google's Gmail, Calendar and Drive servers");
 
-  for (const [method, path, data] of [
-    ["post", "/api/connections/google/start", {}],
-    ["put", "/api/connections/google/client", { clientId: "x.apps.googleusercontent.com", clientSecret: "s" }],
-    ["delete", "/api/connections/google", undefined],
+  for (const [method, path] of [
+    ["get", "/api/connections/google"],
+    ["delete", "/api/connections/google"],
+    ["post", "/api/connections/google/start"],
+    ["put", "/api/connections/google/client"],
+    ["get", "/api/connections/google/callback?code=c&state=s"],
+    ["get", "/api/fake-google/grants"],
+    ["get", "/api/fake-google/assistant/gmail/v1/users/me/messages"],
   ] as const) {
-    const response = await page.request[method](path, data === undefined ? {} : { data });
-    expect(response.status()).toBe(409);
-    expect((await response.json()).error).toContain("The env file sets Google for the Assistant (ASSISTANT_CONNECTORS)");
+    expect((await page.request[method](path)).status(), `${method} ${path}`).toBe(404);
   }
 });
 
@@ -265,12 +260,6 @@ test("a browser can't set a connection's state: it is no command, only the serve
 /** Every state a card can be in, sent as the event stream's snapshot, then `events` as they happen. */
 const STATES = [
   { name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } },
-  {
-    name: "google-assistant",
-    state: "needs-attention",
-    details: { account: "owner@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly"], testing: true },
-    problem: "Google refused the stored grant. Connect it again.",
-  },
   { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
   { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } },
   {
@@ -314,10 +303,6 @@ test("each card says its state in words, with its details and what's wrong, and 
   await expectAccessibleInBothThemes(page);
 
   await openStubbed(page, "/settings/assistant", snapshot(STATES));
-  const google = card(page, "Google for the Assistant");
-  await expect(google.getByText("Needs attention", { exact: true })).toBeVisible();
-  await expect(google).toContainText("Google refused the stored grant.");
-  await expect(google).toContainText("In Testing: Google ends the grant after 7 days");
   await expect(card(page, "The Assistant's model").getByText("Not connected", { exact: true })).toBeVisible();
   const github = card(page, "GitHub for the Assistant");
   await expect(github.getByRole("definition")).toHaveText(["@octo-owner", "octo-org/widgets", "Read Metadata, Issues, Pull requests and Contents", "Actions"]);

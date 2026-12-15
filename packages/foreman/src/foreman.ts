@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
-import { watchAssistantConnectors, watchAssistantGitHub } from "./assistant-connectors.ts";
-import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
+import { watchAssistantGitHub } from "./assistant-connectors.ts";
+import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
@@ -103,7 +103,6 @@ import {
 } from "./orders.ts";
 import type {
   AssistantAccessEntry,
-  AssistantConnectorState,
   AssistantGitHubState,
   AssistantMemoryPage,
   CommitSummary,
@@ -387,12 +386,12 @@ export interface Foreman {
   diffCheckSettings(): Promise<readonly TargetRepoDiffCheckSettings[]>;
   /** The owner's Assistant Tasks, oldest first, with their answers. */
   assistantTasks(): readonly AssistantTaskView[];
-  /** The Assistant's latest digests and urgent notices, oldest first. */
+  /** The Assistant's latest digests, urgent news and one-off notices, oldest first. */
   assistantNotices(): readonly AssistantNotice[];
+  /** Tells the owner something once, on every Surface, as an Assistant notice (kind `Notice`): the factory's own words, never a secret. */
+  postAssistantNotice(text: string): Promise<void>;
   /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
   schedules(): readonly ScheduleView[];
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
-  assistantConnectors(): AssistantConnectorState | undefined;
   /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
   assistantGitHub(): AssistantGitHubState | undefined;
   /**
@@ -402,12 +401,11 @@ export interface Foreman {
    */
   assistantActivity(): Promise<readonly AssistantAccessEntry[]>;
   /**
-   * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
-   * Drive (after the server restarts it with new connections), tells the
-   * Surfaces if that changed, and resolves with what is known. It asks about
-   * GitHub too, without waiting for that answer.
+   * Asks the Assistant again whether it reads the owner's GitHub and its
+   * notifications (after the server restarts it with new connections), tells
+   * the Surfaces if that changed, and resolves with what is known.
    */
-  refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
+  refreshAssistantGitHub(): Promise<AssistantGitHubState | undefined>;
   /**
    * The page of the Assistant's memory the owner is viewing, newest first:
    * the newest `limit` entries (20 by default, at most 100), holding every
@@ -416,7 +414,7 @@ export interface Foreman {
    */
   assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
   /**
-   * Each connection (Slack, Google for the Assistant, the Assistant's model)
+   * Each connection (Slack, GitHub for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
    * Held in memory only: the server works it out again at each start.
    */
@@ -699,7 +697,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       retro: retro.snapshot(),
       onboarding: onboarding.snapshot(),
       assistant: assistantTasks.snapshot(),
-      assistantNotices: assistantHeartbeat?.notices() ?? [],
+      assistantNotices: assistantNotices.all(),
       schedules: schedules.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
@@ -1010,9 +1008,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     mayStart: () => !drain.draining(),
   });
 
+  const assistantNotices = createAssistantNotices({ now, emit });
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
+      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
@@ -1026,7 +1025,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
     ),
   );
-  const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
   const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
   const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
   const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
@@ -2284,7 +2282,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     mergeGate.restore(checkpoint.mergeGate);
     retro.restore(checkpoint.retro);
     onboarding.restore(checkpoint.onboarding);
-    assistantHeartbeat?.restore(checkpoint.assistantNotices);
+    assistantNotices.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
     await mcpConnections.restore(checkpoint.mcpConnections);
@@ -3246,7 +3244,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return assistantTasks.tasks();
     },
     assistantNotices() {
-      return assistantHeartbeat?.notices() ?? [];
+      return assistantNotices.all();
+    },
+    postAssistantNotice(text) {
+      return serially(() => assistantNotices.post("Notice", text));
     },
     schedules() {
       return schedules.all();
@@ -3269,16 +3270,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     reportUnknownSender(sender) {
       return serially(() => unknownSenders.report(sender));
     },
-    assistantConnectors() {
-      return assistantConnectors.current();
-    },
     assistantGitHub() {
       return assistantGitHub.current();
     },
-    refreshAssistantConnectors() {
-      // GitHub's answer isn't waited for: a new process says by itself when its GitHub state differs from the last one's.
-      void assistantGitHub.refresh();
-      return assistantConnectors.refresh();
+    refreshAssistantGitHub() {
+      return assistantGitHub.refresh();
     },
     assistantMemory(query) {
       return assistantMemory.page(query);

@@ -5,12 +5,12 @@
  * over the channel: the factory writes them read-only on disk). The
  * Assistant answers with its result, a failure or the Task's Cost. The
  * factory's clock also sends heartbeats, which the Assistant answers with the
- * digest or urgent news it read through its own connectors. Anything it
+ * digest or urgent news it read through the owner's MCP connections. Anything it
  * would send, create or change outside itself, and any Order it would start,
  * crosses only as a proposal that waits in the owner's Inbox; the factory
  * hands back the owner's decision on an action. When its process starts it
- * says, in one word each, whether it reads the owner's Gmail, Calendar and
- * Drive, and which runtime answers the owner. Before a scheduled run, the
+ * says, in one word each, whether it reads the owner's GitHub, and which
+ * runtime answers the owner. Before a scheduled run, the
  * factory may ask it to count the owner's unread mail from a sender or
  * matching some words (a free skip check), and only the number comes back.
  * The owner can review its memory: the factory asks for the entries the
@@ -122,7 +122,7 @@ export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * From the factory's clock: time for the Assistant to check the owner's
- * connectors. With `digest`, it puts together the morning digest; either way
+ * mail and calendar (through their MCP connections) and GitHub. With `digest`, it puts together the morning digest; either way
  * it reports anything urgent it hasn't reported before.
  */
 export interface HeartbeatMessage {
@@ -179,10 +179,6 @@ export type AccessLogRequestMessage =
  * external only when a memory it recalls was (zone/assistant.ts).
  */
 export const LOOKUP_TOOLS = {
-  gmail_search: { external: true, private: true },
-  calendar_events: { external: true, private: true },
-  drive_search: { external: true, private: true },
-  drive_read: { external: true, private: true },
   // The owner's repos may be private, and anyone can write an issue.
   github_search: { external: true, private: true },
   github_read: { external: true, private: true },
@@ -239,9 +235,14 @@ export interface AccessEntry {
   readonly mcp?: AccessMcpCall;
 }
 
-/** Which MCP connection's tool a call reached; `approved` when it was an Ask tool's call the owner approved, made by the gateway. */
+/**
+ * Which MCP connection's tool a call reached; `approved` when it was an Ask
+ * tool's call the owner approved, made by the gateway. No connection when
+ * the Assistant gateway never answered which it would use (it wasn't
+ * running, or it refused the read).
+ */
 export interface AccessMcpCall {
-  readonly connection: string;
+  readonly connection?: string;
   readonly tool: string;
   readonly approved?: true;
 }
@@ -276,18 +277,18 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
   };
 }
 
-/** An MCP call's connection and tool, by names a Task could have been given. */
+/** An MCP call's connection (when it reached one) and tool, by names a Task could have been given. */
 function parseAccessMcpCall(value: unknown): AccessMcpCall | undefined {
   const { connection, tool, approved } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-  if (!isMcpConnectionName(connection)) return undefined;
+  if (connection !== undefined && !isMcpConnectionName(connection)) return undefined;
   if (typeof tool !== "string" || tool.length > MODEL_TOOL_NAME_LIMIT || !/^[A-Za-z0-9_-]+$/.test(tool)) return undefined;
-  return { connection, tool, ...(approved === true && { approved: true as const }) };
+  return { ...(connection !== undefined && { connection }), tool, ...(approved === true && { approved: true as const }) };
 }
 
 /**
  * Before a scheduled run: how many unread messages are from `from` (part of
- * the sender) and/or contain `matching`. Counted through the connectors,
- * without the model, so it costs nothing.
+ * the sender) and/or contain `matching`. Counted through the owner's
+ * Gmail MCP connection (`search_threads` On), without the model, so it costs nothing.
  */
 export interface CountUnreadMailMessage {
   readonly type: "CountUnreadMail";
@@ -334,7 +335,7 @@ export type MemoryRequestMessage =
  * One thing the Assistant remembers, as the owner reviews it: a Task (the
  * owner's request and the answer or failure), or a digest it wrote on a
  * heartbeat. `external` says it was made while reading untrusted content
- * (mail, the calendar, Drive or the web), which could have steered it.
+ * (mail, GitHub, an MCP tool's answer or the web), which could have steered it.
  */
 export interface MemoryEntry {
   /** `task:<taskId>` or `digest:<heartbeatId>`: what ForgetMemory names. */
@@ -401,19 +402,12 @@ export interface OrderSuggestion {
 }
 
 /**
- * Whether the Assistant reads the owner's Gmail, Calendar and Drive: through
- * its own Google access, from made-up demo data, or not at all; or Google
- * refused its token (the grant was revoked or has expired). Only this word
- * crosses, never a credential.
+ * Whether the Assistant reads one of the owner's sources it holds a token for
+ * (GitHub, its notifications): through its own token, from made-up demo data
+ * (ASSISTANT_CONNECTORS=demo), or not at all; or the source refused its token
+ * (revoked or expired). Only this word crosses, never a credential.
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
-
-/**
- * Why the Assistant isn't connected although it has Google access, in one
- * word: its Assistant gateway (which holds its token) isn't running or
- * isn't answering. Nothing falls back to handing the Assistant the token.
- */
-export type AssistantConnectorReason = "gateway-down";
 
 /**
  * What answers the owner: canned answers, Claude on the Agent SDK, or a local
@@ -425,16 +419,13 @@ export type AssistantRuntimeName = "canned" | "agent-sdk" | "ollama";
 /** From the Assistant to the factory. */
 export type FromAssistant =
   /**
-   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account
-   * (with `connectorsReason` when it can't although it has access), and `runtime` what answers the owner. On Claude, `model`
+   * The Assistant's process is up. `pid` and `cwd` are its own, and `runtime` says what answers the owner. On Claude, `model`
    * and `taskBudgetUsd` say which model it runs on and where each Task stops; on a local model, `model` is its name as Ollama lists it.
    */
   | {
       readonly type: "Ready";
       readonly pid: number;
       readonly cwd: string;
-      readonly connectors: AssistantConnectorState;
-      readonly connectorsReason?: AssistantConnectorReason;
       /** Whether it reads the owner's GitHub, and its notifications, as connector states. */
       readonly github?: AssistantConnectorState;
       readonly githubNotifications?: AssistantConnectorState;
@@ -442,8 +433,6 @@ export type FromAssistant =
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
-  /** Its connector state changed while it ran: Google refused its token, or its Assistant gateway stopped answering (or answers again). */
-  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
   /** Its GitHub state changed while it ran: GitHub refused its token, or its notifications token. */
   | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */

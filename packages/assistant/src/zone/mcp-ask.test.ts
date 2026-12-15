@@ -10,7 +10,6 @@ import { InMemoryAccessLog } from "./access-log.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { demoConnectors } from "./connectors.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import { mcpAction } from "./outbound.ts";
@@ -87,7 +86,6 @@ async function task(runtime: AssistantRuntime, options: { mcp?: readonly TaskMcp
   const zone = createAssistant({
     runtime,
     memory: new InMemoryAssistantMemory(),
-    connectors: demoConnectors(NOW),
     accessLog,
     ...(options.caller !== undefined && { mcp: options.caller }),
     now: () => NOW,

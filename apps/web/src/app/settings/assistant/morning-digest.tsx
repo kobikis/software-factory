@@ -45,7 +45,7 @@ export function MorningDigest() {
         </span>
         <span id={`${id}-note`} className="text-xs leading-relaxed text-muted-foreground">
           {on
-            ? "At 08:00 on weekdays the Assistant sends your calendar, unread mail, Drive changes and GitHub notifications to your Slack DM and the Assistant page."
+            ? "At 08:00 on weekdays the Assistant sends your calendar and unread mail (through your MCP connections) and GitHub notifications to your Slack DM and the Assistant page."
             : "No digest. The Assistant still checks in every 30 minutes and tells you when something is urgent."}
         </span>
       </div>

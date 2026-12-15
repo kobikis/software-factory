@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakeGitHub } from "../fake-github.ts";
 import { startGateway } from "../gateway/gateway.ts";
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 import { GatewayGitHubNotifications, GitHubNotificationsRefusedError, NO_GITHUB_NOTIFICATIONS } from "./github-notifications.ts";
 

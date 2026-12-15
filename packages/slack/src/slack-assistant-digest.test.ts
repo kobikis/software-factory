@@ -10,7 +10,7 @@ function setup({ ownerUserId }: { ownerUserId: string | undefined } = { ownerUse
   const ports = createFakePorts({ now: new Date("2026-12-03T05:00:00Z") });
   const foreman = createForeman(ports, { assistantHeartbeat: { everyMinutes: 60, digestAt: "08:00", timeZone: "Asia/Jerusalem" } });
   const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId });
-  return { ports, slack };
+  return { ports, slack, foreman };
 }
 
 describe("the Assistant's digest and urgent news in Slack", () => {
@@ -55,6 +55,18 @@ describe("the Assistant's digest and urgent news in Slack", () => {
       expect(slack.messages()).toEqual([
         expect.objectContaining({ channel: "CFACTORY", text: "*Assistant digest*\nGood morning." }),
         expect.objectContaining({ channel: "CFACTORY", text: ":rotating_light: *Assistant:* Prod is down" }),
+      ]),
+    );
+  });
+
+  it("posts the factory's one-off notice to the owner's DM as the Assistant's word, neither digest nor alarm", async () => {
+    const { slack, foreman } = setup();
+
+    await foreman.postAssistantNotice("Google may still list the old grant at https://myaccount.google.com/permissions.");
+
+    await vi.waitFor(() =>
+      expect(slack.messages()).toEqual([
+        expect.objectContaining({ channel: "DOWNER", text: "*Assistant:* Google may still list the old grant at https://myaccount.google.com/permissions." }),
       ]),
     );
   });

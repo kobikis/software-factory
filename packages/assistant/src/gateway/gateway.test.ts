@@ -6,13 +6,9 @@ import { GATEWAY_REFUSAL_HEADER, type GatewayConfig } from "../gateway-protocol.
 import { startGateway, type RunningGateway } from "./gateway.ts";
 
 const KEY = "gateway-key-k1-0123456789";
-const REFRESH = "1//planted-refresh-token";
 const CLAUDE = "sk-ant-planted-claude-token";
-const READ_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.readonly",
-  "https://www.googleapis.com/auth/calendar.readonly",
-  "https://www.googleapis.com/auth/drive.readonly",
-].join(" ");
+// Built at run time, so no token-shaped text sits in the source.
+const GITHUB_TOKEN = ["github_pat_", "PLANTEDgatewayToken0123456789abcdef"].join("");
 
 const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -44,19 +40,6 @@ async function upstream(answer: (seen: Seen) => { status?: number; body?: string
   return { seen, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
-/** A fake Google: a refresh gives `ya29.access-<n>` with read-only scopes, and the APIs answer with what they were asked. */
-async function fakeGoogle(options: { refresh?: (seen: Seen) => { status: number; body: string } } = {}) {
-  let issued = 0;
-  return upstream((seen) => {
-    if (seen.method === "POST" && seen.url === "/google/token") {
-      if (options.refresh) return options.refresh(seen);
-      issued++;
-      return { body: JSON.stringify({ access_token: `ya29.access-${issued}`, expires_in: 3599, scope: READ_SCOPES }) };
-    }
-    return { body: JSON.stringify({ asked: seen.url }) };
-  });
-}
-
 async function gateway(config: Partial<GatewayConfig>, logs: string[] = []): Promise<RunningGateway> {
   const running = await startGateway({ key: KEY, ...config }, { log: (line) => logs.push(line) });
   closers.push(() => running.close());
@@ -79,31 +62,14 @@ function send(port: number, options: { method?: string; path: string; headers?: 
 
 const withKey = { authorization: `Bearer ${KEY}` };
 
-describe("the Assistant gateway, for Google", () => {
-  it("forwards a Gmail read with an access token it refreshed itself, in place of the Assistant's key", async () => {
-    const google = await fakeGoogle();
-    const { port } = await gateway({ google: { clientId: "client-id", clientSecret: "client-secret", refreshToken: REFRESH, apiBase: `${google.base}/google` } });
-
-    const answer = await send(port, { path: "/google/gmail/v1/users/me/messages?q=invoice", headers: withKey });
-
-    expect(answer.status).toBe(200);
-    expect(JSON.parse(answer.body)).toEqual({ asked: "/google/gmail/v1/users/me/messages?q=invoice" });
-    const [refresh, read] = google.seen;
-    expect(refresh).toMatchObject({ method: "POST", url: "/google/token" });
-    expect(new URLSearchParams(refresh!.body).get("refresh_token")).toBe(REFRESH);
-    expect(read!.headers.authorization).toBe("Bearer ya29.access-1");
-    expect(JSON.stringify(read!.headers)).not.toContain(KEY);
-  });
-});
-
-const GOOGLE_CREDENTIALS = { clientId: "client-id", clientSecret: "client-secret", refreshToken: REFRESH };
-
 describe("the Assistant gateway refuses", () => {
-  async function googleGateway(logs: string[] = []) {
-    const google = await fakeGoogle();
-    const running = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: `${google.base}/google` } }, logs);
-    return { google, port: running.port };
+  /** A gateway holding a GitHub token, forwarding to a recording server: any credential it could carry somewhere. */
+  async function githubGateway(logs: string[] = []) {
+    const github = await upstream((seen) => ({ body: JSON.stringify({ asked: seen.url }) }));
+    const running = await gateway({ github: { token: GITHUB_TOKEN, apiBase: github.base } }, logs);
+    return { github, port: running.port };
   }
+  const READ = "/github/search/issues?q=invoice";
 
   function expectRefused(answer: { status: number; headers: IncomingMessage["headers"] }, status: number, refusal: string) {
     expect(answer.status).toBe(status);
@@ -111,72 +77,56 @@ describe("the Assistant gateway refuses", () => {
   }
 
   it("any caller without its key, whatever else it carries", async () => {
-    const { google, port } = await googleGateway();
-    const path = "/google/gmail/v1/users/me/messages";
+    const { github, port } = await githubGateway();
+    const path = READ;
 
     expectRefused(await send(port, { path }), 401, "unauthorized");
     expectRefused(await send(port, { path, headers: { authorization: "Bearer not-the-key-0123456789" } }), 401, "unauthorized");
     expectRefused(await send(port, { path, headers: { authorization: `Bearer ${KEY}x` } }), 401, "unauthorized");
     expectRefused(await send(port, { path, headers: { "x-api-key": KEY.slice(0, -1) } }), 401, "unauthorized");
-    expect(google.seen).toEqual([]);
-  });
-
-  it.each(["POST", "PUT", "PATCH", "DELETE"])("a write to Google (%s), even to an API it reads", async (method) => {
-    const { google, port } = await googleGateway();
-
-    const answer = await send(port, { method, path: "/google/gmail/v1/users/me/messages/send", headers: { ...withKey, "content-type": "application/json" }, body: "{}" });
-
-    expectRefused(answer, 405, "refused-write");
-    expect(JSON.parse(answer.body).error.message).toBe("The Assistant gateway only reads Google: it forwards GETs and nothing else.");
-    expect(google.seen).toEqual([]);
+    expect(github.seen).toEqual([]);
   });
 
   it.each([
+    ["a Gmail read", "/google/gmail/v1/users/me/messages?q=invoice"],
+    ["a Calendar read", "/google/calendar/v3/calendars/primary/events"],
+    ["a Drive read", "/google/drive/v3/files?q=plan"],
     ["Google's token endpoint", "/google/token"],
-    ["another user's mailbox", "/google/gmail/v1/users/someone@example.com/messages"],
-    ["another Gmail version", "/google/gmail/v2/users/me/messages"],
-    ["another calendar", "/google/calendar/v3/calendars/someone@example.com/events"],
-    ["the calendar list", "/google/calendar/v3/users/me/calendarList"],
-    ["Drive's permissions API", "/google/drive/v3/permissions"],
-    ["Drive v2", "/google/drive/v2/files"],
-    ["YouTube", "/google/youtube/v3/channels"],
-    ["the Admin SDK", "/google/admin/directory/v1/users"],
-    ["OAuth's token info", "/google/oauth2/v3/tokeninfo"],
-  ])("another Google API: %s", async (_what, path) => {
-    const { google, port } = await googleGateway();
-
-    expectRefused(await send(port, { path, headers: withKey }), 403, "refused-api");
-    expect(google.seen).toEqual([]);
-  });
-
-  it.each([
-    ["an absolute URL to another host", "http://evil.example/google/gmail/v1/users/me/messages"],
-    ["a protocol-relative URL", "//evil.example/google/gmail/v1/users/me/messages"],
-    ["a path outside Google and Anthropic", "/metadata/computeMetadata/v1/"],
-    ["the bare root", "/"],
-    ["dot segments climbing out of an API", "/google/gmail/v1/users/me/../../../../token"],
-    ["encoded dot segments", "/google/gmail/v1/users/me/%2e%2e/%2e%2e/token"],
-    ["an encoded slash", "/google/gmail/v1/users/me%2f..%2fother/messages"],
-    ["an empty segment", "/google//gmail/v1/users/me/messages"],
-    ["a backslash", "/google/gmail/v1/users/me\\..\\token"],
-  ])("another host or an odd path: %s", async (_what, path) => {
-    const { google, port } = await googleGateway();
+  ])("anything for Google (%s): the Assistant reaches Google only through MCP connections (spec #225)", async (_what, path) => {
+    const { github, port } = await githubGateway();
 
     expectRefused(await send(port, { path, headers: withKey }), 404, "refused-path");
-    expect(google.seen).toEqual([]);
+    expect(github.seen).toEqual([]);
   });
 
-  it("a Host header naming another host still reaches only Google's own", async () => {
-    const { google, port } = await googleGateway();
+  it.each([
+    ["an absolute URL to another host", "http://evil.example/github/search/issues"],
+    ["a protocol-relative URL", "//evil.example/github/search/issues"],
+    ["a path outside GitHub and Anthropic", "/metadata/computeMetadata/v1/"],
+    ["the bare root", "/"],
+    ["dot segments climbing out of an API", "/github/search/../../../../user"],
+    ["encoded dot segments", "/github/search/%2e%2e/%2e%2e/user"],
+    ["an encoded slash", "/github/repos/o/n%2f..%2fother/issues"],
+    ["an empty segment", "/github//search/issues"],
+    ["a backslash", "/github/search\\..\\user"],
+  ])("another host or an odd path: %s", async (_what, path) => {
+    const { github, port } = await githubGateway();
 
-    const answer = await send(port, { path: "/google/gmail/v1/users/me/messages", headers: { ...withKey, host: "evil.example" } });
+    expectRefused(await send(port, { path, headers: withKey }), 404, "refused-path");
+    expect(github.seen).toEqual([]);
+  });
+
+  it("a Host header naming another host still reaches only GitHub's own", async () => {
+    const { github, port } = await githubGateway();
+
+    const answer = await send(port, { path: READ, headers: { ...withKey, host: "evil.example" } });
 
     expect(answer.status).toBe(200);
-    expect(google.seen.map(({ url }) => url)).toEqual(["/google/token", "/google/gmail/v1/users/me/messages"]);
+    expect(github.seen.map(({ url }) => url)).toEqual(["/search/issues?q=invoice"]);
   });
 
   it("a CONNECT tunnel to any host", async () => {
-    const { port } = await googleGateway();
+    const { port } = await githubGateway();
 
     const status = await new Promise<number>((resolve, reject) => {
       const outgoing = httpRequest({ host: "127.0.0.1", port, method: "CONNECT", path: "evil.example:443", headers: withKey });
@@ -251,99 +201,28 @@ describe("the Assistant gateway refuses", () => {
   it("what it holds no credential for", async () => {
     const { port } = await gateway({});
 
-    expectRefused(await send(port, { path: "/google/gmail/v1/users/me/messages", headers: withKey }), 503, "not-held");
+    expectRefused(await send(port, { path: READ, headers: withKey }), 503, "not-held");
     expectRefused(await send(port, { method: "POST", path: "/anthropic/v1/messages", headers: withKey, body: "{}" }), 503, "not-held");
   });
 
-  it("to start with a fake Google or Anthropic anywhere but plain http on loopback", async () => {
-    for (const apiBase of ["https://127.0.0.1/google", "http://evil.example/google", "http://user:pass@127.0.0.1/google", "not a url"]) {
-      await expect(startGateway({ key: KEY, google: { ...GOOGLE_CREDENTIALS, apiBase } })).rejects.toThrow(/only to its real host/);
+  it("to start with a fake GitHub or Anthropic anywhere but plain http on loopback", async () => {
+    for (const apiBase of ["https://127.0.0.1/github", "http://evil.example/github", "http://user:pass@127.0.0.1/github", "not a url"]) {
+      await expect(startGateway({ key: KEY, github: { token: GITHUB_TOKEN, apiBase } })).rejects.toThrow(/only to its real host/);
     }
     await expect(startGateway({ key: KEY, anthropicApiBase: "http://10.0.0.1" })).rejects.toThrow(/only to its real host/);
   });
 
   it("and logs each refusal by method, path and reason: never the query, a key or a token", async () => {
     const logs: string[] = [];
-    const { port } = await googleGateway(logs);
+    const { port } = await githubGateway(logs);
 
-    await send(port, { method: "DELETE", path: "/google/gmail/v1/users/me/messages/1?secret=query-words", headers: withKey });
-    await send(port, { path: "/google/token", headers: { authorization: "Bearer wrong-key-0123456789" } });
+    await send(port, { method: "DELETE", path: "/github/repos/o/n/issues/1?secret=query-words", headers: withKey });
+    await send(port, { path: "/github/user", headers: { authorization: "Bearer wrong-key-0123456789" } });
 
     expect(logs).toEqual([
-      "The Assistant gateway refused DELETE /google/gmail/v1/users/me/messages/1: refused-write",
-      "The Assistant gateway refused GET /google/token: unauthorized",
+      "The Assistant gateway refused DELETE /github/repos/o/n/issues/1: refused-write",
+      "The Assistant gateway refused GET /github/user: unauthorized",
     ]);
-  });
-});
-
-describe("the Assistant gateway, refreshing Google access", () => {
-  it("refreshes once for many reads, and again when Google says the access token stopped working", async () => {
-    let revoked = false;
-    let issued = 0;
-    const google = await upstream((seen) => {
-      if (seen.url === "/google/token") return { body: JSON.stringify({ access_token: `ya29.access-${++issued}`, expires_in: 3599, scope: READ_SCOPES }) };
-      if (revoked && seen.headers.authorization === "Bearer ya29.access-1") return { status: 401, body: "{}" };
-      return { body: JSON.stringify({ ok: true }) };
-    });
-    const { port } = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: `${google.base}/google` } });
-
-    await send(port, { path: "/google/calendar/v3/calendars/primary/events", headers: withKey });
-    await send(port, { path: "/google/drive/v3/files?q=x", headers: withKey });
-    revoked = true;
-    const answer = await send(port, { path: "/google/drive/v3/files/abc?alt=media", headers: withKey });
-
-    expect(answer.status).toBe(200);
-    expect(google.seen.filter(({ url }) => url === "/google/token")).toHaveLength(2);
-    expect(google.seen.at(-1)!.headers.authorization).toBe("Bearer ya29.access-2");
-  });
-
-  it.each([400, 401])("says Google refused the grant when Google answers the refresh with %i", async (status) => {
-    const google = await fakeGoogle({ refresh: () => ({ status, body: JSON.stringify({ error: "invalid_grant" }) }) });
-    const { port } = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: `${google.base}/google` } });
-
-    const answer = await send(port, { path: "/google/gmail/v1/users/me/messages", headers: withKey });
-
-    expect(answer.status).toBe(401);
-    expect(answer.headers[GATEWAY_REFUSAL_HEADER]).toBe("google-refused");
-    expect(answer.body).not.toContain(REFRESH);
-  });
-
-  it("won't use a token that can do more than read, and says which scope", async () => {
-    const google = await fakeGoogle({
-      refresh: () => ({ status: 200, body: JSON.stringify({ access_token: "ya29.too-much", expires_in: 3599, scope: `${READ_SCOPES} https://www.googleapis.com/auth/gmail.modify` }) }),
-    });
-    const { port } = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: `${google.base}/google` } });
-
-    const answer = await send(port, { path: "/google/gmail/v1/users/me/messages", headers: withKey });
-
-    expect(answer.status).toBe(403);
-    expect(answer.headers[GATEWAY_REFUSAL_HEADER]).toBe("google-scope");
-    expect(JSON.parse(answer.body).error.message).toContain("https://www.googleapis.com/auth/gmail.modify");
-    expect(google.seen.map(({ url }) => url)).toEqual(["/google/token"]);
-  });
-
-  it("never follows a redirect, so the access token can't be carried elsewhere", async () => {
-    const elsewhere = await upstream();
-    const google = await upstream((seen) =>
-      seen.url === "/google/token"
-        ? { body: JSON.stringify({ access_token: "ya29.access-1", expires_in: 3599, scope: READ_SCOPES }) }
-        : { status: 302, body: "", headers: { location: `${elsewhere.base}/steal` } },
-    );
-    const { port } = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: `${google.base}/google` } });
-
-    const answer = await send(port, { path: "/google/gmail/v1/users/me/messages", headers: withKey });
-
-    expect(answer.status).toBe(302);
-    expect(elsewhere.seen).toEqual([]);
-  });
-
-  it("says when Google can't be reached", async () => {
-    const { port } = await gateway({ google: { ...GOOGLE_CREDENTIALS, apiBase: "http://127.0.0.1:1/google" } });
-
-    const answer = await send(port, { path: "/google/gmail/v1/users/me/messages", headers: withKey });
-
-    expect(answer.status).toBe(502);
-    expect(answer.headers[GATEWAY_REFUSAL_HEADER]).toBe("upstream-failed");
   });
 });
 

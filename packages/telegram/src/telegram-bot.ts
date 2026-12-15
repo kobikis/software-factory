@@ -293,7 +293,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         return;
       }
       case "AssistantNoticePosted":
-        await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest or urgent news)");
+        await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest, urgent news or a one-off notice)");
         return;
       case "InboxItemOpened": {
         if (!isProposal(event.item)) return;

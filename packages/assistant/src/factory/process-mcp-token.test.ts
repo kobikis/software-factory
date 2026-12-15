@@ -110,7 +110,7 @@ describe.each(MODES)("a header token reaches only the Assistant gateway, with th
     expect(await instance.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     expect(gatewayLaunch()[0]!.told).toContainEqual({ type: "McpSetConnections", requestId: expect.any(String), connections: [notes(second)] });
 
-    await instance.connectors();
+    await instance.github();
     for (const token of [first, second]) {
       for (const record of launched) {
         expect(JSON.stringify(record.env)).not.toContain(token);
@@ -192,7 +192,7 @@ describe.each(MODES)("an OAuth sign-in reaches only the Assistant gateway, with 
     expect(await instance.listMcpTools("notes")).toMatchObject({ ok: true, tools: FAKE_MCP_TOOLS });
     await expect.poll(() => renewals).toEqual([{ name: "notes", refreshToken: expect.stringMatching(/^fake-refresh-/), replaces: credential.refreshToken }]);
 
-    await instance.connectors();
+    await instance.github();
     const accessTokens = fake.server.seen.flatMap((request) => (request.authorization === undefined ? [] : [request.authorization.replace(/^Bearer /, "")]));
     expect(accessTokens.length).toBeGreaterThan(0);
     for (const secret of [credential.refreshToken, credential.clientSecret!, renewals[0]!.refreshToken, ...accessTokens]) {

@@ -1,50 +1,14 @@
 import type { ForemanEvent } from "./events.ts";
-import type { AssistantConnectorState, AssistantGitHubState, AssistantPort } from "./ports/index.ts";
-
-/**
- * Asks the Assistant whether it reads the owner's Gmail, Calendar and Drive,
- * and tells every Surface: once when the factory starts, again when the
- * factory asks (after it restarts the Assistant with new connections), and
- * whenever the Assistant says its state changed (Google refused its token).
- * Only the Assistant's own word for it crosses (ADR-0004), never a
- * credential. Until it answers, and if it can't, the state is unknown; a
- * failed second ask keeps what was known.
- */
-export function watchAssistantConnectors(host: { assistant: AssistantPort; now(): string; emit(event: ForemanEvent): Promise<void> }) {
-  let state: AssistantConnectorState | undefined;
-
-  async function take(connectors: AssistantConnectorState): Promise<void> {
-    if (connectors === state) return;
-    state = connectors;
-    await host.emit({ type: "AssistantConnectorsReported", at: host.now(), connectors });
-  }
-
-  async function ask(): Promise<AssistantConnectorState | undefined> {
-    try {
-      await take(await host.assistant.connectors());
-    } catch (error) {
-      console.error("The factory couldn't learn whether the Assistant's Google connectors are connected", error);
-    }
-    return state;
-  }
-
-  host.assistant.onConnectorsChanged((connectors) => {
-    take(connectors).catch((error: unknown) => console.error("The factory couldn't tell the Surfaces about the Assistant's connectors", error));
-  });
-  void ask();
-
-  return {
-    current: (): AssistantConnectorState | undefined => state,
-    /** Asks the Assistant again, e.g. once it has restarted with new connections. */
-    refresh: ask,
-  };
-}
+import type { McpConnectionView } from "./mcp-connections.ts";
+import type { AssistantGitHubState, AssistantPort } from "./ports/index.ts";
 
 /**
  * Asks the Assistant whether it reads the owner's GitHub and its
- * notifications, and tells every Surface, just as for its Google connectors:
- * at start, when the factory asks again, and whenever the Assistant says
- * GitHub refused one of its tokens. Only its words cross, never a token.
+ * notifications, and tells every Surface: at start, when the factory asks
+ * again (after it restarts the Assistant with new connections), and whenever
+ * the Assistant says GitHub refused one of its tokens. Only its words cross
+ * (ADR-0004), never a token. Until it answers, and if it can't, the state is
+ * unknown; a failed second ask keeps what was known.
  */
 export function watchAssistantGitHub(host: { assistant: AssistantPort; now(): string; emit(event: ForemanEvent): Promise<void> }) {
   let state: AssistantGitHubState | undefined;
@@ -81,27 +45,29 @@ export function watchAssistantGitHub(host: { assistant: AssistantPort; now(): st
   };
 }
 
-/** Where the owner connects Google for the Assistant, in words. */
-const ASSISTANT_SETTINGS = "the Assistant settings page";
-
-/** The Assistant page's line about Gmail, Calendar and Drive, and a hint when there's more to say. */
-export function assistantConnectorsSummary(state: AssistantConnectorState | undefined): { status: string; hint?: string } {
-  switch (state) {
-    case "connected":
-      return { status: "Gmail, Calendar, Drive: read-only" };
-    case "demo":
-      return { status: "Gmail, Calendar, Drive: demo data", hint: "Made-up mail, events and files (ASSISTANT_CONNECTORS=demo), read-only." };
-    case "not-connected":
-      return {
-        status: "Gmail, Calendar, Drive: not connected",
-        hint: `Connect Google for the Assistant on ${ASSISTANT_SETTINGS} to use them.`,
-      };
-    case "refused":
-      return {
-        status: "Gmail, Calendar, Drive: Google refused access",
-        hint: `Google refused the Assistant's token: the grant was revoked or has expired. Reconnect it on ${ASSISTANT_SETTINGS}.`,
-      };
-    case undefined:
-      return { status: "Gmail, Calendar, Drive: not known yet", hint: "The Assistant says once its process is up." };
+/**
+ * The Assistant page's line about the owner's MCP connections, through which
+ * it reaches everything else, Google's Gmail, Calendar and Drive among them
+ * (ADR-0017, spec #225): the connections that are on, by name, and a hint
+ * when there are none.
+ */
+export function assistantReachSummary(connections: readonly McpConnectionView[]): { status: string; hint?: string } {
+  const on = connections.filter((connection) => connection.enabled && connection.tools.some((tool) => tool.switch !== "off"));
+  // On a local model a Task uses none, but the model-free reads (spec #225) still go through them.
+  if (connections.some((connection) => connection.localModel)) {
+    return {
+      status: on.length === 0 ? "MCP connections: none on, and none in a local model's Tasks" : `MCP connections: ${on.map((connection) => connection.name).join(", ")}, not in a local model's Tasks`,
+      hint: "A Task on a local model uses no MCP connection. The heartbeat, the digest and a schedule's skip check still read mail and the calendar through them, without a model, while search_threads and list_events are On.",
+    };
   }
+  if (on.length === 0) {
+    return {
+      status: "MCP connections: none on",
+      hint: "Add an MCP connection on the Assistant settings page, such as Google's Gmail or Calendar server, and set its tools On or Ask to reach mail, the calendar or other services.",
+    };
+  }
+  return {
+    status: `MCP connections: ${on.map((connection) => connection.name).join(", ")}`,
+    hint: "Each tool runs only as its switch on the Assistant settings page says: On, or Ask for your approval of each call.",
+  };
 }

@@ -1,7 +1,16 @@
-import type { McpProposedCall } from "../gateway-protocol.ts";
+import {
+  calendarListArguments,
+  CALENDAR_MCP_LIST_TOOL,
+  gmailSearchArguments,
+  GMAIL_MCP_SEARCH_TOOL,
+  MCP_READ_NOT_CONNECTED,
+  type McpProposedCall,
+  type McpReadResult,
+} from "../gateway-protocol.ts";
 import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessMcpCall, type AccessSource, type AccessTool } from "../protocol.ts";
-import { NotConnectedError, type Connectors } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { jsonlStore } from "./jsonl-store.ts";
+import type { CalendarConnector, MailConnector, McpReads } from "./mcp-reads.ts";
 import type { Lookups } from "./runtime.ts";
 
 /** How long the access log keeps an entry. */
@@ -206,8 +215,65 @@ function watchedMcpCall(
 }
 
 /**
- * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran,
+ * The model-free reads of the owner's mail and calendar (spec #225) as the
+ * heartbeat, the digest and a skip check use them, watched: each call to a
+ * connection's tool records one `mcp_call` entry for `context`, with the
+ * connection and tool, the arguments sent as the query, and how many came
+ * back or why none did (never what came back). A read that found no
+ * connection to call records nothing, since nothing was called; one the
+ * gateway never answered (it isn't running, or it refused) records the
+ * call by its tool alone, not connected or failed. Off, Ask, no connection
+ * or no gateway throws NotConnectedError, so the source counts as not
+ * connected; any other refusal is a failure.
+ */
+export function watchMcpReads(
+  reads: McpReads,
+  log: AccessLog,
+  context: AccessContext,
+  now: () => Date = () => new Date(),
+): { readonly mail: MailConnector; readonly calendar: CalendarConnector } {
+  async function watched<T>(
+    tool: string,
+    args: { readonly [key: string]: unknown },
+    read: () => Promise<McpReadResult<T>>,
+  ): Promise<readonly T[]> {
+    let result: McpReadResult<T>;
+    try {
+      result = await read();
+    } catch (error) {
+      // The gateway never answered (it isn't running, or it refused the read): the call, by its tool, with no connection.
+      await recordLookup(
+        log,
+        context,
+        "mcp_call",
+        JSON.stringify(args),
+        { results: 0, outcome: error instanceof NotConnectedError ? "not-connected" : "failed", mcp: { tool } },
+        now,
+      );
+      throw error;
+    }
+    const notConnected = !result.ok && MCP_READ_NOT_CONNECTED.includes(result.refusal);
+    if (result.connection !== undefined) {
+      await recordLookup(
+        log,
+        context,
+        "mcp_call",
+        JSON.stringify(result.arguments),
+        { ...(result.ok ? { results: result.items.length } : { results: 0, outcome: notConnected ? ("not-connected" as const) : ("failed" as const) }), mcp: { connection: result.connection, tool: result.tool } },
+        now,
+      );
+    }
+    if (result.ok) return result.items;
+    throw notConnected ? new NotConnectedError(result.reason, "") : new Error(result.reason);
+  }
+  return {
+    mail: { search: (query) => watched(GMAIL_MCP_SEARCH_TOOL, gmailSearchArguments(query), () => reads.mail(query)) },
+    calendar: { events: (range) => watched(CALENDAR_MCP_LIST_TOOL, calendarListArguments(range), () => reads.calendar(range)) },
+  };
+}
+
+/**
+ * `lookups`, watched: each call (a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran,
  * a call to an MCP connection's tool)
  * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
@@ -217,35 +283,11 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
   const described = describedQuery;
   const length = (found: readonly unknown[]) => found.length;
   const one = () => 1;
-  const { mail, calendar, drive } = lookups.connectors;
-  const connectors: Connectors = {
-    mail: {
-      search: (query) =>
-        watched(
-          "gmail_search",
-          described(query.text, query.unreadOnly && "unread only", query.since && `since ${query.since}`, query.limit !== undefined && `limit ${query.limit}`),
-          () => mail.search(query),
-          length,
-        ),
-    },
-    calendar: { events: (range) => watched("calendar_events", `${range.from} → ${range.to}`, () => calendar.events(range), length) },
-    drive: {
-      search: (query) =>
-        watched(
-          "drive_search",
-          described(query.text, query.modifiedSince && `modified since ${query.modifiedSince}`, query.limit !== undefined && `limit ${query.limit}`),
-          () => drive.search(query),
-          length,
-        ),
-      read: (fileId) => watched("drive_read", fileId, () => drive.read(fileId), one),
-    },
-  };
   const web = lookups.web;
   const github = lookups.github;
   const githubNotifications = lookups.githubNotifications;
   const callMcp = lookups.callMcp;
   return {
-    connectors,
     ...(callMcp !== undefined && {
       callMcp: (connection: string, tool: string, args: { readonly [key: string]: unknown }) =>
         watchedMcpCall(log, context, { connection, tool }, args, () => callMcp(connection, tool, args), now),

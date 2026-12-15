@@ -1,6 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { fakeGitHubAssistantOn } from "@/server/fake-github-flag";
-import { fakeGoogleAssistantOn } from "@/server/fake-google-flag";
 import { fakeMcpOn } from "@/server/fake-mcp-flag";
 import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy } from "@/server/owner-auth";
 
@@ -9,11 +8,12 @@ import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy 
  * "Owner login"). Agents reach this server from their sandboxes for the
  * Brain's MCP server, so nothing else may answer them: `/api/mcp` checks its
  * own bearer token instead, and only the login page and routes are open
- * (with the test-only fake Google's consent page when it is on). Google for
- * the Assistant's callback is open too: Google's cross-site redirect doesn't
- * carry the owner's Strict session, so the callback checks its own attempt.
+ * (with the test-only fake Google's consent page when it is on). An MCP
+ * connection's sign-in callback is open too: the authorization server's
+ * cross-site redirect doesn't carry the owner's Strict session, so the
+ * callback checks its own attempt.
  */
-const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback", "/api/connections/google/callback", "/api/connections/mcp/callback"]);
+const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback", "/api/connections/mcp/callback"]);
 
 export function proxy(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;
@@ -24,10 +24,6 @@ export function proxy(request: NextRequest): NextResponse {
   if (policy.mode === "refuse") return new NextResponse(`The factory refuses to serve: ${policy.reason}`, { status: 503 });
   // ownerAuthPolicy refuses the fake Google with real agents or beyond loopback.
   if (path === "/api/fake-google/authorize" && process.env.FACTORY_FAKE_GOOGLE_LOGIN === "1") return NextResponse.next();
-  // The Assistant's fake Google: its consent page, and the token refresh and APIs its process calls without a login.
-  if (fakeGoogleAssistantOn() && (path === "/api/fake-google/authorize" || path.startsWith("/api/fake-google/assistant/"))) {
-    return NextResponse.next();
-  }
   // The Assistant's fake GitHub: the API its Assistant gateway reads, with a token rather than a login.
   if (fakeGitHubAssistantOn() && path.startsWith("/api/fake-github/api/")) return NextResponse.next();
   // The fake MCP server: what the Assistant gateway lists, as a remote server answers it, without a login.

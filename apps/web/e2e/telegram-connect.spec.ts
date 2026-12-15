@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
+import { connectGmailOn, FAKE_GMAIL_URGENT, fakeMcpEnv } from "./fake-gmail";
 import { inboxRows } from "./inbox";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
@@ -36,10 +37,17 @@ test.describe.configure({ mode: "serial" });
 
 let factory: OwnFactory;
 
-test.beforeAll(async () => {
-  test.setTimeout(90_000);
-  // A heartbeat a minute and a half after start finds the demo mail's urgent news, once: by then the owner has paired.
-  factory = await startOwnFactory({ FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "1.5" });
+test.beforeAll(async ({ browser }) => {
+  test.setTimeout(120_000);
+  // A heartbeat a minute and a half after start finds the urgent mail on the owner's Gmail MCP connection (the fake
+  // MCP server's, spec #225), once: by then the owner has paired.
+  factory = await startOwnFactory((url) => ({ ...fakeMcpEnv(url), FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "1.5" }));
+  const context = await browser.newContext({ storageState: process.env.SF_E2E_STORAGE_STATE! });
+  try {
+    await connectGmailOn(await context.newPage(), factory.url);
+  } finally {
+    await context.close();
+  }
 });
 
 test.afterAll(() => factory?.stop());
@@ -240,7 +248,7 @@ test("urgent news from the Assistant's heartbeat comes to the owner's chat", asy
   test.setTimeout(150_000);
   await expect
     .poll(async () => (await chat(api, OWNER.id)).filter((text) => text.startsWith("Urgent, from the Assistant: ")), { timeout: 130_000 })
-    .toEqual(["Urgent, from the Assistant: Urgent mail from ops@example.com: URGENT: the demo server is down"]);
+    .toEqual([`Urgent, from the Assistant: ${FAKE_GMAIL_URGENT}`]);
 });
 
 test("the token is nowhere: not in the page, the event stream, the checkpoint, the event log or the server's log", async ({ page }) => {

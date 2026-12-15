@@ -51,13 +51,6 @@ export interface AssistantPort {
    * sends this way can decide or change anything.
    */
   onOrderStatusAsked(answer: (orderId: string | undefined) => string): void;
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it says itself. Never a credential. */
-  connectors(): Promise<AssistantConnectorState>;
-  /**
-   * Calls `listener` whenever the running Assistant says its connector state
-   * changed: Google refused its token, say. Only the word crosses.
-   */
-  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void;
   /** Whether the Assistant reads the owner's GitHub, and its notifications, as it says itself. Never a credential. */
   github(): Promise<AssistantGitHubState>;
   /**
@@ -243,7 +236,7 @@ export interface AssistantMemoryQuery {
 /**
  * One thing the Assistant remembers: a Task (the owner's request and the
  * answer, or why it failed), or a digest it wrote. `external` says it was
- * made while reading untrusted content (mail, the calendar, Drive, the web).
+ * made while reading untrusted content (mail, GitHub, an MCP tool's answer, the web).
  * The owner's eyes only: the factory shows it and keeps none of it.
  */
 export interface AssistantMemoryEntry {
@@ -285,10 +278,6 @@ export interface AssistantMailQuery {
 
 /** The lookups the Assistant's access log records. */
 export type AssistantLookupTool =
-  | "gmail_search"
-  | "calendar_events"
-  | "drive_search"
-  | "drive_read"
   | "github_search"
   | "github_read"
   | "github_file"
@@ -322,14 +311,15 @@ export interface AssistantAccessEntry {
   /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
   readonly outcome?: "not-connected" | "failed";
   /** For an MCP call: the connection and the tool, by name. Its arguments are `query`; its result is never kept. */
-  readonly mcp?: { readonly connection: string; readonly tool: string; readonly approved?: true };
+  /** No connection when the Assistant gateway never answered which it would use (it wasn't running, or it refused the read). */
+  readonly mcp?: { readonly connection?: string; readonly tool: string; readonly approved?: true };
 }
 
 /**
- * The Assistant reads the owner's Gmail, Calendar and Drive through its own
- * Google access (`connected`), from made-up demo data, or not at all; or it
- * has Google access but Google refused its token (`refused`: the grant was
- * revoked or has expired).
+ * Whether the Assistant reads one of the owner's sources it holds a token for
+ * (GitHub, its notifications): through its own token (`connected`), from
+ * made-up demo data (ASSISTANT_CONNECTORS=demo), or not at all; or the source
+ * refused its token (`refused`: revoked or expired).
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
 

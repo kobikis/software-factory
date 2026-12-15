@@ -9,7 +9,7 @@
  * - the GitHubConnector interface has no method that writes.
  */
 import { GATEWAY_GITHUB_PATH, GATEWAY_REFUSAL_HEADER, type GatewayRefusal } from "../gateway-protocol.ts";
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import {
   bounded,

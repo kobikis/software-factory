@@ -51,7 +51,7 @@ async function ask(instance: ProcessAssistant, text: string): Promise<AssistantR
 }
 
 describe("the Assistant's process on a local model", () => {
-  it("answers from the owner's mail with the local model, and no request reaches a provider, though a Claude token is set", async () => {
+  it("answers from the owner's memory with the local model, and no request reaches a provider, though a Claude token is set", async () => {
     const ollama = await fakeOllama();
     const anthropic = await recordingProvider();
     const instance = assistant({
@@ -63,15 +63,16 @@ describe("the Assistant's process on a local model", () => {
     });
 
     expect(await instance.running()).toEqual({ runtime: "ollama", localModel: "llama3.2:3b" });
-    const reports = await ask(instance, "Anything urgent in my mail?");
+    await ask(instance, "Note: the release train leaves on Thursday.");
+    const reports = await ask(instance, "recall: release train");
 
     const answer = reports.at(-1);
-    expect(answer).toMatchObject({ type: "Answered", result: expect.stringContaining("[fake ollama llama3.2:3b] From gmail_search:") });
+    expect(answer).toMatchObject({ type: "Answered", result: expect.stringContaining("[fake ollama llama3.2:3b] From memory_recall:") });
     // A local Task costs nothing.
     expect(reports.filter((report) => report.type === "CostReported").at(-1)).toMatchObject({ cost: { estimatedUsd: 0 } });
     // What it read went to the model on this machine, and nowhere else (the second /api/show is the gateway checking the model runs here).
-    expect(ollama.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/show", "POST /api/show", "POST /api/chat", "POST /api/chat"]);
-    expect(ollama.requests.at(-1)!.body).toContain("gmail_search");
+    expect(ollama.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["POST /api/show", "POST /api/show", "POST /api/chat", "POST /api/chat", "POST /api/chat"]);
+    expect(ollama.requests.at(-1)!.body).toContain("memory_recall");
     expect(anthropic.seen).toEqual([]);
     // The gateway never held the Claude token: its Anthropic route has nothing to forward with.
     for (const { headers, body } of ollama.requests) expect(JSON.stringify({ headers, body })).not.toContain(CLAUDE_TOKEN);

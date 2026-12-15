@@ -33,7 +33,6 @@ import { ollamaModelProblem } from "../local-model.ts";
 import {
   MEMORY_PAGE_LIMIT,
   parseAccessEntry,
-  type AssistantConnectorReason,
   type AssistantRuntimeName,
   type FromAssistant,
   type MemoryEntry,
@@ -87,7 +86,6 @@ const FACTORY_SET_VARIABLES = [
   "ASSISTANT_CHANNEL",
   "ASSISTANT_GATEWAY_URL",
   "ASSISTANT_GATEWAY_KEY",
-  "ASSISTANT_GATEWAY_GOOGLE",
   "ASSISTANT_GATEWAY_GITHUB",
   "ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS",
   "ASSISTANT_GATEWAY_CLAUDE",
@@ -170,7 +168,7 @@ function githubWriteOutcome(result: GitHubWriteResult | undefined, write: Assist
 /**
  * The environment the Assistant's process starts with: its own `ASSISTANT_*`
  * settings, and nothing of the factory's (no tokens, no Brain, no Target
- * Repos, no Docker). Its own tokens (Google's, Claude's) stay with its
+ * Repos, no Docker). Its own tokens (GitHub's, Claude's) stay with its
  * Assistant gateway: it gets only the gateway's address and key, and in
  * words what the gateway holds. The factory's env file can hold all of
  * these, so this is where they part.
@@ -187,7 +185,6 @@ export function assistantProcessEnv(env: Readonly<Record<string, string | undefi
     result.ASSISTANT_GATEWAY_URL = gateway.url;
     result.ASSISTANT_GATEWAY_KEY = gateway.key;
   }
-  if (gateway?.holds.google) result.ASSISTANT_GATEWAY_GOOGLE = "1";
   if (gateway?.holds.github) result.ASSISTANT_GATEWAY_GITHUB = "1";
   if (gateway?.holds.githubNotifications) result.ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS = "1";
   if (gateway?.holds.claude !== undefined) result.ASSISTANT_GATEWAY_CLAUDE = gateway.holds.claude;
@@ -310,8 +307,6 @@ interface Running {
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
-  connectors?: AssistantConnectorState;
-  connectorsReason?: AssistantConnectorReason | undefined;
   /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
   github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -368,7 +363,6 @@ const RESTARTED = "The Assistant restarted with its new connections, so it stopp
 const GATEWAY_STOPPED = "The Assistant gateway stopped, so the Assistant restarted and stopped this Task.";
 
 const CONNECTOR_STATES: readonly AssistantConnectorState[] = ["connected", "demo", "not-connected", "refused"];
-const CONNECTOR_REASONS: readonly AssistantConnectorReason[] = ["gateway-down"];
 /** What a process that says nothing of GitHub reads of it. */
 const NO_GITHUB: AssistantGitHubState = { github: "not-connected", notifications: "not-connected" };
 const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk", "ollama"];
@@ -399,13 +393,10 @@ export class ProcessAssistant implements AssistantPort {
   #stopped = false;
   #counts = 0;
   #memoryRequests = 0;
-  readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
   /** The Foreman's read-only answer to a Task's `order_status` (spec #175). */
   #orderStatus: ((orderId: string | undefined) => string) | undefined;
-  /** The connector state last heard from any of its processes, so a replacement that says otherwise is passed on. */
-  #lastConnectors: AssistantConnectorState | undefined;
   readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
-  /** The GitHub state last heard from any of its processes, likewise. */
+  /** The GitHub state last heard from any of its processes, so a replacement that says otherwise is passed on. */
   #lastGitHub: AssistantGitHubState | undefined;
   /** Where the Assistant last started (or tried to), and why its container couldn't, if it couldn't. */
   #isolation: { mode: AssistantIsolation; problem?: string } | undefined;
@@ -663,7 +654,7 @@ export class ProcessAssistant implements AssistantPort {
     return typeof env === "function" ? env() : env;
   }
 
-  /** A schedule's skip check: the process counts unread mail through its connectors, without its model. Only the number comes back. */
+  /** A schedule's skip check: the process counts unread mail through the owner's Gmail MCP connection, without its model. Only the number comes back. */
   async countUnreadMail(query: AssistantMailQuery): Promise<number> {
     const running = await this.#ensureRunning();
     const countId = `count-${++this.#counts}`;
@@ -707,11 +698,6 @@ export class ProcessAssistant implements AssistantPort {
     });
   }
 
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as its process said when it started (starting it if need be). */
-  async connectors(): Promise<AssistantConnectorState> {
-    return (await this.#ensureRunning()).connectors ?? "not-connected";
-  }
-
   /** Whether the Assistant reads the owner's GitHub and its notifications, as its process said (starting it if need be). */
   async github(): Promise<AssistantGitHubState> {
     return (await this.#ensureRunning()).github ?? NO_GITHUB;
@@ -734,11 +720,6 @@ export class ProcessAssistant implements AssistantPort {
     if (previous !== undefined && (previous.github !== state.github || previous.notifications !== state.notifications)) {
       for (const listener of this.#githubListeners) listener(state);
     }
-  }
-
-  /** Why the running Assistant isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
-  connectorsReason(): AssistantConnectorReason | undefined {
-    return this.#running?.connectorsReason;
   }
 
   /**
@@ -794,11 +775,6 @@ export class ProcessAssistant implements AssistantPort {
     this.#orderStatus = answer;
   }
 
-  /** Hears the running process say its connector state changed (Google refused its token, its gateway went down). */
-  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
-    this.#connectorListeners.push(listener);
-  }
-
   /** The running process's id and working folder, if it is running. */
   processInfo(): { readonly pid: number; readonly cwd: string } | undefined {
     return this.#running?.info;
@@ -834,8 +810,8 @@ export class ProcessAssistant implements AssistantPort {
 
   /**
    * Stops the running process and starts a new one, which reads the env
-   * again: how a change to the Assistant's connections (its model, its token,
-   * its Google access) takes effect. Its Tasks in flight fail, as they would
+   * again: how a change to the Assistant's connections (its model, its tokens,
+   * its MCP connections) takes effect. Its Tasks in flight fail, as they would
    * on any restart. With no process running there is nothing to restart: the
    * next Task starts one with the new env. But when its container couldn't
    * start, a restart tries again, so a save says whether it starts now.
@@ -976,7 +952,7 @@ export class ProcessAssistant implements AssistantPort {
    */
   async #startGateway(running: Running, env: Readonly<Record<string, string | undefined>>, always = false): Promise<GatewayAccess | undefined> {
     const key = newGatewayKey();
-    const wanted = gatewayConfigFromEnv(env, key) ?? (always ? { config: { key }, holds: { google: false } } : undefined);
+    const wanted = gatewayConfigFromEnv(env, key) ?? (always ? { config: { key }, holds: {} } : undefined);
     if (wanted === undefined) return undefined;
     running.gatewayHolds = wanted.holds;
     // The MCP connections go on its start-up line, beside its tokens: never in its env or on its command line.
@@ -1058,8 +1034,6 @@ export class ProcessAssistant implements AssistantPort {
       if (message.type === "Ready") {
         running.info = { pid: message.pid, cwd: message.cwd };
         // Only one of the known words is taken: nothing else the process sends is kept.
-        running.connectors = CONNECTOR_STATES.find((state) => state === message.connectors) ?? "not-connected";
-        running.connectorsReason = CONNECTOR_REASONS.find((reason) => reason === message.connectorsReason);
         const runtime = RUNTIMES.find((known) => known === message.runtime) ?? "canned";
         running.running = {
           runtime,
@@ -1067,23 +1041,8 @@ export class ProcessAssistant implements AssistantPort {
           ...(runtime === "agent-sdk" && isTaskBudgetUsd(message.taskBudgetUsd) && { taskBudgetUsd: message.taskBudgetUsd }),
           ...(runtime === "ollama" && ollamaModelProblem(message.model) === undefined && { localModel: message.model }),
         };
-        // A replacement process that says otherwise than the last one (after its gateway stopped, say) is passed on.
-        const previous = this.#lastConnectors;
-        this.#lastConnectors = running.connectors;
-        if (previous !== undefined && previous !== running.connectors) for (const listener of this.#connectorListeners) listener(running.connectors);
         this.#takeGitHub(running, message.github, message.githubNotifications);
         markReady(running.info);
-        return;
-      }
-      if (message.type === "ConnectorsReported") {
-        const state = CONNECTOR_STATES.find((known) => known === message.connectors);
-        // Only a known word from the process that is running now counts.
-        if (state === undefined || this.#running !== running) return;
-        running.connectorsReason = CONNECTOR_REASONS.find((reason) => reason === message.reason);
-        if (running.connectors === state) return;
-        running.connectors = state;
-        this.#lastConnectors = state;
-        for (const listener of this.#connectorListeners) listener(state);
         return;
       }
       if (message.type === "GitHubReported") {

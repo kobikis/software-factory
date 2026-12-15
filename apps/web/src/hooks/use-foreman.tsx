@@ -1,7 +1,6 @@
 "use client";
 
 import type {
-  AssistantConnectorState,
   AssistantNotice,
   AssistantTaskView,
   ConnectionView,
@@ -36,8 +35,6 @@ interface Snapshot {
   readonly connections: ConnectionView[];
   /** Missing from an older server. */
   readonly mcpConnections?: McpConnectionView[];
-  /** Missing until the Assistant has said. */
-  readonly assistantConnectors?: AssistantConnectorState;
   /** Missing unless the factory drains (restart when idle). */
   readonly drain?: DrainView;
 }
@@ -57,12 +54,10 @@ export interface ForemanState {
   readonly assistantNotices: readonly AssistantNotice[];
   /** The owner's scheduled Assistant Tasks, in the order they were made. */
   readonly schedules: readonly ScheduleView[];
-  /** Each connection (Slack, Google for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
+  /** Each connection (Slack, GitHub for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
   /** The owner's MCP connections, in the order they were added; empty until the first snapshot. */
   readonly mcpConnections: readonly McpConnectionView[];
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
-  readonly assistantConnectors?: AssistantConnectorState;
   /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
   readonly assistantActivityClearedAt?: string;
   /** The latest change to a Target Repo's sandbox image (or the base image's), if since this page loaded: its page reads it again. */
@@ -183,7 +178,6 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "ConnectionChanged") {
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
-  if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
   if (event.type === "McpConnectionChanged") {
     // A renamed connection replaces the one it was.
     const was = event.previousName ?? event.connection.name;

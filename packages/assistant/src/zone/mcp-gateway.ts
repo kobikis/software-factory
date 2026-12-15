@@ -1,5 +1,5 @@
 import { GATEWAY_MCP_PATH, GATEWAY_REFUSAL_HEADER, type McpCallAnswer, type McpCallContent } from "../gateway-protocol.ts";
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { gatewayBase } from "./gateway-address.ts";
 
 /** The one fetch MCP calls need: a POST to the gateway's `/mcp/<name>` with its key. */

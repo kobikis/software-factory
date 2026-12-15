@@ -443,7 +443,7 @@ function LocalModelFields({
           ))}
         </select>
         <Hint id={`${id}-ollama-model-help`}>
-          With a model that can use tools: Gmail, Calendar, Drive and memory lookups, and public web pages until a Task reads something private. No web
+          With a model that can use tools: GitHub and memory lookups, and public web pages until a Task reads something private. No web
           search, which would need a provider off this machine. Ollama&apos;s cloud models are refused. Check says whether the model can use tools.
         </Hint>
       </div>

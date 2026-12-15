@@ -354,7 +354,6 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       // An added Target Repo is told in the thread by the Factory's message.
       case "TargetRepoAdded":
       case "SettingsChanged":
-      case "AssistantConnectorsReported":
       // A schedule's approval reaches Slack as an Inbox item and its runs as Tasks; skips are only logged.
       case "ScheduleCreated":
       case "ScheduleChanged":

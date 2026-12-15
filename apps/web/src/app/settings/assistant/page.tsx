@@ -15,8 +15,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * Assistant settings: the Assistant's own, in its own trust zone. Its model,
- * Google and GitHub for the Assistant, its MCP connections, the Assistant
- * skills and its Memory.
+ * GitHub for the Assistant, its MCP connections (through which it reaches
+ * Google's Gmail, Calendar and Drive), the Assistant skills and its Memory.
  */
 export default async function AssistantSettingsPage() {
   const skills = await getForeman().skills.list();
@@ -33,7 +33,8 @@ export default async function AssistantSettingsPage() {
           title="MCP connections"
           description={
             <>
-              Remote MCP servers the Assistant may use, reached only through its gateway. Each tool is Off (reaches nothing), Ask (you approve each
+              Remote MCP servers the Assistant may use, reached only through its gateway: Google&apos;s Gmail, Calendar and Drive servers are how it
+              reaches your mail, calendar and files. Each tool is Off (reaches nothing), Ask (you approve each
               call in the Inbox) or On (the Assistant calls it without asking, writes included), and starts at Ask. Setting Ask or On keeps the tool
               as you see it here.
             </>

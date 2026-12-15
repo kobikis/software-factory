@@ -24,7 +24,6 @@ function gatewayImports(): { file: string; specifier: string }[] {
       .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
       .map((name) => join(GATEWAY, name)),
     join(ZONE, "..", "gateway-protocol.ts"),
-    join(ZONE, "..", "google-scopes.ts"),
     join(ZONE, "..", "web-fetch.ts"),
   ]);
 }
@@ -40,11 +39,11 @@ describe("the Assistant gateway (ADR-0004, amendment)", () => {
             "./gateway.ts",
             "./github-allow-list.ts",
             "./mcp-client.ts",
+            "./mcp-google-reads.ts",
             "./mcp-oauth.ts",
             "./mcp-transport.ts",
             "./web-transport.ts",
             "../gateway-protocol.ts",
-            "../google-scopes.ts",
             "../local-model.ts",
             "../web-fetch.ts",
           ].includes(specifier),
@@ -101,16 +100,17 @@ describe("the Assistant's trust zone (ADR-0004)", () => {
     expect(main).not.toMatch(/\brequest\(/);
   });
 
-  it("reaches the network itself only through its gateway: the Google and GitHub connectors' read-only fetches, web_fetch, MCP tool calls and the local model's fetch", () => {
+  it("reaches the network itself only through its gateway: the GitHub connector's read-only fetches, web_fetch, MCP tool calls, model-free mail and calendar reads and the local model's fetch", () => {
     const files = readdirSync(ZONE).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));
     const usesFetch = files.filter((name) => /globalThis\.fetch|(?<![\w.#])fetch\s*\(/.test(readFileSync(join(ZONE, name), "utf8")));
     expect(usesFetch).toEqual(["main.ts"]);
     const main = readFileSync(join(ZONE, "main.ts"), "utf8");
-    expect(main).toContain("fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints)");
     expect(main).toContain("fetch: githubReadOnlyFetch(globalThis.fetch as GitHubFetchFn, gateway.url)");
     expect(main).toContain("localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url)");
     // MCP tool calls go to the gateway's /mcp/<name> route only (ADR-0017): the zone is no MCP client.
     expect(main).toContain("gatewayMcp(globalThis.fetch as McpFetchFn, gateway.url, gateway.key)");
+    // So do the heartbeat's, the digest's and the skip check's reads of mail and the calendar, on /mcp-reads/… (spec #225).
+    expect(main).toContain("gatewayMcpReads(globalThis.fetch as McpFetchFn, gateway.url, gateway.key)");
     expect(main.match(/globalThis\.fetch/g)).toHaveLength(5);
   });
 

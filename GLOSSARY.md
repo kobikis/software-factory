@@ -166,7 +166,7 @@ An Assistant Task the owner set to run once or on a repeating rule. Each run is 
 _Avoid_: Cron job, reminder, routine
 
 **Assistant gateway**:
-The Assistant's own process, beside it, that holds the Assistant's credentials (for Google, GitHub and Claude) and forwards only the reads, model calls and public web pages the Assistant is allowed, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). It stays on the Mac when the Assistant runs in its container, as the container's only way out. Its one write is a GitHub comment or issue the owner approved, which the factory hands it, never the Assistant (ADR-0015). Not the Sandbox gateway, which serves agent sandboxes.
+The Assistant's own process, beside it, that holds the Assistant's credentials (for GitHub, its MCP connections and Claude) and forwards only the reads, model calls and public web pages the Assistant is allowed, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). It stays on the Mac when the Assistant runs in its container, as the container's only way out. Its one write is a GitHub comment or issue the owner approved, which the factory hands it, never the Assistant (ADR-0015). Not the Sandbox gateway, which serves agent sandboxes.
 _Avoid_: Credential gateway, proxy
 
 **Assistant activity**:
@@ -178,8 +178,8 @@ What the Assistant remembers of its past Tasks and digests, in its own trust zon
 _Avoid_: Brain, history, context
 
 **MCP connection**:
-A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
-_Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in Gmail, Calendar, Drive and GitHub readers), MCP server
+A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. The Assistant reaches Google's Gmail, Calendar and Drive only through MCP connections to Google's own servers, never a Google connection of its own. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
+_Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in GitHub readers), MCP server
 
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.
@@ -242,5 +242,5 @@ Everything currently waiting on the human: open Gates, agent questions, and Assi
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from a connection card on the Settings pages (Claude for the factory on Factory settings, Slack and Telegram on General settings, the Assistant's on Assistant settings): Claude for the factory (its Anthropic API key), Slack, Telegram, Google or GitHub for the Assistant, the Assistant's model, or an MCP connection. Each is connected, not connected, needs attention, or set in the env file, which wins. An MCP connection is never set in the env file; instead it can be off, when the owner turned it off and it reaches nothing. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from a connection card on the Settings pages (Claude for the factory on Factory settings, Slack and Telegram on General settings, the Assistant's on Assistant settings): Claude for the factory (its Anthropic API key), Slack, Telegram, GitHub for the Assistant, the Assistant's model, or an MCP connection (the only way the Assistant reaches Google). Each is connected, not connected, needs attention, or set in the env file, which wins. An MCP connection is never set in the env file; instead it can be off, when the owner turned it off and it reaches nothing. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)

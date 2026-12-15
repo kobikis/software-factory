@@ -1,4 +1,4 @@
-import { assistantDataDirFromEnv, ProcessAssistant, type AssistantConnectorReason } from "@software-factory/assistant";
+import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
@@ -254,13 +254,13 @@ function supervisorOptions(): SupervisorOptions {
 /**
  * Restarts the Assistant's process, which starts again with the connection
  * env as it is now: how a change on the Connections page reaches it. Then
- * asks it again whether it reads Gmail, Calendar and Drive, so the Google
- * card and the Assistant page show what the new process says.
+ * asks it again whether it reads GitHub, so the GitHub card shows what the
+ * new process says.
  */
 export async function restartAssistant(): Promise<void> {
   const foreman = getForeman();
   await holder.__softwareFactoryAssistant?.restart();
-  await foreman.refreshAssistantConnectors();
+  await foreman.refreshAssistantGitHub();
 }
 
 /** What answers the owner in the running Assistant (on Claude, with its model and budget), as its process said: what the model card shows. */
@@ -278,11 +278,6 @@ export function onAssistantIsolationChanged(listener: () => void): void {
   holder.__softwareFactoryAssistant?.onIsolationChanged(listener);
 }
 
-/** Why the running Assistant says it isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
-export function assistantConnectorsReason(): AssistantConnectorReason | undefined {
-  return holder.__softwareFactoryAssistant?.connectorsReason();
-}
-
 function assistant(): ProcessAssistant {
   holder.__softwareFactoryAssistant = new ProcessAssistant({
     dataDir: assistantDataDirFromEnv(process.env),
@@ -292,7 +287,7 @@ function assistant(): ProcessAssistant {
       factoryDataDirFromEnv(process.env),
     ],
     // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
-    // (and the fake Google's address only while the factory runs with it). Its tokens go only to the
+    // (and the fake GitHub's address only while the factory runs with it). Its tokens go only to the
     // Assistant gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
     env: () => assistantLaunchEnv(connectionEnv()),
     // In its locked-down container when "Run the Assistant in" says so (ASSISTANT_ISOLATION=docker); never a process instead.

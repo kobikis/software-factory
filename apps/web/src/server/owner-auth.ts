@@ -1,7 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { ownerSessionValue } from "@software-factory/foreman/owner-session";
 import { fakeGitHubAssistantOn } from "./fake-github-flag";
-import { fakeGoogleAssistantOn } from "./fake-google-flag";
 import { fakeMcpOn } from "./fake-mcp-flag";
 import { fakeSkillSourceOn } from "./fake-skill-source-flag";
 import { isLoopbackHost } from "./loopback";
@@ -30,10 +29,6 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   if (env.FACTORY_FAKE_GOOGLE_LOGIN === "1" && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // The fake signs anyone in as any address: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_LOGIN is a test-only fake Google: never use it with real agents or beyond loopback." };
-  }
-  if (fakeGoogleAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
-    // Its consent page and APIs answer without a login: they are for the end-to-end tests only.
-    return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_ASSISTANT is a test-only fake Google: never use it with real agents or beyond loopback." };
   }
   if (fakeGitHubAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // Its API answers without a login: it is for the end-to-end tests only.
