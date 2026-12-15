@@ -3,6 +3,7 @@ import { Page } from "@/components/shell/page";
 import { getForeman } from "@/server/foreman";
 import { Connections } from "../connections/connections";
 import { SecretsNote } from "../connections/secrets-note";
+import { CollapsibleSettingsSection } from "../collapsible-settings-section";
 import { SettingsSection } from "../settings-section";
 import { AssistantSkills } from "../skills/skill-library";
 import { AssistantMemory } from "./assistant-memory";
@@ -41,7 +42,7 @@ export default async function AssistantSettingsPage() {
           <McpConnections />
         </SettingsSection>
         <AssistantSkills view={skills} />
-        <SettingsSection
+        <CollapsibleSettingsSection
           id="memory"
           title="Memory"
           description={
@@ -52,7 +53,7 @@ export default async function AssistantSettingsPage() {
           }
         >
           <AssistantMemory />
-        </SettingsSection>
+        </CollapsibleSettingsSection>
       </div>
     </Page>
   );
