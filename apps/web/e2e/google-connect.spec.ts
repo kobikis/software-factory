@@ -195,13 +195,25 @@ test("the owner connects, the Assistant restarts and reads the fake mail and cal
   expect(remembered).not.toContain(CLIENT.secret);
 });
 
+/** Asks the Assistant a Gmail question, so it reaches Google with its grant, and waits for the Task to end. */
+async function lookUpMail(page: Page): Promise<void> {
+  const question = `look up mail: invoice ${Date.now()}`;
+  await page.goto(`${factory.url}/assistant`);
+  await page.getByLabel("Ask the Assistant").fill(question);
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: question })).toContainText("Google refused", { timeout: 30_000 });
+}
+
 test("a revoked grant shows needs attention on the card and the Assistant page, and Reconnect fixes it", async ({ page, request: api }) => {
   await openConnections(page);
   const card = googleCard(page);
   await expect(card.getByText("Connected", { exact: true })).toBeVisible();
 
-  // The owner revokes the Assistant's access at Google; its next heartbeat finds Google refusing its token.
+  // The owner revokes the Assistant's access at Google; its next Gmail lookup finds Google refusing its token
+  // (the heartbeat reads mail through MCP connections only, spec #225).
   expect((await (await api.post(`${factory.url}/api/fake-google/grants`, { data: { spoil: "revoked" } })).json()).spoiled).toBe(1);
+  await lookUpMail(page);
+  await openConnections(page);
 
   await expect(card.getByText("Needs attention", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(card).toContainText("Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one.");
@@ -226,6 +238,8 @@ test("an expired grant shows needs attention too, and Reconnect fixes it", async
 
   // Google ends a Testing app's grant after 7 days.
   await api.post(`${factory.url}/api/fake-google/grants`, { data: { spoil: "expired" } });
+  await lookUpMail(page);
+  await openConnections(page);
 
   await expect(card.getByText("Needs attention", { exact: true })).toBeVisible({ timeout: 30_000 });
   await consent(page, "Reconnect");
