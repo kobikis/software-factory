@@ -388,7 +388,8 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
    * runs keep their thread; its top level would be noisy.
    */
   function taskPlace(task: AssistantTaskView): { readonly channel: string; readonly threadTs?: string } | undefined {
-    if (!task.slackThread) return undefined;
+    // A run of a schedule made on the Assistant page with Send to Slack DM: a new message in the owner's DM.
+    if (!task.slackThread) return task.sendTo === "slack" ? { channel: assistantChannel() } : undefined;
     if (task.scheduleId !== undefined && task.slackThread.channel.startsWith("D")) return { channel: task.slackThread.channel };
     return task.slackThread;
   }

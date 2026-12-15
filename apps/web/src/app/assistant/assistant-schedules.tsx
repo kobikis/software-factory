@@ -1,6 +1,6 @@
 "use client";
 
-import type { ScheduleChange, ScheduleRule, ScheduleView, Weekday } from "@software-factory/foreman";
+import type { ScheduleChange, ScheduleRule, ScheduleSendTo, ScheduleView, Weekday } from "@software-factory/foreman";
 import { scheduleLastResult, scheduleNextRun, scheduleWhen, WEEKDAYS } from "@software-factory/foreman/client";
 import { CalendarClock, CircleAlert } from "lucide-react";
 import Link from "next/link";
@@ -25,6 +25,13 @@ const REPEATS: readonly { readonly value: ScheduleRule["kind"]; readonly label: 
   { value: "weekdays", label: "Every weekday" },
   { value: "weekly", label: "Weekly, on some days" },
   { value: "monthly", label: "Monthly, on a date" },
+];
+
+/** Where a run goes besides the Assistant page, as the form offers it and a schedule shows it. */
+const SEND_TO: readonly { readonly value: ScheduleSendTo | ""; readonly label: string; readonly shown?: string }[] = [
+  { value: "", label: "Assistant page only" },
+  { value: "slack", label: "Slack DM too", shown: "to your Slack DM" },
+  { value: "telegram", label: "Telegram too", shown: "to Telegram" },
 ];
 
 const DAY_LABELS: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
@@ -90,6 +97,7 @@ function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleV
         <strong className="font-semibold text-foreground">#{schedule.number}</strong>
         <span>· {STATUS_WORDS[schedule.status]}</span>
         {schedule.from === "slack" && <span>· from Slack</span>}
+        {schedule.sendTo !== undefined && <span>· {SEND_TO.find((option) => option.value === schedule.sendTo)?.shown}</span>}
       </span>
       <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
       <p className="m-0 text-xs text-muted-foreground">{scheduleWhen(schedule)}</p>
@@ -207,6 +215,16 @@ function NewScheduleForm() {
           <Input type="number" min={1} max={31} required value={draft.day} onChange={(e) => edit({ day: e.target.value })} />
         </Label>
       )}
+      <Label>
+        Send to
+        <select value={draft.sendTo} onChange={(e) => edit({ sendTo: e.target.value as ScheduleSendTo | "" })} className={SELECT_CLASSES}>
+          {SEND_TO.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </Label>
       <Label>
         Only if there&apos;s unread mail from
         <Input value={draft.skipFrom} onChange={(e) => edit({ skipFrom: e.target.value })} placeholder="optional, e.g. dana@example.com" />

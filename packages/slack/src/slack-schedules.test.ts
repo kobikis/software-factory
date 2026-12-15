@@ -344,6 +344,30 @@ describe("managing schedules in Slack", () => {
     await vi.waitFor(() => expect(slack.messages().at(-1)!.text).toBe("Couldn't change schedule #9: There is no such schedule."));
   });
 
+  it("sends each run of a schedule made in the UI with Send to Slack DM as a new message in the owner's DM", async () => {
+    const { slack, foreman, ports } = await setup();
+    const created = await foreman.execute({ type: "CreateSchedule", text: "Daily digest", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "slack" });
+    expect(created.ok).toBe(true);
+
+    await ports.clock.advance(HOUR);
+    const { taskId } = ports.assistant.tasks[0]!;
+    await ports.assistant.answer(taskId, "Two new mails.");
+
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: "*Assistant:* Two new mails." })]));
+    expect(slack.messages()[0]).not.toHaveProperty("threadTs");
+  });
+
+  it("keeps runs of a schedule made in the UI with Send to Telegram out of Slack", async () => {
+    const { slack, foreman, ports } = await setup();
+    await foreman.execute({ type: "CreateSchedule", text: "Fares", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "telegram" });
+
+    await ports.clock.advance(HOUR);
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "done");
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(slack.messages()).toEqual([]);
+  });
+
   it("keeps runs of schedules made in the UI out of Slack", async () => {
     const { slack, foreman, ports } = await setup();
     await formSchedule(foreman);

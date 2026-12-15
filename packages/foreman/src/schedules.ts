@@ -22,6 +22,11 @@ import {
  */
 export type ScheduleStatus = "Waiting" | "Active" | "Paused" | "Finished";
 
+/** Where a schedule made on the Assistant page also sends each run: the owner's Slack DM with the bot, or their Telegram chat. */
+export type ScheduleSendTo = "slack" | "telegram";
+
+const SEND_TO: readonly ScheduleSendTo[] = ["slack", "telegram"];
+
 /** What changed a schedule, as ScheduleChanged says. A rejected or deleted schedule is gone. */
 export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted";
 
@@ -53,6 +58,8 @@ export interface ScheduleView {
   readonly from: Surface;
   /** Set when made in Slack: the thread or DM each run answers in. */
   readonly slackThread?: SlackThread;
+  /** Set when made on the Assistant page to send each run beyond it as well: a new message in the Slack DM, or in the Telegram chat. */
+  readonly sendTo?: ScheduleSendTo;
   readonly status: ScheduleStatus;
   /** ISO-8601. */
   readonly createdAt: string;
@@ -177,6 +184,7 @@ export function createSchedules(host: SchedulesHost) {
         text: current.text,
         from: current.from,
         ...(current.slackThread && { slackThread: current.slackThread }),
+        ...(current.sendTo && { sendTo: current.sendTo }),
         scheduleId: current.id,
         late: due.late,
       });
@@ -207,7 +215,7 @@ export function createSchedules(host: SchedulesHost) {
   }
 
   async function add(
-    fields: { text: string; rule: ScheduleRule; skipIf?: ScheduleSkipCheck; from: Surface; slackThread?: unknown },
+    fields: { text: string; rule: ScheduleRule; skipIf?: ScheduleSkipCheck; from: Surface; slackThread?: unknown; sendTo?: ScheduleSendTo },
     approved: boolean,
   ): Promise<CommandResult<CreateSchedule>> {
     if (fields.slackThread !== undefined && !isSlackThread(fields.slackThread)) return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
@@ -224,6 +232,7 @@ export function createSchedules(host: SchedulesHost) {
       ...(fields.skipIf && { skipIf: fields.skipIf }),
       from: fields.from,
       ...(isSlackThread(fields.slackThread) && { slackThread: { channel: fields.slackThread.channel, threadTs: fields.slackThread.threadTs } }),
+      ...(fields.sendTo && { sendTo: fields.sendTo }),
       createdAt: host.now(),
     };
     const schedule = save(approved ? { ...base, status: "Active", nextRunAt: next.toISOString() } : { ...base, status: "Waiting" });
@@ -272,7 +281,14 @@ export function createSchedules(host: SchedulesHost) {
       if ("error" in rule) return Promise.resolve({ ok: false, error: rule.error });
       const skip = checkSkipCheck(command.skipIf);
       if ("error" in skip) return Promise.resolve({ ok: false, error: skip.error });
-      return add({ text: text.text, rule: rule.rule, ...skip, from: command.from, slackThread: command.slackThread }, command.from === "ui");
+      const { sendTo } = command;
+      if (sendTo !== undefined && !SEND_TO.includes(sendTo)) {
+        return Promise.resolve({ ok: false, error: "A schedule sends its runs to Slack or Telegram, or only to the Assistant page." });
+      }
+      if (sendTo !== undefined && command.from !== "ui") {
+        return Promise.resolve({ ok: false, error: "Only a schedule made on the Assistant page chooses where its runs go: one asked for in chat answers there." });
+      }
+      return add({ text: text.text, rule: rule.rule, ...skip, from: command.from, slackThread: command.slackThread, ...(sendTo && { sendTo }) }, command.from === "ui");
     },
     /** The owner's chat words after `schedule`: it always waits for their approval in the Inbox. */
     fromChat(command: ScheduleFromChat): Promise<CommandResult<ScheduleFromChat>> {

@@ -4,6 +4,7 @@ import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assist
 import type { SlackThread, Surface } from "./orders.ts";
 import type { DrainView } from "./drain.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
+import type { ScheduleSendTo } from "./schedules.ts";
 import type { SettingsChange } from "./settings.ts";
 
 /**
@@ -206,6 +207,8 @@ export interface CreateSchedule {
   readonly from: Surface;
   /** Set when made in Slack: the thread or DM each run answers in. */
   readonly slackThread?: SlackThread;
+  /** The Assistant page's form only: also send each run to the owner's Slack DM or Telegram chat. */
+  readonly sendTo?: ScheduleSendTo;
 }
 
 /**

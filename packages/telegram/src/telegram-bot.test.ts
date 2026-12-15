@@ -353,6 +353,24 @@ describe("the owner's schedules, from Telegram", () => {
     await vi.waitFor(() => expect(toOwner()).toContain("Assistant: From $800 round trip."));
   });
 
+  it("answers each run of a schedule made in the UI with Send to Telegram in the chat, and keeps the rest of the UI's schedules out of it", async () => {
+    const { ports, foreman, telegram, toOwner } = await factory();
+    // The owner has talked to the bot before (`schedules`), so it may message them.
+    telegram.message(OWNER, "schedules");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+    await foreman.execute({ type: "CreateSchedule", text: "Check fares", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "telegram" });
+    await foreman.execute({ type: "CreateSchedule", text: "Calendar", rule: { kind: "daily", time: "08:00" }, from: "ui" });
+    await foreman.execute({ type: "CreateSchedule", text: "Digest", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "slack" });
+
+    await ports.clock.advance(24 * HOUR);
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(3));
+    for (const task of ports.assistant.tasks) await ports.assistant.answer(task.taskId, `Answer to ${task.text}`);
+
+    await vi.waitFor(() => expect(toOwner()).toContain("Assistant: Answer to Check fares"));
+    expect(toOwner()).toContain("Running schedule #1: Check fares");
+    expect(toOwner().join("\n")).not.toMatch(/Calendar|Digest/);
+  });
+
   it("lists, pauses, resumes and deletes schedules, and takes /schedule as Telegram sends a command", async () => {
     const { foreman, telegram, toOwner, items } = await factory();
     telegram.message(OWNER, "/schedule every monday 8:00 summarise unread mail");
