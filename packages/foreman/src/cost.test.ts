@@ -443,6 +443,7 @@ describe("Settings", () => {
       },
       promoteAfter: 3,
       agentMode: "pretend",
+      morningDigest: true,
     });
   });
 

@@ -66,6 +66,8 @@ export interface AssistantHeartbeatHost {
   serially(task: () => Promise<void>): Promise<void>;
   /** Has the Assistant gateway list every MCP connection's tools again, catching tools changed since the owner pinned them (ADR-0017). */
   checkMcpConnections?(): Promise<void>;
+  /** Whether the owner wants the morning digest (Settings); on unless it says no. Off, the digest time is a plain check-in. */
+  digestOn?(): boolean;
 }
 
 /**
@@ -119,7 +121,7 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
     const digestAt = nextDigestAt(now, schedule.digestAt, schedule.timeZone).getTime();
     const checkAt = now.getTime() + schedule.everyMinutes * 60_000;
     const at = Math.min(digestAt, checkAt);
-    timer = host.clock.setTimer(at - now.getTime(), () => beat(at === digestAt));
+    timer = host.clock.setTimer(at - now.getTime(), () => beat(at === digestAt && (host.digestOn?.() ?? true)));
   }
 
   return {

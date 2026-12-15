@@ -1012,7 +1012,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()) },
+      { assistant: ports.assistant, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();

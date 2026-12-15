@@ -121,6 +121,22 @@ describe("the Assistant's heartbeat", () => {
     ]);
   });
 
+  it("sends no digest while the owner has turned the morning digest off, and still checks in, urgent news included", async () => {
+    const { ports, foreman, events } = factory();
+    expect(await foreman.execute({ type: "UpdateSettings", settings: { morningDigest: false }, from: "ui" })).toMatchObject({ ok: true });
+    events.length = 0;
+
+    await ports.clock.advance(HOUR); // 08:00 on Thursday
+
+    expect(ports.assistant.heartbeats.at(-1)).toMatchObject({ at: "2026-12-03T06:00:00.000Z", digest: false });
+    await ports.assistant.reportHeartbeat({ urgent: ["Board call starts at 08:20, in 20 minutes."] });
+    expect(events.map((event) => event.type === "AssistantNoticePosted" && event.notice.kind)).toEqual(["Urgent"]);
+
+    await foreman.execute({ type: "UpdateSettings", settings: { morningDigest: true }, from: "ui" });
+    await ports.clock.advance(DAY);
+    expect(ports.assistant.heartbeats.filter((heartbeat) => heartbeat.digest).map((heartbeat) => heartbeat.at)).toEqual(["2026-12-04T06:00:00.000Z"]);
+  });
+
   it("has no heartbeat unless it is given one", async () => {
     const { ports } = factory({});
 
