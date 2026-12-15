@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
-import { InMemoryConnectors, type CalendarEvent, type MailMessage } from "./connectors.ts";
-import { connectorMcpReads } from "./mcp-reads.ts";
+import { inMemoryMcpReads, type CalendarEvent, type MailMessage } from "./mcp-reads.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 
 // Mail and the calendar come as through the owner's MCP connections to Google (spec #225), here over a made-up mailbox and calendar;
@@ -21,7 +20,7 @@ function event(id: string, title: string, start: string, extra: Partial<Calendar
   return { id, title, start, end, allDay: false, ...extra };
 }
 
-function setup(world: ConstructorParameters<typeof InMemoryConnectors>[0] = {}) {
+function setup(world: Parameters<typeof inMemoryMcpReads>[0] = {}) {
   const memory = new InMemoryAssistantMemory();
   const sent: FromAssistant[] = [];
   const zone = createAssistant({
@@ -30,7 +29,7 @@ function setup(world: ConstructorParameters<typeof InMemoryConnectors>[0] = {}) 
         throw new Error("A heartbeat never calls the model.");
       },
     },
-    mcpReads: connectorMcpReads(new InMemoryConnectors(world)),
+    mcpReads: inMemoryMcpReads(world),
     memory,
     now: () => new Date(EIGHT_AM),
     send: (message) => sent.push(message),
@@ -58,7 +57,6 @@ describe("the Assistant's heartbeat", () => {
         mail("m1", "Invoice for November", "2026-12-03T15:00:00.000Z"),
         mail("m2", "Old read mail", "2026-12-03T16:00:00.000Z", { unread: false }),
       ],
-      files: [{ id: "f1", name: "Q4 plan", mimeType: "text/plain", modifiedAt: "2026-12-03T20:00:00.000Z" }],
     });
 
     const report = await heartbeat(EIGHT_AM, true);
@@ -136,7 +134,7 @@ describe("the Assistant's heartbeat", () => {
   it("reports why it couldn't check in", async () => {
     const memory = new InMemoryAssistantMemory();
     const sent: FromAssistant[] = [];
-    const working = connectorMcpReads(new InMemoryConnectors());
+    const working = inMemoryMcpReads();
     const zone = createAssistant({
       runtime: { research: async () => "" },
       mcpReads: { ...working, mail: () => Promise.reject(new Error("Google said no.")) },

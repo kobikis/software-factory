@@ -6,7 +6,7 @@ import type { Lookups } from "./runtime.ts";
  * can close (ADR-0017), as the local model's web_fetch does (ADR-0013): a
  * call sends its arguments to the server's operator, and a prompt injection
  * could put what the Assistant read into them. Only a successful result
- * counts: one from the owner's Gmail, Calendar, Drive or GitHub, its own
+ * counts: one from the owner's GitHub, its own
  * memory (protocol.ts, LOOKUP_TOOLS `private`), or an MCP connection. A
  * lookup that failed or wasn't connected read nothing.
  *
@@ -31,15 +31,9 @@ export function privateReads(lookups: Lookups, connections: readonly TaskMcpConn
       sources.add(undefined);
       return found;
     };
-  const { mail, calendar, drive } = lookups.connectors;
   const { github, githubNotifications, recall, callMcp, orderStatus } = lookups;
   const watched: Lookups = {
     ...lookups,
-    connectors: {
-      mail: { search: reading((query) => mail.search(query)) },
-      calendar: { events: reading((range) => calendar.events(range)) },
-      drive: { search: reading((query) => drive.search(query)), read: reading((fileId) => drive.read(fileId)) },
-    },
     github:
       github === undefined
         ? undefined

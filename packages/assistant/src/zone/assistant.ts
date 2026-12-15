@@ -10,7 +10,6 @@ import {
   type TaskCost,
 } from "../protocol.ts";
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
-import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
@@ -27,8 +26,6 @@ const MAIL_COUNT_LIMIT = 50;
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
   readonly memory: AssistantMemory;
-  /** The owner's Gmail, Calendar and Drive, read-only. By default they find nothing. */
-  readonly connectors?: Connectors;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
   /**
@@ -68,14 +65,13 @@ const ORDER_STATUS_TIMEOUT_MS = 15_000;
 
 /**
  * A Task's lookups that call `readExternal` whenever the Task reads untrusted
- * content: the owner's mail, calendar, Drive or GitHub, a web page or an MCP tool's answer (and, through
+ * content: the owner's GitHub, a web page or an MCP tool's answer (and, through
  * `readExternal`, anything a runtime reads otherwise, such as web search).
  * Its own memory is external only where what it recalls was: a recalled Task
  * marked "from external content" carries the mark to this one. Each call
  * still goes through `lookups`, so the access log watches it as before.
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
-  const { mail, calendar, drive } = lookups.connectors;
   const { web, recall, searchedWeb, github, githubNotifications, callMcp } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
@@ -85,11 +81,6 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
     };
   return {
     ...lookups,
-    connectors: {
-      mail: { search: reading((query) => mail.search(query)) },
-      calendar: { events: reading((range) => calendar.events(range)) },
-      drive: { search: reading((query) => drive.search(query)), read: reading((fileId) => drive.read(fileId)) },
-    },
     github:
       github === undefined
         ? undefined
@@ -154,7 +145,6 @@ function mcpProposals(task: StartTaskMessage) {
 export function createAssistant({
   runtime,
   memory,
-  connectors = NO_CONNECTORS,
   github = NO_GITHUB,
   githubNotifications,
   web,
@@ -167,7 +157,7 @@ export function createAssistant({
   orderStatusTimeoutMs = ORDER_STATUS_TIMEOUT_MS,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const lookups: Lookups = { connectors, github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
+  const lookups: Lookups = { github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
   const watched = (context: AccessContext, extra: Partial<Lookups> = {}) => watchLookups({ ...lookups, ...extra }, accessLog, context, now);
 
   // The factory's answers to order_status, by request id: text only (protocol.ts, OrderStatusAnswered).
@@ -207,7 +197,7 @@ export function createAssistant({
       const forHeartbeat = watched({ source: "heartbeat", sourceId: message.heartbeatId });
       const forDigest = watched({ source: "digest", sourceId: message.heartbeatId });
       const outcome = await heartbeat(message, {
-        // Mail and the calendar through the owner's MCP connections to Google, never the built-in connectors (spec #225).
+        // Mail and the calendar through the owner's MCP connections to Google (spec #225).
         connectors: watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now),
         digestConnectors: watchMcpReads(mcpReads, accessLog, { source: "digest", sourceId: message.heartbeatId }, now),
         githubNotifications: forHeartbeat.githubNotifications,
@@ -296,7 +286,7 @@ export function createAssistant({
       const proposals = mcpProposals(task);
       let outcome: { result: string } | { failure: string };
       try {
-        // Watched by the access log, and marking the Task as having read external content when it reads mail, the calendar, Drive or the web.
+        // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
         const lookups = {
           ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),

@@ -7,7 +7,7 @@ import type { OrderBlockedNotice } from "./order-blocked.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
-import type { AssistantConnectorState, AssistantGitHubState } from "./ports/assistant.ts";
+import type { AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 import type { McpConnectionView } from "./mcp-connections.ts";
 import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
@@ -46,7 +46,6 @@ export type ForemanEvent =
   | AssistantApprovalChanged
   | AssistantNoticePosted
   | ConnectionChanged
-  | AssistantConnectorsReported
   | AssistantGitHubReported
   | ScheduleCreated
   | ScheduleChanged
@@ -221,15 +220,6 @@ export interface ConnectionChanged {
   readonly at: string;
   readonly reason: ConnectionChangeReason;
   readonly connection: ConnectionView;
-  readonly order?: undefined;
-}
-
-/** The Assistant said whether it reads the owner's Gmail, Calendar and Drive. */
-export interface AssistantConnectorsReported {
-  readonly type: "AssistantConnectorsReported";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly connectors: AssistantConnectorState;
   readonly order?: undefined;
 }
 

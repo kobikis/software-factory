@@ -1,11 +1,9 @@
 /**
  * The Assistant gateway (ADR-0004, amendment): a small HTTP
- * server on loopback that holds the Assistant's Google refresh token and its
+ * server on loopback that holds the Assistant's GitHub tokens and its
  * Claude token, so the Assistant's own process, which reads untrusted mail,
  * documents and pages, never does. The Assistant carries only the gateway's
  * key; the gateway swaps it for the real credential, and forwards only:
- * - GETs that read Gmail, Calendar and Drive, with an access token it
- *   refreshes itself (and checks carries only the read-only scopes);
  * - GETs on its GitHub allow-list (github-allow-list.ts), with the
  *   Assistant's GitHub token, to api.github.com only; and `GET /notifications`
  *   with its notifications token alone, used only while GitHub says that
@@ -20,7 +18,7 @@
  * - public web pages for the Assistant's `web_fetch` (`/web`), with no
  *   credential at all, each address checked after DNS (web-fetch.ts), so
  *   every page the Assistant reads leaves through this one audited place.
- * Everything else is refused: writes, other Google APIs, other hosts and
+ * Everything else is refused: writes, other APIs, other hosts and
  * paths, and callers without the key. It never follows a redirect, so a
  * credential can't be carried to another host.
  *
@@ -51,7 +49,6 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   GATEWAY_ANTHROPIC_PATH,
   GATEWAY_GITHUB_PATH,
-  GATEWAY_GOOGLE_PATH,
   GATEWAY_MCP_PATH,
   GATEWAY_MCP_READS_PATH,
   GATEWAY_OLLAMA_PATH,
@@ -93,7 +90,6 @@ import {
   gmailSearchArguments,
   type McpReadResult,
 } from "../gateway-protocol.ts";
-import { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
 import { loopbackHttpUrl, ollamaBase, ollamaModelProblem } from "../local-model.ts";
 import { fetchPublicPage, isPublicWebUrl, NotOnPublicWeb, type WebPage, type WebTransport } from "../web-fetch.ts";
 import { githubNotificationsPath, githubReadAllowed } from "./github-allow-list.ts";
@@ -103,11 +99,8 @@ import { createMcpSignIn, type McpRefreshTokenRenewal } from "./mcp-oauth.ts";
 import { loopbackMcpTransport, pinnedMcpTransport } from "./mcp-transport.ts";
 import { pinnedWebTransport } from "./web-transport.ts";
 
-/** Where the gateway sends what it forwards: Google's and Anthropic's own hosts, or test-only fakes on loopback. */
+/** Where the gateway sends what it forwards: GitHub's and Anthropic's own hosts, or test-only fakes on loopback. */
 interface Upstreams {
-  readonly googleToken: string;
-  /** The base for a Google read path (`/gmail/v1/…`, `/calendar/v3/…`, `/drive/v3/…`). */
-  readonly googleApi: (path: string) => string;
   readonly anthropic: string;
   /** GitHub's REST API: api.github.com, or the test-only fake on loopback. */
   readonly github: string;
@@ -115,19 +108,12 @@ interface Upstreams {
   readonly ollama?: string;
 }
 
-const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
-const GMAIL = "https://gmail.googleapis.com";
-const GOOGLE_APIS = "https://www.googleapis.com";
 const ANTHROPIC_HOST = "api.anthropic.com";
 const ANTHROPIC = `https://${ANTHROPIC_HOST}`;
 const GITHUB = "https://api.github.com";
 /** Who the gateway says it is to GitHub. */
 const GITHUB_USER_AGENT = "software-factory-assistant";
 
-/** Google read APIs the gateway forwards, by path prefix: the owner's own mailbox, primary calendar and Drive files. */
-const GOOGLE_READS = ["/gmail/v1/users/me/", "/calendar/v3/calendars/primary/", "/drive/v3/files/"];
-/** Drive's file search is the bare `files` path. */
-const DRIVE_SEARCH = "/drive/v3/files";
 /** Anthropic API paths the gateway forwards: the versioned API, nothing of the console or the OAuth endpoints. */
 const ANTHROPIC_API = "/v1/";
 /**
@@ -161,10 +147,7 @@ const DROPPED_RESPONSE_HEADERS = new Set(["connection", "keep-alive", "transfer-
 
 /** The largest request body the gateway forwards to Anthropic. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
-/** How long before Google's expiry the gateway refreshes an access token. */
-const EARLY_REFRESH_MS = 60_000;
-
-/** A test-only fake's base: plain http on this machine's loopback, so a real token can't be sent anywhere but Google or Anthropic. */
+/** A test-only fake's base: plain http on this machine's loopback, so a real token can't be sent anywhere but its real host. */
 function loopbackBase(base: string, what: string): string {
   const url = loopbackHttpUrl(base);
   if (url === undefined) {
@@ -174,12 +157,9 @@ function loopbackBase(base: string, what: string): string {
 }
 
 function upstreams(config: GatewayConfig): Upstreams {
-  const googleBase = config.google?.apiBase === undefined ? undefined : loopbackBase(config.google.apiBase, "Google requests");
   const anthropicBase = config.anthropicApiBase === undefined ? undefined : loopbackBase(config.anthropicApiBase, "Anthropic requests");
   const githubBase = config.github?.apiBase === undefined ? undefined : loopbackBase(config.github.apiBase, "GitHub requests");
   return {
-    googleToken: googleBase === undefined ? GOOGLE_TOKEN : `${googleBase}/token`,
-    googleApi: (path) => (googleBase !== undefined ? `${googleBase}${path}` : `${path.startsWith("/gmail/") ? GMAIL : GOOGLE_APIS}${path}`),
     anthropic: anthropicBase ?? ANTHROPIC,
     github: githubBase ?? GITHUB,
     // On loopback only, always: there is no "real host" for a local model.
@@ -328,26 +308,6 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
   const targets = upstreams(config);
   const log = options.log ?? (() => {});
   const now = options.now ?? Date.now;
-  const google = config.google === undefined ? undefined : googleAccess(config.google, targets.googleToken, now);
-
-  async function forwardGoogle(request: IncomingMessage, path: string, query: string): Promise<Response> {
-    if (request.method !== "GET") throw new Refusal(405, "refused-write", "The Assistant gateway only reads Google: it forwards GETs and nothing else.");
-    if (path !== DRIVE_SEARCH && !GOOGLE_READS.some((prefix) => path.startsWith(prefix))) {
-      throw new Refusal(403, "refused-api", "The Assistant gateway forwards only reads of the owner's Gmail, Calendar and Drive.");
-    }
-    if (google === undefined) throw new Refusal(503, "not-held", "The Assistant gateway holds no Google access for the Assistant.");
-    const url = targets.googleApi(path) + query;
-    const read = async (token: string) =>
-      upstreamFetch(url, { method: "GET", headers: { authorization: `Bearer ${token}`, accept: request.headers.accept ?? "application/json" } });
-    let response = await read(await google.accessToken());
-    if (response.status === 401) {
-      // The access token was revoked with its grant, or expired early: refresh once, which says whether Google still takes the grant.
-      google.forget();
-      response = await read(await google.accessToken());
-    }
-    return response;
-  }
-
   async function forwardGitHub(request: IncomingMessage, path: string, query: string): Promise<Response> {
     if (request.method !== "GET") {
       throw new Refusal(405, "refused-write", "The Assistant gateway only reads GitHub: it forwards GETs on its allow-list and nothing else.");
@@ -536,11 +496,10 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
       return;
     }
     let upstream: Response;
-    if (path.startsWith(`${GATEWAY_GOOGLE_PATH}/`)) upstream = await forwardGoogle(request, path.slice(GATEWAY_GOOGLE_PATH.length), query);
-    else if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
+    if (path.startsWith(`${GATEWAY_GITHUB_PATH}/`)) upstream = await forwardGitHub(request, path.slice(GATEWAY_GITHUB_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_ANTHROPIC_PATH}/`)) upstream = await forwardAnthropic(request, path.slice(GATEWAY_ANTHROPIC_PATH.length), query);
     else if (path.startsWith(`${GATEWAY_OLLAMA_PATH}/`)) upstream = await forwardOllama(request, path.slice(GATEWAY_OLLAMA_PATH.length), query);
-    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only Google and GitHub reads, the Anthropic API, the local model, public web pages, calls to MCP connections and its model-free reads through them.");
+    else throw new Refusal(404, "refused-path", "The Assistant gateway forwards only GitHub reads, the Anthropic API, the local model, public web pages, calls to MCP connections and its model-free reads through them.");
     const headers: Record<string, string> = {};
     upstream.headers.forEach((value, name) => {
       if (!DROPPED_RESPONSE_HEADERS.has(name)) headers[name] = value;
@@ -558,7 +517,7 @@ export async function startGateway(config: GatewayConfig, options: GatewayOption
 
   const server = createServer((request, response) => {
     handle(request, response).catch((error: unknown) => {
-      const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
+      const refusal = error instanceof Refusal ? error : new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach GitHub or Anthropic.");
       const path = (request.url ?? "").split("?")[0]!.slice(0, 200);
       if (refusal.about !== LOGGED)
         log(
@@ -971,7 +930,7 @@ async function upstreamFetch(url: string, init: { method: string; headers: Recor
   try {
     return await fetch(url, { ...init, redirect: "manual" });
   } catch {
-    throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach Google or Anthropic.");
+    throw new Refusal(502, "upstream-failed", "The Assistant gateway couldn't reach GitHub or Anthropic.");
   }
 }
 
@@ -992,62 +951,4 @@ function readBody(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<
     request.on("end", () => resolve(Buffer.concat(chunks)));
     request.on("error", reject);
   });
-}
-
-/**
- * The Assistant's Google access token: refreshed with its refresh token when
- * needed, one refresh at a time, and only kept if Google says it carries
- * nothing beyond reading Gmail, Calendar and Drive (and who the owner is).
- */
-function googleAccess(credentials: NonNullable<GatewayConfig["google"]>, tokenUrl: string, now: () => number) {
-  let token: { value: string; until: number } | undefined;
-  let pending: Promise<string> | undefined;
-
-  async function refresh(): Promise<string> {
-    const response = await upstreamFetch(tokenUrl, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: Buffer.from(
-        new URLSearchParams({
-          grant_type: "refresh_token",
-          client_id: credentials.clientId,
-          client_secret: credentials.clientSecret,
-          refresh_token: credentials.refreshToken,
-        }).toString(),
-      ),
-    });
-    // Google answers a revoked or expired grant with 400 invalid_grant, and a deleted client with 401 invalid_client.
-    if (response.status === 400 || response.status === 401) {
-      throw new Refusal(401, "google-refused", "Google refused the Assistant's access: the grant was revoked or has expired.");
-    }
-    if (!response.ok) throw new Refusal(502, "upstream-failed", `Google refused the Assistant's token refresh (${response.status}).`);
-    const { access_token, expires_in, scope } = (await response.json()) as Record<string, unknown>;
-    const beyondReading = String(scope ?? "")
-      .split(/\s+/)
-      .filter(
-        (granted) =>
-          granted !== "" && !(GOOGLE_READ_ONLY_SCOPES as readonly string[]).includes(granted) && !(GOOGLE_IDENTITY_SCOPES as readonly string[]).includes(granted),
-      );
-    if (beyondReading.length > 0) {
-      throw new Refusal(
-        403,
-        "google-scope",
-        `The Assistant's Google token can do more than read (${beyondReading.join(", ")}). Grant it only gmail.readonly, calendar.readonly and drive.readonly.`,
-      );
-    }
-    if (typeof access_token !== "string") throw new Refusal(502, "upstream-failed", "Google gave the Assistant no access token.");
-    token = { value: access_token, until: now() + Number(expires_in) * 1000 - EARLY_REFRESH_MS };
-    return access_token;
-  }
-
-  return {
-    accessToken(): Promise<string> {
-      if (token !== undefined && token.until > now()) return Promise.resolve(token.value);
-      pending ??= refresh().finally(() => (pending = undefined));
-      return pending;
-    },
-    forget(): void {
-      token = undefined;
-    },
-  };
 }

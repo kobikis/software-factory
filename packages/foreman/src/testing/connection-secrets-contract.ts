@@ -67,11 +67,11 @@ export function connectionSecretsContract(
 
     it("forgets a deleted secret, and deleting one never stored is fine", { timeout }, () =>
       withSubject(async (secrets) => {
-        await secrets.write("google-assistant-refresh", "1//refresh");
-        await secrets.delete("google-assistant-refresh");
-        await secrets.delete("google-assistant-refresh");
+        await secrets.write("telegram-bot", "123:telegram");
+        await secrets.delete("telegram-bot");
+        await secrets.delete("telegram-bot");
 
-        expect(await secrets.read("google-assistant-refresh")).toBeUndefined();
+        expect(await secrets.read("telegram-bot")).toBeUndefined();
       }));
 
     it("refuses a value that isn't one line of printable text, and keeps the old one", { timeout }, () =>

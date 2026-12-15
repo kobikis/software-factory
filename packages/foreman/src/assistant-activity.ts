@@ -29,10 +29,6 @@ export function createAssistantActivity(host: { assistant: AssistantPort; now():
 
 /** Each lookup tool, as the owner reads it. */
 export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
-  gmail_search: "Gmail search",
-  calendar_events: "Calendar listing",
-  drive_search: "Drive search",
-  drive_read: "Drive read",
   github_search: "GitHub search",
   github_read: "GitHub issue or PR",
   github_file: "GitHub file",

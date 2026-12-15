@@ -26,10 +26,10 @@ const CONNECTED = {
 } as const;
 
 describe("GitHub for the Assistant, as a connection", () => {
-  it("is a card of its own, after Google for the Assistant", async () => {
+  it("is a card of its own", async () => {
     const { foreman } = await factory();
 
-    expect(foreman.connections().map((connection) => connection.name)).toEqual(["factory-claude", "slack", "telegram", "google-assistant", "github-assistant", "assistant-model"]);
+    expect(foreman.connections().map((connection) => connection.name)).toEqual(["factory-claude", "slack", "telegram", "github-assistant", "assistant-model"]);
   });
 
   it("keeps whose token it is, which repos it reaches and what it can read, as a ConnectionChanged event", async () => {

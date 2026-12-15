@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
-import { InMemoryConnectors, type MailMessage } from "./connectors.ts";
-import { connectorMcpReads, MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
+import { inMemoryMcpReads, MCP_READS_GATEWAY_DOWN, type MailMessage, type McpReads } from "./mcp-reads.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools } from "./tools.ts";
@@ -17,7 +16,7 @@ const mail = (id: string, from: string, subject: string, unread = true): MailMes
   important: false,
 });
 
-const CONNECTORS = new InMemoryConnectors({
+const MAILBOX = inMemoryMcpReads({
   mail: [
     mail("1", "Dana <dana@example.com>", "Invoice for November"),
     mail("22", "dana@example.com", "Lunch?"),
@@ -27,7 +26,7 @@ const CONNECTORS = new InMemoryConnectors({
 });
 
 // Counted as through the owner's Gmail MCP connection (spec #225), here over a made-up mailbox; mcp-reads.test.ts counts through the gateway and the fake Gmail.
-function zone(mcpReads: McpReads = connectorMcpReads(CONNECTORS)) {
+function zone(mcpReads: McpReads = MAILBOX) {
   const sent: FromAssistant[] = [];
   const asked: string[] = [];
   const runtime: AssistantRuntime = {
@@ -78,9 +77,9 @@ describe("counting unread mail for a schedule's skip check", () => {
 
 describe("what the Assistant can't do", () => {
   it("has no tool to make a schedule: its tools only look things up", () => {
-    const tools = assistantTools({ connectors: CONNECTORS, recall: async () => [], web: async () => ({ url: "", status: 200, text: "", truncated: false }) });
+    const tools = assistantTools({ recall: async () => [], web: async () => ({ url: "", status: 200, text: "", truncated: false }) });
 
-    expect(tools.map((tool) => tool.name)).toEqual(["web_fetch", "gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["web_fetch", "memory_recall"]);
     expect(tools.filter((tool) => /schedul|remind|cron|timer/i.test(`${tool.name} ${tool.description}`))).toEqual([]);
   });
 

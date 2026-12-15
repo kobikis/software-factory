@@ -6,7 +6,7 @@
  * `notifications` scope, and uses it for `GET /notifications` alone. This
  * interface can't mark anything read or unsubscribe: it only lists.
  */
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { demoGitHubItems } from "./github-connector.ts";
 import { gatewayGitHubGet, GitHubGatewayDownError, type GatewayGitHubOptions, type GatewayGitHubRefusals, type Json } from "./github-gateway-connector.ts";
 

@@ -1,7 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { shortSkillVersion, type TaskCost } from "../protocol.ts";
-import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
@@ -28,8 +28,8 @@ const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
 /** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
 const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]*))?$/i;
 
-/** "look up mail: <words>", "look up calendar", "look up drive: <words>" or "look up github: <search>" makes the canned Assistant read its connectors. */
-const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/i;
+/** "look up github: <search>" makes the canned Assistant search GitHub. */
+const LOOK_UP = /^\s*look up github\s*(?::\s*([\s\S]*))?$/i;
 /**
  * "look up github issue: owner/name#14", "look up github file: owner/name:path@ref" (path and ref optional)
  * or "look up github ci: owner/name#14" (or `owner/name@branch`, or the default branch) makes it read GitHub.
@@ -90,47 +90,18 @@ async function untilExists(file: string): Promise<void> {
 /**
  * A stand-in for the model, for running the factory without credentials and
  * for tests: it researches nothing, and says so. On cue it reads the owner's
- * mail, calendar or Drive through its connectors (as the real one would, so
- * the connectors can be tried end to end without a model), proposes an
+ * GitHub or calls one of the Task's MCP tools (as the real one would, so
+ * they can be tried end to end without a model), proposes an
  * action (a GitHub comment or issue among them) or suggests an Order, so the
  * approvals can be tried too.
  */
 export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
   readonly #holdFile: string | undefined;
-  readonly #connectors: Connectors;
-  readonly #now: () => Date;
-  /**
-   * `connectors` are read only when a Task comes without its own lookups (the zone always gives them, watched by the access log).
-   * With `holdFile` (tests), each Task answers only once that file exists, so a test decides when its Task ends.
-   */
-  constructor(options: { delayMs?: number; holdFile?: string; connectors?: Connectors; now?: () => Date } = {}) {
+  /** With `holdFile` (tests), each Task answers only once that file exists, so a test decides when its Task ends. */
+  constructor(options: { delayMs?: number; holdFile?: string } = {}) {
     this.#delayMs = options.delayMs ?? 0;
     this.#holdFile = options.holdFile;
-    this.#connectors = options.connectors ?? NO_CONNECTORS;
-    this.#now = options.now ?? (() => new Date());
-  }
-
-  /** What the connectors say: matches, or why they can't look (not connected, refused, gateway down). */
-  async #lookUp(connectors: Connectors, source: string, words: string): Promise<string> {
-    try {
-      if (source === "calendar") {
-        const from = this.#now();
-        const events = await connectors.calendar.events({ from: from.toISOString(), to: new Date(from.getTime() + 86_400_000).toISOString() });
-        return events.length === 0 ? "Calendar, the next 24 hours: nothing." : `Calendar, the next 24 hours:\n${events.map((event) => `• ${event.start} ${event.title}`).join("\n")}`;
-      }
-      if (source === "mail") {
-        const mail = await connectors.mail.search({ text: words, limit: 5 });
-        return mail.length === 0 ? `Mail matching "${words}": none.` : `Mail matching "${words}":\n${mail.map((message) => `• ${message.from}: ${message.subject}`).join("\n")}`;
-      }
-      const files = await connectors.drive.search({ text: words, limit: 5 });
-      if (files.length === 0) return `Drive files matching "${words}": none.`;
-      const first = files[0]!;
-      return `Drive files matching "${words}":\n${files.map((file) => `• ${file.name}`).join("\n")}\n\n${first.name} says: ${await connectors.drive.read(first.id)}`;
-    } catch (error) {
-      if (error instanceof NotConnectedError) return error.message;
-      throw error;
-    }
   }
 
   /** What GitHub's search says: matches, or why it can't look (not connected, refused, gateway down). */
@@ -228,8 +199,7 @@ export class CannedResearchRuntime implements AssistantRuntime {
     const read = GITHUB_READ.exec(text);
     if (read) return this.#readGitHub(lookups?.github, read[1]!.toLowerCase(), read[2]!.trim());
     const lookUp = LOOK_UP.exec(text);
-    if (lookUp?.[1]!.toLowerCase() === "github") return this.#searchGitHub(lookups?.github, (lookUp[2] ?? "").trim());
-    if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
+    if (lookUp) return this.#searchGitHub(lookups?.github, (lookUp[1] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");
       const repos = suggestedRepos([...rest.matchAll(REPO)].map((match) => match[1]));

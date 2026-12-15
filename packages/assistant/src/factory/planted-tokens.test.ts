@@ -34,14 +34,16 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { ProcessAssistant } = await import("./process-assistant.ts");
 
-// The planted tokens: the Assistant's Google client and refresh token, and its Claude token.
+// The planted tokens: the Assistant's GitHub and Claude tokens, and the retired Google for the Assistant's
+// client and refresh token (spec #225), which an old env file may still set and which go nowhere at all.
+// Built at run time, so no token-shaped text sits in the source.
 const PLANTED = {
+  ASSISTANT_GITHUB_TOKEN: ["github_pat_", "PLANTEDgatewayScan", "q8Zr"].join(""),
+  ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: ["sk-ant-oat01-", "planted-claude-token-x7Yw"].join(""),
   ASSISTANT_GOOGLE_CLIENT_ID: "planted-client-id.apps.googleusercontent.com",
-  ASSISTANT_GOOGLE_CLIENT_SECRET: "planted-client-secret-GOCSPX",
-  ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//planted-refresh-token-q8Zr",
-  ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-planted-claude-token-x7Yw",
+  ASSISTANT_GOOGLE_CLIENT_SECRET: ["GOCSPX-", "planted-client-secret"].join(""),
+  ASSISTANT_GOOGLE_REFRESH_TOKEN: ["1//", "planted-refresh-token-q8Zr"].join(""),
 };
-const ACCESS_TOKEN = "ya29.planted-access-token-from-google";
 
 const closers: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -73,42 +75,12 @@ async function serve(answer: (seen: Seen) => { status?: number; body: string; ty
   return { seen, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 }
 
-/** A fake Google that takes only the planted client and refresh token, and answers reads only with the access token it gave. */
-function fakeGoogle() {
-  const born = Date.now();
-  return serve(({ method, url, headers, body }) => {
-    if (method === "POST" && url === "/google/token") {
-      const form = new URLSearchParams(body);
-      const ok =
-        form.get("client_id") === PLANTED.ASSISTANT_GOOGLE_CLIENT_ID &&
-        form.get("client_secret") === PLANTED.ASSISTANT_GOOGLE_CLIENT_SECRET &&
-        form.get("refresh_token") === PLANTED.ASSISTANT_GOOGLE_REFRESH_TOKEN;
-      return ok
-        ? { body: JSON.stringify({ access_token: ACCESS_TOKEN, expires_in: 3599, scope: "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/drive.readonly" }) }
-        : { status: 400, body: JSON.stringify({ error: "invalid_grant" }) };
-    }
-    if (headers.authorization !== `Bearer ${ACCESS_TOKEN}`) return { status: 401, body: "{}" };
-    const path = url.split("?")[0];
-    if (path === "/google/gmail/v1/users/me/messages") return { body: JSON.stringify({ messages: [{ id: "m1" }] }) };
-    if (path === "/google/gmail/v1/users/me/messages/m1") {
-      return {
-        body: JSON.stringify({
-          id: "m1",
-          snippet: "Pay today",
-          internalDate: String(born - 60_000),
-          labelIds: ["UNREAD"],
-          payload: { headers: [{ name: "From", value: "Dana <dana@example.com>" }, { name: "Subject", value: "URGENT: invoice overdue" }] },
-        }),
-      };
-    }
-    if (path === "/google/calendar/v3/calendars/primary/events") {
-      const start = new Date(born + 20 * 60_000).toISOString();
-      return { body: JSON.stringify({ items: [{ id: "e1", summary: "Gateway standup", start: { dateTime: start }, end: { dateTime: new Date(born + 35 * 60_000).toISOString() } }] }) };
-    }
-    if (path === "/google/drive/v3/files") return { body: JSON.stringify({ files: [{ id: "f1", name: "Gateway plan", mimeType: "text/plain", modifiedTime: new Date(born).toISOString() }] }) };
-    if (path === "/google/drive/v3/files/f1") return url.includes("alt=media") ? { body: "Hold the tokens.", type: "text/plain" } : { body: JSON.stringify({ mimeType: "text/plain" }) };
-    return { status: 404, body: "{}" };
-  });
+/** A fake GitHub on loopback, stopped after the test. */
+async function fakeGitHub() {
+  const { startFakeGitHub } = await import("../fake-github.ts");
+  const github = await startFakeGitHub();
+  closers.push(() => github.close());
+  return github;
 }
 
 function tempDir(): string {
@@ -135,8 +107,8 @@ function gatewayLaunch() {
 }
 
 describe("the Assistant never holds its tokens (planted-token scan)", () => {
-  it("reads mail, calendar and Drive through its gateway, and no token reaches its env, argv, memory folder, logs or protocol messages", async () => {
-    const google = await fakeGoogle();
+  it("reads GitHub and reaches Claude through its gateway, and no token reaches its env, argv, memory folder, logs or protocol messages", async () => {
+    const github = await fakeGitHub();
     const anthropic = await serve(() => ({ body: JSON.stringify({ id: "msg_1" }) }));
     const dataDir = join(tempDir(), "assistant");
     const instance = new ProcessAssistant({
@@ -145,7 +117,7 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
       env: {
         PATH: process.env.PATH ?? "",
         ...PLANTED,
-        ASSISTANT_GOOGLE_API_BASE: `${google.base}/google`,
+        ASSISTANT_GITHUB_API_BASE: github.url,
         ASSISTANT_ANTHROPIC_API_BASE: anthropic.base,
         // A factory secret, which goes nowhere near either child.
         SLACK_BOT_TOKEN: "xoxb-factory-planted",
@@ -155,52 +127,44 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     const reports: AssistantReport[] = [];
     const heartbeats: AssistantHeartbeatReport[] = [];
 
-    expect(await instance.connectors()).toBe("connected");
+    expect(await instance.github()).toEqual({ github: "connected", notifications: "not-connected" });
     await instance.heartbeat({ heartbeatId: "h1", at: new Date().toISOString(), digest: true, timeZone: "UTC" }, async (report) => void heartbeats.push(report));
-    for (const [taskId, text] of [
-      ["t-mail", "look up mail: invoice"],
-      ["t-calendar", "look up calendar"],
-      ["t-drive", "look up drive: plan"],
-    ] as const) {
-      await instance.startTask({ taskId, text }, async (report) => void reports.push(report));
-    }
-    await vi.waitFor(() => expect(reports.filter((report) => report.type === "Answered")).toHaveLength(3), { timeout: 15_000 });
+    await instance.startTask({ taskId: "t-github", text: "look up github: crash is:issue" }, async (report) => void reports.push(report));
+    await vi.waitFor(() => expect(reports.filter((report) => report.type === "Answered")).toHaveLength(1), { timeout: 15_000 });
     await vi.waitFor(() => expect(heartbeats).toHaveLength(1), { timeout: 15_000 });
 
-    // It answered from the owner's mail, calendar and Drive, which it reached only through the gateway.
-    const answers = Object.fromEntries(reports.flatMap((report) => (report.type === "Answered" ? [[report.taskId, report.result]] : [])));
-    expect(answers["t-mail"]).toBe('Mail matching "invoice":\n• Dana <dana@example.com>: URGENT: invoice overdue');
-    expect(answers["t-calendar"]).toMatch(/^Calendar, the next 24 hours:\n• \S+ Gateway standup$/);
-    expect(answers["t-drive"]).toBe('Drive files matching "plan":\n• Gateway plan\n\nGateway plan says: Hold the tokens.');
+    // It answered from the owner's GitHub, which it reached only through the gateway.
+    expect((reports.at(-1) as { result: string }).result).toContain("Issue octo-org/widgets#12 Widgets crash on empty input");
+    expect(github.github.requests()).toEqual([{ method: "GET", path: "/search/issues" }]);
     // The heartbeat reads mail and the calendar through MCP connections only (spec #225): with none, it beats with nothing urgent.
     expect(heartbeats[0]).toMatchObject({ type: "HeartbeatReported", urgent: [] });
 
     // The Assistant's process: started once, with the gateway's address and key and none of the tokens.
     const [assistant] = assistantLaunch();
     expect(assistantLaunch()).toHaveLength(1);
-    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GOOGLE: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
+    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GITHUB: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
+    expect(Object.keys(assistant!.env).filter((name) => name.includes("GOOGLE"))).toEqual([]);
     expect(assistant!.env.ASSISTANT_GATEWAY_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), [...Object.values(PLANTED), ACCESS_TOKEN, "xoxb-factory-planted"]);
+    expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env), [...Object.values(PLANTED), "xoxb-factory-planted"]);
     expectNoPlanted("The Assistant's argv", JSON.stringify(assistant!.args));
     expect(Object.keys(assistant!.env).filter((name) => !name.startsWith("ASSISTANT_") && name !== "PATH")).toEqual([]);
 
     // Its memory folder, its log lines and every protocol message, both ways.
     const files = filesUnder(dataDir);
     expect(files.map(({ path }) => path)).toEqual(expect.arrayContaining([join(dataDir, "memory", "tasks.jsonl"), join(dataDir, "memory", "heartbeats.jsonl")]));
-    for (const { path, text } of files) expectNoPlanted(path, text, [...Object.values(PLANTED), ACCESS_TOKEN]);
-    expectNoPlanted("The Assistant's log", assistant!.output.join(""), [...Object.values(PLANTED), ACCESS_TOKEN]);
-    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard), [...Object.values(PLANTED), ACCESS_TOKEN]);
-    expectNoPlanted("What the Assistant was told", JSON.stringify(assistant!.told), [...Object.values(PLANTED), ACCESS_TOKEN]);
+    for (const { path, text } of files) expectNoPlanted(path, text);
+    expectNoPlanted("The Assistant's log", assistant!.output.join(""));
+    expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard));
+    expectNoPlanted("What the Assistant was told", JSON.stringify(assistant!.told));
     expectNoPlanted("What the factory heard", JSON.stringify({ reports, heartbeats, info: instance.processInfo() }));
 
-    // The gateway: its env holds none of them either; they reached it on stdin, as Google's refresh shows.
+    // The gateway: its env holds none of them either; they reached it on stdin, and the retired Google ones not at all.
     const [gateway] = gatewayLaunch();
     expectNoPlanted("The gateway's env", JSON.stringify(gateway!.env));
     expectNoPlanted("The gateway's argv", JSON.stringify(gateway!.args));
-    expectNoPlanted("The gateway's log", gateway!.output.join(""), [...Object.values(PLANTED), ACCESS_TOKEN]);
+    expectNoPlanted("The gateway's log", gateway!.output.join(""));
     expectNoPlanted("What the gateway said", JSON.stringify(gateway!.heard));
     expect(Object.keys(gateway!.env)).toEqual(["PATH"]);
-    expect(new URLSearchParams(google.seen[0]!.body).get("refresh_token")).toBe(PLANTED.ASSISTANT_GOOGLE_REFRESH_TOKEN);
 
     // Claude: the Assistant's placeholder (the gateway's key) reaches Anthropic as the planted token, and only through the gateway.
     const response = await fetch(`${assistant!.env.ASSISTANT_GATEWAY_URL}/anthropic/v1/messages`, {
@@ -210,64 +174,60 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
     });
     expect(response.status).toBe(200);
     expect(anthropic.seen[0]!.headers.authorization).toBe(`Bearer ${PLANTED.ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN}`);
-    expectNoPlanted("What Anthropic saw", JSON.stringify(anthropic.seen), [assistant!.env.ASSISTANT_GATEWAY_KEY!]);
+    expectNoPlanted("What Anthropic saw", JSON.stringify(anthropic.seen), [assistant!.env.ASSISTANT_GATEWAY_KEY!, PLANTED.ASSISTANT_GITHUB_TOKEN, PLANTED.ASSISTANT_GOOGLE_REFRESH_TOKEN]);
   }, 30_000);
 
-  it("reports not-connected with a reason when the gateway can't start, and never falls back to handing the Assistant the tokens", async () => {
+  it("says its sources aren't reachable when the gateway can't start, and never falls back to handing the Assistant the tokens", async () => {
     const dataDir = join(tempDir(), "assistant");
     const instance = new ProcessAssistant({
       dataDir,
       forbiddenDirs: [],
-      // A fake Google that isn't on loopback: the gateway refuses to start with it.
-      env: { PATH: process.env.PATH ?? "", ...PLANTED, ASSISTANT_GOOGLE_API_BASE: "https://evil.example/google" },
+      // A fake GitHub that isn't on loopback: the gateway refuses to start with it.
+      env: { PATH: process.env.PATH ?? "", ...PLANTED, ASSISTANT_GITHUB_API_BASE: "https://evil.example/github" },
     });
     closers.push(() => instance.stop());
     const heartbeats: AssistantHeartbeatReport[] = [];
 
-    expect(await instance.connectors()).toBe("not-connected");
-    expect(instance.connectorsReason()).toBe("gateway-down");
+    await instance.github();
     expect(instance.gatewayInfo()).toBeUndefined();
     await instance.heartbeat({ heartbeatId: "h1", at: new Date().toISOString(), digest: true, timeZone: "UTC" }, async (report) => void heartbeats.push(report));
     await vi.waitFor(() => expect(heartbeats).toHaveLength(1));
     expect((heartbeats[0] as { digest?: string }).digest).toContain("Mail: not connected.");
     const reports: AssistantReport[] = [];
-    await instance.startTask({ taskId: "t1", text: "look up mail: invoice" }, async (report) => void reports.push(report));
+    await instance.startTask({ taskId: "t1", text: "look up github: crash" }, async (report) => void reports.push(report));
     await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"));
-    expect((reports.at(-1) as { result: string }).result).toBe(
-      "The Assistant gateway isn't answering, so it can't reach Gmail, Calendar or Drive right now. The factory starts the gateway again with the Assistant's next Task; if this keeps happening, the owner can check the factory's log.",
-    );
+    expect((reports.at(-1) as { result: string }).result).toMatch(/gateway/);
 
     const [assistant] = assistantLaunch();
-    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GOOGLE: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
+    expect(assistant!.env).toMatchObject({ ASSISTANT_GATEWAY_GITHUB: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
     expect(assistant!.env).not.toHaveProperty("ASSISTANT_GATEWAY_URL");
     expect(assistant!.env).not.toHaveProperty("ASSISTANT_GATEWAY_KEY");
     expectNoPlanted("The Assistant's env", JSON.stringify(assistant!.env));
     expectNoPlanted("The Assistant's log", assistant!.output.join(""));
     expectNoPlanted("What the Assistant said", JSON.stringify(assistant!.heard));
     for (const { path, text } of filesUnder(dataDir)) expectNoPlanted(path, text);
-    expect(assistant!.heard[0]).toMatchObject({ type: "Ready", connectors: "not-connected", connectorsReason: "gateway-down" });
     // The gateway's refusal says why, never with a token.
     expectNoPlanted("The gateway's log", gatewayLaunch()[0]!.output.join(""));
   }, 30_000);
 
   it("starts a new gateway, and the Assistant with it, at the next Task when its gateway stops", async () => {
-    const google = await fakeGoogle();
+    const github = await fakeGitHub();
     const instance = new ProcessAssistant({
       dataDir: join(tempDir(), "assistant"),
       forbiddenDirs: [],
-      env: { PATH: process.env.PATH ?? "", ...PLANTED, ASSISTANT_GOOGLE_API_BASE: `${google.base}/google` },
+      env: { PATH: process.env.PATH ?? "", ...PLANTED, ASSISTANT_GITHUB_API_BASE: github.url },
     });
     closers.push(() => instance.stop());
-    expect(await instance.connectors()).toBe("connected");
+    await instance.github();
     const before = { assistant: instance.processInfo()!.pid, gateway: instance.gatewayInfo()!.pid };
 
     process.kill(before.gateway, "SIGKILL");
     await vi.waitFor(() => expect(instance.gatewayInfo()).toBeUndefined());
     const reports: AssistantReport[] = [];
-    await instance.startTask({ taskId: "t1", text: "look up mail: invoice" }, async (report) => void reports.push(report));
+    await instance.startTask({ taskId: "t1", text: "look up github: crash is:issue" }, async (report) => void reports.push(report));
 
     await vi.waitFor(() => expect(reports.at(-1)?.type).toBe("Answered"), { timeout: 15_000 });
-    expect((reports.at(-1) as { result: string }).result).toContain("URGENT: invoice overdue");
+    expect((reports.at(-1) as { result: string }).result).toContain("Widgets crash on empty input");
     expect(instance.processInfo()!.pid).not.toBe(before.assistant);
     expect(instance.gatewayInfo()!.pid).not.toBe(before.gateway);
     // Each gateway has a key of its own.
@@ -498,13 +458,13 @@ describe("the Assistant never holds its tokens (planted-token scan)", () => {
   }, 30_000);
 
   it("stops its gateway with it", async () => {
-    const google = await fakeGoogle();
+    const github = await fakeGitHub();
     const instance = new ProcessAssistant({
       dataDir: join(tempDir(), "assistant"),
       forbiddenDirs: [],
-      env: { PATH: process.env.PATH ?? "", ...PLANTED, ASSISTANT_GOOGLE_API_BASE: `${google.base}/google` },
+      env: { PATH: process.env.PATH ?? "", ...PLANTED, ASSISTANT_GITHUB_API_BASE: github.url },
     });
-    await instance.connectors();
+    await instance.github();
     const gateway = instance.gatewayInfo()!.pid;
 
     instance.stop();

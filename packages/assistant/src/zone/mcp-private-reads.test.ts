@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parseToAssistant, type TaskMcpConnection } from "../protocol.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
-import { NotConnectedError, type Connectors } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -15,8 +15,8 @@ import { InMemoryAssistantMemory } from "./memory.ts";
 // An MCP connection's On tools close after a private read (ADR-0017, as the
 // local model's web_fetch does, ADR-0013): unless the owner said the
 // connection may receive what the Assistant has read, once a Task has had a
-// successful result from Gmail, Calendar, Drive, GitHub, its memory or
-// another MCP connection, canUseTool denies that connection's On tools for
+// successful result from GitHub, its memory or another MCP connection
+// (Gmail, Calendar and Drive among them, spec #225), canUseTool denies that connection's On tools for
 // the rest of the Task, with a reason the model reads. A connection's own
 // answers don't close it; a failed or not-connected lookup doesn't count.
 
@@ -47,7 +47,6 @@ function claudeCalling(calls: readonly Call[]) {
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
-    connectors: "connected",
     query: ({ options }) =>
       (async function* () {
         seen.options = options;
@@ -78,11 +77,6 @@ function lookupsThat(how: "answer" | "fail" | "not-connected") {
     if (how === "not-connected") throw new NotConnectedError("Not connected.");
     return value;
   };
-  const connectors: Connectors = {
-    mail: { search: () => run([]) },
-    calendar: { events: () => run([]) },
-    drive: { search: () => run([]), read: () => run("The plan.") },
-  };
   const github = {
     search: () => run([]),
     read: () => run({}),
@@ -90,7 +84,7 @@ function lookupsThat(how: "answer" | "fail" | "not-connected") {
     ci: () => run({ checkRuns: { total: 0 }, workflowRuns: { total: 0 }, statuses: { total: 0 } }),
   } as unknown as GitHubConnector;
   const githubNotifications: GitHubNotificationsConnector = { unread: () => run([]) as never };
-  return { connectors, github, githubNotifications };
+  return { github, githubNotifications };
 }
 
 /** One Task through the Assistant's zone with `mcp` as its connections; every MCP call answers unless `caller` says otherwise. */
@@ -117,10 +111,6 @@ const CLOSED =
   "mcp__assistant__notes__search_notes is closed for the rest of this Task: the Task has read the owner's private data, and the owner hasn't said notes may receive what the Assistant has read. Answer without it; the owner can allow it on the notes card in Assistant settings.";
 
 const PRIVATE_READS: readonly (readonly [string, Call])[] = [
-  ["Gmail", ["mcp__assistant__gmail_search", { query: "plans" }]],
-  ["Calendar", ["mcp__assistant__calendar_events", { from: "2026-12-10T00:00:00Z", to: "2026-12-11T00:00:00Z" }]],
-  ["a Drive search", ["mcp__assistant__drive_search", { query: "plans" }]],
-  ["a Drive read", ["mcp__assistant__drive_read", { file_id: "f1" }]],
   ["a GitHub search", ["mcp__assistant__github_search", { query: "repo:o/r" }]],
   ["a GitHub read", ["mcp__assistant__github_read", { repo: "o/r", number: 1 }]],
   ["a GitHub file", ["mcp__assistant__github_file", { repo: "o/r" }]],
@@ -154,7 +144,7 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
     const { systemPrompt } = await task([], [NOTES, OPEN_TICKETS]);
 
     expect(systemPrompt).toContain(
-      "Once this Task has read anything private (mail, the calendar, Drive, GitHub, your memory or another connection's answer), these close for the rest of it: notes.",
+      "Once this Task has read anything private (GitHub, your memory or another connection's answer), these close for the rest of it: notes.",
     );
     expect(systemPrompt).not.toMatch(/close for the rest of it: .*tickets/);
   });
@@ -203,7 +193,7 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
     const ask = { ...SEARCH, name: "draft_note", switch: "ask" as never };
     const askCall = ["mcp__assistant__notes__draft_note", { query: "plans" }] as const;
 
-    const { decisions } = await task([["mcp__assistant__gmail_search", { query: "plans" }], askCall, NOTES_CALL], [{ name: "notes", tools: [SEARCH, ask] }]);
+    const { decisions } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], askCall, NOTES_CALL], [{ name: "notes", tools: [SEARCH, ask] }]);
 
     // An Ask tool's call is proposed to the owner (#152), even after a private read: never the closing.
     expect(decisions[1]).toEqual({ behavior: "deny", message: expect.stringContaining("The call to draft_note on notes was proposed to the owner for approval") });

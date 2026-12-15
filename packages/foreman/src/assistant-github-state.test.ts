@@ -41,16 +41,15 @@ describe("whether the Assistant reads the owner's GitHub", () => {
     ]);
   });
 
-  it("asks the Assistant again with its connectors after a restart, and says so only when the answer changed", async () => {
+  it("asks the Assistant again after a restart, and says so only when the answer changed", async () => {
     const { ports, foreman, events } = factory();
-    ports.assistant.reportConnectors("not-connected");
     ports.assistant.reportGitHub({ github: "refused", notifications: "not-connected" });
     await vi.waitFor(() => expect(foreman.assistantGitHub()).toBeDefined());
 
     ports.assistant.restartWithGitHub(CONNECTED);
-    await foreman.refreshAssistantConnectors();
-    await vi.waitFor(() => expect(foreman.assistantGitHub()).toEqual(CONNECTED));
-    await foreman.refreshAssistantConnectors();
+    expect(await foreman.refreshAssistantGitHub()).toEqual(CONNECTED);
+    expect(foreman.assistantGitHub()).toEqual(CONNECTED);
+    await foreman.refreshAssistantGitHub();
 
     await vi.waitFor(() => expect(events.filter((event) => event.type === "AssistantGitHubReported")).toHaveLength(2));
     expect(events.filter((event) => event.type === "AssistantGitHubReported")).toHaveLength(2);

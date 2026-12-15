@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TaskCost, TaskSkills } from "../protocol.ts";
 import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
-import { InMemoryConnectors } from "./connectors.ts";
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
 import { claudeTranscripts, type Lookups } from "./runtime.ts";
 
@@ -56,9 +55,8 @@ function runtime(messages: SDKMessage[] = [successResult("Use smol-toml.", 0.04)
   return { instance, calls: fake.calls };
 }
 
-/** A Task's lookups: its read-only connectors, its memory and the web. */
+/** A Task's lookups: its memory and the web. */
 const LOOKUPS: Lookups = {
-  connectors: new InMemoryConnectors(),
   recall: (query, limit) => recall(new InMemoryAssistantMemory(), query, limit),
   web: async (url) => ({ url, status: 200, text: "", truncated: false }),
 };
@@ -168,50 +166,40 @@ describe("the Assistant on the Agent SDK", () => {
 
       expect(options.settingSources).toEqual([]);
       expect(options.strictMcpConfig).toBe(true);
-      // Only its own in-process server, with its read-only connectors and memory.
+      // Only its own in-process server, with its read-only lookups and memory.
       expect(Object.keys(options.mcpServers ?? {})).toEqual(["assistant"]);
       expect(options.mcpServers?.assistant).toMatchObject({ type: "sdk", name: "assistant" });
       expect(options.plugins ?? []).toEqual([]);
     });
 
-    it.each(["gmail_search", "calendar_events", "drive_search", "drive_read", "memory_recall", "web_fetch"])(
+    it.each(["memory_recall", "web_fetch"])(
       "allows its read-only lookup %s",
       async (name) => {
         expect(await decide(`mcp__assistant__${name}`)).toBe("allow");
       },
     );
 
-    it.each(["mcp__assistant__gmail_send", "mcp__assistant__calendar_create_event", "mcp__google__drive_delete", "mcp__assistant"])(
+    it.each([
+      "mcp__assistant__gmail_send",
+      "mcp__assistant__calendar_create_event",
+      "mcp__google__drive_delete",
+      "mcp__assistant",
+      // The retired Google for the Assistant's lookups (spec #225).
+      "mcp__assistant__gmail_search",
+      "mcp__assistant__calendar_events",
+      "mcp__assistant__drive_search",
+      "mcp__assistant__drive_read",
+    ])(
       "denies %s, which it was never given",
       async (name) => {
         expect(await decide(name)).toBe("deny");
       },
     );
 
-    it("is told it can look up the owner's mail, calendar, Drive and its own memory, read-only", async () => {
-      const prompt = (await optionsFor({ connectors: "connected" })).systemPrompt as string;
-      expect(prompt).toContain("Connected, read-only: the owner's Gmail, Calendar and Drive.");
+    it("is told it can recall its own memory, and never about Gmail, Calendar or Drive, which it reaches only through MCP connections", async () => {
+      const prompt = (await optionsFor()).systemPrompt as string;
       expect(prompt).toMatch(/recall earlier Tasks from your own memory/);
-    });
-
-    it("is told when Gmail, Calendar and Drive aren't connected, so it says so at once instead of looking", async () => {
-      const prompt = (await optionsFor({ connectors: "not-connected" })).systemPrompt as string;
-      expect(prompt).toContain("Not connected: Gmail, Calendar and Drive.");
-      expect(prompt).toContain("Don't call gmail_search, calendar_events, drive_search or drive_read");
-      expect(prompt).toContain("on the factory's Assistant settings page");
-      expect(prompt).not.toContain("Connected, read-only");
-    });
-
-    it("is told when Google refused its token, so it says so and where to reconnect instead of looking", async () => {
-      const prompt = (await optionsFor({ connectors: "refused" })).systemPrompt as string;
-      expect(prompt).toContain("Google refused your access to the owner's Gmail, Calendar and Drive: the grant was revoked or has expired.");
-      expect(prompt).toContain("Don't call gmail_search, calendar_events, drive_search or drive_read");
-      expect(prompt).toContain("reconnect Google for the Assistant on the factory's Assistant settings page");
-    });
-
-    it("is told when Gmail, Calendar and Drive hold made-up demo data", async () => {
-      const prompt = (await optionsFor({ connectors: "demo" })).systemPrompt as string;
-      expect(prompt).toContain("Connected, read-only, to made-up demo data rather than the owner's account: Gmail, Calendar and Drive.");
+      expect(prompt).not.toMatch(/Google isn't connected|Gmail|Google Drive|Google Calendar|gmail_search|calendar_events|drive_search|drive_read/);
     });
 
     it("is told it can't run on a timer, but the owner can schedule it, and how to say so", async () => {
@@ -219,10 +207,6 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).toContain("You can't run on a timer, check back later or make a schedule yourself, but the owner can schedule a Task");
       expect(prompt).toContain("`schedule every day at 9 check the price of …`");
       expect(prompt).toContain("never more often than daily");
-    });
-
-    it("assumes Gmail, Calendar and Drive aren't connected unless told otherwise", async () => {
-      expect((await optionsFor()).systemPrompt as string).toContain("Not connected: Gmail, Calendar and Drive.");
     });
 
     it("works in its own empty folder, with its own config, reaching Claude only through its Assistant gateway with the gateway's key in place of its API key", async () => {

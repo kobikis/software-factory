@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ANTHROPIC_LEGAL_URL, assistantCredentialNotice, factoryClaudeNotice, connectionDetailRows, connectionSummary, googleTestingWarning, slackReinstallHint } from "./connection-view.ts";
+import { ANTHROPIC_LEGAL_URL, assistantCredentialNotice, factoryClaudeNotice, connectionDetailRows, connectionSummary, slackReinstallHint } from "./connection-view.ts";
 
 describe("connection views", () => {
   it("sums a connection up in one line: its state in words, then what matters most", () => {
@@ -9,10 +9,10 @@ describe("connection views", () => {
     expect(connectionSummary({ name: "slack", state: "from-env", details: { channel: "C123" }, envVariables: ["SLACK_BOT_TOKEN"] })).toBe(
       "Slack: Set in the env file, posting in C123",
     );
-    expect(connectionSummary({ name: "google-assistant", state: "not-connected", details: {} })).toBe("Google for the Assistant: Not connected");
+    expect(connectionSummary({ name: "github-assistant", state: "not-connected", details: {} })).toBe("GitHub for the Assistant: Not connected");
     expect(
-      connectionSummary({ name: "google-assistant", state: "needs-attention", details: { account: "me@example.com" }, problem: "Google refused the grant." }),
-    ).toBe("Google for the Assistant: Needs attention, reading me@example.com. Google refused the grant.");
+      connectionSummary({ name: "github-assistant", state: "needs-attention", details: { login: "owner", repoCount: 2 }, problem: "GitHub refused the token." }),
+    ).toBe("GitHub for the Assistant: Needs attention as @owner, reaching 2 repos. GitHub refused the token.");
     expect(connectionSummary({ name: "assistant-model", state: "connected", details: { runtime: "ollama", localModel: "qwen3:8b" } })).toBe(
       "The Assistant's model: Connected, a local model on Ollama (qwen3:8b)",
     );
@@ -74,40 +74,6 @@ describe("connection views", () => {
     );
     expect(connectionSummary(paired)).not.toContain("4242");
     expect(connectionSummary({ name: "telegram", state: "not-connected", details: {} })).toBe("Telegram: Not connected");
-  });
-
-  it("says when a grant from a consent screen in Testing ends, and that a saved client is waiting to connect", () => {
-    expect(
-      connectionDetailRows(
-        {
-          name: "google-assistant",
-          state: "connected",
-          details: { account: "me@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly"], testing: true, expiresAt: "2026-12-11T09:30:00.000Z" },
-        },
-        { timeZone: "UTC" },
-      ),
-    ).toEqual([
-      { label: "Account", value: "me@example.com" },
-      { label: "Permissions", value: "Read Gmail" },
-      { label: "Consent screen", value: "In Testing: Google ends this grant on 11 Dec at 09:30" },
-    ]);
-    expect(connectionDetailRows({ name: "google-assistant", state: "not-connected", details: { client: true } })).toEqual([
-      { label: "Client", value: "Your own Desktop app client is saved" },
-    ]);
-    expect(connectionSummary({ name: "google-assistant", state: "connected", details: { account: "me@example.com", expiresAt: "2026-12-11T09:30:00.000Z" } })).toBe(
-      "Google for the Assistant: Connected, reading me@example.com",
-    );
-  });
-
-  it("warns when a Testing grant ends, and only then", () => {
-    const connected = { name: "google-assistant", state: "connected", details: { account: "me@example.com", testing: true, expiresAt: "2026-12-11T09:30:00.000Z" } } as const;
-
-    expect(googleTestingWarning(connected, { timeZone: "UTC" })).toBe(
-      "Google ends this grant on 11 Dec at 09:30, because your consent screen is in Testing. Reconnect before then, or publish the app to production in Google Cloud.",
-    );
-    expect(googleTestingWarning({ ...connected, details: { account: "me@example.com" } })).toBeUndefined();
-    expect(googleTestingWarning({ ...connected, state: "needs-attention" })).toBeUndefined();
-    expect(googleTestingWarning({ name: "slack", state: "connected", details: {} })).toBeUndefined();
   });
 
   it("shows the Claude model and Task budget the Assistant runs with, on the card and in the one-line summary, only on Claude", () => {
@@ -190,17 +156,6 @@ describe("connection views", () => {
   });
 
   it("lists a connection's details as label and value rows", () => {
-    expect(
-      connectionDetailRows({
-        name: "google-assistant",
-        state: "connected",
-        details: { account: "me@example.com", scopes: ["https://www.googleapis.com/auth/gmail.readonly", "openid"], testing: true },
-      }),
-    ).toEqual([
-      { label: "Account", value: "me@example.com" },
-      { label: "Permissions", value: "Read Gmail, openid" },
-      { label: "Consent screen", value: "In Testing: Google ends the grant after 7 days" },
-    ]);
     expect(connectionDetailRows({ name: "assistant-model", state: "connected", details: { runtime: "agent-sdk" } })).toEqual([
       { label: "Runtime", value: "Claude on the Agent SDK" },
       { label: "Credentials", value: "None of its own: real Tasks fail" },

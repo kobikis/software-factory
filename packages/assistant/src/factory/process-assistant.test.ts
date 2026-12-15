@@ -63,9 +63,9 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
       async (report) => void reports.push(report),
     );
 
-    // The demo connectors, set after the factory made its launcher, have mail to report.
+    // GitHub's made-up demo notifications, set after the factory made its launcher, are in the digest.
     await vi.waitFor(() => expect(reports).toHaveLength(1));
-    expect((reports[0] as { digest?: string }).digest).not.toContain("No unread mail.");
+    expect((reports[0] as { digest?: string }).digest).toContain("demo-org/demo");
   });
 
   it("answers a Task's order_status from the factory's answer, which gets only the Order id it asked about", async () => {
@@ -148,55 +148,6 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     });
   });
 
-  describe("says whether it reads the owner's Gmail, Calendar and Drive", () => {
-    it("not connected, without Google credentials", async () => {
-      expect(await assistant({}, mode).instance.connectors()).toBe("not-connected");
-    });
-
-    it("demo, with made-up demo data", async () => {
-      expect(await assistant({ ASSISTANT_CONNECTORS: "demo" }, mode).instance.connectors()).toBe("demo");
-    });
-
-    it("connected, with its own Google credentials, and never hands the factory a credential", async () => {
-      const secrets = { ASSISTANT_GOOGLE_CLIENT_ID: "client-id-x1", ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret-x2", ASSISTANT_GOOGLE_REFRESH_TOKEN: "refresh-token-x3" };
-      const { instance } = assistant(secrets, mode);
-
-      const state = await instance.connectors();
-
-      expect(state).toBe("connected");
-      const heard = JSON.stringify({ state, info: instance.processInfo() });
-      for (const secret of Object.values(secrets)) expect(heard).not.toContain(secret);
-    });
-
-    it("refused, once Google refuses its token while it looks something up: it says so by itself, in one word", async () => {
-      // A Google on loopback that refuses every refresh, as for a revoked grant.
-      const asked: string[] = [];
-      const google = createServer((request, response) => {
-        asked.push(`${request.method} ${request.url}`);
-        response.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: "invalid_grant" }));
-      });
-      await new Promise<void>((done) => google.listen(0, "127.0.0.1", done));
-      const { port } = google.address() as AddressInfo;
-      const secrets = { ASSISTANT_GOOGLE_CLIENT_ID: "client-id-y1", ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret-y2", ASSISTANT_GOOGLE_REFRESH_TOKEN: "refresh-token-y3" };
-      const { instance } = assistant({ ...secrets, ASSISTANT_GOOGLE_API_BASE: `http://127.0.0.1:${port}/google` }, mode);
-      const heard: string[] = [];
-      instance.onConnectorsChanged((state) => heard.push(state));
-
-      try {
-        expect(await instance.connectors()).toBe("connected");
-        // A Task's Gmail search: the heartbeat reads mail through MCP connections now (spec #225), never these connectors.
-        await instance.startTask({ taskId: "t1", text: "look up mail: invoice" }, collect().onReport);
-
-        await vi.waitFor(() => expect(heard).toEqual(["refused"]));
-        expect(await instance.connectors()).toBe("refused");
-        expect(asked.every((request) => request === "POST /google/token")).toBe(true);
-        expect(asked.length).toBeGreaterThan(0);
-      } finally {
-        google.close();
-      }
-    });
-  });
-
   describe("says whether it reads the owner's GitHub, and its notifications", () => {
     it("not connected, without a GitHub token; demo, with demo connectors", async () => {
       expect(await assistant({}, mode).instance.github()).toEqual({ github: "not-connected", notifications: "not-connected" });
@@ -230,12 +181,6 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
         github.close();
       }
     });
-  });
-
-  it("counts unread mail for a schedule's skip check in its process", async () => {
-    const { instance } = assistant({ ASSISTANT_CONNECTORS: "demo" }, mode);
-    expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
-    expect(await instance.countUnreadMail({ matching: "nothing like this" })).toBe(0);
   });
 
   it("says why it couldn't count unread mail", async () => {
@@ -303,6 +248,7 @@ describe("the Assistant's process env and gateway config", () => {
         ASSISTANT_GOOGLE_CLIENT_SECRET: "client-secret",
         ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh",
         ASSISTANT_GOOGLE_API_BASE: "http://127.0.0.1:1/google",
+        ASSISTANT_GITHUB_TOKEN: "github_pat_assistant",
         // Only the factory sets the gateway's variables.
         ASSISTANT_GATEWAY_URL: "http://127.0.0.1:2",
         ASSISTANT_GATEWAY_KEY: "from-the-env-file",
@@ -321,7 +267,7 @@ describe("the Assistant's process env and gateway config", () => {
         NODE_OPTIONS: "--require ./hook.js",
       },
       "/data/assistant",
-      { holds: { google: true, claude: "api-key" }, url: "http://127.0.0.1:4100", key: "gateway-key" },
+      { holds: { github: true, claude: "api-key" }, url: "http://127.0.0.1:4100", key: "gateway-key" },
     );
 
     expect(env).toEqual({
@@ -331,20 +277,20 @@ describe("the Assistant's process env and gateway config", () => {
       ASSISTANT_MODEL: "claude-sonnet-5-5",
       ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
       ASSISTANT_GATEWAY_KEY: "gateway-key",
-      ASSISTANT_GATEWAY_GOOGLE: "1",
+      ASSISTANT_GATEWAY_GITHUB: "1",
       ASSISTANT_GATEWAY_CLAUDE: "api-key",
     });
   });
 
   it("is told what the gateway would hold, but not where it is, when the gateway couldn't start", () => {
     const env = assistantProcessEnv({ PATH: "/usr/bin", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//refresh" }, "/data/assistant", {
-      holds: { google: true, claude: "oauth-token" },
+      holds: { github: true, claude: "oauth-token" },
     });
 
-    expect(env).toEqual({ PATH: "/usr/bin", ASSISTANT_DATA_DIR: "/data/assistant", ASSISTANT_GATEWAY_GOOGLE: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
+    expect(env).toEqual({ PATH: "/usr/bin", ASSISTANT_DATA_DIR: "/data/assistant", ASSISTANT_GATEWAY_GITHUB: "1", ASSISTANT_GATEWAY_CLAUDE: "oauth-token" });
   });
 
-  it("hands the gateway the Assistant's tokens: Google's three values (with the fake Google's base), and its Console API key ahead of its Claude token", () => {
+  it("hands the gateway its Console API key ahead of its Claude token, and nothing of the retired Google for the Assistant (spec #225)", () => {
     const env = {
       PATH: "/usr/bin",
       ASSISTANT_GOOGLE_CLIENT_ID: "client-id",
@@ -357,19 +303,15 @@ describe("the Assistant's process env and gateway config", () => {
     };
 
     expect(gatewayConfigFromEnv(env, "gateway-key")).toEqual({
-      holds: { google: true, claude: "api-key" },
-      config: {
-        key: "gateway-key",
-        google: { clientId: "client-id", clientSecret: "client-secret", refreshToken: "1//refresh", apiBase: "http://127.0.0.1:1/google" },
-        claude: { kind: "api-key", value: "sk-ant-key" },
-      },
+      holds: { claude: "api-key" },
+      config: { key: "gateway-key", claude: { kind: "api-key", value: "sk-ant-key" } },
     });
-    expect(gatewayConfigFromEnv({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//only-part" }, "k")).toEqual({
-      holds: { google: false, claude: "oauth-token" },
+    expect(gatewayConfigFromEnv({ ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-token" }, "k")).toEqual({
+      holds: { claude: "oauth-token" },
       config: { key: "k", claude: { kind: "oauth-token", value: "sk-ant-oat01-token" } },
     });
-    // Demo connectors read nothing of Google's; with nothing to hold there is no gateway.
-    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_CONNECTORS: "demo", ASSISTANT_ANTHROPIC_API_KEY: "", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "" }, "k")).toBeUndefined();
+    // Google's values alone hold nothing: with nothing to hold there is no gateway.
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_ANTHROPIC_API_KEY: "", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "" }, "k")).toBeUndefined();
   });
 
   it("on a local model, hands the gateway Ollama's loopback address and never the Assistant's Claude credential", () => {
@@ -383,15 +325,15 @@ describe("the Assistant's process env and gateway config", () => {
       ASSISTANT_ANTHROPIC_API_BASE: "http://127.0.0.1:9/anthropic",
     };
 
-    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { google: false, ollama: true }, config: { key: "k", ollamaBase: "http://127.0.0.1:11434" } });
+    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { ollama: true }, config: { key: "k", ollamaBase: "http://127.0.0.1:11434" } });
     // Ollama's own default address when none is set.
     expect(gatewayConfigFromEnv({ ASSISTANT_RUNTIME: "ollama" }, "k")?.config).toEqual({ key: "k", ollamaBase: "http://127.0.0.1:11434" });
     // An address off this machine isn't handed on: the gateway holds no local model, and the Assistant says why.
     expect(gatewayConfigFromEnv({ ...env, ASSISTANT_OLLAMA_URL: "http://ollama.example.com:11434" }, "k")).toBeUndefined();
     // Off the local model, no Ollama.
-    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_RUNTIME: "agent-sdk" }, "k")?.holds).toEqual({ google: false, claude: "api-key" });
+    expect(gatewayConfigFromEnv({ ...env, ASSISTANT_RUNTIME: "agent-sdk" }, "k")?.holds).toEqual({ claude: "api-key" });
 
-    expect(assistantProcessEnv(env, "/data/assistant", { holds: { google: false, ollama: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
+    expect(assistantProcessEnv(env, "/data/assistant", { holds: { ollama: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
       PATH: "/usr/bin",
       ASSISTANT_DATA_DIR: "/data/assistant",
       ASSISTANT_RUNTIME: "ollama",
@@ -408,11 +350,11 @@ describe("the Assistant's process env and gateway config", () => {
     const token = ["github_pat_", "assistantToken0123456789"].join("");
     const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_API_BASE: "http://127.0.0.1:1/github" };
 
-    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { google: false, github: true }, config: { key: "k", github: { token, apiBase: "http://127.0.0.1:1/github" } } });
+    expect(gatewayConfigFromEnv(env, "k")).toEqual({ holds: { github: true }, config: { key: "k", github: { token, apiBase: "http://127.0.0.1:1/github" } } });
     // Demo connectors read nothing of GitHub's either.
     expect(gatewayConfigFromEnv({ ...env, ASSISTANT_CONNECTORS: "demo" }, "k")).toBeUndefined();
 
-    expect(assistantProcessEnv(env, "/data/assistant", { holds: { google: false, github: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
+    expect(assistantProcessEnv(env, "/data/assistant", { holds: { github: true }, url: "http://127.0.0.1:4100", key: "gateway-key" })).toEqual({
       PATH: "/usr/bin",
       ASSISTANT_DATA_DIR: "/data/assistant",
       ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
@@ -428,7 +370,7 @@ describe("the Assistant's process env and gateway config", () => {
     const env = { PATH: "/usr/bin", ASSISTANT_GITHUB_TOKEN: token, ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken };
 
     const gateway = gatewayConfigFromEnv(env, "k");
-    expect(gateway).toEqual({ holds: { google: false, github: true, githubNotifications: true }, config: { key: "k", github: { token, notificationsToken } } });
+    expect(gateway).toEqual({ holds: { github: true, githubNotifications: true }, config: { key: "k", github: { token, notificationsToken } } });
     // Notifications come with GitHub for the Assistant, never on their own.
     expect(gatewayConfigFromEnv({ ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN: notificationsToken }, "k")).toBeUndefined();
 

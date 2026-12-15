@@ -16,7 +16,6 @@ export type SettingsPageName = keyof typeof SETTINGS_PAGES;
 /** The Settings page each connection's card is on: each side's own, and the chat Surfaces both share on General. */
 export const CONNECTION_SETTINGS_PAGES: Readonly<Record<ConnectionName, SettingsPageName>> = {
   "factory-claude": "factory",
-  "google-assistant": "assistant",
   "github-assistant": "assistant",
   "assistant-model": "assistant",
   slack: "general",

@@ -62,40 +62,6 @@ const SYSTEM_PROMPT = [
   "Answer concisely in plain markdown, citing the pages you relied on.",
 ].join("\n");
 
-/** What the model is told about the owner's Gmail, Calendar and Drive, so it never mistakes "not connected" for "nothing there". */
-export const CONNECTOR_PROMPTS: Record<AssistantConnectorState, string> = {
-  connected:
-    "Connected, read-only: the owner's Gmail, Calendar and Drive. Look things up there with gmail_search, calendar_events, drive_search and drive_read.",
-  demo: [
-    "Connected, read-only, to made-up demo data rather than the owner's account: Gmail, Calendar and Drive.",
-    "You may look things up there with gmail_search, calendar_events, drive_search and drive_read, but say that what you found is demo data.",
-  ].join(" "),
-  "not-connected": [
-    "Not connected: Gmail, Calendar and Drive.",
-    "Don't call gmail_search, calendar_events, drive_search or drive_read. When a request needs mail, the calendar or Drive,",
-    "say right away that they aren't connected and that the owner can connect Google for the Assistant on the factory's Assistant settings page.",
-  ].join(" "),
-  refused: [
-    "Google refused your access to the owner's Gmail, Calendar and Drive: the grant was revoked or has expired.",
-    "Don't call gmail_search, calendar_events, drive_search or drive_read. When a request needs mail, the calendar or Drive, say so right away",
-    "and that the owner can reconnect Google for the Assistant on the factory's Assistant settings page.",
-  ].join(" "),
-};
-
-/**
- * The Google line of the prompt. Without Google for the Assistant, an MCP
- * connection (Google's own Gmail, Calendar or Drive server, say) may still
- * reach mail, the calendar or Drive, so the model looks there before saying
- * Google isn't connected.
- */
-function connectorPrompt(state: AssistantConnectorState, mcp: readonly TaskMcpConnection[] | undefined): string {
-  if (state === "connected" || state === "demo" || mcp === undefined || mcp.length === 0) return CONNECTOR_PROMPTS[state];
-  return `${CONNECTOR_PROMPTS[state]} ${MCP_MAY_REACH_GOOGLE}`;
-}
-
-const MCP_MAY_REACH_GOOGLE =
-  "The tools from the owner's MCP connections below may still reach mail, the calendar or Drive: when one does, use it, and say Google isn't connected only when none does.";
-
 /** What the model is told about the owner's GitHub, so it never mistakes "not connected" for "nothing there". */
 export const GITHUB_PROMPTS: Record<AssistantConnectorState, string> = {
   connected: [
@@ -163,8 +129,6 @@ export interface AgentSdkRuntimeConfig {
   readonly taskBudgetUsd: number;
   /** PATH for Claude Code, so it can find what it runs on. */
   readonly path: string;
-  /** Whether its Gmail, Calendar and Drive lookups reach anything; not connected by default. */
-  readonly connectors?: AssistantConnectorState;
   /** Whether its GitHub lookups reach anything, as it stands now (GitHub may refuse the token while it runs); not connected by default. */
   readonly github?: (() => AssistantConnectorState) | undefined;
   /** Whether its GitHub notifications reach anything, as it stands now; not connected by default. */
@@ -235,7 +199,7 @@ function closingPrompt(connections: readonly TaskMcpConnection[]): string[] {
     .map((connection) => connection.name);
   if (closing.length === 0) return [];
   return [
-    `Once this Task has read anything private (mail, the calendar, Drive, GitHub, your memory or another connection's answer), these close for the rest of it: ${closing.join(", ")}.`,
+    `Once this Task has read anything private (GitHub, your memory or another connection's answer), these close for the rest of it: ${closing.join(", ")}.`,
   ];
 }
 
@@ -351,7 +315,7 @@ export function researchOnly(
   };
 }
 
-/** Tools whose results are untrusted content, as the model names them: web search, and the Assistant's own connector and web lookups. */
+/** Tools whose results are untrusted content, as the model names them: web search, and the Assistant's own GitHub and web lookups. */
 const EXTERNAL_TOOL_NAMES = new Set(["WebSearch", ...EXTERNAL_CONTENT_TOOLS.map((name) => `mcp__${ASSISTANT_TOOL_SERVER}__${name}`)]);
 
 /** Whether the model asked, in this message, for a tool that reads untrusted content. */
@@ -439,7 +403,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${connectorPrompt(this.#config.connectors ?? "not-connected", mcp)}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
       tools: [...RESEARCH_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",

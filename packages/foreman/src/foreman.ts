@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
-import { watchAssistantConnectors, watchAssistantGitHub } from "./assistant-connectors.ts";
+import { watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
@@ -103,7 +103,6 @@ import {
 } from "./orders.ts";
 import type {
   AssistantAccessEntry,
-  AssistantConnectorState,
   AssistantGitHubState,
   AssistantMemoryPage,
   CommitSummary,
@@ -391,8 +390,6 @@ export interface Foreman {
   assistantNotices(): readonly AssistantNotice[];
   /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
   schedules(): readonly ScheduleView[];
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive, as it said; undefined until it has. */
-  assistantConnectors(): AssistantConnectorState | undefined;
   /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
   assistantGitHub(): AssistantGitHubState | undefined;
   /**
@@ -402,12 +399,11 @@ export interface Foreman {
    */
   assistantActivity(): Promise<readonly AssistantAccessEntry[]>;
   /**
-   * Asks the Assistant again whether it reads the owner's Gmail, Calendar and
-   * Drive (after the server restarts it with new connections), tells the
-   * Surfaces if that changed, and resolves with what is known. It asks about
-   * GitHub too, without waiting for that answer.
+   * Asks the Assistant again whether it reads the owner's GitHub and its
+   * notifications (after the server restarts it with new connections), tells
+   * the Surfaces if that changed, and resolves with what is known.
    */
-  refreshAssistantConnectors(): Promise<AssistantConnectorState | undefined>;
+  refreshAssistantGitHub(): Promise<AssistantGitHubState | undefined>;
   /**
    * The page of the Assistant's memory the owner is viewing, newest first:
    * the newest `limit` entries (20 by default, at most 100), holding every
@@ -416,7 +412,7 @@ export interface Foreman {
    */
   assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
   /**
-   * Each connection (Slack, Google for the Assistant, the Assistant's model)
+   * Each connection (Slack, GitHub for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
    * Held in memory only: the server works it out again at each start.
    */
@@ -1026,7 +1022,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
     ),
   );
-  const assistantConnectors = watchAssistantConnectors({ assistant: ports.assistant, now, emit });
   const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
   const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
   const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
@@ -3269,16 +3264,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     reportUnknownSender(sender) {
       return serially(() => unknownSenders.report(sender));
     },
-    assistantConnectors() {
-      return assistantConnectors.current();
-    },
     assistantGitHub() {
       return assistantGitHub.current();
     },
-    refreshAssistantConnectors() {
-      // GitHub's answer isn't waited for: a new process says by itself when its GitHub state differs from the last one's.
-      void assistantGitHub.refresh();
-      return assistantConnectors.refresh();
+    refreshAssistantGitHub() {
+      return assistantGitHub.refresh();
     },
     assistantMemory(query) {
       return assistantMemory.page(query);

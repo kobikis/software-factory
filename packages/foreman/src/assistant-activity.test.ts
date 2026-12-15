@@ -12,7 +12,7 @@ import { createFakePorts } from "./fakes/index.ts";
 import { createForeman, type AssistantAccessEntry, type ForemanEvent } from "./index.ts";
 
 function entry(fields: Partial<AssistantAccessEntry>): AssistantAccessEntry {
-  return { at: "2026-12-04T10:00:00.000Z", source: "task", sourceId: "t1", tool: "gmail_search", query: "invoice", results: 2, ...fields };
+  return { at: "2026-12-04T10:00:00.000Z", source: "task", sourceId: "t1", tool: "github_search", query: "invoice", results: 2, ...fields };
 }
 
 function factory() {
@@ -71,11 +71,11 @@ const TASKS: AssistantTaskView[] = [
 
 describe("the summary both Surfaces show", () => {
   it.each<[Partial<AssistantAccessEntry>, string]>([
-    [{ tool: "gmail_search", query: "invoice", results: 2 }, "Gmail search “invoice”: 2 results"],
-    [{ tool: "gmail_search", query: "", results: 1 }, "Gmail search (everything): 1 result"],
-    [{ tool: "calendar_events", query: "2026-12-04T00:00:00.000Z → 2026-12-05T00:00:00.000Z", results: 0 }, "Calendar listing “2026-12-04T00:00:00.000Z → 2026-12-05T00:00:00.000Z”: no results"],
-    [{ tool: "drive_search", query: "plan", results: 3 }, "Drive search “plan”: 3 results"],
-    [{ tool: "drive_read", query: "f1", results: 1 }, "Drive read “f1”: 1 result"],
+    [{ tool: "github_search", query: "invoice", results: 2 }, "GitHub search “invoice”: 2 results"],
+    [{ tool: "github_search", query: "", results: 1 }, "GitHub search (everything): 1 result"],
+    [{ tool: "github_ci", query: "acme/app · PR #7", results: 0 }, "GitHub CI “acme/app · PR #7”: no results"],
+    [{ tool: "github_file", query: "acme/app:README.md", results: 3 }, "GitHub file “acme/app:README.md”: 3 results"],
+    [{ tool: "github_read", query: "acme/app#1", results: 1 }, "GitHub issue or PR “acme/app#1”: 1 result"],
     [{ tool: "web_fetch", query: "https://example.com/a", results: 0, outcome: "failed" }, "Web page “https://example.com/a”: failed"],
     [{ tool: "memory_recall", query: "pizza", results: 0, outcome: "not-connected" }, "Memory recall “pizza”: not connected"],
     [{ tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: '{"query":"plans"}', results: 1 }, 'MCP notes · search_notes “{"query":"plans"}”: succeeded'],
@@ -100,36 +100,32 @@ describe("the summary both Surfaces show", () => {
 
   it("groups lookups by what they were for, newest first, keeping each group's own order", () => {
     const entries = [
-      entry({ sourceId: "t2", at: "2026-12-04T10:00:00.000Z", tool: "drive_read" }),
+      entry({ sourceId: "t2", at: "2026-12-04T10:00:00.000Z", tool: "github_read" }),
       entry({ source: "heartbeat", sourceId: "h1", at: "2026-12-04T09:45:00.000Z" }),
-      entry({ sourceId: "t2", at: "2026-12-04T09:40:00.000Z", tool: "drive_search" }),
+      entry({ sourceId: "t2", at: "2026-12-04T09:40:00.000Z", tool: "github_file" }),
       entry({ sourceId: "t1", at: "2026-12-04T09:00:00.000Z" }),
     ];
     expect(assistantActivityGroups(entries, TASKS).map((group) => [group.title, group.entries.map((one) => one.tool)])).toEqual([
-      ["Task t2", ["drive_read", "drive_search"]],
-      ["Heartbeat (urgent check)", ["gmail_search"]],
-      ["Task: Find the November invoice from Dana", ["gmail_search"]],
+      ["Task t2", ["github_read", "github_file"]],
+      ["Heartbeat (urgent check)", ["github_search"]],
+      ["Task: Find the November invoice from Dana", ["github_search"]],
     ]);
   });
 
   it("filters by tool", () => {
-    const entries = [entry({ tool: "drive_read" }), entry({ tool: "gmail_search" })];
-    expect(assistantActivityGroups(entries, TASKS, { tool: "drive_read" }).flatMap((group) => group.entries.map((one) => one.tool))).toEqual(["drive_read"]);
+    const entries = [entry({ tool: "github_read" }), entry({ tool: "github_search" })];
+    expect(assistantActivityGroups(entries, TASKS, { tool: "github_read" }).flatMap((group) => group.entries.map((one) => one.tool))).toEqual(["github_read"]);
   });
 
   it("offers a filter for each tool and each MCP connection, the owner's and any in the log, and filters by connection", () => {
     const entries = [
       entry({ tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: "{}" }),
       entry({ tool: "mcp_call", mcp: { connection: "old-crm", tool: "find" }, query: "{}" }),
-      entry({ tool: "gmail_search" }),
+      entry({ tool: "github_search" }),
     ];
 
     const filters = assistantActivityFilters(entries, ["notes", "tasks"]);
     expect(filters.map((filter) => filter.label)).toEqual([
-      "Gmail search",
-      "Calendar listing",
-      "Drive search",
-      "Drive read",
       "GitHub search",
       "GitHub issue or PR",
       "GitHub file",
@@ -145,14 +141,14 @@ describe("the summary both Surfaces show", () => {
     ]);
     const notes = filters.find((filter) => filter.label === "MCP: notes")!.value;
     expect(assistantActivityGroups(entries, TASKS, assistantActivityFilter(notes)).flatMap((group) => group.entries.map((one) => one.mcp?.tool))).toEqual(["search_notes"]);
-    expect(assistantActivityFilter("gmail_search")).toEqual({ tool: "gmail_search" });
+    expect(assistantActivityFilter("github_search")).toEqual({ tool: "github_search" });
     expect(assistantActivityFilter("")).toEqual({});
     expect(assistantActivityFilter("rm -rf")).toEqual({});
   });
 
   it("filters to one Task's lookups, as a Task's link to them asks", () => {
     const entries = [
-      entry({ sourceId: "t2", tool: "drive_read" }),
+      entry({ sourceId: "t2", tool: "github_read" }),
       entry({ source: "heartbeat", sourceId: "t1" }),
       entry({ sourceId: "t1", tool: "web_search", query: "toml parsers" }),
     ];
@@ -169,6 +165,6 @@ describe("the summary both Surfaces show", () => {
     const entries = Array.from({ length: 12 }, (_, index) => entry({ sourceId: "t1", query: `q${index}` }));
     const latest = latestAssistantActivity(entries, TASKS);
     expect(latest).toHaveLength(10);
-    expect(latest[0]).toEqual({ entry: entries[0], title: "Task: Find the November invoice from Dana", line: "Gmail search “q0”: 2 results" });
+    expect(latest[0]).toEqual({ entry: entries[0], title: "Task: Find the November invoice from Dana", line: "GitHub search “q0”: 2 results" });
   });
 });

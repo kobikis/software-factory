@@ -17,14 +17,13 @@ async function factory() {
 }
 
 describe("Connections", () => {
-  it("starts with Claude for the factory, Slack, Telegram, Google and GitHub for the Assistant and the Assistant's model, none connected", async () => {
+  it("starts with Claude for the factory, Slack, Telegram, GitHub for the Assistant and the Assistant's model, none connected", async () => {
     const { foreman } = await factory();
 
     expect(foreman.connections()).toEqual([
       { name: "factory-claude", state: "not-connected", details: {} },
       { name: "slack", state: "not-connected", details: {} },
       { name: "telegram", state: "not-connected", details: {} },
-      { name: "google-assistant", state: "not-connected", details: {} },
       { name: "github-assistant", state: "not-connected", details: {} },
       { name: "assistant-model", state: "not-connected", details: {} },
     ]);
@@ -80,7 +79,7 @@ describe("Connections", () => {
 
   it("records what the factory finds by itself only when it changes the card", async () => {
     const { foreman, events } = await factory();
-    const refused = { name: "google-assistant", state: "needs-attention", problem: "Google refused the Assistant's access." } as const;
+    const refused = { name: "github-assistant", state: "needs-attention", problem: "GitHub refused the Assistant's token." } as const;
 
     await foreman.setConnectionState(refused, "refused", { onlyIfChanged: true });
     await foreman.setConnectionState(refused, "refused", { onlyIfChanged: true });
@@ -101,16 +100,16 @@ describe("Connections", () => {
   it("drops the details, problem and env variables the new state doesn't carry", async () => {
     const { foreman } = await factory();
     await foreman.setConnectionState({
-      name: "google-assistant",
+      name: "github-assistant",
       state: "needs-attention",
-      details: { account: "owner@example.com" },
-      problem: "Google refused the stored grant.",
+      details: { login: "owner" },
+      problem: "GitHub refused the stored token.",
     }, "changed");
 
-    await foreman.setConnectionState({ name: "google-assistant", state: "not-connected" }, "changed");
+    await foreman.setConnectionState({ name: "github-assistant", state: "not-connected" }, "changed");
 
-    expect(named(foreman, "google-assistant")).toEqual({
-      name: "google-assistant",
+    expect(named(foreman, "github-assistant")).toEqual({
+      name: "github-assistant",
       state: "not-connected",
       details: {},
       changedAt: "2026-12-04T10:00:00.000Z",

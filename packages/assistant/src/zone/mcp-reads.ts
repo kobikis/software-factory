@@ -11,9 +11,23 @@ import {
   type MailQuery,
   type McpReadResult,
 } from "../gateway-protocol.ts";
-import { NotConnectedError, type Connectors } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import type { McpFetchFn } from "./mcp-gateway.ts";
+
+export type { CalendarEvent, CalendarRange, MailMessage, MailQuery };
+
+/** The owner's mail as the heartbeat, the digest and a skip check read it. */
+export interface MailConnector {
+  /** Messages matching the query, newest first. Reading never marks them read. */
+  search(query: MailQuery): Promise<readonly MailMessage[]>;
+}
+
+/** The owner's calendar as the heartbeat and the digest read it. */
+export interface CalendarConnector {
+  /** Events in the range, soonest first. */
+  events(range: CalendarRange): Promise<readonly CalendarEvent[]>;
+}
 
 /**
  * The model-free reads of the owner's mail and calendar (spec #225), for
@@ -87,26 +101,41 @@ export function gatewayMcpReads(post: McpFetchFn, gatewayUrl: string, key: strin
 }
 
 /**
- * The reads over the built-in demo connectors (ASSISTANT_CONNECTORS=demo),
- * answered as if through MCP connections named `gmail-demo` and
- * `calendar-demo` with their tools On, so the demo's heartbeat reads its
- * made-up mail and meeting the way the real one reads Google's.
+ * The reads over a fixed mailbox and calendar, for tests: answered as if
+ * through MCP connections named `gmail` and `calendar` with their tools On,
+ * with the arguments the gateway would send. Mail matches the query's
+ * sender, words, unread and since the way Gmail's search would; events are
+ * those starting in the range.
  */
-export function connectorMcpReads(connectors: Connectors): McpReads {
+export function inMemoryMcpReads(world: { readonly mail?: readonly MailMessage[]; readonly events?: readonly CalendarEvent[] } = {}): McpReads {
+  const mail = structuredClone(world.mail ?? []);
+  const events = structuredClone(world.events ?? []);
+  const has = (haystack: string, words: string | undefined) =>
+    (words ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((word) => word !== "")
+      .every((word) => haystack.toLowerCase().includes(word));
   return {
     mail: async (query) => ({
       ok: true,
-      connection: "gmail-demo",
+      connection: "gmail",
       tool: GMAIL_MCP_SEARCH_TOOL,
       arguments: gmailSearchArguments(query),
-      items: await connectors.mail.search(query),
+      items: mail
+        .filter((message) => has(`${message.from} ${message.subject} ${message.snippet}`, query.text))
+        .filter((message) => !query.from || message.from.toLowerCase().includes(query.from.toLowerCase()))
+        .filter((message) => !query.unreadOnly || message.unread)
+        .filter((message) => !query.since || message.receivedAt >= query.since)
+        .toSorted((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+        .slice(0, query.limit ?? 20),
     }),
     calendar: async (range) => ({
       ok: true,
-      connection: "calendar-demo",
+      connection: "calendar",
       tool: CALENDAR_MCP_LIST_TOOL,
       arguments: calendarListArguments(range),
-      items: await connectors.calendar.events(range),
+      items: events.filter((event) => event.start >= range.from && event.start < range.to).toSorted((a, b) => a.start.localeCompare(b.start)),
     }),
   };
 }

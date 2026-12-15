@@ -87,7 +87,7 @@ describe("the Assistant's order_status tool", () => {
     expect(parseToAssistant({ type: "OrderStatusAnswered", requestId: "r1" })).toBeUndefined();
     expect(parseToAssistant({ type: "OrderStatusAnswered", requestId: "", text: "x" })).toBeUndefined();
     // The tool takes an Order id and nothing that could decide or change anything.
-    const tool = assistantTools({ connectors: undefined as never, recall: async () => [], orderStatus: async () => STATUS }).find((candidate) => candidate.name === "order_status")!;
+    const tool = assistantTools({ recall: async () => [], orderStatus: async () => STATUS }).find((candidate) => candidate.name === "order_status")!;
     const schema = tool.inputSchema as unknown as { shape?: object };
     expect(Object.keys(schema.shape ?? schema)).toEqual(["order_id"]);
   });

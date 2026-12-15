@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { FromAssistant, TaskCost } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
-import { InMemoryConnectors } from "./connectors.ts";
 import {
   FileAssistantMemory,
   InMemoryAssistantMemory,
@@ -22,11 +21,11 @@ const COST: TaskCost = {
   estimatedUsd: 0.01,
 };
 
-/** A runtime that answers "Findings on <text>", and reads untrusted content first when the text says "read mail". */
+/** A runtime that answers "Findings on <text>", and reads untrusted content first when the text says "read the web". */
 const scripted: AssistantRuntime = {
   async research(text, reportCost, lookups) {
-    if (/read mail/.test(text))
-      await lookups.connectors.mail.search({ text: "bank" });
+    if (/read the web/.test(text))
+      lookups.readExternal?.();
     reportCost(COST);
     return `Findings on ${text}`;
   },
@@ -41,7 +40,6 @@ function zoneWith(
   const zone = createAssistant({
     runtime,
     memory,
-    connectors: new InMemoryConnectors(),
     // Each Task a minute after the last.
     now: () => new Date((clock += 60_000)),
     send: (message) => sent.push(message),
@@ -144,7 +142,6 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
     });
     const recallToml = async () => {
       const tool = assistantTools({
-        connectors: new InMemoryConnectors(),
         recall: (query, limit) => recall(memory, query, limit),
       }).find((candidate) => candidate.name === "memory_recall")!;
       const result = await tool.handler({ query: "toml" } as never, undefined);
@@ -273,7 +270,7 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
     await zone.handle({
       type: "StartTask",
       taskId: "t1",
-      text: "read mail from the bank",
+      text: "read the web about the bank",
     });
     await zone.handle({
       type: "StartTask",

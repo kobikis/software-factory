@@ -580,11 +580,12 @@ describe("the Order's conversation in its Slack thread", () => {
     const reply = slack.messages().at(-1)!.text;
     expect(reply).toContain("*Connections*");
     expect(reply).toContain("Slack: Connected as @factory in Acme, posting in #factory");
-    expect(reply).toContain("Google for the Assistant: Not connected");
+    expect(reply).toContain("GitHub for the Assistant: Not connected");
+    expect(reply).not.toContain("Google for the Assistant");
     expect(reply).toContain("The Assistant's model: Set in the env file, canned answers (no model)");
     // Each connection on its own side's settings page.
     expect(reply).toContain(
-      "Connect or disconnect them in the factory UI: Claude for the factory on `/settings/factory`; Google for the Assistant, GitHub for the Assistant and the Assistant's model on `/settings/assistant`; Slack and Telegram on `/settings`.",
+      "Connect or disconnect them in the factory UI: Claude for the factory on `/settings/factory`; GitHub for the Assistant and the Assistant's model on `/settings/assistant`; Slack and Telegram on `/settings`.",
     );
   });
 

@@ -75,20 +75,10 @@ export {
   connectionDetailRows,
   connectionSummary,
   factoryClaudeNotice,
-  googleTestingWarning,
   PERSONAL_USE_ONLY,
   slackReinstallHint,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
-export {
-  GOOGLE_ASSISTANT_PERMISSIONS,
-  GOOGLE_CONNECT_OUTCOMES,
-  GOOGLE_PERMISSIONS_PAGE,
-  GOOGLE_SETUP_LINKS,
-  googleConnectMessage,
-  isGoogleConnectOutcome,
-} from "./google-connection.ts";
-export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
   GITHUB_ASSISTANT_PERMISSIONS,
   GITHUB_CHECKED_PERMISSIONS,
@@ -277,9 +267,11 @@ export {
   assertConnectionSecretValue,
   CONNECTION_SECRET_NAMES,
   connectionSecretValueProblem,
+  forgetRetiredConnectionSecrets,
   isConnectionSecretName,
   MCP_CONNECTION_SECRET_KINDS,
   mcpConnectionSecretName,
+  RETIRED_CONNECTION_SECRET_NAMES,
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,

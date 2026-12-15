@@ -12,7 +12,7 @@ export function gatewayBase(gatewayUrl: string): string {
   const url = loopbackHttpUrl(gatewayUrl) ?? inContainer(gatewayUrl);
   if (url === undefined) {
     throw new Error(
-      `The Assistant reaches Google and Claude only through its Assistant gateway on this machine (http on 127.0.0.1, localhost or [::1]), or from its container at ${GATEWAY_CONTAINER_URL}.`,
+      `The Assistant reaches GitHub, its MCP connections and Claude only through its Assistant gateway on this machine (http on 127.0.0.1, localhost or [::1]), or from its container at ${GATEWAY_CONTAINER_URL}.`,
     );
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;

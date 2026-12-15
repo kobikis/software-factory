@@ -1,6 +1,5 @@
 import { join } from "node:path";
 import type { TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
-import type { Connectors } from "./connectors.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -8,12 +7,11 @@ import type { RememberedTask } from "./memory.ts";
 import type { WebPage } from "../web-fetch.ts";
 
 /**
- * What the model may look things up in for one Task: the owner's Gmail,
- * Calendar and Drive and GitHub (read-only), its own memory, and the public web. Each
+ * What the model may look things up in for one Task: the owner's GitHub
+ * (read-only), its MCP connections' tools, its own memory, and the public web. Each
  * Task gets its own, so the access log knows which Task every lookup was for.
  */
 export interface Lookups {
-  readonly connectors: Connectors;
   /** The owner's GitHub, read-only. Without it, no GitHub tools. */
   readonly github?: GitHubConnector | undefined;
   /** The owner's GitHub notifications, read-only. Without them, no `github_notifications` tool. */
@@ -50,9 +48,9 @@ export interface Lookups {
   /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
   readonly web?: ((url: string) => Promise<WebPage>) | undefined;
   /**
-   * Tells the Task it read untrusted content (mail, the calendar, Drive or
+   * Tells the Task it read untrusted content (GitHub, an MCP tool's answer or
    * the web), so what it remembers of the Task is marked as coming from
-   * external content. Its connectors and `web` already say so when used; a
+   * external content. Its lookups and `web` already say so when used; a
    * runtime calls this for what doesn't go through them, such as web search.
    */
   readonly readExternal?: (() => void) | undefined;

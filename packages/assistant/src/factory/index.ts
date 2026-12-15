@@ -23,8 +23,7 @@ export {
 export type { AssistantContainerNames, AssistantContainers, AssistantContainerSpec } from "./assistant-container.ts";
 export { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv } from "./process-gateway.ts";
 export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";
-export type { AssistantConnectorReason, AssistantRuntimeName } from "../protocol.ts";
-export { GOOGLE_IDENTITY_SCOPES, GOOGLE_READ_ONLY_SCOPES } from "../google-scopes.ts";
+export type { AssistantRuntimeName } from "../protocol.ts";
 export { assistantSettingsFromEnv } from "../assistant-settings.ts";
 export { githubOAuthScopes, githubRequestHeaders } from "../gateway-protocol.ts";
 

@@ -4,7 +4,6 @@ import { startGateway } from "../gateway/gateway.ts";
 import type { FromAssistant } from "../protocol.ts";
 import { InMemoryAccessLog } from "./access-log.ts";
 import { createAssistant } from "./assistant.ts";
-import { NO_CONNECTORS } from "./connectors.ts";
 import { githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 import {
   GatewayGitHubNotifications,
@@ -52,7 +51,6 @@ function setup(githubNotifications: GitHubNotificationsConnector | undefined) {
         throw new Error("A heartbeat never calls the model.");
       },
     },
-    connectors: NO_CONNECTORS,
     ...(githubNotifications !== undefined && { githubNotifications }),
     memory,
     accessLog,

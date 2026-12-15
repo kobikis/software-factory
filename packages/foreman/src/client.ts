@@ -110,18 +110,9 @@ export {
   connectionDetailRows,
   connectionSummary,
   factoryClaudeNotice,
-  googleTestingWarning,
   PERSONAL_USE_ONLY,
   slackReinstallHint,
 } from "./connection-view.ts";
-export {
-  GOOGLE_ASSISTANT_PERMISSIONS,
-  GOOGLE_CONNECT_OUTCOMES,
-  GOOGLE_SETUP_LINKS,
-  googleConnectMessage,
-  isGoogleConnectOutcome,
-} from "./google-connection.ts";
-export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
   GITHUB_ASSISTANT_PERMISSIONS,
   GITHUB_CHECKED_PERMISSIONS,
@@ -147,7 +138,7 @@ export {
   slackManifestJson,
   slackNewAppUrl,
 } from "./slack-app.ts";
-export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export { assistantReachSummary } from "./assistant-connectors.ts";
 export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
 export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";

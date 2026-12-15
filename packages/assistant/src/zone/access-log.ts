@@ -1,8 +1,8 @@
 import { MCP_READ_NOT_CONNECTED, type McpProposedCall, type McpReadResult } from "../gateway-protocol.ts";
 import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessMcpCall, type AccessSource, type AccessTool } from "../protocol.ts";
-import { NotConnectedError, type CalendarConnector, type Connectors, type MailConnector } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { jsonlStore } from "./jsonl-store.ts";
-import type { McpReads } from "./mcp-reads.ts";
+import type { CalendarConnector, MailConnector, McpReads } from "./mcp-reads.ts";
 import type { Lookups } from "./runtime.ts";
 
 /** How long the access log keeps an entry. */
@@ -245,8 +245,7 @@ export function watchMcpReads(
 }
 
 /**
- * `lookups`, watched: each call (a Gmail search, a Calendar listing, a Drive
- * search or read, a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran,
+ * `lookups`, watched: each call (a GitHub search, issue or PR read, file read or CI report, a GitHub notifications listing, a web page, a memory recall, a web search the runtime ran,
  * a call to an MCP connection's tool)
  * records exactly one entry in `log` for `context` (`watchedLookup`).
  */
@@ -256,35 +255,11 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
   const described = describedQuery;
   const length = (found: readonly unknown[]) => found.length;
   const one = () => 1;
-  const { mail, calendar, drive } = lookups.connectors;
-  const connectors: Connectors = {
-    mail: {
-      search: (query) =>
-        watched(
-          "gmail_search",
-          described(query.text, query.unreadOnly && "unread only", query.since && `since ${query.since}`, query.limit !== undefined && `limit ${query.limit}`),
-          () => mail.search(query),
-          length,
-        ),
-    },
-    calendar: { events: (range) => watched("calendar_events", `${range.from} → ${range.to}`, () => calendar.events(range), length) },
-    drive: {
-      search: (query) =>
-        watched(
-          "drive_search",
-          described(query.text, query.modifiedSince && `modified since ${query.modifiedSince}`, query.limit !== undefined && `limit ${query.limit}`),
-          () => drive.search(query),
-          length,
-        ),
-      read: (fileId) => watched("drive_read", fileId, () => drive.read(fileId), one),
-    },
-  };
   const web = lookups.web;
   const github = lookups.github;
   const githubNotifications = lookups.githubNotifications;
   const callMcp = lookups.callMcp;
   return {
-    connectors,
     ...(callMcp !== undefined && {
       callMcp: (connection: string, tool: string, args: { readonly [key: string]: unknown }) =>
         watchedMcpCall(log, context, { connection, tool }, args, () => callMcp(connection, tool, args), now),

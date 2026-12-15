@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FAKE_MCP_TOOLS, startFakeMcpServer } from "../fake-mcp.ts";
+import { FAKE_GMAIL_MCP_TOOLS, FAKE_MCP_TOOLS, fakeMcpServerFor, startFakeMcpServer } from "../fake-mcp.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
 
 // The factory's side of MCP connections (ADR-0017): the Assistant gateway
@@ -52,8 +52,8 @@ afterEach(async () => {
 const gatewayLaunch = () => launched.filter((record) => record.module.endsWith(join("gateway", "main.ts")));
 const assistantLaunch = () => launched.filter((record) => !record.module.endsWith(join("gateway", "main.ts")));
 
-async function setUp(mode: Mode = "process") {
-  const fake = await startFakeMcpServer();
+async function setUp(mode: Mode = "process", server?: Parameters<typeof startFakeMcpServer>[0]) {
+  const fake = await startFakeMcpServer(server);
   closers.push(() => fake.close());
   const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-assistant-mcp-"))), "assistant");
   const instance = new ProcessAssistant(inMode(mode, { dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "", ASSISTANT_MCP_TEST_BASE: fake.url } }));
@@ -148,6 +148,32 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
   }, 30_000);
 });
 
+describe.each(MODES)("a schedule's skip check, with the Assistant run as a %s", (mode) => {
+  // The owner's MCP connection to Google's Gmail server (spec #225), here the Gmail-shaped fake with one unread mail from ops@example.com.
+  const GMAIL: AssistantMcpConnection = {
+    name: "gmail",
+    url: "https://gmailmcp.googleapis.com/mcp/v1",
+    signIn: "none",
+    enabled: true,
+    tools: [{ name: "search_threads", switch: "on", pinned: FAKE_GMAIL_MCP_TOOLS.find((tool) => tool.name === "search_threads")! }],
+  };
+
+  it("counts unread mail through the Gmail connection's search_threads, without a model", async () => {
+    const { instance } = await setUp(mode, fakeMcpServerFor("gmailmcp.googleapis.com"));
+    instance.setMcpConnections([GMAIL]);
+
+    expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
+    expect(await instance.countUnreadMail({ matching: "nothing like this" })).toBe(0);
+  }, 30_000);
+
+  it("can't count while search_threads is at Ask, so the factory lets the run go ahead", async () => {
+    const { instance } = await setUp(mode, fakeMcpServerFor("gmailmcp.googleapis.com"));
+    instance.setMcpConnections([{ ...GMAIL, tools: [{ ...GMAIL.tools[0]!, switch: "ask" }] }]);
+
+    await expect(instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow(/search_threads/);
+  }, 30_000);
+});
+
 describe("MCP connections and the Assistant gateway", () => {
   it("sends the gateway the whole set over IPC whenever it changes, and the gateway lists by the new set", async () => {
     const { instance } = await setUp();
@@ -175,7 +201,7 @@ describe("MCP connections and the Assistant gateway", () => {
 
   it("starts the Assistant again with a gateway when it ran without one and the owner adds a connection", async () => {
     const { instance } = await setUp();
-    await instance.connectors();
+    await instance.github();
     expect(gatewayLaunch()).toEqual([]);
 
     instance.setMcpConnections([NOTES]);

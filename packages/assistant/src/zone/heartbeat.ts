@@ -1,5 +1,6 @@
 import type { HeartbeatMessage } from "../protocol.ts";
-import { NotConnectedError, type CalendarConnector, type CalendarEvent, type MailConnector, type MailMessage } from "./connectors.ts";
+import type { CalendarConnector, CalendarEvent, MailConnector, MailMessage } from "./mcp-reads.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import {
   GitHubNotificationsRefusedError,
   MENTION_REASONS,
