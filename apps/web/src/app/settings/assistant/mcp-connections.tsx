@@ -27,12 +27,14 @@ import {
 } from "@software-factory/foreman/client";
 import { ChevronDown, ChevronRight, CircleAlert, Cpu, KeyRound } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { CollapseButton } from "@/components/collapse-button";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useCollapsed } from "@/hooks/use-collapsed";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
@@ -56,36 +58,6 @@ type SignInOutcome = keyof typeof MCP_SIGN_IN_OUTCOME_MESSAGES;
 
 /** Where this browser remembers which connection cards the owner collapsed. */
 const COLLAPSED_KEY = "sf.mcp.collapsed";
-
-/** The connection cards collapsed in this browser. */
-function collapsedNames(): string[] {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
-    return Array.isArray(saved) ? saved.filter((entry): entry is string => typeof entry === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/** Whether a connection's card is collapsed to its header, remembered in this browser; open by default. */
-function useCollapsed(name: string): [boolean, (collapsed: boolean) => void] {
-  const [collapsed, setCollapsed] = useState(false);
-  useEffect(() => {
-    setCollapsed(collapsedNames().includes(name));
-  }, [name]);
-  return [
-    collapsed,
-    (next) => {
-      setCollapsed(next);
-      try {
-        const others = collapsedNames().filter((entry) => entry !== name);
-        localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next ? [...others, name] : others));
-      } catch {
-        // Not remembered, but still shown.
-      }
-    },
-  ];
-}
 
 /** A collapsed card's one line about its tools: how many are On, Ask and Off. */
 function toolCounts(tools: readonly McpToolView[]): string {
@@ -170,7 +142,7 @@ function StatusBadge({ status }: { status: McpConnectionStatus }) {
 
 function McpConnectionCard({ connection, localModel, signInOutcome }: { connection: McpConnectionView; localModel: boolean; signInOutcome?: SignInOutcome }) {
   const id = useId();
-  const [collapsed, setCollapsed] = useCollapsed(connection.name);
+  const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY, connection.name);
   const [checking, setChecking] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | undefined>();
@@ -195,16 +167,7 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
     <section aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-1.5">
-          <button
-            type="button"
-            aria-expanded={!collapsed}
-            aria-controls={`${id}-body`}
-            aria-label={`${collapsed ? "Expand" : "Collapse"} ${connection.name}`}
-            onClick={() => setCollapsed(!collapsed)}
-            className="mt-px -ml-1 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          >
-            {collapsed ? <ChevronRight aria-hidden className="size-4" /> : <ChevronDown aria-hidden className="size-4" />}
-          </button>
+          <CollapseButton name={connection.name} collapsed={collapsed} controls={`${id}-body`} onChange={setCollapsed} />
           <div className="flex min-w-0 flex-col gap-1">
             <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
               {connection.name}
