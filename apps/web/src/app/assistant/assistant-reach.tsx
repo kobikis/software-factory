@@ -1,13 +1,13 @@
 "use client";
 
-import { assistantConnectorsSummary } from "@software-factory/foreman/client";
+import { assistantReachSummary } from "@software-factory/foreman/client";
 import { ShieldCheck } from "lucide-react";
 import { useForemanOrders } from "@/hooks/use-foreman";
 
-/** What the Assistant can do, with whether its Gmail, Calendar and Drive are connected, as its own process says. */
+/** What the Assistant can do, naming the MCP connections it reaches mail, the calendar and other services through (spec #225). */
 export function AssistantReach() {
-  const { assistantConnectors } = useForemanOrders();
-  const { status, hint } = assistantConnectorsSummary(assistantConnectors);
+  const { mcpConnections } = useForemanOrders();
+  const { status, hint } = assistantReachSummary(mcpConnections);
 
   return (
     <section

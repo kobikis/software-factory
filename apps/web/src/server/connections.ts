@@ -18,14 +18,12 @@ import {
   type AssistantIsolationChoice,
   type AssistantModelId,
   type AssistantSettingVariable,
-  type AssistantConnectorState,
   type AssistantGitHubState,
   type AssistantModelConnectionDetails,
   type AssistantRuntime,
   type ConnectionName,
   type ConnectionReport,
   type GitHubAssistantConnectionDetails,
-  type GoogleAssistantConnectionDetails,
   type ConnectionSecretName,
   type ConnectionSecrets,
   type FactoryClaudeCredential,
@@ -62,12 +60,6 @@ export const CONNECTION_VALUES: Readonly<Record<ConnectionName, readonly Connect
   ],
   // The paired owner isn't among them: it's kept in the Keychain even when the env file sets the token (README "Telegram").
   telegram: [{ env: "TELEGRAM_BOT_TOKEN", secret: TELEGRAM_BOT_SECRET }],
-  "google-assistant": [
-    { env: "ASSISTANT_GOOGLE_CLIENT_ID", secret: "google-assistant-client-id" },
-    { env: "ASSISTANT_GOOGLE_CLIENT_SECRET", secret: "google-assistant-client-secret" },
-    { env: "ASSISTANT_GOOGLE_REFRESH_TOKEN", secret: "google-assistant-refresh" },
-    { env: "ASSISTANT_CONNECTORS" },
-  ],
   // The Assistant's own fine-grained token, which only its Assistant gateway gets. ASSISTANT_CONNECTORS=demo gives it made-up issues instead.
   "github-assistant": [{ env: "ASSISTANT_GITHUB_TOKEN", secret: "github-assistant-token" }, { env: "ASSISTANT_CONNECTORS" }],
   "assistant-model": [
@@ -125,7 +117,6 @@ const REQUIRED: Readonly<Record<ConnectionName, readonly string[]>> = {
   "factory-claude": [],
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
   telegram: ["TELEGRAM_BOT_TOKEN"],
-  "google-assistant": ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
   "github-assistant": ["ASSISTANT_GITHUB_TOKEN"],
   "assistant-model": [],
 };
@@ -340,33 +331,6 @@ export interface SlackStateOptions {
   readonly ownerName?: string;
 }
 
-/** The Assistant's Google grant's non-secret facts, kept beside its refresh token. */
-export interface GoogleGrant {
-  /** The Google account that gave it. */
-  readonly account: string;
-  /** The read-only scopes Google granted. */
-  readonly scopes: readonly string[];
-  /** ISO-8601: when it was given. */
-  readonly grantedAt: string;
-}
-
-export interface GoogleStateFacts {
-  readonly grant?: GoogleGrant;
-  /** The owner said the client's consent screen is in Testing, where Google ends grants after 7 days. */
-  readonly testing?: boolean;
-  /** What the running Assistant says it reads: the card never claims more. */
-  readonly assistantConnectors?: AssistantConnectorState;
-  /** Why the running Assistant says it isn't connected although it has Google access: its Assistant gateway is down. */
-  readonly assistantConnectorsReason?: "gateway-down";
-}
-
-/** The card's words when the Assistant gateway is down: nothing hands the Assistant the token instead. */
-const GATEWAY_DOWN_PROBLEM =
-  "The Assistant gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.";
-
-/** How long Google keeps a grant from a consent screen in Testing. */
-export const TESTING_GRANT_MS = 7 * 24 * 60 * 60 * 1000;
-
 /** Slack's state: the fake Slack, the env file's values, or the Keychain's; with the scopes its app lacks, if any. */
 export function slackState(resolved: ResolvedConnections, options: SlackStateOptions = {}): ConnectionReport {
   const owner = slackOwnerDetails(resolved.slackOwner, options.ownerName);
@@ -417,58 +381,6 @@ export interface TelegramStateFacts {
 /** Telegram's state: the env file's token, or the Keychain's, with the bot and its paired owner once it started. */
 export function telegramState(connection: ResolvedConnection, facts: TelegramStateFacts = {}): ConnectionReport {
   return { name: "telegram", ...common("telegram", connection, facts.details ?? {}, facts.problem) };
-}
-
-/**
- * Google for the Assistant's state. Its client may be saved before it is
- * connected; once connected it shows the account and scopes of the grant,
- * and when Google ends the grant if the consent screen is in Testing. It
- * follows what the running Assistant says: if Google refused its token, or
- * the Assistant says it isn't connected although a grant is kept, it needs
- * attention (Reconnect).
- */
-export function googleState(connection: ResolvedConnection, facts: GoogleStateFacts = {}): ConnectionReport {
-  const name = "google-assistant" as const;
-  if (connection.values.ASSISTANT_CONNECTORS === "demo") {
-    return { name, state: "from-env", details: { demo: true }, envVariables: setVariables(connection) };
-  }
-  const refused = facts.assistantConnectors === "refused";
-  // A grant is kept, but the Assistant's process runs without it.
-  const unused = facts.assistantConnectors === "not-connected" && connection.values.ASSISTANT_GOOGLE_REFRESH_TOKEN !== undefined;
-  // ...because the Assistant gateway that holds it is down.
-  const gatewayDown = unused && facts.assistantConnectorsReason === "gateway-down";
-  if (connection.source === "env") {
-    const problem = refused
-      ? "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there."
-      : gatewayDown
-        ? GATEWAY_DOWN_PROBLEM
-        : unused
-          ? "The Assistant says it isn't connected to Google, although the env file sets its token. Check ASSISTANT_GOOGLE_API_BASE and the server log, then restart the factory."
-          : undefined;
-    return { name, ...common(name, connection, {}, problem) };
-  }
-  const { ASSISTANT_GOOGLE_CLIENT_ID: clientId, ASSISTANT_GOOGLE_CLIENT_SECRET: clientSecret, ASSISTANT_GOOGLE_REFRESH_TOKEN: refreshToken } = connection.values;
-  const client = clientId !== undefined && clientSecret !== undefined;
-  const testing = facts.testing === true;
-  if (connection.source === "keychain" && client && refreshToken === undefined) {
-    return { name, state: "not-connected", details: { client: true, ...(testing && { testing }) } };
-  }
-  const grant = facts.grant;
-  const expiresAt = grant !== undefined && testing ? new Date(Date.parse(grant.grantedAt) + TESTING_GRANT_MS).toISOString() : undefined;
-  const details: GoogleAssistantConnectionDetails = {
-    ...(grant !== undefined && { account: grant.account, scopes: grant.scopes }),
-    ...(client && { client: true }),
-    ...(testing && { testing }),
-    ...(expiresAt !== undefined && !refused && !unused && { expiresAt }),
-  };
-  const problem = refused
-    ? "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one."
-    : gatewayDown
-      ? GATEWAY_DOWN_PROBLEM
-      : unused
-        ? "The Assistant says it isn't connected to Google, although its grant is kept here. Reconnect to give it the grant again."
-        : undefined;
-  return { name, ...common(name, connection, details, problem) };
 }
 
 /** What the card says when GitHub refused the Assistant's token, or its notifications token, while it ran. */

@@ -31,7 +31,7 @@ const PAGES = [
   {
     path: "/settings/assistant",
     heading: "Assistant settings",
-    holds: ["The Assistant's model", "Google for the Assistant", "GitHub for the Assistant", "Assistant skills", "Memory"],
+    holds: ["The Assistant's model", "GitHub for the Assistant", "MCP connections", "Assistant skills", "Memory"],
   },
   { path: "/settings", heading: "General settings", holds: ["Slack", "Telegram", "Appearance"] },
 ];
@@ -72,11 +72,10 @@ test("General settings holds what both sides use, and links to each side's own",
 });
 
 test("the old Settings pages and the Assistant's Memory tab go to their new place", async ({ page, baseURL }) => {
-  // Connections: most of its cards are the Assistant's; a query (Google's outcome) comes along, and the Google card reads it.
-  await page.goto("/settings/connections?google=denied");
+  // Connections: most of its cards are the Assistant's, and its query comes along.
+  await page.goto("/settings/connections?from=bookmark");
   await expect(page.getByRole("heading", { level: 1, name: "Assistant settings" })).toBeVisible();
-  await expect(part(page, "Google for the Assistant").getByRole("alert", { name: "Connect Google" })).toBeVisible();
-  await expect(page).toHaveURL(`${baseURL}/settings/assistant`);
+  await expect(page).toHaveURL(`${baseURL}/settings/assistant?from=bookmark`);
 
   await page.goto("/settings/skills");
   await expect(page).toHaveURL(`${baseURL}/settings/factory#factory-skills`);

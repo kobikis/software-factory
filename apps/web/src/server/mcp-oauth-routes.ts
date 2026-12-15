@@ -1,13 +1,13 @@
 import { SETTINGS_PAGES } from "@software-factory/foreman/client";
 import { NextResponse } from "next/server";
 import { getForeman } from "./foreman";
-import { continueTo, cookie, requestOrigin } from "./google-assistant-routes";
+import { continueTo, cookie, requestOrigin } from "./oauth-callback";
 import { isLoopbackHost } from "./loopback";
 import { isHttps } from "./owner-auth";
 
 /**
- * An OAuth MCP connection's Connect (ADR-0017): start and callback, as the
- * Google card's are. The Foreman keeps the attempt (state, PKCE verifier)
+ * An OAuth MCP connection's Connect (ADR-0017): start and callback. The
+ * Foreman keeps the attempt (state, PKCE verifier)
  * in the server's memory; the browser holds only the attempt's id, in a
  * cookie scoped to these routes, which the callback spends.
  */

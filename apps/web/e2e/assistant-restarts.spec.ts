@@ -268,13 +268,13 @@ test("the owner switches the Assistant to a local model on Ollama and back; it r
     await expect(card.getByRole("radio", { name: /Local \(Ollama\)/ })).toHaveAttribute("aria-checked", "true");
     await expectAccessibleInBothThemes(page);
 
-    // The Assistant answers with the local model, which looked in the (demo) mail with its read-only tool, for $0.
-    const request = `Anything in my mail ${randomUUID()}`;
+    // The Assistant answers with the local model, which recalled its own memory with its read-only tool, for $0.
+    const request = `recall: ${randomUUID()}`;
     await page.goto("/assistant");
     await page.getByLabel("Ask the Assistant").fill(request);
     await page.getByRole("button", { name: "Ask" }).click();
     const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
-    await expect(task).toContainText("[fake ollama llama3.2:3b] From gmail_search:");
+    await expect(task).toContainText("[fake ollama llama3.2:3b] From memory_recall:");
     await expect(task).toContainText("$0.00 · 98 tokens");
     expect(ollama.requests.filter(({ path }) => path === "/api/chat").at(-1)!.body).toContain(request);
 

@@ -1,4 +1,4 @@
-import type { ConnectionChangeReason, ConnectionSecrets, Foreman } from "@software-factory/foreman";
+import { forgetRetiredConnectionSecrets, type ConnectionChangeReason, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
 import { recordConnection, type Env } from "./connection-changes";
 import { effectiveEnv, resolveConnections, slackState, telegramState, type ResolvedConnections, type TelegramStateFacts } from "./connections";
 import type { SlackAttachment } from "./slack";
@@ -26,12 +26,11 @@ export interface FactoryStart {
   readonly attachTelegram?: (foreman: Foreman, env: Env) => Promise<TelegramStateFacts>;
   /**
    * The connections' server sides that report their own state: Claude for the
-   * factory, and the Assistant's (Google, GitHub, the model), which follow the
+   * factory, and the Assistant's (GitHub, the model), which follow the
    * Assistant from then on.
    */
   readonly connectors: (foreman: Foreman) => {
     readonly factoryClaude?: ReportsState;
-    readonly google: ReportsState;
     readonly github?: ReportsState;
     readonly model: ReportsState;
   };
@@ -40,7 +39,8 @@ export interface FactoryStart {
 }
 
 /**
- * Starts the factory with its connections (README "Connections"): works out
+ * Starts the factory with its connections (README "Connections"): deletes
+ * what the retired Google for the Assistant kept (spec #225), works out
  * each connection's values (the env file first, then the Keychain) and hands
  * them on before anything uses them; only then builds the Foreman, whose
  * Assistant process starts with them. It waits for the Assistant to say what
@@ -48,14 +48,16 @@ export interface FactoryStart {
  * state (reason `start`), which never claims more than the Assistant says.
  */
 export async function startFactory(start: FactoryStart): Promise<Foreman> {
+  // Once per start, and harmless when there is nothing left: one it can't delete it tries again next time.
+  await forgetRetiredConnectionSecrets(start.secrets);
   const resolved: ResolvedConnections = await resolveConnections(start.env, start.secrets);
   const env = effectiveEnv(start.env, resolved);
   start.setConnectionEnv(env);
   const foreman = start.foreman();
   await foreman.ready();
-  // The Assistant's process started with the Foreman: what it says it reads is what the Google card shows.
-  await foreman.refreshAssistantConnectors();
-  const { factoryClaude, google, github, model } = start.connectors(foreman);
+  // The Assistant's process started with the Foreman: what it says it reads is what the GitHub card shows.
+  await foreman.refreshAssistantGitHub();
+  const { factoryClaude, github, model } = start.connectors(foreman);
   await factoryClaude?.report("start");
   const slack = await start.attachSlack(foreman, env, { describe: resolved.slack.source === "keychain" });
   await recordConnection(
@@ -70,7 +72,6 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
   );
   const telegram = (await start.attachTelegram?.(foreman, env)) ?? {};
   await recordConnection(foreman, telegramState(resolved.telegram, telegram), "start");
-  await google.report("start");
   await github?.report("start");
   await model.report("start");
   return foreman;

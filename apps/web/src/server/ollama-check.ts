@@ -21,8 +21,8 @@ const PROMPT_TIMEOUT_MS = 90_000;
 /** The tiny prompt a check runs, locally and free. */
 export const LOCAL_CHECK_PROMPT = "Reply with the word OK.";
 
-const TOOLS_WORK = "It can use tools: Gmail, Calendar, Drive and memory lookups, and public web pages until a Task reads something private. No web search.";
-const NO_TOOLS = "It can't use tools, so it answers from the request alone: no Gmail, Calendar, Drive, memory or web pages.";
+const TOOLS_WORK = "It can use tools: GitHub and memory lookups, and public web pages until a Task reads something private. No web search.";
+const NO_TOOLS = "It can't use tools, so it answers from the request alone: no GitHub, memory or web pages.";
 
 function modelsWords(models: readonly string[]): string {
   return models.length === 1 ? `Ollama has 1 model on this machine: ${models[0]}.` : `Ollama has ${models.length} models on this machine: ${models.join(", ")}.`;

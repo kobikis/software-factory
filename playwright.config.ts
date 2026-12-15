@@ -112,7 +112,9 @@ export default defineConfig({
       FACTORY_FAKE_SKILL_SOURCE: "1",
       // Settings → Agents asks a fake Docker, which isn't running: no test runs the docker CLI.
       FACTORY_FAKE_DOCKER: "unreachable",
-      // Made-up mail with one urgent message, and a heartbeat every 3 seconds, so urgent news shows up during the run.
+      // GitHub's made-up repo and notifications for the Assistant, and a heartbeat every 3 seconds. Mail and the
+      // calendar come only through MCP connections (spec #225): tests that need them run a factory of their own
+      // on the fake MCP server (e2e/fake-gmail.ts).
       ASSISTANT_CONNECTORS: "demo",
       FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0.05",
       // Many tests start Orders on the same repo at once; the open-Order limit has its own Foreman tests.
