@@ -151,7 +151,7 @@ test("a card set in the env file is read-only and looks it, on every card, the A
 
 test("a model or budget the env file sets is read-only on its own and names its variable, while the rest of the card works", async ({ page }) => {
   const states: unknown[] = [...STATES];
-  states[2] = {
+  states[1] = {
     name: "assistant-model",
     state: "connected",
     details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1, settingsFromEnv: ["ASSISTANT_MODEL"] },
@@ -178,7 +178,7 @@ test("on Claude, the Assistant's model card keeps Canned in a closed For testing
   // Axe in both themes, twice: up to 29 s on CI's two workers beside the other connection tests.
   test.slow();
   const states: unknown[] = [...STATES];
-  states[2] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
+  states[1] = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } };
   await openStubbed(page, "/settings/assistant", snapshot(states));
 
   const model = card(page, "The Assistant's model");
