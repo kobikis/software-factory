@@ -14,6 +14,12 @@ describe("the Schedules form's command", () => {
     expect(scheduleCommand({ ...EMPTY_SCHEDULE_DRAFT, text: "x", repeat: "weekdays" }).rule).toEqual({ kind: "weekdays", time: "08:00" });
   });
 
+  it("adds Send to only when the owner picks Slack or Telegram", () => {
+    expect(scheduleCommand({ ...EMPTY_SCHEDULE_DRAFT, text: "x" })).not.toHaveProperty("sendTo");
+    expect(scheduleCommand({ ...EMPTY_SCHEDULE_DRAFT, text: "x", sendTo: "slack" }).sendTo).toBe("slack");
+    expect(scheduleCommand({ ...EMPTY_SCHEDULE_DRAFT, text: "x", sendTo: "telegram" }).sendTo).toBe("telegram");
+  });
+
   it("adds the skip check only when it names a sender or words", () => {
     expect(scheduleCommand({ ...EMPTY_SCHEDULE_DRAFT, text: "x", skipFrom: " dana@example.com " }).skipIf).toEqual({ kind: "unread-mail", from: "dana@example.com" });
     expect(scheduleCommand({ ...EMPTY_SCHEDULE_DRAFT, text: "x", skipMatching: "invoice" }).skipIf).toEqual({ kind: "unread-mail", matching: "invoice" });

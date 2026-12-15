@@ -5,6 +5,7 @@ import {
   scheduleWords,
   SKILL_CHANGE_VERBS,
   type AssistantActionItem,
+  type AssistantTaskView,
   type ForemanEvent,
   type InboxItem,
   type OrderSuggestionItem,
@@ -277,8 +278,8 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       case "AssistantTaskStarted":
       case "AssistantTaskFinished":
       case "AssistantTaskFailed": {
-        // Only Tasks asked on Telegram are answered there; the UI's Assistant page shows them all.
-        if (event.task.from !== "telegram") return;
+        // Only Tasks asked on Telegram, and runs of schedules sent to it, are answered there; the UI's Assistant page shows them all.
+        if (!toTelegram(event.task)) return;
         const scheduled = event.task.scheduleId === undefined ? undefined : foreman.schedules().find((schedule) => schedule.id === event.task.scheduleId);
         await send(
           ownerId,
@@ -311,7 +312,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       }
       case "AssistantApprovalChanged": {
         const approval = event.task.approvals?.find((candidate) => candidate.itemId === event.itemId);
-        if (event.task.from !== "telegram" || approval === undefined || !isSettledApproval(approval.status)) return;
+        if (!toTelegram(event.task) || approval === undefined || !isSettledApproval(approval.status)) return;
         await send(ownerId, renderApprovalSettled({ ...approval, status: approval.status }), "how an approved action went");
         return;
       }
@@ -319,6 +320,11 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         // Orders, Gates and the rest stay in the UI and Slack.
         return;
     }
+  }
+
+  /** A Task asked on Telegram, or a run of a schedule made on the Assistant page with Send to Telegram. */
+  function toTelegram(task: AssistantTaskView): boolean {
+    return task.from === "telegram" || task.sendTo === "telegram";
   }
 
   // Events render one at a time, in the order the Foreman emitted them, so the chat reads in order.
