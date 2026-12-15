@@ -7,6 +7,7 @@ import { SettingsSection } from "../settings-section";
 import { AssistantSkills } from "../skills/skill-library";
 import { AssistantMemory } from "./assistant-memory";
 import { McpConnections } from "./mcp-connections";
+import { MorningDigest } from "./morning-digest";
 
 // Where connection secrets are kept is the running server's choice, and the Assistant skills are read from the Brain when the page loads.
 export const dynamic = "force-dynamic";
@@ -23,6 +24,9 @@ export default async function AssistantSettingsPage() {
       <div className="flex max-w-[880px] flex-col gap-5">
         <SecretsNote />
         <Connections on="assistant" />
+        <SettingsSection id="morning-digest" title="Morning digest" description="What the Assistant tells you unasked, first thing on weekdays.">
+          <MorningDigest />
+        </SettingsSection>
         <SettingsSection
           id="mcp-connections"
           title="MCP connections"
