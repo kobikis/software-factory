@@ -15,7 +15,7 @@ export function MorningDigest() {
   const id = useId();
   const { settings } = useForemanOrders();
   const [sending, setSending] = useState(false);
-  if (settings === undefined) return <Skeleton aria-busy="true" aria-label="Loading the morning digest" className="h-10 rounded-lg" />;
+  if (settings === undefined) return <Skeleton role="status" aria-busy="true" aria-label="Loading the morning digest" className="h-10 rounded-lg" />;
   const on = settings.morningDigest;
   async function toggle() {
     setSending(true);
