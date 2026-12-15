@@ -25,7 +25,7 @@ import {
   mcpTokenHeaderText,
   mcpToolInputs,
 } from "@software-factory/foreman/client";
-import { CircleAlert, Cpu, KeyRound } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Cpu, KeyRound } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -53,6 +53,48 @@ const DRIFT_TONES: Readonly<Record<McpToolDriftKind, Tone>> = {
 };
 
 type SignInOutcome = keyof typeof MCP_SIGN_IN_OUTCOME_MESSAGES;
+
+/** Where this browser remembers which connection cards the owner collapsed. */
+const COLLAPSED_KEY = "sf.mcp.collapsed";
+
+/** The connection cards collapsed in this browser. */
+function collapsedNames(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((entry): entry is string => typeof entry === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a connection's card is collapsed to its header, remembered in this browser; open by default. */
+function useCollapsed(name: string): [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => {
+    setCollapsed(collapsedNames().includes(name));
+  }, [name]);
+  return [
+    collapsed,
+    (next) => {
+      setCollapsed(next);
+      try {
+        const others = collapsedNames().filter((entry) => entry !== name);
+        localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next ? [...others, name] : others));
+      } catch {
+        // Not remembered, but still shown.
+      }
+    },
+  ];
+}
+
+/** A collapsed card's one line about its tools: how many are On, Ask and Off. */
+function toolCounts(tools: readonly McpToolView[]): string {
+  if (tools.length === 0) return "No tools";
+  return [...MCP_TOOL_SWITCH_VALUES]
+    .reverse()
+    .map((value) => `${tools.filter((tool) => tool.switch === value).length} ${MCP_TOOL_SWITCH_LABELS[value].label}`)
+    .join(" · ");
+}
 
 /**
  * Connect for an OAuth connection: the factory reads where to sign in and
@@ -128,6 +170,7 @@ function StatusBadge({ status }: { status: McpConnectionStatus }) {
 
 function McpConnectionCard({ connection, localModel, signInOutcome }: { connection: McpConnectionView; localModel: boolean; signInOutcome?: SignInOutcome }) {
   const id = useId();
+  const [collapsed, setCollapsed] = useCollapsed(connection.name);
   const [checking, setChecking] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | undefined>();
@@ -151,11 +194,24 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
   return (
     <section aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
-            {connection.name}
-          </h3>
-          <code className="text-xs break-all text-muted-foreground">{connection.url}</code>
+        <div className="flex min-w-0 items-start gap-1.5">
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            aria-controls={`${id}-body`}
+            aria-label={`${collapsed ? "Expand" : "Collapse"} ${connection.name}`}
+            onClick={() => setCollapsed(!collapsed)}
+            className="mt-px -ml-1 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            {collapsed ? <ChevronRight aria-hidden className="size-4" /> : <ChevronDown aria-hidden className="size-4" />}
+          </button>
+          <div className="flex min-w-0 flex-col gap-1">
+            <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
+              {connection.name}
+            </h3>
+            <code className="text-xs break-all text-muted-foreground">{connection.url}</code>
+            {collapsed && <span className="text-xs text-muted-foreground">{toolCounts(connection.tools)}</span>}
+          </div>
         </div>
         <StatusBadge status={connection.status} />
       </header>
@@ -166,53 +222,54 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
           {connection.problem}
         </p>
       )}
-      {signInOutcome === "connected" && connection.signInProblem === undefined && (
-        <p role="status" className="m-0 text-xs leading-relaxed text-muted-foreground">
-          {MCP_SIGN_IN_OUTCOME_MESSAGES.connected}
-        </p>
-      )}
-      {connection.oauth !== undefined && (
-        <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-          <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
-          {mcpOAuthText(connection.oauth)}
-        </p>
-      )}
-      {signInProblem !== undefined && (
-        <p role={connectError !== undefined || signInOutcome !== undefined ? "alert" : undefined} className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
-          <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-          {signInProblem}
-        </p>
-      )}
-      {connection.signIn === "header-token" && (
-        <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-          <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
-          <span>
-            Signs in with a token kept in the Keychain, sent as <code className="text-foreground">{mcpTokenHeaderText(connection.header)}</code>
-          </span>
-        </p>
-      )}
-      {localModel && (
-        <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
-          <Cpu aria-hidden className="mt-px size-3.5 shrink-0" />
-          {MCP_LOCAL_MODEL_NOTE}
-        </p>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2.5">
-        <ConnectionSwitch connection={connection} />
-        <Button type="button" variant="outline" size="sm" disabled={!connection.enabled || checking} onClick={check}>
-          {checking ? "Checking…" : "Check"}
-        </Button>
-        {connection.signIn === "header-token" && <ReplaceToken connection={connection} />}
-        {connection.signIn === "oauth" && (
-          <>
-            <Button type="button" size="sm" disabled={connecting} onClick={signIn}>
-              {connecting ? "Connecting…" : connection.oauth?.signedIn ? "Connect again" : "Connect"}
-            </Button>
-            <PasteClient connection={connection} />
-          </>
+      <div id={`${id}-body`} hidden={collapsed} className="flex flex-col gap-3">
+        {signInOutcome === "connected" && connection.signInProblem === undefined && (
+          <p role="status" className="m-0 text-xs leading-relaxed text-muted-foreground">
+            {MCP_SIGN_IN_OUTCOME_MESSAGES.connected}
+          </p>
         )}
-        <RemoveConnection name={connection.name} />
+        {connection.oauth !== undefined && (
+          <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+            <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
+            {mcpOAuthText(connection.oauth)}
+          </p>
+        )}
+        {signInProblem !== undefined && (
+          <p role={connectError !== undefined || signInOutcome !== undefined ? "alert" : undefined} className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
+            <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
+            {signInProblem}
+          </p>
+        )}
+        {connection.signIn === "header-token" && (
+          <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+            <KeyRound aria-hidden className="mt-px size-3.5 shrink-0" />
+            <span>
+              Signs in with a token kept in the Keychain, sent as <code className="text-foreground">{mcpTokenHeaderText(connection.header)}</code>
+            </span>
+          </p>
+        )}
+        {localModel && (
+          <p className="m-0 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+            <Cpu aria-hidden className="mt-px size-3.5 shrink-0" />
+            {MCP_LOCAL_MODEL_NOTE}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ConnectionSwitch connection={connection} />
+          <Button type="button" variant="outline" size="sm" disabled={!connection.enabled || checking} onClick={check}>
+            {checking ? "Checking…" : "Check"}
+          </Button>
+          {connection.signIn === "header-token" && <ReplaceToken connection={connection} />}
+          {connection.signIn === "oauth" && (
+            <>
+              <Button type="button" size="sm" disabled={connecting} onClick={signIn}>
+                {connecting ? "Connecting…" : connection.oauth?.signedIn ? "Connect again" : "Connect"}
+              </Button>
+              <PasteClient connection={connection} />
+            </>
+          )}
+          <RemoveConnection name={connection.name} />
       </div>
       <MayReceiveReads connection={connection} />
 
@@ -225,6 +282,7 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
       ) : (
         connection.status === "connected" && <p className="m-0 text-xs text-muted-foreground">The server lists no tools.</p>
       )}
+      </div>
     </section>
   );
 }
@@ -575,26 +633,45 @@ function ToolRow({ connection, tool }: { connection: string; tool: McpToolView }
     setSending(false);
   }
   const reviewing = tool.drift === "changed" || tool.drift === "gone";
+  const detailsId = useId();
+  // A tool that needs the owner shows everything; the rest fold to their name and switch.
+  const alwaysOpen = reviewing || tool.unusable !== undefined;
+  const [open, setOpen] = useState(false);
+  const hasDetails = tool.description !== undefined || inputs.length > 0;
   return (
     <li className="flex flex-wrap items-start justify-between gap-3 py-3">
       <div className="flex min-w-0 max-w-[520px] flex-1 flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">
+          {hasDetails && !alwaysOpen && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={detailsId}
+              aria-label={`Details of ${tool.name}`}
+              onClick={() => setOpen(!open)}
+              className="-ml-1 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {open ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}
+            </button>
+          )}
           <code className="text-xs font-semibold break-all">{tool.name}</code>
           {tool.drift !== undefined && <DriftBadge drift={tool.drift} />}
         </div>
-        {tool.description !== undefined && <p className="m-0 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{tool.description}</p>}
-        {inputs.length > 0 && (
-          <ul aria-label={`Inputs of ${tool.name}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-2xs text-muted-foreground">
-            {inputs.map((input) => (
-              <li key={input.name} className="flex flex-wrap gap-x-1.5">
-                <code className="text-foreground">{input.name}</code>
-                <span>{input.type}</span>
-                {input.required && <span className="font-medium">required</span>}
-                {input.description !== undefined && <span>{input.description}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
+        <div id={detailsId} hidden={!(alwaysOpen || open)} className="flex flex-col gap-1.5">
+          {tool.description !== undefined && <p className="m-0 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">{tool.description}</p>}
+          {inputs.length > 0 && (
+            <ul aria-label={`Inputs of ${tool.name}`} className="m-0 flex list-none flex-col gap-0.5 p-0 text-2xs text-muted-foreground">
+              {inputs.map((input) => (
+                <li key={input.name} className="flex flex-wrap gap-x-1.5">
+                  <code className="text-foreground">{input.name}</code>
+                  <span>{input.type}</span>
+                  {input.required && <span className="font-medium">required</span>}
+                  {input.description !== undefined && <span>{input.description}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         {tool.drift !== undefined && (
           <p className={cn("m-0 text-xs leading-relaxed", tool.drift === "changed" ? TONE_CLASSES.needsYou.text : "text-muted-foreground")}>{MCP_TOOL_DRIFT_LABELS[tool.drift].note}</p>
         )}
