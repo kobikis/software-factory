@@ -1,4 +1,12 @@
-import { MCP_READ_NOT_CONNECTED, type McpProposedCall, type McpReadResult } from "../gateway-protocol.ts";
+import {
+  calendarListArguments,
+  CALENDAR_MCP_LIST_TOOL,
+  gmailSearchArguments,
+  GMAIL_MCP_SEARCH_TOOL,
+  MCP_READ_NOT_CONNECTED,
+  type McpProposedCall,
+  type McpReadResult,
+} from "../gateway-protocol.ts";
 import { ACCESS_QUERY_MAX, parseAccessEntry, type AccessEntry, type AccessMcpCall, type AccessSource, type AccessTool } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
 import { jsonlStore } from "./jsonl-store.ts";
@@ -212,8 +220,10 @@ function watchedMcpCall(
  * connection's tool records one `mcp_call` entry for `context`, with the
  * connection and tool, the arguments sent as the query, and how many came
  * back or why none did (never what came back). A read that found no
- * connection to call records nothing, since nothing was called. Off, Ask
- * or no connection throws NotConnectedError, so the source counts as not
+ * connection to call records nothing, since nothing was called; one the
+ * gateway never answered (it isn't running, or it refused) records the
+ * call by its tool alone, not connected or failed. Off, Ask, no connection
+ * or no gateway throws NotConnectedError, so the source counts as not
  * connected; any other refusal is a failure.
  */
 export function watchMcpReads(
@@ -222,8 +232,26 @@ export function watchMcpReads(
   context: AccessContext,
   now: () => Date = () => new Date(),
 ): { readonly mail: MailConnector; readonly calendar: CalendarConnector } {
-  async function watched<T>(read: () => Promise<McpReadResult<T>>): Promise<readonly T[]> {
-    const result = await read();
+  async function watched<T>(
+    tool: string,
+    args: { readonly [key: string]: unknown },
+    read: () => Promise<McpReadResult<T>>,
+  ): Promise<readonly T[]> {
+    let result: McpReadResult<T>;
+    try {
+      result = await read();
+    } catch (error) {
+      // The gateway never answered (it isn't running, or it refused the read): the call, by its tool, with no connection.
+      await recordLookup(
+        log,
+        context,
+        "mcp_call",
+        JSON.stringify(args),
+        { results: 0, outcome: error instanceof NotConnectedError ? "not-connected" : "failed", mcp: { tool } },
+        now,
+      );
+      throw error;
+    }
     const notConnected = !result.ok && MCP_READ_NOT_CONNECTED.includes(result.refusal);
     if (result.connection !== undefined) {
       await recordLookup(
@@ -239,8 +267,8 @@ export function watchMcpReads(
     throw notConnected ? new NotConnectedError(result.reason, "") : new Error(result.reason);
   }
   return {
-    mail: { search: (query) => watched(() => reads.mail(query)) },
-    calendar: { events: (range) => watched(() => reads.calendar(range)) },
+    mail: { search: (query) => watched(GMAIL_MCP_SEARCH_TOOL, gmailSearchArguments(query), () => reads.mail(query)) },
+    calendar: { events: (range) => watched(CALENDAR_MCP_LIST_TOOL, calendarListArguments(range), () => reads.calendar(range)) },
   };
 }
 

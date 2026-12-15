@@ -231,6 +231,67 @@ describe("the gateway's model-free mail reads through Google's Gmail MCP server"
     expect(await read(running, "mail", {})).toMatchObject({ ok: false, refusal: "server-error", connection: "gmail" });
   });
 
+  it("takes each thread as its newest message, in Google's documented shape, so a new message in a thread is a new one; a thread without its messages by its id and newest date", async () => {
+    const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+    const threads = [
+      {
+        id: "t1",
+        messageCount: 2,
+        viewUrl: "https://mail.google.com/mail/u/0/#all/t1",
+        subject: "Outage",
+        snippet: "It's back up",
+        messages: [
+          { id: "t1-first", viewUrl: "https://mail.google.com/mail/u/0/#all/t1-first", sender: "ops@example.com", date: minutesAgo(30), labelIds: ["INBOX"] },
+          { id: "t1-reply", viewUrl: "https://mail.google.com/mail/u/0/#all/t1-reply", sender: "dev@example.com", date: minutesAgo(5), labelIds: ["INBOX", "UNREAD"] },
+        ],
+      },
+      { id: "t2", messageCount: 3, subject: "Lunch", snippet: "Friday?", date: minutesAgo(10), labelIds: ["UNREAD"] },
+    ];
+    const server = new FakeMcpServer({ tools: FAKE_GMAIL_MCP_TOOLS });
+    server.results.set("search_threads", { content: [{ type: "text", text: JSON.stringify({ threads }) }], structuredContent: { threads } });
+    const running = await gateway([gmail({ search_threads: "on" })], { "gmailmcp.googleapis.com": server });
+
+    const answer = (await read(running, "mail", {})) as { items: unknown[] };
+
+    expect(answer.items).toEqual([
+      {
+        id: "t1-reply",
+        from: "dev@example.com",
+        subject: "Outage",
+        snippet: "It's back up",
+        receivedAt: minutesAgo(5),
+        unread: true,
+        important: false,
+        link: "https://mail.google.com/mail/u/0/#all/t1",
+      },
+      { id: `t2@${minutesAgo(10)}`, from: "", subject: "Lunch", snippet: "Friday?", receivedAt: minutesAgo(10), unread: true, important: false },
+    ]);
+  });
+
+  it.each([
+    ["an object with no list of threads", { results: [{ id: "t1" }] }],
+    ["a list under a key it doesn't know", { conversations: [{ id: "t1" }] }],
+    ["a number", 42],
+  ])("can't read an answer that is %s, rather than taking it as no mail", async (_what, answer) => {
+    const server = new FakeMcpServer({ tools: FAKE_GMAIL_MCP_TOOLS });
+    server.results.set("search_threads", { content: [{ type: "text", text: JSON.stringify(answer) }], structuredContent: answer });
+    const running = await gateway([gmail({ search_threads: "on" })], { "gmailmcp.googleapis.com": server });
+
+    expect(await read(running, "mail", {})).toMatchObject({ ok: false, refusal: "server-error", connection: "gmail", reason: expect.stringContaining("search_threads") });
+  });
+
+  it.each([
+    ["no threads key at all", {}],
+    ["only a page token", { nextPageToken: "abc" }],
+    ["only a result estimate", { resultSizeEstimate: 0 }],
+  ])("takes Google's empty answer (%s) as no mail", async (_what, answer) => {
+    const server = new FakeMcpServer({ tools: FAKE_GMAIL_MCP_TOOLS });
+    server.results.set("search_threads", { content: [{ type: "text", text: JSON.stringify(answer) }], structuredContent: answer });
+    const running = await gateway([gmail({ search_threads: "on" })], { "gmailmcp.googleapis.com": server });
+
+    expect(await read(running, "mail", {})).toMatchObject({ ok: true, items: [] });
+  });
+
   it("refuses a read that isn't a query it writes", async () => {
     const running = await gateway([gmail({ search_threads: "on" })], { "gmailmcp.googleapis.com": new FakeGmailMcpServer() });
 
@@ -284,7 +345,7 @@ describe("the gateway's model-free calendar reads through Google's Calendar MCP 
       ok: true,
       connection: "calendar",
       tool: "list_events",
-      arguments: { calendarId: "primary", startTime: at(0), endTime: at(30) },
+      arguments: { calendarId: "primary", startTime: at(0), endTime: at(30), orderBy: "startTime" },
       items: [
         { id: "soon", title: "Board call", start: at(20), end: at(50), allDay: false },
         { id: "later", title: "Dentist", start: at(25), end: at(55), allDay: false, location: "Main St", link: "https://calendar.google.com/event?eid=later" },
@@ -305,6 +366,39 @@ describe("the gateway's model-free calendar reads through Google's Calendar MCP 
         { id: "untitled", title: "(no title)", start: at(5), end: at(10), allDay: false },
       ],
     });
+  });
+
+  it("asks for the events in start order, and takes a recurring event's instance like any other, leaving out a cancelled one", async () => {
+    const server = new FakeMcpServer({ tools: FAKE_CALENDAR_MCP_TOOLS });
+    server.results.set("list_events", () => {
+      const events = [
+        // An instance of a weekly meeting, as Google lists one once it expands recurring events.
+        {
+          id: "standup_20261204T081500Z",
+          recurringEventId: "standup",
+          originalStartTime: { dateTime: at(15) },
+          status: "confirmed",
+          summary: "Standup",
+          start: { dateTime: at(15) },
+          end: { dateTime: at(30) },
+        },
+        // This week's instance, cancelled: Google still lists it, marked so.
+        { id: "retro_20261204T082000Z", recurringEventId: "retro", originalStartTime: { dateTime: at(20) }, status: "cancelled", start: { dateTime: at(20) }, end: { dateTime: at(50) } },
+        { id: "call", status: "confirmed", summary: "Call", start: { dateTime: at(5) }, end: { dateTime: at(10) } },
+        // Started before the window: the read keeps only events that start in it, as the old connector did.
+        { id: "going", status: "confirmed", summary: "Going", start: { dateTime: at(-10) }, end: { dateTime: at(20) } },
+      ];
+      return { content: [{ type: "text", text: JSON.stringify({ events }) }], structuredContent: { events } };
+    });
+    const running = await gateway([calendar({ list_events: "on" })], { "calendarmcp.googleapis.com": server });
+
+    const answer = (await read(running, "calendar", { from: at(0), to: at(30) })) as { ok: boolean; items: { id: string }[] };
+
+    expect(answer.items).toEqual([
+      { id: "call", title: "Call", start: at(5), end: at(10), allDay: false },
+      { id: "standup_20261204T081500Z", title: "Standup", start: at(15), end: at(30), allDay: false },
+    ]);
+    expect(server.calls).toEqual([{ name: "list_events", arguments: { calendarId: "primary", startTime: at(0), endTime: at(30), orderBy: "startTime" } }]);
   });
 
   it("reads nothing while list_events is Off or Ask, or without a Calendar connection", async () => {

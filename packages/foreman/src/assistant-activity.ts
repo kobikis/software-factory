@@ -59,7 +59,7 @@ const MCP_FILTER_PREFIX = "mcp:";
  * other the log still holds calls of.
  */
 export function assistantActivityFilters(entries: readonly AssistantAccessEntry[], connections: readonly string[]): { value: string; label: string }[] {
-  const named = [...new Set([...connections, ...entries.flatMap((entry) => (entry.mcp === undefined ? [] : [entry.mcp.connection]))])];
+  const named = [...new Set([...connections, ...entries.flatMap((entry) => (entry.mcp?.connection === undefined ? [] : [entry.mcp.connection]))])];
   return [
     ...ASSISTANT_LOOKUP_TOOLS.map((tool) => ({ value: tool, label: ASSISTANT_LOOKUP_LABELS[tool] })),
     ...named.map((connection) => ({ value: `${MCP_FILTER_PREFIX}${connection}`, label: `MCP: ${connection}` })),
@@ -88,7 +88,7 @@ export function assistantActivityLine(entry: AssistantAccessEntry): string {
     const outcome = entry.outcome === "not-connected" ? "not reachable" : entry.outcome === "failed" ? "failed" : "succeeded";
     // An approved call to an Ask tool, which the gateway made on the owner's word (ADR-0017).
     const approved = entry.mcp?.approved === true ? " (approved by you)" : "";
-    return `MCP ${entry.mcp?.connection ?? "(unknown)"} · ${entry.mcp?.tool ?? "(unknown)"}${approved} ${query}: ${outcome}`;
+    return `MCP ${entry.mcp?.connection ?? "(no connection reached)"} · ${entry.mcp?.tool ?? "(unknown)"}${approved} ${query}: ${outcome}`;
   }
   const found =
     entry.outcome === "not-connected"

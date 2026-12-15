@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createAssistantActivity } from "./assistant-activity.ts";
 import { watchAssistantGitHub } from "./assistant-connectors.ts";
-import { createAssistantHeartbeat, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
+import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
@@ -386,8 +386,10 @@ export interface Foreman {
   diffCheckSettings(): Promise<readonly TargetRepoDiffCheckSettings[]>;
   /** The owner's Assistant Tasks, oldest first, with their answers. */
   assistantTasks(): readonly AssistantTaskView[];
-  /** The Assistant's latest digests and urgent notices, oldest first. */
+  /** The Assistant's latest digests, urgent news and one-off notices, oldest first. */
   assistantNotices(): readonly AssistantNotice[];
+  /** Tells the owner something once, on every Surface, as an Assistant notice (kind `Notice`): the factory's own words, never a secret. */
+  postAssistantNotice(text: string): Promise<void>;
   /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
   schedules(): readonly ScheduleView[];
   /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
@@ -695,7 +697,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       retro: retro.snapshot(),
       onboarding: onboarding.snapshot(),
       assistant: assistantTasks.snapshot(),
-      assistantNotices: assistantHeartbeat?.notices() ?? [],
+      assistantNotices: assistantNotices.all(),
       schedules: schedules.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
@@ -1006,9 +1008,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     mayStart: () => !drain.draining(),
   });
 
+  const assistantNotices = createAssistantNotices({ now, emit });
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
+      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
@@ -2279,7 +2282,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     mergeGate.restore(checkpoint.mergeGate);
     retro.restore(checkpoint.retro);
     onboarding.restore(checkpoint.onboarding);
-    assistantHeartbeat?.restore(checkpoint.assistantNotices);
+    assistantNotices.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
     await mcpConnections.restore(checkpoint.mcpConnections);
@@ -3241,7 +3244,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return assistantTasks.tasks();
     },
     assistantNotices() {
-      return assistantHeartbeat?.notices() ?? [];
+      return assistantNotices.all();
+    },
+    postAssistantNotice(text) {
+      return serially(() => assistantNotices.post("Notice", text));
     },
     schedules() {
       return schedules.all();

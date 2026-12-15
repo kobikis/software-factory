@@ -268,6 +268,7 @@ export {
   CONNECTION_SECRET_NAMES,
   connectionSecretValueProblem,
   forgetRetiredConnectionSecrets,
+  retiredGoogleGrantNotice,
   isConnectionSecretName,
   MCP_CONNECTION_SECRET_KINDS,
   mcpConnectionSecretName,

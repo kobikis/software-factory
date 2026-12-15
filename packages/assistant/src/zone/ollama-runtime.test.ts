@@ -73,6 +73,9 @@ describe("the Assistant on a local model", () => {
     expect(chat!.messages[0]).toMatchObject({ role: "system", content: expect.stringContaining("no shell, no files and no way to send, create or change anything") });
     expect(chat!.messages[0]!.content).toContain("<outbound-action>");
     expect(chat!.messages[0]!.content).toContain("the owner can schedule a Task");
+    expect(chat!.messages[0]!.content).toContain(
+      "You can't reach the owner's mail, calendar or Drive: on a local model a Task uses no MCP connection. When a request needs them, say so and that they're reachable through MCP connections in Assistant settings while the Assistant runs on Claude; never guess what they hold.",
+    );
     expect(chat!.messages.at(-1)).toEqual({ role: "user", content: "What's a good name for a cat?" });
     // Its tools, offered as Ollama takes them; no web search, which would need a provider off this machine.
     expect(chat!.tools!.map((tool) => tool.function.name)).toEqual(["web_fetch", "memory_recall"]);

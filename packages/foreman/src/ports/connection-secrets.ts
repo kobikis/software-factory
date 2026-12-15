@@ -134,17 +134,40 @@ export function isConnectionSecretName(name: unknown): name is ConnectionSecretN
  * port, so an upgraded factory keeps no Google for the Assistant token. One
  * that isn't stored is no error; one that can't be deleted is reported, and
  * the factory starts anyway (it tries again on its next start). Says which
- * it couldn't delete.
+ * it deleted (those that were stored) and which it couldn't, by name only:
+ * a value it reads to see whether one is stored goes nowhere.
  */
-export async function forgetRetiredConnectionSecrets(secrets: ConnectionSecrets): Promise<readonly string[]> {
+export async function forgetRetiredConnectionSecrets(secrets: ConnectionSecrets): Promise<{ readonly deleted: readonly string[]; readonly failed: readonly string[] }> {
+  const deleted: string[] = [];
   const failed: string[] = [];
   for (const name of RETIRED_CONNECTION_SECRET_NAMES) {
     try {
+      const stored = (await secrets.read(name).catch(() => undefined)) !== undefined;
       await secrets.delete(name);
+      if (stored) deleted.push(name);
     } catch (error) {
       failed.push(name);
       console.error(`The factory couldn't delete the retired ${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return failed;
+  return { deleted, failed };
+}
+
+/** What the retired Google for the Assistant kept of the owner's grant: its refresh token and its record. */
+const RETIRED_GOOGLE_GRANT: readonly string[] = ["google-assistant-refresh", "google-assistant-grant"];
+
+/**
+ * What the factory tells the owner once, as an Assistant notice, after it
+ * deleted the retired Google for the Assistant's grant (spec #225): the grant
+ * itself may still be listed at Google, and removing it there can also sign
+ * out MCP connections on the same Google Cloud project, so the factory never
+ * revokes it itself. Nothing when no grant was deleted (none was stored, or
+ * only the Google app's registration was).
+ */
+export function retiredGoogleGrantNotice(deleted: readonly string[]): string | undefined {
+  if (!deleted.some((name) => RETIRED_GOOGLE_GRANT.includes(name))) return undefined;
+  return [
+    "The factory deleted the sign-in the retired Google for the Assistant kept: the Assistant now reaches Gmail, Calendar and Drive only through MCP connections.",
+    "Google may still list the old grant at https://myaccount.google.com/permissions. You can remove it there, but removing it can also sign out the Google MCP connections that use the same Google Cloud project; sign them in again on the Assistant settings page if it does.",
+  ].join(" ");
 }

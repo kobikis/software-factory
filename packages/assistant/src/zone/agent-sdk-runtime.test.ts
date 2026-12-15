@@ -196,10 +196,12 @@ describe("the Assistant on the Agent SDK", () => {
       },
     );
 
-    it("is told it can recall its own memory, and never about Gmail, Calendar or Drive, which it reaches only through MCP connections", async () => {
+    it("is told it can recall its own memory, and that mail, the calendar and Drive are only through its MCP connections: with none, it says so rather than guess", async () => {
       const prompt = (await optionsFor()).systemPrompt as string;
       expect(prompt).toMatch(/recall earlier Tasks from your own memory/);
-      expect(prompt).not.toMatch(/Google isn't connected|Gmail|Google Drive|Google Calendar|gmail_search|calendar_events|drive_search|drive_read/);
+      expect(prompt).toContain("The owner's mail, calendar and Drive are reachable only through the tools of the owner's MCP connections listed below, if any.");
+      expect(prompt).toContain("When none of them reaches what a request needs, say so and that the owner can add one in Assistant settings (MCP connections); never guess what they hold.");
+      expect(prompt).not.toMatch(/Google isn't connected|gmail_search|calendar_events|drive_search|drive_read/);
     });
 
     it("is told it can't run on a timer, but the owner can schedule it, and how to say so", async () => {

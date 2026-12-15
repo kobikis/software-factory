@@ -1,13 +1,13 @@
 "use client";
 
 import type { AssistantNotice } from "@software-factory/foreman";
-import { Newspaper, TriangleAlert } from "lucide-react";
+import { Info, Newspaper, TriangleAlert } from "lucide-react";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/eyebrow";
 import { Markdown, webLink } from "@/components/markdown";
 
-const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent" };
+const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent", Notice: "Notice" };
 
 /** The Assistant's weekday digests and urgent news, newest first. Slack's factory channel gets the same. */
 export function AssistantNotices() {
@@ -26,7 +26,7 @@ export function AssistantNotices() {
         <ol aria-label="Assistant notices" className="m-0 flex list-none flex-col gap-2 p-0">
           {assistantNotices.toReversed().map((notice) => {
             const urgent = notice.kind === "Urgent";
-            const Icon = urgent ? TriangleAlert : Newspaper;
+            const Icon = urgent ? TriangleAlert : notice.kind === "Notice" ? Info : Newspaper;
             return (
               <li
                 key={notice.id}

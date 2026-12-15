@@ -131,7 +131,7 @@ describe("the Assistant's heartbeat", () => {
     expect((await memory.heartbeats()).map((past) => past.digest)).toEqual([undefined, undefined]);
   });
 
-  it("reports why it couldn't check in", async () => {
+  it("says why mail couldn't be read, and still checks in", async () => {
     const memory = new InMemoryAssistantMemory();
     const sent: FromAssistant[] = [];
     const working = inMemoryMcpReads();
@@ -145,7 +145,7 @@ describe("the Assistant's heartbeat", () => {
 
     await zone.handle({ type: "Heartbeat", heartbeatId: "h1", at: EIGHT_AM, digest: true, timeZone: TZ });
 
-    expect(sent).toEqual([{ type: "HeartbeatFailed", heartbeatId: "h1", reason: "Google said no." }]);
+    expect(sent).toEqual([{ type: "HeartbeatReported", heartbeatId: "h1", urgent: [], digest: expect.stringContaining("\n• Mail couldn't be read: Google said no.") }]);
   });
 
   describe("without Gmail or Calendar MCP connections it may read through", () => {

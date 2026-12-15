@@ -108,12 +108,13 @@ export function renderSkillsRefusal(error: string): string {
 }
 
 /**
- * The digest or urgent news. The digest is the Assistant's summary (senders
+ * The digest, urgent news or a one-off notice. The digest is the Assistant's summary (senders
  * and subjects of unread mail, today's events, changed files by name); the
  * bot sends it as it is and never adds mail contents.
  */
 export function renderNotice(notice: AssistantNotice): string {
-  return notice.kind === "Digest" ? `Assistant digest\n${notice.text}` : `Urgent, from the Assistant: ${notice.text}`;
+  if (notice.kind === "Digest") return `Assistant digest\n${notice.text}`;
+  return notice.kind === "Urgent" ? `Urgent, from the Assistant: ${notice.text}` : `From the Assistant: ${notice.text}`;
 }
 
 /** The longest item title a notice carries, so the message always fits. */

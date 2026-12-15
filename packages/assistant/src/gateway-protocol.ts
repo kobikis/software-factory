@@ -820,9 +820,14 @@ export function gmailSearchArguments(query: MailQuery): { readonly query: string
   return { query: parts.join(" "), pageSize: limit };
 }
 
-/** `list_events`' arguments for a range of the owner's primary calendar. */
-export function calendarListArguments(range: CalendarRange): { readonly calendarId: "primary"; readonly startTime: string; readonly endTime: string } {
-  return { calendarId: "primary", startTime: range.from, endTime: range.to };
+/** `list_events`' arguments for a range of the owner's primary calendar, soonest first (Google's `orderBy: "startTime"`). */
+export function calendarListArguments(range: CalendarRange): {
+  readonly calendarId: "primary";
+  readonly startTime: string;
+  readonly endTime: string;
+  readonly orderBy: "startTime";
+} {
+  return { calendarId: "primary", startTime: range.from, endTime: range.to, orderBy: "startTime" };
 }
 
 /**

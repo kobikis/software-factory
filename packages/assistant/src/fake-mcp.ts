@@ -299,8 +299,13 @@ export const FAKE_CALENDAR_MCP_TOOLS: readonly McpToolDefinition[] = [
         calendarId: { type: "string", description: "The calendar; primary by default." },
         startTime: { type: "string", description: "ISO-8601." },
         endTime: { type: "string", description: "ISO-8601." },
+        eventType: { type: "string" },
+        eventTypeFilter: { type: "array", items: { type: "string" } },
+        fullText: { type: "string" },
+        orderBy: { type: "string", enum: ["default", "startTime", "lastModified"] },
         pageSize: { type: "integer" },
         pageToken: { type: "string" },
+        timeZone: { type: "string" },
       },
     },
   },
@@ -386,6 +391,9 @@ export class FakeGmailMcpServer extends FakeMcpServer {
       return structured({
         threads: [...threads].slice(0, Number(pageSize) || 20).map(([id, messages]) => ({
           id,
+          messageCount: messages.length,
+          viewUrl: `https://mail.google.com/mail/u/0/#all/${id}`,
+          subject: messages[0]!.subject,
           snippet: messages[0]!.snippet,
           messages: messages.toReversed().map((message) => ({ ...message, threadId: id, viewUrl: `https://mail.google.com/mail/u/0/#all/${id}` })),
         })),

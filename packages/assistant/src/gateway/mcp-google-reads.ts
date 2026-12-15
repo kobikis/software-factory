@@ -60,14 +60,24 @@ function answerJson(result: Extract<McpCallOutcome, { ok: true }>): unknown {
   return undefined;
 }
 
-/** The list in an answer: the answer itself, or the first of `keys` that holds one. */
-function listIn(answer: unknown, keys: readonly string[]): readonly unknown[] | undefined {
+/**
+ * The list in an answer: the answer itself, or the first of `keys` that
+ * holds one. An answer with no list is empty only when it holds nothing
+ * but fields Google sends beside the list (`emptyKeys`: a page token, an
+ * estimate…); any other shape is no answer it knows (undefined), never
+ * "nothing there".
+ */
+function listIn(answer: unknown, keys: readonly string[], emptyKeys: readonly string[]): readonly unknown[] | undefined {
   if (Array.isArray(answer)) return answer;
   if (!isObject(answer)) return undefined;
   for (const key of keys) if (Array.isArray(answer[key])) return answer[key] as unknown[];
-  // An answer with no list at all, but an object, is an empty one.
-  return keys.some((key) => key in answer) ? undefined : [];
+  return Object.keys(answer).every((key) => emptyKeys.includes(key)) ? [] : undefined;
 }
+
+/** What Gmail's answer may hold beside its threads, and all it holds when nothing matched. */
+const GMAIL_EMPTY_KEYS = ["nextPageToken", "resultSizeEstimate"];
+/** What Calendar's answer may hold beside its events (its REST list's fields), and all it holds when there are none. */
+const CALENDAR_EMPTY_KEYS = ["kind", "etag", "summary", "description", "updated", "timeZone", "accessRole", "defaultReminders", "nextPageToken", "nextSyncToken"];
 
 /** Why an answer can't be read, for the owner. */
 export class UnreadableAnswer extends Error {}
@@ -105,21 +115,29 @@ function link(value: unknown): string | undefined {
 }
 
 /**
- * search_threads' answer as messages, one per thread, in Google's order (newest first): the
- * thread's newest message's id, sender, subject and time, its snippet, unread
- * if any of its messages is (or, with no labels at all, if only unread mail
- * was asked for), important likewise.
+ * search_threads' answer as messages, one per thread, in Google's order
+ * (newest first): the thread's newest message (of those Google lists with
+ * it) by its id, sender and time, the thread's subject and snippet where the
+ * message has none, unread if any of its messages is (or, with no labels at
+ * all, if only unread mail was asked for), important likewise. A thread
+ * listed without messages goes by its id and newest date. So what a read
+ * counts is threads.
  */
 export function mailFromAnswer(result: Extract<McpCallOutcome, { ok: true }>, query: MailQuery, readAt: number): MailMessage[] {
-  const threads = listIn(answerJson(result), ["threads", "items", "messages"]);
+  const threads = listIn(answerJson(result), ["threads", "items", "messages"], GMAIL_EMPTY_KEYS);
   if (threads === undefined) throw new UnreadableAnswer("Google's Gmail server answered search_threads with something that isn't a list of threads.");
   const found: MailMessage[] = [];
   for (const thread of threads) {
     if (!isObject(thread)) continue;
-    const messages = (Array.isArray(thread.messages) ? thread.messages : [thread]).filter(isObject);
+    const listed = (Array.isArray(thread.messages) ? thread.messages : []).filter(isObject);
+    const messages = listed.length > 0 ? listed : [thread];
     const newest = messages.reduce<Json | undefined>((latest, message) => (latest === undefined || (arrived(message) ?? 0) >= (arrived(latest) ?? 0) ? message : latest), undefined) ?? thread;
-    // The newest message's id, so a new message in a thread already told about is news again.
-    const id = text(newest.id) ?? text(thread.id) ?? text(newest.threadId);
+    // The newest message's id, so a new message in a thread already told about is news again. A thread
+    // without its messages goes by its id and its newest date, for the same reason.
+    const threadArrived = arrived(thread);
+    const threadId = text(thread.id) ?? text(newest.threadId);
+    const byThread = threadId === undefined || threadArrived === undefined ? threadId : `${threadId}@${new Date(threadArrived).toISOString()}`;
+    const id = (listed.length > 0 ? text(newest.id) : undefined) ?? byThread;
     if (id === undefined || id === "") continue;
     const allLabels = [thread, ...messages].map(labels).filter((found): found is readonly string[] => found !== undefined);
     const at = arrived(newest) ?? arrived(thread) ?? readAt;
@@ -147,15 +165,15 @@ function eventTime(value: unknown): { at: string; allDay: boolean } | undefined 
   return undefined;
 }
 
-/** list_events' answer as events that start in the range, soonest first. */
+/** list_events' answer as events that start in the range, soonest first; a cancelled one (an instance of a recurring event, say) isn't one. */
 export function eventsFromAnswer(result: Extract<McpCallOutcome, { ok: true }>, range: CalendarRange): CalendarEvent[] {
-  const events = listIn(answerJson(result), ["events", "items"]);
+  const events = listIn(answerJson(result), ["events", "items"], CALENDAR_EMPTY_KEYS);
   if (events === undefined) throw new UnreadableAnswer("Google's Calendar server answered list_events with something that isn't a list of events.");
   const from = Date.parse(range.from);
   const to = Date.parse(range.to);
   const found: CalendarEvent[] = [];
   for (const event of events) {
-    if (!isObject(event)) continue;
+    if (!isObject(event) || event.status === "cancelled") continue;
     const id = text(event.id);
     const start = eventTime(event.start);
     const end = eventTime(event.end) ?? start;

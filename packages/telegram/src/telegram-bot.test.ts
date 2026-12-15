@@ -116,6 +116,16 @@ describe("the digest, urgent news and approvals come to the owner's chat", () =>
     expect(unpaired.toOwner()).toEqual([expect.stringContaining("isn't paired")]);
   });
 
+  it("sends the factory's one-off notice as the Assistant's word, neither digest nor alarm", async () => {
+    const { foreman, telegram, toOwner } = await factory();
+    telegram.message(OWNER, "/help");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+
+    await foreman.postAssistantNotice("Google may still list the old grant.");
+
+    await vi.waitFor(() => expect(toOwner().slice(1)).toEqual(["From the Assistant: Google may still list the old grant."]));
+  });
+
   it("puts each proposal in the chat with buttons, and the owner's press decides it on every Surface", async () => {
     const { ports, foreman, telegram, items } = await factory();
     telegram.message(OWNER, "Reply to Dana");

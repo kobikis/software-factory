@@ -81,6 +81,8 @@ describe("the summary both Surfaces show", () => {
     [{ tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: '{"query":"plans"}', results: 1 }, 'MCP notes · search_notes “{"query":"plans"}”: succeeded'],
     [{ tool: "mcp_call", mcp: { connection: "notes", tool: "create_note" }, query: '{"title":"x"}', results: 0, outcome: "failed" }, 'MCP notes · create_note “{"title":"x"}”: failed'],
     [{ tool: "mcp_call", mcp: { connection: "notes", tool: "recent_notes" }, query: "{}", results: 0, outcome: "not-connected" }, "MCP notes · recent_notes “{}”: not reachable"],
+    // A model-free read the Assistant gateway never answered: no connection was reached.
+    [{ tool: "mcp_call", mcp: { tool: "search_threads" }, query: '{"query":"is:unread"}', results: 0, outcome: "not-connected" }, 'MCP (no connection reached) · search_threads “{"query":"is:unread"}”: not reachable'],
     [
       { tool: "mcp_call", mcp: { connection: "notes", tool: "create_note", approved: true }, query: '{"title":"Plan"}', results: 1 },
       'MCP notes · create_note (approved by you) “{"title":"Plan"}”: succeeded',
@@ -121,6 +123,7 @@ describe("the summary both Surfaces show", () => {
     const entries = [
       entry({ tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: "{}" }),
       entry({ tool: "mcp_call", mcp: { connection: "old-crm", tool: "find" }, query: "{}" }),
+      entry({ tool: "mcp_call", mcp: { tool: "list_events" }, query: "{}", outcome: "not-connected" }),
       entry({ tool: "github_search" }),
     ];
 

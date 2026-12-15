@@ -235,9 +235,14 @@ export interface AccessEntry {
   readonly mcp?: AccessMcpCall;
 }
 
-/** Which MCP connection's tool a call reached; `approved` when it was an Ask tool's call the owner approved, made by the gateway. */
+/**
+ * Which MCP connection's tool a call reached; `approved` when it was an Ask
+ * tool's call the owner approved, made by the gateway. No connection when
+ * the Assistant gateway never answered which it would use (it wasn't
+ * running, or it refused the read).
+ */
 export interface AccessMcpCall {
-  readonly connection: string;
+  readonly connection?: string;
   readonly tool: string;
   readonly approved?: true;
 }
@@ -272,12 +277,12 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
   };
 }
 
-/** An MCP call's connection and tool, by names a Task could have been given. */
+/** An MCP call's connection (when it reached one) and tool, by names a Task could have been given. */
 function parseAccessMcpCall(value: unknown): AccessMcpCall | undefined {
   const { connection, tool, approved } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
-  if (!isMcpConnectionName(connection)) return undefined;
+  if (connection !== undefined && !isMcpConnectionName(connection)) return undefined;
   if (typeof tool !== "string" || tool.length > MODEL_TOOL_NAME_LIMIT || !/^[A-Za-z0-9_-]+$/.test(tool)) return undefined;
-  return { connection, tool, ...(approved === true && { approved: true as const }) };
+  return { ...(connection !== undefined && { connection }), tool, ...(approved === true && { approved: true as const }) };
 }
 
 /**

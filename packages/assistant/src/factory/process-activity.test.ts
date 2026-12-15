@@ -64,11 +64,17 @@ describe("what the Assistant read, as the factory asks for it", () => {
       { sourceId: "t2", tool: "github_read", query: "demo-org/demo#7", results: 1 },
       { sourceId: "t1", tool: "github_search", query: "login · limit 5", results: 2 },
     ]);
-    // The demo's GitHub notifications, for the digest and for the urgent check; with no Gmail or Calendar MCP connection, no mail or calendar read.
-    expect(entries.filter((entry) => entry.sourceId === "h1").map((entry) => `${entry.source} ${entry.tool}`).toSorted()).toEqual([
+    // The demo's GitHub notifications, for the digest and for the urgent check; with no Assistant gateway to read
+    // mail and the calendar through, each of those reads is an MCP call that reached no connection.
+    expect(entries.filter((entry) => entry.sourceId === "h1").map((entry) => `${entry.source} ${entry.tool} ${entry.mcp?.tool ?? ""} ${entry.outcome ?? ""}`.trim()).toSorted()).toEqual([
       "digest github_notifications",
+      "digest mcp_call list_events not-connected",
+      "digest mcp_call search_threads not-connected",
       "heartbeat github_notifications",
+      "heartbeat mcp_call list_events not-connected",
+      "heartbeat mcp_call search_threads not-connected",
     ]);
+    expect(entries.filter((entry) => entry.tool === "mcp_call").every((entry) => entry.mcp?.connection === undefined)).toBe(true);
 
     // The Tasks' answers name what they found; the log, the protocol messages that carry it and its file don't.
     const carried = JSON.stringify([entries, heard.filter((message) => (message as { type: string }).type.startsWith("AccessLog"))]);

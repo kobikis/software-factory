@@ -311,7 +311,8 @@ export interface AssistantAccessEntry {
   /** Why it found nothing: its connector isn't connected, or the lookup failed. Missing when it worked. */
   readonly outcome?: "not-connected" | "failed";
   /** For an MCP call: the connection and the tool, by name. Its arguments are `query`; its result is never kept. */
-  readonly mcp?: { readonly connection: string; readonly tool: string; readonly approved?: true };
+  /** No connection when the Assistant gateway never answered which it would use (it wasn't running, or it refused the read). */
+  readonly mcp?: { readonly connection?: string; readonly tool: string; readonly approved?: true };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryConnectionSecrets } from "./fakes/index.ts";
-import { forgetRetiredConnectionSecrets, RETIRED_CONNECTION_SECRET_NAMES, type ConnectionSecretName, type ConnectionSecrets } from "./index.ts";
+import { forgetRetiredConnectionSecrets, RETIRED_CONNECTION_SECRET_NAMES, retiredGoogleGrantNotice, type ConnectionSecretName, type ConnectionSecrets } from "./index.ts";
 
 // The retired Google for the Assistant (spec #225): an upgraded factory
 // deletes what it kept through the ConnectionSecrets port, and keeps the rest.
@@ -18,7 +18,10 @@ describe("forgetting the retired Google for the Assistant's secrets", () => {
       "telegram-bot": planted("telegram"),
     });
 
-    expect(await forgetRetiredConnectionSecrets(secrets)).toEqual([]);
+    expect(await forgetRetiredConnectionSecrets(secrets)).toEqual({
+      deleted: ["google-assistant-client-id", "google-assistant-client-secret", "google-assistant-refresh", "google-assistant-grant"],
+      failed: [],
+    });
 
     for (const name of RETIRED_CONNECTION_SECRET_NAMES) expect(await secrets.read(name)).toBeUndefined();
     expect(await secrets.read("telegram-bot")).toBe(planted("telegram"));
@@ -26,8 +29,8 @@ describe("forgetting the retired Google for the Assistant's secrets", () => {
 
   it("is no error when none is stored, so it runs at every start", async () => {
     const secrets = new InMemoryConnectionSecrets();
-    expect(await forgetRetiredConnectionSecrets(secrets)).toEqual([]);
-    expect(await forgetRetiredConnectionSecrets(secrets)).toEqual([]);
+    expect(await forgetRetiredConnectionSecrets(secrets)).toEqual({ deleted: [], failed: [] });
+    expect(await forgetRetiredConnectionSecrets(secrets)).toEqual({ deleted: [], failed: [] });
   });
 
   it("says which it couldn't delete, tries the rest, and never says a value", async () => {
@@ -43,12 +46,19 @@ describe("forgetting the retired Google for the Assistant's secrets", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
     try {
-      expect(await forgetRetiredConnectionSecrets(secrets)).toEqual(["google-assistant-refresh"]);
+      expect(await forgetRetiredConnectionSecrets(secrets)).toEqual({ deleted: ["google-assistant-grant"], failed: ["google-assistant-refresh"] });
       expect(await stored.read("google-assistant-grant")).toBeUndefined();
       expect(logged.mock.calls.flat().join(" ")).toContain("The Keychain is locked.");
       expect(logged.mock.calls.flat().join(" ")).not.toContain(planted("refresh"));
     } finally {
       logged.mockRestore();
     }
+  });
+
+  it("has a notice for the owner only when a Google grant was deleted: its refresh token or its record", () => {
+    expect(retiredGoogleGrantNotice(["google-assistant-refresh"])).toContain("https://myaccount.google.com/permissions");
+    expect(retiredGoogleGrantNotice(["google-assistant-grant"])).toContain("https://myaccount.google.com/permissions");
+    expect(retiredGoogleGrantNotice(["google-assistant-client-id", "google-assistant-client-secret", "google-assistant-testing"])).toBeUndefined();
+    expect(retiredGoogleGrantNotice([])).toBeUndefined();
   });
 });

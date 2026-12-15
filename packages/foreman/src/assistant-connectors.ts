@@ -52,10 +52,14 @@ export function watchAssistantGitHub(host: { assistant: AssistantPort; now(): st
  * when there are none.
  */
 export function assistantReachSummary(connections: readonly McpConnectionView[]): { status: string; hint?: string } {
-  if (connections.some((connection) => connection.localModel)) {
-    return { status: "MCP connections: not on a local model", hint: "The Assistant uses its MCP connections only on Claude." };
-  }
   const on = connections.filter((connection) => connection.enabled && connection.tools.some((tool) => tool.switch !== "off"));
+  // On a local model a Task uses none, but the model-free reads (spec #225) still go through them.
+  if (connections.some((connection) => connection.localModel)) {
+    return {
+      status: on.length === 0 ? "MCP connections: none on, and none in a local model's Tasks" : `MCP connections: ${on.map((connection) => connection.name).join(", ")}, not in a local model's Tasks`,
+      hint: "A Task on a local model uses no MCP connection. The heartbeat, the digest and a schedule's skip check still read mail and the calendar through them, without a model, while search_threads and list_events are On.",
+    };
+  }
   if (on.length === 0) {
     return {
       status: "MCP connections: none on",

@@ -37,10 +37,11 @@ describe("what the Assistant can reach, as the Assistant page says it", () => {
     }
   });
 
-  it("says a local model uses none", () => {
+  it("says a local model's Tasks use none, while the heartbeat, the digest and a skip check still read through them", () => {
     expect(assistantReachSummary([connection("gmail", [tool("search_threads", "on")], { localModel: true })])).toEqual({
-      status: "MCP connections: not on a local model",
-      hint: "The Assistant uses its MCP connections only on Claude.",
+      status: "MCP connections: gmail, not in a local model's Tasks",
+      hint: "A Task on a local model uses no MCP connection. The heartbeat, the digest and a schedule's skip check still read mail and the calendar through them, without a model, while search_threads and list_events are On.",
     });
+    expect(assistantReachSummary([connection("gmail", [tool("search_threads", "off")], { localModel: true })]).status).toBe("MCP connections: none on, and none in a local model's Tasks");
   });
 });

@@ -65,15 +65,25 @@ function eventLine(event: CalendarEvent, timeZone: string): string {
   return event.allDay ? `all day ${event.title}` : `${clock(new Date(event.start), timeZone)} ${event.title}`;
 }
 
-/** What a lookup found, or `undefined` when its connector isn't connected. Any other failure still fails the heartbeat. */
-async function unlessNotConnected<T>(lookup: Promise<T>): Promise<T | undefined> {
+/** What a read of mail or the calendar came to: what it found, or that its source isn't connected, or why it couldn't be read. */
+type SourceRead<T> = { readonly found: readonly T[] } | { readonly notConnected: true } | { readonly failed: string };
+
+/**
+ * One source's read, never failing the heartbeat: a source that can't be
+ * read (Google refused, the answer wasn't one the gateway knows, the
+ * gateway refused…) costs only that source.
+ */
+async function readSource<T>(lookup: () => Promise<readonly T[]>): Promise<SourceRead<T>> {
   try {
-    return await lookup;
+    return { found: await lookup() };
   } catch (error) {
-    if (error instanceof NotConnectedError) return undefined;
-    throw error;
+    if (error instanceof NotConnectedError) return { notConnected: true };
+    return { failed: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/** What a read found; nothing when its source isn't connected or couldn't be read. */
+const foundIn = <T>(read: SourceRead<T>): readonly T[] => ("found" in read ? read.found : []);
 
 /** GitHub notifications' reasons: a review request waiting on the owner, or a mention of them or their team. */
 const isReviewRequest = (notification: GitHubNotification) => REVIEW_REQUEST_REASONS.includes(notification.reason);
@@ -81,19 +91,21 @@ const isMention = (notification: GitHubNotification) => MENTION_REASONS.includes
 /** Where and what a notification is about, with its link. */
 const notificationPlace = (notification: GitHubNotification) => `${notification.repo}: ${notification.title} ${notification.link}`;
 
-/** Urgent things, each with a key so it is reported once. A source that isn't connected has nothing urgent. */
+/** Urgent things, each with a key so it is reported once. A source that isn't connected, or can't be read, has nothing urgent. */
 async function urgentNews(
   connectors: MailAndCalendar,
   githubNotifications: GitHubNotificationsConnector | undefined,
   at: Date,
   timeZone: string,
 ): Promise<{ key: string; text: string }[]> {
-  const [soon = [], mail = [], notifications = []] = await Promise.all([
-    unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: new Date(at.getTime() + MEETING_SOON_MS).toISOString() })),
-    unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: new Date(at.getTime() - DAY).toISOString() })),
-    // Notifications that can't be read never cost the owner the rest of the urgent check; the digest says why.
+  // A source that can't be read never costs the owner the rest of the urgent check; the digest says why.
+  const [soonRead, mailRead, notifications = []] = await Promise.all([
+    readSource(() => connectors.calendar.events({ from: at.toISOString(), to: new Date(at.getTime() + MEETING_SOON_MS).toISOString() })),
+    readSource(() => connectors.mail.search({ unreadOnly: true, since: new Date(at.getTime() - DAY).toISOString() })),
     githubNotifications === undefined ? undefined : githubNotifications.unread().catch(() => undefined),
   ]);
+  const soon = foundIn(soonRead);
+  const mail = foundIn(mailRead);
   return [
     ...soon
       .filter((event) => !event.allDay)
@@ -152,29 +164,34 @@ async function digestFor(
   // Since the last digest (Friday's, on a Monday), or a day.
   const since = new Date(Math.max(at.getTime() - 3 * DAY, Math.min(at.getTime() - DAY, Date.parse(lastDigest?.at ?? "") || Infinity)));
   const [events, mail, github] = await Promise.all([
-    unlessNotConnected(connectors.calendar.events({ from: at.toISOString(), to: endOfDay(at, timeZone).toISOString() })),
-    unlessNotConnected(connectors.mail.search({ unreadOnly: true, since: since.toISOString(), limit: 50 })),
+    readSource(() => connectors.calendar.events({ from: at.toISOString(), to: endOfDay(at, timeZone).toISOString() })),
+    readSource(() => connectors.mail.search({ unreadOnly: true, since: since.toISOString(), limit: 50 })),
     githubLines(githubNotifications),
   ]);
-  const unread = mail?.filter((message) => message.unread);
   const day = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long" }).format(at);
-  const shownMail = unread?.slice(0, DIGEST_MAIL_SHOWN).map(mailLine) ?? [];
-  if (unread && unread.length > DIGEST_MAIL_SHOWN) shownMail.push(`and ${unread.length - DIGEST_MAIL_SHOWN} more`);
-  const calendarLine = !events
-    ? "• Calendar: not connected."
-    : events.length === 0
-      ? "• Nothing on your calendar today."
-      : `• Calendar today (${events.length}): ${events.map((event) => eventLine(event, timeZone)).join("; ")}`;
-  const unreadLine = !unread
-    ? "• Mail: not connected."
-    : unread.length === 0
-      ? "• No unread mail."
-      : `• Unread mail (${unread.length}): ${shownMail.join("; ")}`;
+  const calendarLine =
+    "notConnected" in events
+      ? "• Calendar: not connected."
+      : "failed" in events
+        ? `• The calendar couldn't be read: ${events.failed}`
+        : events.found.length === 0
+          ? "• Nothing on your calendar today."
+          : `• Calendar today (${events.found.length}): ${events.found.map((event) => eventLine(event, timeZone)).join("; ")}`;
+  let unreadLine: string;
+  if ("notConnected" in mail) unreadLine = "• Mail: not connected.";
+  else if ("failed" in mail) unreadLine = `• Mail couldn't be read: ${mail.failed}`;
+  else {
+    // One per thread: Gmail's search_threads finds threads, each read as its newest message.
+    const unread = mail.found.filter((message) => message.unread);
+    const shownMail = unread.slice(0, DIGEST_MAIL_SHOWN).map(mailLine);
+    if (unread.length > DIGEST_MAIL_SHOWN) shownMail.push(`and ${unread.length - DIGEST_MAIL_SHOWN} more`);
+    unreadLine = unread.length === 0 ? "• No unread mail." : `• Unread mail (${unread.length}): ${shownMail.join("; ")}`;
+  }
   return [
     `Good morning. Your digest for ${day}:`,
     calendarLine,
     unreadLine,
-    ...(!events || !unread ? [CONNECT_MAIL_AND_CALENDAR] : []),
+    ...("notConnected" in events || "notConnected" in mail ? [CONNECT_MAIL_AND_CALENDAR] : []),
     ...github,
   ].join("\n");
 }

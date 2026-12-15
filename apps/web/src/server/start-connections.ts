@@ -1,4 +1,4 @@
-import { forgetRetiredConnectionSecrets, type ConnectionChangeReason, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
+import { forgetRetiredConnectionSecrets, retiredGoogleGrantNotice, type ConnectionChangeReason, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
 import { recordConnection, type Env } from "./connection-changes";
 import { effectiveEnv, resolveConnections, slackState, telegramState, type ResolvedConnections, type TelegramStateFacts } from "./connections";
 import type { SlackAttachment } from "./slack";
@@ -40,7 +40,8 @@ export interface FactoryStart {
 
 /**
  * Starts the factory with its connections (README "Connections"): deletes
- * what the retired Google for the Assistant kept (spec #225), works out
+ * what the retired Google for the Assistant kept (spec #225), telling the
+ * owner once, as an Assistant notice, when that was a grant, works out
  * each connection's values (the env file first, then the Keychain) and hands
  * them on before anything uses them; only then builds the Foreman, whose
  * Assistant process starts with them. It waits for the Assistant to say what
@@ -49,7 +50,7 @@ export interface FactoryStart {
  */
 export async function startFactory(start: FactoryStart): Promise<Foreman> {
   // Once per start, and harmless when there is nothing left: one it can't delete it tries again next time.
-  await forgetRetiredConnectionSecrets(start.secrets);
+  const { deleted: retired } = await forgetRetiredConnectionSecrets(start.secrets);
   const resolved: ResolvedConnections = await resolveConnections(start.env, start.secrets);
   const env = effectiveEnv(start.env, resolved);
   start.setConnectionEnv(env);
@@ -74,5 +75,9 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
   await recordConnection(foreman, telegramState(resolved.telegram, telegram), "start");
   await github?.report("start");
   await model.report("start");
+  // Told once, when the grant was deleted, once the Surfaces are attached. The factory never revokes it at
+  // Google: that can also sign out the Google MCP connections on the same Google Cloud project.
+  const grantNotice = retiredGoogleGrantNotice(retired);
+  if (grantNotice !== undefined) await foreman.postAssistantNotice(grantNotice);
   return foreman;
 }

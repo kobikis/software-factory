@@ -6,7 +6,7 @@ import type { GatewayMcpConnection, McpToolSwitch } from "../gateway-protocol.ts
 import type { FromAssistant } from "../protocol.ts";
 import { InMemoryAccessLog } from "./access-log.ts";
 import { createAssistant } from "./assistant.ts";
-import { InMemoryGitHubNotifications } from "./github-notifications.ts";
+import { InMemoryGitHubNotifications, type GitHubNotification } from "./github-notifications.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import { gatewayMcpReads, MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import type { McpFetchFn } from "./mcp-gateway.ts";
@@ -43,6 +43,15 @@ const MAILBOX = [
   message("invoice", 60, { subject: "Invoice for November" }),
   message("read", 5, { subject: "Can you look at this asap?", labelIds: ["INBOX"] }),
 ];
+const REVIEW_REQUEST: GitHubNotification = {
+  id: "n1",
+  reason: "review_requested",
+  repo: "acme/api",
+  title: "Fix the login",
+  kind: "pr",
+  link: "https://github.com/acme/api/pull/7",
+  updatedAt: at(-30),
+};
 const EVENTS: FakeCalendarEvent[] = [
   { id: "board", summary: "Board call", start: { dateTime: at(20) }, end: { dateTime: at(50) } },
   { id: "dentist", summary: "Dentist", start: { dateTime: at(7 * 60) }, end: { dateTime: at(8 * 60) } },
@@ -151,12 +160,17 @@ describe("urgent news through the owner's Gmail and Calendar MCP connections", (
     expect(await heartbeat(EIGHT_AM, true)).toMatchObject({ type: "HeartbeatReported", urgent: [], digest: expect.stringContaining("• Mail: not connected.") });
   });
 
-  it("fails the heartbeat with the reason when Google's server can't be read", async () => {
+  it("still reports the meeting and GitHub's review requests when Google's Gmail server can't be read", async () => {
     const broken = new FakeMcpServer({ tools: FAKE_GMAIL_MCP_TOOLS });
     broken.results.set("search_threads", { content: [{ type: "text", text: "Backend error" }], isError: true });
-    const { heartbeat } = zone(await throughGateway([gmail("on")], { "gmailmcp.googleapis.com": broken }));
+    const githubNotifications = new InMemoryGitHubNotifications([REVIEW_REQUEST]);
+    const { heartbeat } = zone(await throughGateway([gmail("on"), calendar("on")], { ...google(), "gmailmcp.googleapis.com": broken }), { githubNotifications });
 
-    expect(await heartbeat(EIGHT_AM, false)).toEqual({ type: "HeartbeatFailed", heartbeatId: "h1", reason: expect.stringContaining("search_threads failed") });
+    expect(await heartbeat(EIGHT_AM, false)).toEqual({
+      type: "HeartbeatReported",
+      heartbeatId: "h1",
+      urgent: ["Board call starts at 08:20, in 20 minutes.", `Review requested on GitHub: acme/api: Fix the login ${REVIEW_REQUEST.link}`],
+    });
   });
 });
 
@@ -172,6 +186,23 @@ describe("the digest through the owner's MCP connections", () => {
       "• Calendar today (2): 08:20 Board call; 15:00 Dentist",
       "• Unread mail (2): ops@example.com: URGENT: production is down; dana@example.com: Invoice for November",
       "• No GitHub review requests or mentions.",
+    ]);
+  });
+
+  it("says which source couldn't be read and why, and keeps the rest", async () => {
+    const unreadable = new FakeMcpServer({ tools: FAKE_CALENDAR_MCP_TOOLS });
+    unreadable.results.set("list_events", { content: [{ type: "text", text: JSON.stringify({ calendars: [] }) }], structuredContent: { calendars: [] } });
+    const githubNotifications = new InMemoryGitHubNotifications([REVIEW_REQUEST]);
+    const { heartbeat } = zone(await throughGateway([gmail("on"), calendar("on")], { ...google(), "calendarmcp.googleapis.com": unreadable }), { githubNotifications });
+
+    const report = (await heartbeat(EIGHT_AM, true)) as { type: string; digest: string };
+
+    expect(report.type).toBe("HeartbeatReported");
+    expect(report.digest.split("\n")).toEqual([
+      "Good morning. Your digest for Friday 4 December:",
+      expect.stringMatching(/^• The calendar couldn't be read: Google's Calendar server answered list_events with something that isn't a list of events/),
+      "• Unread mail (2): ops@example.com: URGENT: production is down; dana@example.com: Invoice for November",
+      `• GitHub review requests (1): acme/api: Fix the login ${REVIEW_REQUEST.link}`,
     ]);
   });
 
@@ -198,6 +229,14 @@ describe("a schedule's skip check through the owner's Gmail MCP connection", () 
     expect(await count({ matching: "urgent" })).toEqual({ type: "UnreadMailCounted", countId: "c3", count: 1 });
   });
 
+  it("can't count when Google's answer isn't one it knows, rather than counting none, so the factory lets the run go ahead", async () => {
+    const unreadable = new FakeMcpServer({ tools: FAKE_GMAIL_MCP_TOOLS });
+    unreadable.results.set("search_threads", { content: [{ type: "text", text: JSON.stringify({ conversations: [{ id: "t1" }] }) }] });
+    const { count } = zone(await throughGateway([gmail("on")], { "gmailmcp.googleapis.com": unreadable }));
+
+    expect(await count({ from: "dana@example.com" })).toEqual({ type: "UnreadMailCountFailed", countId: "c1", reason: expect.stringContaining("search_threads") });
+  });
+
   it("can't count while search_threads isn't On, so the factory lets the run go ahead", async () => {
     const { count } = zone(await throughGateway([gmail("ask")], google()));
 
@@ -219,7 +258,7 @@ describe("the Activity log of the model-free reads", () => {
         source: "digest",
         sourceId: "h1",
         tool: "mcp_call",
-        query: JSON.stringify({ calendarId: "primary", startTime: EIGHT_AM, endTime: "2026-12-04T22:00:00.000Z" }),
+        query: JSON.stringify({ calendarId: "primary", startTime: EIGHT_AM, endTime: "2026-12-04T22:00:00.000Z", orderBy: "startTime" }),
         results: 0,
         outcome: "not-connected",
         mcp: { connection: "calendar", tool: "list_events" },
@@ -238,7 +277,7 @@ describe("the Activity log of the model-free reads", () => {
         source: "heartbeat",
         sourceId: "h1",
         tool: "mcp_call",
-        query: JSON.stringify({ calendarId: "primary", startTime: EIGHT_AM, endTime: at(30) }),
+        query: JSON.stringify({ calendarId: "primary", startTime: EIGHT_AM, endTime: at(30), orderBy: "startTime" }),
         results: 0,
         outcome: "not-connected",
         mcp: { connection: "calendar", tool: "list_events" },
@@ -263,5 +302,30 @@ describe("the Activity log of the model-free reads", () => {
       },
     ]);
     expect(JSON.stringify(await accessLog.entries())).not.toContain("production is down");
+  });
+
+  it("records a read the gateway never answered: not connected while it isn't running, failed when it refused", async () => {
+    const down = zone(MCP_READS_GATEWAY_DOWN);
+    await down.heartbeat(EIGHT_AM, false);
+    const refusing: McpFetchFn = async () => new Response(JSON.stringify({ error: { message: "The gateway is busy." } }), { status: 503, headers: { "content-type": "application/json" } });
+    const refused = zone(gatewayMcpReads(refusing, "http://127.0.0.1:9", KEY));
+    await refused.count({ from: "dana@example.com" });
+
+    expect((await down.accessLog.entries()).map(({ source, query, results, outcome, mcp }) => ({ source, query, results, outcome, mcp })).toSorted((a, b) => a.query.localeCompare(b.query))).toEqual([
+      { source: "heartbeat", query: JSON.stringify({ calendarId: "primary", startTime: EIGHT_AM, endTime: at(30), orderBy: "startTime" }), results: 0, outcome: "not-connected", mcp: { tool: "list_events" } },
+      { source: "heartbeat", query: JSON.stringify({ query: `is:unread after:${Math.floor((NOW - 86_400_000) / 1000)}`, pageSize: 20 }), results: 0, outcome: "not-connected", mcp: { tool: "search_threads" } },
+    ]);
+    expect(await refused.accessLog.entries()).toEqual([
+      {
+        at: EIGHT_AM,
+        source: "schedule",
+        sourceId: "c1",
+        tool: "mcp_call",
+        query: JSON.stringify({ query: "is:unread from:(dana@example.com)", pageSize: 50 }),
+        results: 0,
+        outcome: "failed",
+        mcp: { tool: "search_threads" },
+      },
+    ]);
   });
 });

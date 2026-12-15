@@ -255,10 +255,11 @@ export function renderSkillsRefusal(error: string): string {
   return `Couldn't read the Skill Library: ${escapeMrkdwn(error)}`;
 }
 
-/** The Assistant's digest or urgent news, as it reads in the factory channel. */
+/** The Assistant's digest, urgent news or one-off notice, as it reads in the factory channel. */
 export function renderAssistantNotice(notice: AssistantNotice): string {
   const text = escapeMrkdwn(notice.text);
-  return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+  if (notice.kind === "Digest") return `*Assistant digest*\n${text}`;
+  return notice.kind === "Urgent" ? `:rotating_light: *Assistant:* ${text}` : `*Assistant:* ${text}`;
 }
 
 /**

@@ -169,11 +169,31 @@ describe("a factory starting with values saved from the Connections page", () =>
     for (const value of Object.values(RETIRED_GOOGLE).slice(1, 3)) expect(launched).not.toContain(value);
   });
 
+  it("tells the owner once that Google may still list the old grant, and that removing it there can sign out MCP connections, never saying a token", async () => {
+    const { foreman, events } = await startWith(SAVED);
+
+    const notices = foreman.assistantNotices();
+    expect(notices).toEqual([{ id: expect.any(String), kind: "Notice", at: expect.any(String), text: expect.stringContaining("https://myaccount.google.com/permissions") }]);
+    expect(notices[0]!.text).toMatch(/MCP connections/);
+    expect(notices[0]!.text).toMatch(/same Google Cloud project/);
+    expect(events.filter((event) => event.type === "AssistantNoticePosted")).toHaveLength(1);
+    const told = JSON.stringify({ notices, events });
+    for (const value of Object.values(RETIRED_GOOGLE).slice(1, 3)) expect(told).not.toContain(value);
+  });
+
+  it("says nothing of a grant when there was none to delete: none saved, or only the old Google app's registration", async () => {
+    for (const saved of [{ "assistant-runtime": "canned" }, { "google-assistant-client-id": RETIRED_GOOGLE["google-assistant-client-id"], "google-assistant-client-secret": RETIRED_GOOGLE["google-assistant-client-secret"] }]) {
+      const { foreman } = await startWith(saved);
+      expect(foreman.assistantNotices()).toEqual([]);
+    }
+  });
+
   it("starts the same with nothing of Google's left to delete, as at every later start", async () => {
-    const { secrets, card } = await startWith({ "assistant-runtime": "canned" });
+    const { secrets, card, foreman } = await startWith({ "assistant-runtime": "canned" });
 
     expect(await secrets.read("google-assistant-refresh")).toBeUndefined();
     expect(card("assistant-model")).toMatchObject({ details: { runtime: "canned" } });
+    expect(foreman.assistantNotices()).toEqual([]);
   });
 
   it("with nothing saved, starts the Assistant canned, and no card claims otherwise", async () => {
