@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const HOUR = 3_600_000;
 
@@ -81,7 +81,7 @@ describe("schedules asked for in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     const [item] = slack.messages();
     expect(item).toMatchObject({ channel: "CWORK", threadTs: payload.event.ts, text: expect.stringContaining("*Inbox:* Approve a schedule: every Monday at 08:00") });
-    const blocks = JSON.stringify(item!.blocks);
+    const blocks = blocksText(item!.blocks);
     expect(blocks).toContain("summarise unread mail from my manager &amp; Dana");
     expect(blocks).toContain("Asia/Jerusalem");
     const buttons = item!.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };

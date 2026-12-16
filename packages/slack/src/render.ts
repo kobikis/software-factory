@@ -91,6 +91,7 @@ import {
 } from "@software-factory/foreman";
 import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
+import { richText, richTextElements } from "./rich-text.ts";
 
 /** Slack mrkdwn treats these three characters as control characters. */
 export function escapeMrkdwn(text: string): string {
@@ -211,6 +212,27 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
   if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...used].join("\n");
   const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
   return [answer, ...(task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []), ...used].join("\n");
+}
+
+/**
+ * The Assistant's answer as a Slack message: the answer is the Markdown the
+ * Assistant wrote, so its headings, lists, links and code read as rich text.
+ */
+export function renderAssistantTaskEndedMessage(task: AssistantTaskView): { text: string; blocks: SlackBlock[] } {
+  const text = renderAssistantTaskEnded(task);
+  if (task.status === "Failed") return { text, blocks: [richText(text)] };
+  const answer = richTextElements(task.result ?? "", "markdown");
+  const label = { type: "text" as const, text: "Assistant: ", style: { bold: true } };
+  const first = answer[0];
+  const elements =
+    first?.type === "rich_text_section"
+      ? [{ ...first, elements: [label, ...first.elements] }, ...answer.slice(1)]
+      : [{ type: "rich_text_section" as const, elements: [{ ...label, text: "Assistant:" }] }, ...answer];
+  const footer = text.split("\n").filter((line) => line.startsWith("_Cost: ") || line.startsWith("_Skills used: "));
+  return {
+    text,
+    blocks: [{ type: "rich_text", elements: [...elements, ...(footer.length > 0 ? richTextElements(footer.join("\n")) : [])] }],
+  };
 }
 
 /** A Settings page: linked by its title when the UI's address is known, else its path. */
@@ -458,7 +480,7 @@ function truncate(text: string, limit: number): string {
 }
 
 function section(text: string): SlackBlock {
-  return { type: "section", text: { type: "mrkdwn", text } };
+  return richText(text);
 }
 
 

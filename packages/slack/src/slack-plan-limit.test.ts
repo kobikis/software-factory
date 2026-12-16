@@ -1,7 +1,7 @@
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const HOUR = 60 * 60_000;
 const LIMIT = { message: "You've hit your session limit · resets 3:45pm", resetsAt: "2026-12-04T15:45:00.000Z" };
@@ -24,7 +24,7 @@ describe("a plan-limit pause in Slack", () => {
     const { item, planLimitMessage } = await planLimitHit();
 
     expect(planLimitMessage()).toMatchObject({ channel: "CFACTORY", text: expect.stringContaining("15:45") });
-    const blocks = JSON.stringify(planLimitMessage()!.blocks);
+    const blocks = blocksText(planLimitMessage()!.blocks);
     expect(blocks).toContain(`<!date^${Date.parse(LIMIT.resetsAt) / 1000}^`);
     expect(blocks).toContain("resets 3:45pm");
     expect(planLimitMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({

@@ -32,7 +32,7 @@ import {
   renderAssistantMemoryRefusal,
   renderAssistantNotice,
   renderAssistantRefusal,
-  renderAssistantTaskEnded,
+  renderAssistantTaskEndedMessage,
   renderAssistantApprovalSettled,
   renderAssistantActivity,
   renderAssistantActivityRefusal,
@@ -68,7 +68,7 @@ import {
   unescapeMrkdwn,
   proposedRepoDecision,
 } from "./render.ts";
-import type { SlackApi } from "./slack-api.ts";
+import { type SlackApi, withRichText } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
   readonly foreman: SurfaceForeman;
@@ -235,7 +235,9 @@ interface ReplyPlace {
   readonly threadTs?: string | undefined;
 }
 
-export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents }: SlackSurfaceOptions): SlackSurface {
+  // Every message reads as rich text, as the owner's own messages do.
+  const slack = withRichText(slackApi);
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   const loaded = loadInboxMessages();
@@ -326,7 +328,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
           await slack.postMessage({ ...where, text: started });
           return;
         }
-        await slack.postMessage({ ...where, text: renderAssistantTaskEnded(task) });
+        await slack.postMessage({ ...where, ...renderAssistantTaskEndedMessage(task) });
         return;
       }
       case "AssistantNoticePosted":

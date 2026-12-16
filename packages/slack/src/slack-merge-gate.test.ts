@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { cannedCost, cannedVerdict, createFakePorts, InMemoryTracker } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
 const SCENARIOS = [
@@ -92,7 +92,7 @@ describe("The merge Gate in the Order's Slack thread", () => {
     const { slack, item, gateMessage } = await atMergeGate();
 
     expect(gateMessage()).toMatchObject({ ...THREAD, text: expect.stringMatching(/^\*Inbox:\* Merge Dark mode toggle into main/) });
-    const detail = JSON.stringify(gateMessage()!.blocks);
+    const detail = blocksText(gateMessage()!.blocks);
     expect(detail).toContain("<memory://kobikis/example-app/pull/1|PR #1>");
     // This Order's Tickets committed nothing, so the PR changes nothing, as the host reports.
     expect(detail).toContain("*Change:* +0 −0 · 0 files");
@@ -203,7 +203,7 @@ describe("A multi-repo Order's merge Gates in its Slack thread", () => {
     const gateMessage = () => slack.messages().find((message) => message.text.startsWith("*Inbox:* Merge"));
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
     expect(gateMessage()).toMatchObject({ ...THREAD, text: expect.stringMatching(new RegExp(`^\\*Inbox:\\* Merge Export orders as CSV into ${API}`)) });
-    expect(JSON.stringify(gateMessage()!.blocks)).toContain(`<memory://${API}/pull/1|PR #1> from the Integration Branch to \`${API}\`'s main.`);
+    expect(blocksText(gateMessage()!.blocks)).toContain(`<memory://${API}/pull/1|PR #1> from the Integration Branch to \`${API}\`'s main.`);
     await vi.waitFor(() => expect(slack.messages().some((message) => message.text.includes(`${WEB}'s merge Gate waits for ${API}'s merge and its Checks.`))).toBe(true));
   });
 });

@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
 const TICKETS = [
@@ -75,7 +75,7 @@ describe("an agent's Question in the Order's Slack thread", () => {
     const { questionMessage, item } = await questionAsked();
 
     expect(questionMessage()).toMatchObject({ ...THREAD, text: expect.stringMatching(/^\*Inbox:\* Answer the FRONTEND Implementer on Ticket #\d+: Header toggle/) });
-    const detail = JSON.stringify(questionMessage()!.blocks);
+    const detail = blocksText(questionMessage()!.blocks);
     expect(detail).toContain("One thing first.");
     expect(detail).toContain("*1.* Follow the &lt;OS&gt; setting?");
     expect(detail).toContain("_Recommended:_ Yes.");
@@ -137,7 +137,7 @@ describe("to-spec's seam check in the Order's Slack thread", () => {
     const item = foreman.inbox().find((candidate) => candidate.kind === "SeamCheck")!;
     const seamMessage = () => slack.messages().find((message) => message.text.includes("seam check"));
     await vi.waitFor(() => expect(seamMessage()).toMatchObject({ ...THREAD }));
-    expect(JSON.stringify(seamMessage()!.blocks)).toContain("*1.* Header or Settings?");
+    expect(blocksText(seamMessage()!.blocks)).toContain("*1.* Header or Settings?");
 
     await slack.receive(answerClick(item.id, seamMessage()!.ts));
     await slack.receive(answerSubmission(slack.modals()[0]!.view as never, "The header."));

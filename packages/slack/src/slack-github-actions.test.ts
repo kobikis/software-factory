@@ -1,7 +1,7 @@
 import { createForeman, type InboxItem } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, richTexts } from "./fakes.ts";
 
 // The Assistant's GitHub actions in Slack (ADR-0015): shown field by field,
 // with the full text exactly as it would be posted, approved or rejected
@@ -29,12 +29,9 @@ async function setup() {
   return { ports, foreman, slack, taskId: asked.taskId, item, message };
 }
 
-/** The text of every section block, in order. */
+/** The text of every rich text block, in order, in mrkdwn. */
 function sections(blocks: readonly unknown[] | undefined): string[] {
-  return (blocks ?? []).flatMap((block) => {
-    const { type, text } = block as { type: string; text?: { text: string } };
-    return type === "section" && text ? [text.text] : [];
-  });
+  return richTexts(blocks);
 }
 
 /** What a code block in Slack's mrkdwn reads as: escapes undone, the zero-width spaces that keep backticks from closing it dropped. */

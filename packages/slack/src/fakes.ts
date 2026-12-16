@@ -4,6 +4,27 @@ import { attachSlackSurface } from "./bolt.ts";
 import type { PostedAt, SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 import { createSlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
+import { richTextMrkdwn, type RichTextBlock } from "./rich-text.ts";
+
+/**
+ * A message's blocks as text to assert on: a rich text block back in the
+ * Slack mrkdwn it was written in, any other block as its JSON.
+ */
+export function blocksText(blocks: readonly unknown[] | undefined): string {
+  return (blocks ?? [])
+    .map((block) => ((block as { type?: string }).type === "rich_text" ? richTextMrkdwn(block as RichTextBlock) : JSON.stringify(block)))
+    .join("\n");
+}
+
+/** The text of each rich text block in a message, in mrkdwn. */
+export function richTexts(blocks: readonly unknown[] | undefined): string[] {
+  return (blocks ?? []).flatMap((block) => ((block as { type?: string }).type === "rich_text" ? [richTextMrkdwn(block as RichTextBlock)] : []));
+}
+
+/** A message the Surface posted as words alone (one rich text block), not an Inbox item with its blocks and buttons. */
+export function isPlainMessage(message: SlackMessage): boolean {
+  return (message.blocks?.length ?? 0) <= 1;
+}
 
 /** A message the fake Slack was asked to post, with the `ts` it was given. */
 export interface PostedMessage extends SlackMessage {
