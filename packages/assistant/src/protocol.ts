@@ -367,6 +367,12 @@ export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
 export type AttachmentKind = "image" | "audio" | "video";
 /** The largest Attachment a note takes: 25 MB. */
 export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** Why a note won't take a file of this name, type and size, in words the owner reads, or undefined (the zone checks its contents too). */
+export function attachmentRefusal(name: string, mimeType: string, size: number): string | undefined {
+  if (size > NOTE_ATTACHMENT_MAX_BYTES) return `${name} is too large: an attachment can be at most 25 MB.`;
+  if (!Object.hasOwn(NOTE_ATTACHMENT_TYPES, mimeType)) return `${name} is an unsupported type (${mimeType || "unknown"}). Accepted types: ${Object.keys(NOTE_ATTACHMENT_TYPES).join(", ")}.`;
+  return undefined;
+}
 /** The most notes one ListNotes may ask for. */
 export const NOTE_PAGE_LIMIT = 100;
 /** An image, audio or video file on an Assistant note. Its bytes cross only in answer to ReadNoteAttachment. */

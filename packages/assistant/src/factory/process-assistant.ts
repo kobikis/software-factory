@@ -14,6 +14,8 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantNoteAnswer,
+  AssistantNoteRequest,
   AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
@@ -307,6 +309,8 @@ interface Running {
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
+  /** The owner's note actions sent to the process, waiting for its answer: kept only until it comes. */
+  readonly noteRequests: Map<string, { resolve(answer: AssistantNoteAnswer): void; reject(error: Error): void }>;
   /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
   github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -689,6 +693,16 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#askMemory(message, 0)) as AssistantMemoryChangeOutcome;
   }
 
+  /** One of the owner's note actions, done in its process (starting it if need be); its answer is handed on and not kept. */
+  async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
+    const running = await this.#ensureRunning();
+    const requestId = `note-${++this.#memoryRequests}`;
+    return new Promise((resolveAnswer, rejectAnswer) => {
+      running.noteRequests.set(requestId, { resolve: resolveAnswer as (answer: AssistantNoteAnswer) => void, reject: rejectAnswer });
+      running.child!.send({ ...request, requestId });
+    });
+  }
+
   async #askMemory(message: Record<string, unknown>, limit: number): Promise<MemoryAnswer> {
     const running = await this.#ensureRunning();
     const requestId = `memory-${++this.#memoryRequests}`;
@@ -878,6 +892,7 @@ export class ProcessAssistant implements AssistantPort {
       accessRequests: new Map(),
       counts: new Map(),
       memoryRequests: new Map(),
+      noteRequests: new Map(),
       githubWrites: new Map(),
       mcpListings: new Map(),
       mcpCalls: new Map(),
@@ -1003,7 +1018,7 @@ export class ProcessAssistant implements AssistantPort {
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
   #follow(running: Running, child: AssistantZone, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
-    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests } = running;
+    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests, noteRequests } = running;
     child.onMessage((message: FromAssistant) => {
       if (message.type === "AccessLogRead" || message.type === "AccessLogCleared" || message.type === "AccessLogFailed") {
         const request = accessRequests.get(message.requestId);
@@ -1077,8 +1092,16 @@ export class ProcessAssistant implements AssistantPort {
         }
         return;
       }
-      // The factory sends no note requests yet: the Assistant port's notes come in a follow-up Ticket.
-      if (message.type === "NotesListed" || message.type === "NoteAnswered" || message.type === "NoteDeleted" || message.type === "NoteAttachmentRead" || message.type === "NoteRequestFailed") return;
+      if (message.type === "NotesListed" || message.type === "NoteAnswered" || message.type === "NoteDeleted" || message.type === "NoteAttachmentRead" || message.type === "NoteRequestFailed") {
+        const waiting = noteRequests.get(message.requestId);
+        noteRequests.delete(message.requestId);
+        if (message.type === "NoteRequestFailed") waiting?.reject(new Error(String(message.reason)));
+        else if (message.type === "NotesListed") waiting?.resolve({ notes: message.notes, total: wholeNumber(message.total) });
+        else if (message.type === "NoteAnswered") waiting?.resolve({ note: message.note });
+        else if (message.type === "NoteDeleted") waiting?.resolve({ deleted: message.deleted === true });
+        else waiting?.resolve({ attachment: message.attachment, data: message.data });
+        return;
+      }
       if (message.type === "ActionSettled") {
         const settle = decisions.get(message.actionId);
         decisions.delete(message.actionId);
@@ -1103,8 +1126,9 @@ export class ProcessAssistant implements AssistantPort {
       const uncounted = [...counts.values()];
       counts.clear();
       for (const waiting of uncounted) waiting.reject(new Error(reason));
-      const unanswered = [...memoryRequests.values()];
+      const unanswered = [...memoryRequests.values(), ...noteRequests.values()];
       memoryRequests.clear();
+      noteRequests.clear();
       for (const waiting of unanswered) waiting.reject(new Error(reason));
       for (const request of [...accessRequests.values()]) request.reject(new Error("The Assistant's process stopped before it answered about its access log."));
       const orphans = [...reporters];

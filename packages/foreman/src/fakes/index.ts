@@ -23,6 +23,8 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantNoteAnswer,
+  AssistantNoteRequest,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -2355,6 +2357,16 @@ export class ScriptedAssistant implements AssistantPort {
     if ("forgetEverything" in change) this.memory = [];
     if ("paused" in change) this.memoryPaused = change.paused;
     return { forgotten: before - this.memory.length, paused: this.memoryPaused };
+  }
+
+  /** The note actions the factory asked for, oldest first; set `noteAnswer` to answer them (the fake keeps no notes). */
+  readonly noteRequests: AssistantNoteRequest[] = [];
+  noteAnswer: (request: AssistantNoteRequest) => AssistantNoteAnswer = () => {
+    throw new Error("The fake Assistant keeps no notes.");
+  };
+  async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
+    this.noteRequests.push(request);
+    return this.noteAnswer(request) as AssistantNoteAnswer<R>;
   }
 
   /** Every MCP connection set the factory handed the gateway, oldest first. */

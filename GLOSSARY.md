@@ -226,7 +226,7 @@ _Avoid_: Default skills, core skills, system skills
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant and never decides an Order's items or Gates; it only sends a notice, with a link to the item, when a Question, a cap hold or a Failed Ticket has stopped an Order for a minute (ADR-0005).
+A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log, editing and deleting an Assistant note, and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant and never decides an Order's items or Gates; it only sends a notice, with a link to the item, when a Question, a cap hold or a Failed Ticket has stopped an Order for a minute (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:
