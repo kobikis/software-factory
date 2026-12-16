@@ -1077,15 +1077,8 @@ export class ProcessAssistant implements AssistantPort {
         }
         return;
       }
-      // The factory sends no note requests yet (the Assistant port's notes come in a follow-up Ticket).
-      if (
-        message.type === "NotesListed" ||
-        message.type === "NoteAnswered" ||
-        message.type === "NoteDeleted" ||
-        message.type === "NoteAttachmentRead" ||
-        message.type === "NoteRequestFailed"
-      )
-        return;
+      // The factory sends no note requests yet: the Assistant port's notes come in a follow-up Ticket.
+      if (message.type === "NotesListed" || message.type === "NoteAnswered" || message.type === "NoteDeleted" || message.type === "NoteAttachmentRead" || message.type === "NoteRequestFailed") return;
       if (message.type === "ActionSettled") {
         const settle = decisions.get(message.actionId);
         decisions.delete(message.actionId);
