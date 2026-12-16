@@ -66,6 +66,8 @@ test("the owner creates a note with an image and audio, finds it, edits a captio
   await expect(notesList(page)).toHaveCount(1);
   await expect(notesList(page)).toContainText(title);
   await notesList(page).getByRole("button").click();
+  // Choosing a note moves focus to it, so a screen reader announces what opened.
+  await expect(note.getByRole("heading", { name: title })).toBeFocused();
   await note.getByRole("button", { name: "Edit" }).click();
   const edit = page.getByRole("form", { name: `Edit “${title}”` });
   await edit.getByLabel("Caption for voice.mp3").fill("renewal steps");

@@ -90,5 +90,5 @@ test("the old Settings pages and the Assistant's Memory tab go to their new plac
   await expect(part(page, "Memory").getByRole("searchbox", { name: "Search memory" })).toBeVisible();
   // The Assistant page has no Memory tab any more.
   await page.goto("/assistant");
-  await expect(page.getByRole("tablist", { name: "Assistant sections" }).getByRole("tab")).toHaveText(["Chat", "Activity"]);
+  await expect(page.getByRole("tablist", { name: "Assistant sections" }).getByRole("tab")).toHaveText(["Chat", "Activity", "Notes"]);
 });

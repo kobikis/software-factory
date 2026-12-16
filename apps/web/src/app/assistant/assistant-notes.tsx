@@ -60,7 +60,7 @@ export function AssistantNotes() {
             <ul aria-label="Notes" className="m-0 flex list-none flex-col gap-1.5 p-0">
               {loaded.notes.map((note) => (
                 <li key={note.id}>
-                  <button type="button" aria-current={open && "view" in open && open.view.id === note.id ? "true" : undefined} onClick={() => setOpen({ view: note })} className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary">
+                  <button type="button" aria-current={open && "view" in open && open.view.id === note.id ? "true" : undefined} onClick={() => setOpen({ view: note, focus: true })} className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary">
                     <span className="font-medium">{note.title || "Untitled"}</span>
                     <time dateTime={note.createdAt} className="text-xs text-muted-foreground">{new Date(note.createdAt).toLocaleString()}</time>
                   </button>
