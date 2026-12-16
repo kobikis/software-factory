@@ -18,6 +18,8 @@ export interface FakeOllamaModel {
   readonly name: string;
   /** Whether the model says it can use tools (`capabilities` from /api/show). */
   readonly tools: boolean;
+  /** Whether the model says it sees images (`vision` in /api/show's `capabilities`). */
+  readonly vision?: boolean;
   /** An Ollama cloud model: /api/tags and /api/show give it a `remote_host`, as Ollama does. */
   readonly remote?: boolean;
 }
@@ -27,6 +29,8 @@ export interface FakeOllamaMessage {
   readonly content: string;
   readonly tool_calls?: readonly { readonly function: { readonly name: string; readonly arguments: unknown } }[];
   readonly tool_name?: string;
+  /** Images the message carries, as base64. */
+  readonly images?: readonly string[];
 }
 
 export interface FakeOllamaChatRequest {
@@ -117,7 +121,7 @@ export async function startFakeOllama(
         if (model === undefined) json(404, { error: `model '${String(parsed.model)}' not found` });
         else {
           json(200, {
-            capabilities: model.tools ? ["completion", "tools"] : ["completion"],
+            capabilities: ["completion", ...(model.tools ? ["tools"] : []), ...(model.vision ? ["vision"] : [])],
             details: { family: "fake" },
             ...(model.remote && { remote_model: model.name, remote_host: "https://ollama.com:443" }),
           });

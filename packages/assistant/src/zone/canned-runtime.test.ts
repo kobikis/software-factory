@@ -54,3 +54,19 @@ describe("the canned Assistant, held by a test (ASSISTANT_CANNED_HOLD_FILE)", ()
     expect(answer).toContain("the canned Assistant looks nothing up");
   });
 });
+
+describe("the canned Assistant, given Attachments", () => {
+  it("says which reached it: each one's name and kind, and whether its bytes arrived, so a test can tell", async () => {
+    const answer = await new CannedResearchRuntime().research("What is this?", () => {}, undefined, [
+      { name: "gate.png", mimeType: "image/png", kind: "image", caption: "The side gate", bytes: new Uint8Array([0x89, 0x50]) },
+      { name: "memo.ogg", mimeType: "audio/ogg", kind: "audio", caption: "" },
+    ]);
+
+    expect(answer).toContain("the canned Assistant looks nothing up");
+    expect(answer).toContain("Attachments received: gate.png (image, 2 bytes), memo.ogg (audio, no bytes).");
+  });
+
+  it("says nothing of Attachments when there are none", async () => {
+    expect(await ask("TOML parsers")).not.toContain("Attachments received");
+  });
+});

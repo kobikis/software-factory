@@ -3,7 +3,7 @@ import { z, type ZodRawShape } from "zod";
 import { mcpResultText } from "../gateway-protocol.ts";
 import { lookupsWhere, mcpServerToolName } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
-import type { Lookups } from "./runtime.ts";
+import { imagesOf, type Lookups } from "./runtime.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type AssistantTool = SdkMcpToolDefinition<any>;
@@ -162,17 +162,18 @@ export function assistantTools({ github, githubNotifications, recall, recallNote
       : [
           lookupTool(
             "note_recall",
-            "Find the owner's own notes that match some words, in their titles, text and attachment captions: at most 5, best match first. Each comes with its title, its text, and each attachment's name, kind (image, audio or video) and caption.",
+            "Find the owner's own notes that match some words, in their titles, text and attachment captions: at most 5, best match first. Each comes with its title, its text, and each attachment's name, kind (image, audio or video) and caption; each image comes after them, in order.",
             { query: z.string().describe("Words to look for.") },
-            // Text only: an attachment's file never comes back here.
-            (args) =>
-              lookup(async () =>
-                (await recallNotes(args.query)).map(({ title, body, attachments }) => ({
-                  title,
-                  body,
-                  attachments: attachments.map(({ name, kind, caption }) => ({ name, kind, caption })),
-                })),
-              ),
+            // The notes as text, then each image as image content; audio and video only by name and caption.
+            async (args) => {
+              let found: Awaited<ReturnType<typeof recallNotes>> = [];
+              const answer = await lookup(async () => {
+                found = await recallNotes(args.query);
+                return found.map(({ title, body, attachments }) => ({ title, body, attachments: attachments.map(({ name, kind, caption }) => ({ name, kind, caption })) }));
+              });
+              const images = imagesOf(found.flatMap((note) => note.attachments));
+              return { ...answer, content: [...answer.content, ...images.map(({ mimeType, bytes }) => ({ type: "image" as const, data: Buffer.from(bytes).toString("base64"), mimeType }))] };
+            },
           ),
         ]),
   ];

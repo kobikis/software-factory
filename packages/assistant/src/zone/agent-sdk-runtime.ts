@@ -11,6 +11,7 @@ import {
   type PermissionResult,
   type SDKMessage,
   type SDKResultMessage,
+  type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { GATEWAY_ANTHROPIC_PATH, MCP_ARGUMENTS_LIMIT, type GatewayClaudeKind } from "../gateway-protocol.ts";
 import {
@@ -25,7 +26,7 @@ import {
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { privateReads } from "./private-reads.ts";
-import { claudeConfigDir, type AssistantRuntime, type Lookups } from "./runtime.ts";
+import { claudeConfigDir, imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, mcpTools, type AssistantTool } from "./tools.ts";
 
 export { isPublicWebUrl } from "../web-fetch.ts";
@@ -120,7 +121,28 @@ export interface AssistantClaudeAccess {
 const GATEWAY_DOWN =
   "The Assistant gateway isn't running, so it can't reach Claude. The factory starts it again with the Assistant's next Task; if this keeps happening, check the factory's log.";
 
-export type QueryFn = (params: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+export type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
+
+/**
+ * The Task's first user turn: the request alone, or with Attachments, each
+ * image as an image block before the request, which names every Attachment
+ * with its caption. Audio and video bytes are never sent.
+ */
+function firstTurn(text: string, attachments: readonly TaskAttachment[]): string | AsyncIterable<SDKUserMessage> {
+  if (attachments.length === 0) return text;
+  const images = imagesOf(attachments).map(({ mimeType, bytes }) => ({
+    type: "image" as const,
+    source: { type: "base64" as const, media_type: mimeType as "image/png", data: Buffer.from(bytes).toString("base64") },
+  }));
+  const turn: SDKUserMessage = {
+    type: "user",
+    message: { role: "user", content: [...images, { type: "text", text: withAttachments(text, attachments) }] },
+    parent_tool_use_id: null,
+  };
+  return (async function* () {
+    yield turn;
+  })();
+}
 
 export interface AgentSdkRuntimeConfig {
   /** The Assistant's private folder: its workspace, its Claude config and its memory live here. */
@@ -451,7 +473,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
   }
 
   /** Researches with the Task's own lookups as its tools, served in-process as `mcp__assistant__<name>`; without them, web search alone. */
-  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = []): Promise<string> {
     const { claude, dataDir } = this.#config;
     if (claude === undefined) {
       throw new Error(
@@ -472,7 +494,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       const skills = lookups?.skills !== undefined && lookups.skills.skills.length > 0 ? lookups.skills : undefined;
       const mcp = offered.length === 0 ? undefined : lookups?.mcpTools;
       const ask = mcp === undefined || reads === undefined ? undefined : mcpAskTools(reads.lookups);
-      for await (const message of query({ prompt: text, options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed) })) {
+      for await (const message of query({ prompt: firstTurn(text, attachments), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed) })) {
         if (message.type === "result") result = message;
         searches.see(message);
         seeSkillLoads(message, lookups);
