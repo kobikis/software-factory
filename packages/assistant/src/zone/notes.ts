@@ -53,7 +53,7 @@ export function attachmentProblem({ name, mimeType, bytes }: NewAttachment): str
   return undefined;
 }
 
-const noSuchNote = (noteId: string) => new Error(`There is no note ${noteId}.`);
+const noSuchNote = (noteId: string): never => { throw new Error(`There is no note ${noteId}.`); };
 const noSuchAttachment = (attachmentId: string) => new Error(`The note has no attachment ${attachmentId}.`);
 /** The text a note is matched by: its title, body and every caption. */
 const searchable = (note: AssistantNote) => `${note.title} ${note.body} ${note.attachments.map((attachment) => attachment.caption).join(" ")}`;
@@ -91,13 +91,9 @@ export type AssistantNotes = FileAssistantNotes;
 
 /**
  * Notes in the Assistant's data folder (its `notes` folder, beside `memory`),
- * which factory agents can't read (ADR-0004): `notes.jsonl` holds every note,
- * one per line, rewritten whole beside itself and renamed over, so a save cut
- * off part-way leaves the notes as they were; `files/<attachment id>` holds
- * each attachment's bytes, for the owner's user only. A file is written before
- * the note that names it, and a deleted note's files are removed after it, so
- * a save cut off part-way can leave a file nothing names, never a note naming
- * a missing file.
+ * which factory agents can't read (ADR-0004): `notes.jsonl` holds every note, saved whole beside it and renamed over,
+ * and `files/<attachment id>` each attachment's bytes, for the owner's user only. A file is written before the note
+ * naming it and removed after, so an interrupted save may leave a file nothing names, never a note naming no file.
  */
 export class FileAssistantNotes {
   readonly #dir: string;
@@ -176,17 +172,9 @@ export class FileAssistantNotes {
       return changed;
     });
   }
-  #find(notes: readonly AssistantNote[], noteId: string): AssistantNote {
-    const note = notes.find((candidate) => candidate.id === noteId);
-    if (note === undefined) throw noSuchNote(noteId);
-    return note;
-  }
-  #readIndex(): Promise<readonly AssistantNote[]> {
-    return this.#store.read<AssistantNote>(join(this.#dir, "notes.jsonl"));
-  }
-  #writeIndex(notes: readonly AssistantNote[]): Promise<void> {
-    return this.#store.rewrite(join(this.#dir, "notes.jsonl"), notes);
-  }
+  #find = (notes: readonly AssistantNote[], noteId: string): AssistantNote => notes.find((note) => note.id === noteId) ?? noSuchNote(noteId);
+  #readIndex = (): Promise<readonly AssistantNote[]> => this.#store.read<AssistantNote>(join(this.#dir, "notes.jsonl"));
+  #writeIndex = (notes: readonly AssistantNote[]): Promise<void> => this.#store.rewrite(join(this.#dir, "notes.jsonl"), notes);
   /** Attachment ids are the store's own UUIDs; anything else names no file. */
   #file(id: string): string {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw noSuchAttachment(id);

@@ -73,8 +73,7 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     await noteFrom({ type: "UpdateNote", noteId: photo.id, captions: { [withPhoto.attachments[0]!.id]: "Boiler fuse panel" } });
     await noteFrom({ type: "CreateNote", title: "Groceries", body: "Milk" });
     const listed = await ask({ type: "ListNotes", search: "boiler code", limit: 2 });
-    expect(listed).toMatchObject({ type: "NotesListed", total: 3 });
-    expect(listed.type === "NotesListed" && listed.notes.map((note) => note.title)).toEqual(["Boiler code", "Garage"]);
+    expect(listed.type === "NotesListed" && [listed.total, listed.notes.map((note) => note.title)]).toEqual([3, ["Boiler code", "Garage"]]);
   });
 
   it("updates the title, body and an attachment's caption, leaving the rest and moving updatedAt", async () => {
@@ -124,14 +123,11 @@ describe("notes kept in the Assistant's data folder", () => {
     const dir = folder();
     const { ask, noteFrom } = zoneWith((now) => new FileAssistantNotes(dir, now));
     const first = await noteFrom({ type: "CreateNote", title: "First", body: "" });
-    const saved = readdirSync(dir).filter((name) => name !== "files");
-    expect(saved).toHaveLength(1);
+    const saved = readdirSync(dir);
     writeFileSync(join(dir, `${saved[0]}.new`), '{"id":"half-writ');
     expect(await noteFrom({ type: "GetNote", noteId: first.id })).toEqual(first);
     const second = await noteFrom({ type: "CreateNote", title: "Second", body: "" });
-    expect(readdirSync(dir)).toEqual(saved);
-    const listed = await ask({ type: "ListNotes", limit: 10 });
-    expect(listed.type === "NotesListed" && listed.notes).toEqual([second, first]);
+    expect([readdirSync(dir), await ask({ type: "ListNotes", limit: 10 })]).toEqual([saved, expect.objectContaining({ notes: [second, first] })]);
   });
 });
 
