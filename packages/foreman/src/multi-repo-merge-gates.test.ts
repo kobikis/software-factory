@@ -188,6 +188,23 @@ describe("a repo's merge", () => {
   });
 });
 
+describe("a repo's merge Gate whose PR fell behind main", () => {
+  it("names the repo when it brings the PR up to date, and merges it once its Checks pass", async () => {
+    const { ports, gateOf, repoGate, pullRequest, approve, texts } = await atMergeGates();
+    ports.repoHost.fallBehind(API, "1");
+
+    await approve(gateOf(API));
+
+    expect(texts()).toContain(`${API}: PR #1 was behind main, so the factory brought it up to date with main; it merges once its Checks pass.`);
+    expect(pullRequest(API)?.state).toBe("open");
+    await ports.clock.advance(30_000);
+
+    expect(pullRequest(API)?.state).toBe("merged");
+    expect(repoGate(API)?.state).toBe("merged");
+    expect(texts()).toContain(`${API}: PR #1 is merged into main.`);
+  });
+});
+
 describe("merge Gates of repos with no blocker between them", () => {
   it("open independently, and the Order reaches its Retro only once both merged", async () => {
     const { order, gateOf, repoGate, approve, texts } = await atMergeGates([

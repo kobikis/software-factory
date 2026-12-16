@@ -254,6 +254,10 @@ export class LocalRepoHost implements RepoHost {
     throw new Error(`The factory never merges into ${targetRepo}: the owner merges Delivered branches themselves (${number}).`);
   }
 
+  async updatePullRequestBranch(targetRepo: string, number: string): Promise<void> {
+    throw new Error(`The factory never updates a Delivered branch in ${targetRepo}: the owner merges Delivered branches themselves (${number}).`);
+  }
+
   async isMerged(targetRepo: string, number: string): Promise<boolean> {
     const name = checkDeliveredName(number);
     const folder = await this.#folder(targetRepo);

@@ -16,6 +16,7 @@ export function localOrGitHubRepoHost(github: RepoHost, local: RepoHost): RepoHo
     createRepo: (input) => of(input.targetRepo).createRepo(input),
     proposeBranch: (input) => of(input.targetRepo).proposeBranch(input),
     mergePullRequest: (targetRepo, number) => of(targetRepo).mergePullRequest(targetRepo, number),
+    updatePullRequestBranch: (targetRepo, number) => of(targetRepo).updatePullRequestBranch(targetRepo, number),
     isMerged: (targetRepo, number) => of(targetRepo).isMerged(targetRepo, number),
     checks: (targetRepo, number) => of(targetRepo).checks(targetRepo, number),
     postMergeChecks: (targetRepo, number) => of(targetRepo).postMergeChecks(targetRepo, number),

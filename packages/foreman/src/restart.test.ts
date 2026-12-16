@@ -499,3 +499,32 @@ describe("a fake world saved with the checkpoint", () => {
     expect(await second.repo.log(REPO, order.integrationBranch!)).toEqual([]);
   });
 });
+
+describe("a restart while an approved PR that was behind main waits for its Checks", () => {
+  it("leaves the item open, merging nothing by itself; approving it again merges the PR, up to date by then", async () => {
+    const NEW_REPO = "kobikis/new-app";
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    ports.repoHost.setFiles(NEW_REPO, []);
+    const foreman = createForeman(ports);
+    await foreman.ready();
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: NEW_REPO });
+    if (!started.ok) throw new Error(started.error);
+    await ports.agentRunner.finish("run-1", "Onboarded.", { branch: "factory/order-1/devops-1", commits: ["abc123"] });
+    const item = foreman.inbox()[0]!;
+    ports.repoHost.setCi(NEW_REPO, [{ name: "test", state: "pending" }]);
+    ports.repoHost.fallBehind(NEW_REPO, "1");
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" })).toMatchObject({ ok: true });
+
+    const { foreman: after, ports: restarted } = await restart(ports);
+    ports.repoHost.setChecks(NEW_REPO, "1", [{ name: "test", state: "passed" }]);
+    await restarted.clock.advance(CHECKS_SETTLE_MS * 2);
+
+    expect(after.inbox().map((open) => open.id)).toEqual([item.id]);
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+
+    expect(await after.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" })).toMatchObject({ ok: true });
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+    expect(ports.repoHost.branchUpdates).toEqual(["1"]);
+    expect(after.orders()[0]!.phase).toBe("Grilling");
+  });
+});
