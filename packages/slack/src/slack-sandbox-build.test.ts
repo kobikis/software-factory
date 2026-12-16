@@ -1,7 +1,7 @@
 import { createForeman, INBOX_CHOICE_TEXT, SANDBOX_IMAGES_DOCS_URL, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 /** A factory whose sandbox base image failed to build at start (ADR-0018). */
 async function buildFailed() {
@@ -58,7 +58,7 @@ describe("a failed sandbox image build in Slack", () => {
   it("is posted with the end of the build log and a Retry button only", async () => {
     const { item, message } = await buildFailed();
 
-    const blocks = JSON.stringify(message()!.blocks);
+    const blocks = blocksText(message()!.blocks);
     expect(blocks).toContain("docker build exited with code 1.");
     expect(blocks).toContain("```#5 [ 2/14] RUN apt-get update &amp;&amp; apt-get install");
     expect(blocks).toContain("#5 12.31 E: Unable to locate package gh");
@@ -86,7 +86,7 @@ describe("a repo's failed sandbox image build in Slack", () => {
   it("is posted with the end of its log, Retry and Use the base image", async () => {
     const { item, message } = await repoBuildFailed();
 
-    const blocks = JSON.stringify(message()!.blocks);
+    const blocks = blocksText(message()!.blocks);
     expect(blocks).toContain("couldn't build kobikis/turncall's Repo image");
     expect(blocks).toContain("E: Unable to locate package postgresql-15-pgvector");
     expect(blocks).toContain("Use the base image runs the repo's Runs on the base image until that file changes.");
@@ -132,9 +132,9 @@ describe("a repo's old-form sandbox Dockerfile in Slack", () => {
   it("is posted with the short form's example, a link to the docs, Check again and Use the base image", async () => {
     const { item, message } = await oldForm();
 
-    const blocks = JSON.stringify(message()!.blocks);
+    const blocks = blocksText(message()!.blocks);
     expect(blocks).toContain("on kobikis/turncall's default branch: it isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE).");
-    expect(blocks).toContain("```ARG FACTORY_BASE_IMAGE\\nFROM ${FACTORY_BASE_IMAGE}\\n");
+    expect(blocks).toContain("```ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n");
     expect(blocks).toContain(`<${SANDBOX_IMAGES_DOCS_URL}|`);
     expect(blocks).toContain(INBOX_CHOICE_TEXT.SandboxDockerfileOldForm);
     expect(message()!.blocks!.find((block) => block.type === "actions")).toEqual({

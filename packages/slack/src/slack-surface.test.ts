@@ -1,7 +1,8 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText, isPlainMessage, richTexts } from "./fakes.ts";
+import type { RichTextBlock } from "./rich-text.ts";
 import { webClientSlackApi } from "./slack-api.ts";
 
 const FACTORY_CHANNEL = "CFACTORY";
@@ -149,13 +150,56 @@ describe("asking for status", () => {
 
     await slack.receive(payload);
 
-    expect(slack.messages().at(-1)).toEqual({
+    expect(slack.messages().at(-1)).toMatchObject({
       channel: "CWORK",
       threadTs: payload.event.ts,
       ts: expect.any(String),
       text: expectedSummary,
     });
     expect(commands.filter((command) => command.type === "StartOrder")).toHaveLength(2);
+  });
+
+  it("posts the reply as one rich text block, its mrkdwn kept as the notification text", async () => {
+    const { slack } = await withTwoOrders();
+
+    await slack.receive(mention(slack.botUserId, "status?"));
+
+    const reply = slack.messages().at(-1)!;
+    expect(reply.blocks).toHaveLength(1);
+    const [block] = reply.blocks as RichTextBlock[];
+    expect(block!.type).toBe("rich_text");
+    expect(block!.elements[0]).toEqual({
+      type: "rich_text_section",
+      elements: [
+        { type: "text", text: "Open Orders", style: { bold: true } },
+        { type: "text", text: "\n" },
+        { type: "text", text: "Grilling", style: { bold: true } },
+        { type: "text", text: " (2)" },
+      ],
+    });
+    expect(block!.elements).toContainEqual({
+      type: "rich_text_list",
+      style: "bullet",
+      elements: [
+        {
+          type: "rich_text_section",
+          elements: [
+            { type: "text", text: "Add a dark mode toggle (" },
+            { type: "text", text: "kobikis/app", style: { code: true } },
+            { type: "text", text: ")" },
+          ],
+        },
+        {
+          type: "rich_text_section",
+          elements: [
+            { type: "text", text: "Fix <the> login & redirect (" },
+            { type: "text", text: "kobikis/api", style: { code: true } },
+            { type: "text", text: ")" },
+          ],
+        },
+      ],
+    });
+    expect(blocksText(reply.blocks)).toBe(reply.text);
   });
 
   it("replies in the thread to a plain status? message", async () => {
@@ -235,7 +279,7 @@ describe("Foreman event to Slack message", () => {
     await slack.receive(payload);
 
     await vi.waitFor(() =>
-      expect(slack.messages()).toEqual([
+      expect(slack.messages()).toMatchObject([
         {
           channel: "CWORK",
           threadTs: payload.event.ts,
@@ -253,7 +297,7 @@ describe("Foreman event to Slack message", () => {
 
     await vi.waitFor(() => expect(foreman.orders()[0]?.slackThread).toBeDefined());
     const [root] = slack.messages();
-    expect(root).toEqual({
+    expect(root).toMatchObject({
       channel: FACTORY_CHANNEL,
       ts: expect.any(String),
       text: "Order started: *Fix the login redirect* on `kobikis/app`. Phase: Intake.",
@@ -339,7 +383,7 @@ describe("the Order's conversation in its Slack thread", () => {
     const { slack, thread } = await grillingFromSlack();
 
     await vi.waitFor(() =>
-      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: roundOne }),
+      expect(slack.messages().at(-1)).toMatchObject({ ...thread, ts: expect.any(String), text: roundOne }),
     );
   });
 
@@ -370,7 +414,7 @@ describe("the Order's conversation in its Slack thread", () => {
     await foreman.execute({ type: "Answer", orderId, text: "1 yes, 2 <no>", from: "ui" });
 
     await vi.waitFor(() =>
-      expect(slack.messages().at(-1)).toEqual({
+      expect(slack.messages().at(-1)).toMatchObject({
         ...thread,
         ts: expect.any(String),
         text: "*Owner (via UI):* 1 yes, 2 &lt;no&gt;",
@@ -385,7 +429,7 @@ describe("the Order's conversation in its Slack thread", () => {
     await slack.receive(threadReply(thread, "and one more thing"));
 
     await vi.waitFor(() =>
-      expect(slack.messages().at(-1)).toEqual({
+      expect(slack.messages().at(-1)).toMatchObject({
         ...thread,
         ts: expect.any(String),
         text: expect.stringMatching(/^Couldn't take that answer: .*not waiting/),
@@ -413,7 +457,7 @@ describe("the Order's conversation in its Slack thread", () => {
       const { slack, thread } = await proposingFromSlack();
 
       await vi.waitFor(() =>
-        expect(slack.messages().at(-1)).toEqual({
+        expect(slack.messages().at(-1)).toMatchObject({
           ...thread,
           ts: expect.any(String),
           text: [
@@ -451,7 +495,7 @@ describe("the Order's conversation in its Slack thread", () => {
       await slack.receive(threadReply(thread, "1 no"));
 
       await vi.waitFor(() =>
-        expect(slack.messages().at(-1)).toEqual({
+        expect(slack.messages().at(-1)).toMatchObject({
           ...thread,
           ts: expect.any(String),
           text: `Couldn't take that answer: This round proposes adding ${API} as a Target Repo. Accept or decline it with your answer.`,
@@ -484,7 +528,7 @@ describe("the Order's conversation in its Slack thread", () => {
     await ports.agentRunner.finish("run-1", "That's everything I need.");
 
     await vi.waitFor(() =>
-      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: "*PM:* That's everything I need." }),
+      expect(slack.messages().at(-1)).toMatchObject({ ...thread, ts: expect.any(String), text: "*PM:* That's everything I need." }),
     );
   });
 
@@ -497,7 +541,7 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(foreman.orders()[0]?.phase).toBe("Abandoned");
     expect(ports.agentRunner.state("run-1")).toBe("Stopped");
     await vi.waitFor(() =>
-      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: "Order abandoned." }),
+      expect(slack.messages().at(-1)).toMatchObject({ ...thread, ts: expect.any(String), text: "Order abandoned." }),
     );
   });
 
@@ -509,7 +553,7 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(commands.at(-1)).toEqual({ type: "SetOrderCap", orderId, capUsd: 40.5, from: "slack" });
     expect(foreman.orders()[0]?.costCapUsd).toBe(40.5);
     await vi.waitFor(() =>
-      expect(slack.messages().at(-1)).toEqual({ ...thread, ts: expect.any(String), text: "This Order's cap is now $40.50." }),
+      expect(slack.messages().at(-1)).toMatchObject({ ...thread, ts: expect.any(String), text: "This Order's cap is now $40.50." }),
     );
   });
 
@@ -648,7 +692,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
     await context.ports.agentRunner.finish("run-1");
     await context.ports.agentRunner.finish("run-2", SPEC);
     const item = context.foreman.inbox()[0]!;
-    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    const gateMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
     return { ...context, thread, item, gateMessage };
   }
@@ -689,7 +733,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
   it("shows the Order's budget estimate above the spec; Approve sets no ceiling", async () => {
     const { gateMessage } = await atSpecGate();
 
-    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    const sections = richTexts(gateMessage()!.blocks);
     const detail = sections.find((text) => text.includes("A toggle in the header."));
     expect(detail).toContain(
       "_Estimate: none yet, kobikis/example-app has no closed Order that landed a Ticket. Without a cap of your own, the Settings default cap of $20.00 applies._",
@@ -707,10 +751,10 @@ describe("the spec Gate in the Order's Slack thread", () => {
     });
     await context.ports.agentRunner.finish("run-1");
     await context.ports.agentRunner.finish("run-2", SPEC);
-    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    const gateMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
 
-    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    const sections = richTexts(gateMessage()!.blocks);
     expect(sections.find((text) => text.includes("A toggle in the header."))).toContain("_Target Repos: kobikis/example-api, kobikis/example-web_");
   });
 
@@ -727,12 +771,12 @@ describe("the spec Gate in the Order's Slack thread", () => {
       "run-2",
       `${SPEC}\n\n## Merge order\n\n1. kobikis/example-api: new endpoint, safe alone.\n2. kobikis/example-web: calls it once it's on main.`,
     );
-    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    const gateMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
 
-    const sections = gateMessage()!.blocks!.filter((block) => block.type === "section").map((block) => JSON.stringify(block));
+    const sections = richTexts(gateMessage()!.blocks);
     const detail = sections.find((text) => text.includes("A toggle in the header."))!;
-    expect(detail).toContain("*Merge order*\\n1. kobikis/example-api: new endpoint, safe alone.\\n2. kobikis/example-web: calls it once it's on main.");
+    expect(detail).toContain("*Merge order*\n1. kobikis/example-api: new endpoint, safe alone.\n2. kobikis/example-web: calls it once it's on main.");
     expect(detail.indexOf("*Merge order*")).toBeLessThan(detail.indexOf("A toggle in the header."));
   });
 
@@ -824,7 +868,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
     const message = () => slack.messages().find((candidate) => candidate.text.includes("Use CSS variables"));
     await vi.waitFor(() => expect(message()).toBeDefined());
     expect(message()).toMatchObject({ ...thread, text: expect.stringMatching(/^\*Inbox:\* Approve a new decision: Use CSS variables for theming/) });
-    const detail = JSON.stringify(message()!.blocks);
+    const detail = blocksText(message()!.blocks);
     expect(detail).toContain("Every colour comes from a &lt;variable&gt;.");
     expect(detail).toContain("Corrects `preferences.md`");
     expect(detail).toContain("Proposed by the PM Run");
@@ -843,7 +887,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
 
     const message = () => slack.messages().find((candidate) => candidate.text.includes("Prefer small Tickets"));
     await vi.waitFor(() => expect(message()).toBeDefined());
-    const detail = JSON.stringify(message()!.blocks);
+    const detail = blocksText(message()!.blocks);
     expect(detail).toContain("Changes to `preferences.md`:");
     expect(detail).toContain("```+ - Prefer small Tickets.```");
   });
@@ -856,7 +900,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
 
     const message = () => slack.messages().find((candidate) => candidate.text.includes("No default exports"));
     await vi.waitFor(() => expect(message()).toBeDefined());
-    const detail = JSON.stringify(message()!.blocks);
+    const detail = blocksText(message()!.blocks);
     expect(detail).toContain("Run for the Target Repo: approving opens a pull request adding it to `CODING_STANDARDS.md`");
   });
 
@@ -868,7 +912,7 @@ describe("the spec Gate in the Order's Slack thread", () => {
 
     const message = () => slack.messages().find((candidate) => candidate.text.includes("Check the session"));
     await vi.waitFor(() => expect(message()).toBeDefined());
-    expect(JSON.stringify(message()!.blocks)).toContain("For Reviewers, security Lens · Areas: auth");
+    expect(blocksText(message()!.blocks)).toContain("For Reviewers, security Lens · Areas: auth");
   });
 });
 
@@ -885,7 +929,7 @@ describe("Onboarding in the Order's Slack thread", () => {
       commits: ["abc"],
     });
     const item = context.foreman.inbox()[0]!;
-    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    const itemMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(itemMessage()).toBeDefined());
     return { ...context, thread, item, itemMessage };
   }
@@ -897,7 +941,7 @@ describe("Onboarding in the Order's Slack thread", () => {
       ...thread,
       text: expect.stringMatching(/^\*Inbox:\* Approve onboarding kobikis\/new-app \(merges PR #1\)/),
     });
-    const text = JSON.stringify(itemMessage()!.blocks);
+    const text = blocksText(itemMessage()!.blocks);
     expect(text).toContain("<memory://kobikis/new-app/pull/1|PR #1>");
     expect(text).toContain("Drafted a Run Recipe that boots with npm start.");
     expect(itemMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({ block_id: `inbox:${item.id}` });
@@ -929,7 +973,7 @@ describe("a devops Run's request for real credentials in the Order's Slack threa
     await context.ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(tickets) + "\n```");
     await context.ports.agentRunner.requestCredentials("run-4", ["STRIPE_API_KEY"], "The webhook is only in live mode.");
     const item = context.foreman.inbox()[0]!;
-    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined && message.text.includes("credentials"));
+    const itemMessage = () => context.slack.messages().find((message) => !isPlainMessage(message) && message.text.includes("credentials"));
     await vi.waitFor(() => expect(itemMessage()).toBeDefined());
     return { ...context, thread, item, itemMessage };
   }
@@ -941,7 +985,7 @@ describe("a devops Run's request for real credentials in the Order's Slack threa
       ...thread,
       text: expect.stringMatching(/^\*Inbox:\* Grant real credentials \(STRIPE_API_KEY\) to the DEVOPS Run on Ticket #2/),
     });
-    const text = JSON.stringify(itemMessage()!.blocks);
+    const text = blocksText(itemMessage()!.blocks);
     expect(text).toContain("`STRIPE_API_KEY`");
     expect(text).toContain("The webhook is only in live mode.");
     expect(text).toMatch(/this one turn/);
@@ -1011,7 +1055,7 @@ describe("cap pauses in Slack", () => {
     await context.slack.receive(payload);
     const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
     await context.ports.agentRunner.reportCost("run-1", cost(usd));
-    const itemMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    const itemMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(itemMessage()).toBeDefined());
     return { ...context, thread, item: context.foreman.inbox()[0]!, itemMessage };
   }
@@ -1029,7 +1073,7 @@ describe("cap pauses in Slack", () => {
         { action_id: "inbox_reject", value: item.id, text: { text: "Stop" } },
       ],
     });
-    expect(JSON.stringify(itemMessage()!.blocks)).toContain("Cost $21.00 of its $20.00 cap.");
+    expect(blocksText(itemMessage()!.blocks)).toContain("Cost $21.00 of its $20.00 cap.");
   });
 
   it("stops the Order straight away when the owner clicks Stop: no comment is needed", async () => {
@@ -1059,7 +1103,7 @@ describe("cap pauses in Slack", () => {
       channel: FACTORY_CHANNEL,
       text: expect.stringMatching(/^\*Inbox:\* New Runs are paused at the \$10\.00 monthly ceiling\. Continue this month\?/),
     });
-    expect(JSON.stringify(itemMessage()!.blocks)).toContain("Cost $12.00 this month (2026-12).");
+    expect(blocksText(itemMessage()!.blocks)).toContain("Cost $12.00 this month (2026-12).");
   });
 });
 

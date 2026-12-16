@@ -1,7 +1,7 @@
 import { createForeman, INBOX_CHOICE_TEXT, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 /** An Order started in the UI whose grilling Run did something, then failed. */
 async function grillingFailed() {
@@ -38,7 +38,7 @@ describe("a Run failed item in Slack", () => {
   it("is posted with the reason, the Run's last activity, and Retry and Abandon buttons", async () => {
     const { item, runFailedMessage } = await grillingFailed();
 
-    const blocks = JSON.stringify(runFailedMessage()!.blocks);
+    const blocks = blocksText(runFailedMessage()!.blocks);
     expect(blocks).toContain("the agent crashed");
     expect(blocks).toContain("Read src/header.tsx");
     expect(blocks).toContain(INBOX_CHOICE_TEXT.RunFailed);

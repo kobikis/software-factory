@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand, type InboxItem } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700100001.000100" };
 
@@ -49,7 +49,7 @@ describe("Assistant actions in Slack", () => {
     await vi.waitFor(() => expect(messageAbout(item("AssistantAction").id)).toBeDefined());
     const message = messageAbout(item("AssistantAction").id)!;
     expect(message).toMatchObject({ ...THREAD, text: expect.stringContaining("*Inbox:* Approve the Assistant's action: Reply to Dana") });
-    const blocks = JSON.stringify(message.blocks);
+    const blocks = blocksText(message.blocks);
     expect(blocks).toContain("dana@example.com");
     expect(blocks).toContain("Friday &lt;10&gt; works.");
     const buttons = message.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };
@@ -97,7 +97,7 @@ describe("Order suggestions in Slack", () => {
     await vi.waitFor(() => expect(messageAbout(item("OrderSuggestion").id)).toBeDefined());
     const message = messageAbout(item("OrderSuggestion").id)!;
     expect(message.text).toContain("*Inbox:* The Assistant suggests an Order: Fix the CSV export crash");
-    const blocks = JSON.stringify(message.blocks);
+    const blocks = blocksText(message.blocks);
     expect(blocks).toContain("kobikis/example-app");
     expect(blocks).toContain("A customer emailed.");
     const buttons = message.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };
@@ -177,7 +177,7 @@ describe("Order suggestions in Slack", () => {
     await ports.assistant.suggestOrder(taskId, "s1", { ...SUGGESTION, targetRepo: repos[0], targetRepos: repos });
     const itemId = item("OrderSuggestion").id;
     await vi.waitFor(() => expect(messageAbout(itemId)).toBeDefined());
-    expect(JSON.stringify(messageAbout(itemId)!.blocks)).toContain("*Target Repos:* `kobikis/turncall-builder-api`, `kobikis/turncall-builder-web`");
+    expect(blocksText(messageAbout(itemId)!.blocks)).toContain("*Target Repos:* `kobikis/turncall-builder-api`, `kobikis/turncall-builder-web`");
 
     await slack.receive(click("inbox_rewrite", itemId, messageAbout(itemId)!.ts));
     const { view } = slack.modals().at(-1)!;

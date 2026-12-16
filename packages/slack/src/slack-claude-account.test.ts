@@ -1,7 +1,7 @@
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 import { renderDecisionRefusal } from "./render.ts";
 
 const CREDIT = { kind: "credit", message: "Credit balance is too low" } as const;
@@ -40,7 +40,7 @@ describe("a Claude account hold in Slack", () => {
     const { item, accountMessage } = await refused();
 
     expect(accountMessage()).toMatchObject({ channel: "CFACTORY" });
-    const blocks = JSON.stringify(accountMessage()!.blocks);
+    const blocks = blocksText(accountMessage()!.blocks);
     expect(blocks).toContain("Credit balance is too low");
     expect(blocks).toContain("`ANTHROPIC_API_KEY`");
     expect(blocks).toContain("`CLAUDE_CODE_OAUTH_TOKEN`");
@@ -64,7 +64,7 @@ describe("a Claude account hold in Slack", () => {
 
     await ports.agentRunner.refuse("run-2", CREDENTIAL);
 
-    await vi.waitFor(() => expect(JSON.stringify(accountMessage()!.blocks)).toContain("Invalid bearer token"));
+    await vi.waitFor(() => expect(blocksText(accountMessage()!.blocks)).toContain("Invalid bearer token"));
     expect(accountMessage()!.text).toContain("refused the factory's credential");
     expect(accountMessage()!.blocks!.some((block) => block.type === "actions")).toBe(true);
   });
@@ -92,7 +92,7 @@ describe("a Claude account hold in Slack", () => {
       ),
     );
     await vi.waitFor(() => expect(accountMessage()!.text).toContain("refused the factory's credential"));
-    expect(JSON.stringify(accountMessage()!.blocks)).toContain("Claude refused the API key");
+    expect(blocksText(accountMessage()!.blocks)).toContain("Claude refused the API key");
     expect(accountMessage()!.blocks!.some((block) => block.type === "actions")).toBe(true);
   });
 

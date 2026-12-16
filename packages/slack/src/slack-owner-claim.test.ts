@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, isPlainMessage } from "./fakes.ts";
 import type { OwnershipClaim } from "./slack-surface.ts";
 
 // Claiming the factory from Slack (README "Slack"): the Slack card shows a
@@ -43,7 +43,7 @@ function setup(options: { owner?: string | undefined; claims?: "claimed" | "refu
     }),
   });
   const unknownSenders = () => foreman.inbox().filter((item) => item.kind === "UnknownSender");
-  const replies = () => slack.messages().filter((message) => message.blocks === undefined);
+  const replies = () => slack.messages().filter((message) => isPlainMessage(message));
   return { foreman, commands, slack, claimed, unknownSenders, replies };
 }
 
@@ -171,7 +171,7 @@ describe("claiming the factory from Slack", () => {
     await slack.receive(mention(`claim ${CODE}`));
 
     // The UnknownSender item is posted to the factory channel too.
-    await vi.waitFor(() => expect(slack.messages().some((message) => message.blocks !== undefined)).toBe(true));
+    await vi.waitFor(() => expect(slack.messages().some((message) => !isPlainMessage(message))).toBe(true));
     expect(slack.messages().length).toBeGreaterThan(3);
     expect(JSON.stringify({ messages: slack.messages(), inbox: foreman.inbox(), commands })).not.toContain(CODE);
   });

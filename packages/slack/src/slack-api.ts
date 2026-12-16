@@ -1,4 +1,5 @@
 import type { types, webApi } from "@slack/bolt";
+import { richText } from "./rich-text.ts";
 
 type WebClient = webApi.WebClient;
 
@@ -62,5 +63,43 @@ export function webClientSlackApi(client: WebClient): SlackApi {
     async openModal({ triggerId, view }) {
       await client.views.open({ trigger_id: triggerId, view });
     },
+  };
+}
+
+/** Slack's errors for blocks it won't take; the text alone still posts. */
+const REFUSED_BLOCKS = new Set(["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long"]);
+
+function refusedBlocks(error: unknown): boolean {
+  const code = (error as { data?: { error?: unknown } } | undefined)?.data?.error;
+  return typeof code === "string" && REFUSED_BLOCKS.has(code);
+}
+
+/** Blocks that are only words, so the text alone says all they do: no buttons lost without them. */
+function onlyWords(blocks: readonly SlackBlock[]): boolean {
+  return blocks.every((block) => block.type === "rich_text");
+}
+
+/**
+ * Posts every message as rich text, as Slack's own composer does: a message
+ * with only `text` gets that text's rich text block, and keeps the text as
+ * its notification and accessibility fallback. Should Slack refuse a
+ * message's rich text (too long, say), the text alone is posted instead; a
+ * message with buttons is never posted without them.
+ */
+export function withRichText(api: SlackApi): SlackApi {
+  async function send<T>(message: SlackMessage | SlackMessageUpdate, write: (message: SlackMessage & SlackMessageUpdate) => Promise<T>): Promise<T> {
+    const blocks = message.blocks ?? [richText(message.text)];
+    try {
+      return await write({ ...(message as SlackMessage & SlackMessageUpdate), blocks });
+    } catch (error) {
+      if (!refusedBlocks(error) || !onlyWords(blocks)) throw error;
+      const { blocks: _refused, ...text } = message;
+      return write(text as SlackMessage & SlackMessageUpdate);
+    }
+  }
+  return {
+    postMessage: (message) => send(message, (sent) => api.postMessage(sent)),
+    updateMessage: (update) => send(update, (sent) => api.updateMessage(sent)),
+    openModal: (modal) => api.openModal(modal),
   };
 }

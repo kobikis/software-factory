@@ -1,7 +1,7 @@
 import { createForeman, type InboxItem } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, richTexts } from "./fakes.ts";
 
 // Calls to an MCP connection's Ask tools in Slack (ADR-0017): the proposal
 // shows the connection, the tool and the arguments as pretty-printed JSON,
@@ -24,10 +24,7 @@ async function setup() {
 }
 
 function sections(blocks: readonly unknown[] | undefined): string[] {
-  return (blocks ?? []).flatMap((block) => {
-    const { type, text } = block as { type: string; text?: { text: string } };
-    return type === "section" && text ? [text.text] : [];
-  });
+  return richTexts(blocks);
 }
 
 function unfenced(code: string): string {

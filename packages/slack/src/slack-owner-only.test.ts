@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, isPlainMessage } from "./fakes.ts";
 
 // Only the owner asks the Assistant or changes the factory from Slack
 // (README "Slack"). Everyone else gets a neutral reply, nothing runs, and the
@@ -101,7 +101,7 @@ function viewSubmission(callbackId: string, privateMetadata: string, values: Rec
 
 /** What the factory said in reply, oldest first: its messages, without the Inbox items it posts (which have buttons). */
 function replies(slack: ReturnType<typeof createFakeSlack>) {
-  return slack.messages().filter((message) => message.blocks === undefined);
+  return slack.messages().filter((message) => isPlainMessage(message));
 }
 
 /** Whatever the factory said last in reply, wherever. */
@@ -174,7 +174,7 @@ describe("anyone else asking the Assistant", () => {
     expect(JSON.stringify(unknownSenders())).not.toContain("mail");
     // The owner sees the item in the factory channel too, where only they can close it.
     await vi.waitFor(() =>
-      expect(slack.messages().find((message) => message.blocks !== undefined)).toMatchObject({
+      expect(slack.messages().find((message) => !isPlainMessage(message))).toMatchObject({
         channel: FACTORY_CHANNEL,
         text: expect.stringContaining("*Inbox:* Slack user UCOLLEAGUE tried to use the factory from Slack"),
       }),
@@ -224,11 +224,11 @@ describe("anyone else changing the factory", () => {
     await context.ports.agentRunner.finish("run-1");
     await context.ports.agentRunner.finish("run-2", "# Dark mode\n\nA toggle.");
     const item = context.foreman.inbox()[0]!;
-    const gateMessage = () => context.slack.messages().find((message) => message.blocks !== undefined);
+    const gateMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
     context.commands.length = 0;
     const posted = context.slack.messages().length;
-    const said = () => context.slack.messages().slice(posted).filter((message) => message.blocks === undefined);
+    const said = () => context.slack.messages().slice(posted).filter((message) => isPlainMessage(message));
     return { ...context, thread, item, gateMessage, said };
   }
 

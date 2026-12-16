@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
 const TICKETS = [{ key: "T1", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: [] }];
@@ -66,7 +66,7 @@ describe("a Ticket that failed every attempt, in the Order's Slack thread", () =
       ...THREAD,
       text: expect.stringMatching(/^\*Inbox:\* Retry or take over Ticket #\d+: Header toggle \(failed 3 times\)/),
     });
-    const detail = JSON.stringify(failedMessage()!.blocks);
+    const detail = blocksText(failedMessage()!.blocks);
     expect(detail).toContain("*Attempt 1:* Broke the &lt;build&gt;.");
     expect(detail).toContain("*Attempt 2:* Tests would not pass.");
     expect(detail).toContain("*Attempt 3:* Ran out of ideas.");
@@ -163,7 +163,7 @@ describe("a Ticket stopped on the same conflict twice in a row, in the Order's S
   it("says why a Retry wouldn't help, with Retry anyway, Resolve the conflict and Take over buttons", async () => {
     const { item, stoppedMessage } = await ticketStoppedOnAConflict();
 
-    const detail = JSON.stringify(stoppedMessage()!.blocks);
+    const detail = blocksText(stoppedMessage()!.blocks);
     expect(detail).toContain("Two conflict passes in a row left the branch conflicting with the Integration Branch in the same files: src/header.tsx.");
     expect(stoppedMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
       block_id: `inbox:${item.id}`,
