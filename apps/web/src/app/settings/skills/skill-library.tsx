@@ -24,6 +24,7 @@ import {
 import { Ellipsis, ExternalLink, Lock, Plus, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { CollapseButton } from "@/components/collapse-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { PageDiff } from "@/components/page-diff";
@@ -32,6 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { SECTIONS_COLLAPSED_KEY, useCollapsed } from "@/hooks/use-collapsed";
 import { showToast } from "@/lib/show-toast";
 import { cn } from "@/lib/utils";
 import { connectionRequest } from "../connections/request";
@@ -56,7 +58,7 @@ const ONE_LIBRARY = "A Skill is in one library and stays there. To use it on the
  */
 export function FactorySkills({ view }: { view: Pick<SkillLibraryView, "factory" | "builtIns"> }) {
   return (
-    <LibrarySection library="factory" description={<>They reach factory Runs only: turn each on for the agents it helps. {ONE_LIBRARY}</>}>
+    <LibrarySection library="factory" summary={librarySummary(view.factory)} description={<>They reach factory Runs only: turn each on for the agents it helps. {ONE_LIBRARY}</>}>
       <CrowdedAudiences skills={view.factory} />
       {view.factory.length === 0 ? (
         <p className="m-0 text-sm text-muted-foreground">No Factory skills yet. One you add stays off until you choose who it&apos;s for and enable it.</p>
@@ -91,6 +93,7 @@ export function AssistantSkills({ view }: { view: Pick<SkillLibraryView, "assist
   return (
     <LibrarySection
       library="assistant"
+      summary={librarySummary(view.assistant)}
       description={
         <>
           They reach Assistant Tasks only, and the Enable switch alone decides whether the Assistant gets one. The Assistant has no shell, so a Skill
@@ -113,22 +116,38 @@ export function AssistantSkills({ view }: { view: Pick<SkillLibraryView, "assist
 }
 
 /** One library's card: its name, what it reaches, Add skill, then its Skills. Every change is one Brain commit. */
-function LibrarySection({ library, description, children }: { library: SkillLibraryName; description: ReactNode; children: ReactNode }) {
+function LibrarySection({ library, summary, description, children }: { library: SkillLibraryName; summary: string; description: ReactNode; children: ReactNode }) {
   const id = `${library}-skills`;
+  const [collapsed, setCollapsed] = useCollapsed(SECTIONS_COLLAPSED_KEY, id);
   return (
     <section id={id} aria-labelledby={`${id}-heading`} className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex max-w-[600px] min-w-0 flex-col gap-1">
-          <h2 id={`${id}-heading`} className="m-0 text-sm font-semibold">
-            {SKILL_LIBRARY_LABELS[library]}
-          </h2>
-          <p className="m-0 text-xs leading-relaxed text-muted-foreground">{description}</p>
+        <div className="flex min-w-0 items-start gap-1.5">
+          <CollapseButton name={SKILL_LIBRARY_LABELS[library]} collapsed={collapsed} controls={`${id}-body`} onChange={setCollapsed} />
+          <div className="flex max-w-[600px] min-w-0 flex-col gap-1">
+            <h2 id={`${id}-heading`} className="m-0 text-sm font-semibold">
+              {SKILL_LIBRARY_LABELS[library]}
+            </h2>
+            <p className="m-0 text-xs leading-relaxed text-muted-foreground">{collapsed ? summary : description}</p>
+          </div>
         </div>
         <AddSkill library={library} />
       </div>
-      {children}
+      <div id={`${id}-body`} hidden={collapsed} className="flex flex-col gap-3">
+        {children}
+      </div>
     </section>
   );
+}
+
+/** Where this browser remembers which Skill cards the owner collapsed, as `<library>/<name>`. */
+const SKILLS_COLLAPSED_KEY = "sf.skills.collapsed";
+
+/** A collapsed library's one line: how many Skills, and how many are enabled. */
+function librarySummary(skills: readonly { readonly enabled: boolean }[]): string {
+  if (skills.length === 0) return "No Skills";
+  const enabled = skills.filter((skill) => skill.enabled).length;
+  return `${skills.length === 1 ? "1 Skill" : `${skills.length} Skills`} · ${enabled} enabled`;
 }
 
 /** A warning for each factory audience with more than 20 Factory skills on: their descriptions are in every prompt for it. */
@@ -196,40 +215,46 @@ function BuiltInRow({ skill }: { skill: BuiltInSkillView }) {
 /** One Skill in a library: what it is, its Enable switch, its menu, and for a Factory skill who it's for. */
 function SkillRow({ skill }: { skill: LibrarySkill }) {
   const id = useId();
+  const [collapsed, setCollapsed] = useCollapsed(SKILLS_COLLAPSED_KEY, `${skill.library}/${skill.name}`);
   return (
     <li>
       <article aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 flex-col gap-1">
-            <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
-              {skill.name}
-            </h3>
-            <p className="m-0 text-xs leading-relaxed text-muted-foreground">{skill.description}</p>
-            <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              <span>
-                Version <code title={skill.version}>{shortSkillVersion(skill.version)}</code>
-              </span>
-              <span aria-hidden>·</span>
-              {skill.source.kind === "upload" ? (
-                <span title={`Content hash sha256:${skill.source.hash}`}>Uploaded</span>
-              ) : (
-                <a href={skill.source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
-                  {skill.source.repo}
-                  {skill.source.path ? `/${skill.source.path}` : ""}
-                  <ExternalLink aria-hidden className="size-3" />
-                </a>
-              )}
-              <span aria-hidden>·</span>
-              <span>{skill.files.length === 1 ? "1 file" : `${skill.files.length} files`}</span>
-              {skill.runsCode && <Badge variant="secondary">has scripts</Badge>}
-            </p>
+          <div className="flex min-w-0 items-start gap-1.5">
+            <CollapseButton name={skill.name} collapsed={collapsed} controls={`${id}-body`} onChange={setCollapsed} />
+            <div className="flex min-w-0 flex-col gap-1">
+              <h3 id={`${id}-name`} className="m-0 font-mono text-sm font-semibold">
+                {skill.name}
+              </h3>
+              <div id={`${id}-body`} hidden={collapsed} className="flex flex-col gap-1">
+                <p className="m-0 text-xs leading-relaxed text-muted-foreground">{skill.description}</p>
+                <p className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  <span>
+                    Version <code title={skill.version}>{shortSkillVersion(skill.version)}</code>
+                  </span>
+                  <span aria-hidden>·</span>
+                  {skill.source.kind === "upload" ? (
+                    <span title={`Content hash sha256:${skill.source.hash}`}>Uploaded</span>
+                  ) : (
+                    <a href={skill.source.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-link hover:underline">
+                      {skill.source.repo}
+                      {skill.source.path ? `/${skill.source.path}` : ""}
+                      <ExternalLink aria-hidden className="size-3" />
+                    </a>
+                  )}
+                  <span aria-hidden>·</span>
+                  <span>{skill.files.length === 1 ? "1 file" : `${skill.files.length} files`}</span>
+                  {skill.runsCode && <Badge variant="secondary">has scripts</Badge>}
+                </p>
+              </div>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <EnableSwitch skill={skill} />
             <SkillMenu skill={skill} />
           </div>
         </div>
-        {skill.library === "factory" && <TurnOnFor skill={skill} />}
+        {skill.library === "factory" && !collapsed && <TurnOnFor skill={skill} />}
       </article>
     </li>
   );

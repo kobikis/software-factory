@@ -2,12 +2,13 @@ import type { ForemanContext } from "./context.ts";
 import { addCost, NO_COST } from "./costs.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
-import type { OrderView, RunActivityEntry, RunSupervision, RunView, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
+import { ticketRepo, type OrderView, type RunActivityEntry, type RunSupervision, type RunView, type SupervisorAssessment, type SupervisorIntervention } from "./orders.ts";
 import { VERIFIER_ROLE } from "./phase-roles.ts";
 import type { AssessmentReply, AssessmentRequest, Cost, ForemanPorts, RunEvent, Ticket, Timer, WorkInProgress } from "./ports/index.ts";
 import type { Settings } from "./settings.ts";
 import { CHECK_QUESTIONS, decide, parseScores, steeringGuidance, SUPERVISOR_CHECKS, type Decision } from "./supervisor-policy.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * The Supervisor (see GLOSSARY): it watches every working Ticket Run
@@ -230,7 +231,7 @@ export function observe(inputs: ObservationInputs): Observation {
   const startedAt = run.startedAt === undefined ? undefined : new Date(run.startedAt).getTime();
   const task = ticket
     ? {
-        summary: `${run.reviewer ? "Review" : "Implement"} Ticket #${ticket.id}: ${clean(ticket.title)}`,
+        summary: `${run.reviewer ? "Review" : "Implement"} Ticket ${ticketName(order, ticket.id)}: ${clean(ticket.title)}`,
         ticket: {
           id: ticket.id,
           title: clean(ticket.title),
@@ -240,7 +241,7 @@ export function observe(inputs: ObservationInputs): Observation {
       }
     : verifier
       ? { summary: `Verify the Order "${clean(order.request)}" against its hidden Holdout Scenarios, on the running app.` }
-      : { summary: `Work on Ticket #${run.ticketId}.` };
+      : { summary: `Work on Ticket ${ticketName(order, run.ticketId)}.` };
   if (run.ticketId !== undefined && !ticket) omitted.push("ticket: couldn't be read from the tracker");
   if (verifier) omitted.push("the Verifier's words, diff and test output: never shown to the Supervisor");
   const activity = (run.activity ?? []).map((entry) => clean(activityLine(entry, verifier))).join("\n");
@@ -364,7 +365,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
     const [ticket, work, repoInstructions, hidden] = await Promise.all([
       run.ticketId === undefined ? undefined : deps.ticket(order, run.ticketId).catch(() => undefined),
       run.ticketId === undefined ? {} : deps.ports.agentRunner.workInProgress(run.id).catch((): WorkInProgress => ({})),
-      readRepoInstructions(order.targetRepo),
+      readRepoInstructions(ticketRepo(order, run.ticketId)),
       deps.hidden(order),
     ]);
     const full = observe({
@@ -449,7 +450,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
         errors,
         ...(gaveUp && { off }),
       }));
-      if (gaveUp && order) await deps.post(order, { author: "Factory", text: `${runName(found.run)}: ${off}` });
+      if (gaveUp && order) await deps.post(order, { author: "Factory", text: `${runName(order, found.run)}: ${off}` });
       return;
     }
     const supervision = found.run.supervision ?? NO_SUPERVISION;
@@ -483,7 +484,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
       if (decision.action === "ask") await deps.ports.agentRunner.holdRun(runId);
     } catch (error) {
       // The Run is as it was; the next assessment decides again.
-      await deps.post(order, { author: "Factory", text: `${runName(run)}: the Supervisor couldn't ${decision.action} it: ${errorText(error)}` });
+      await deps.post(order, { author: "Factory", text: `${runName(order, run)}: the Supervisor couldn't ${decision.action} it: ${errorText(error)}` });
       return;
     }
     const kept = keep(runId, (supervision) => ({
@@ -495,7 +496,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
     await deps.emit({ type: "SupervisorIntervened", at, order: kept, runId, intervention });
     switch (decision.action) {
       case "steer":
-        await deps.post(kept, { author: "Factory", text: `The Supervisor steered ${runName(run)} back on course: ${decision.reason}` });
+        await deps.post(kept, { author: "Factory", text: `The Supervisor steered ${runName(kept, run)} back on course: ${decision.reason}` });
         return;
       case "stop":
         try {
@@ -511,8 +512,8 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
         await deps.askOwner(kept, kept.runs.find((candidate) => candidate.id === runId)!, ticketId, {
           type: "RunAsked",
           runId,
-          preamble: `The factory's Supervisor paused ${runName(run)} because it seems to need you: ${decision.reason}`,
-          questions: [{ question: `How should the ${run.role.toUpperCase()} Run carry on with Ticket #${ticketId}${ticket ? `: ${ticket.title}` : ""}?` }],
+          preamble: `The factory's Supervisor paused ${runName(kept, run)} because it seems to need you: ${decision.reason}`,
+          questions: [{ question: `How should the ${run.role.toUpperCase()} Run carry on with Ticket ${ticketName(kept, ticketId)}${ticket ? `: ${ticket.title}` : ""}?` }],
         });
         return;
       }
@@ -540,10 +541,10 @@ export type Supervision = ReturnType<typeof createSupervision>;
 
 function taskOf(order: OrderView, run: RunView): string {
   const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
-  return `${run.reviewer ? "Review" : "Implement"} Ticket #${run.ticketId}${ticket ? `: ${ticket.title}` : ""}.`;
+  return `${run.reviewer ? "Review" : "Implement"} Ticket ${ticketName(order, run.ticketId!)}${ticket ? `: ${ticket.title}` : ""}.`;
 }
 
-function runName(run: RunView): string {
-  const what = run.ticketId === undefined ? "" : ` on Ticket #${run.ticketId}`;
+function runName(order: OrderView, run: RunView): string {
+  const what = run.ticketId === undefined ? "" : ` on Ticket ${ticketName(order, run.ticketId)}`;
   return `the ${run.role.toUpperCase()}${run.reviewer ? " Reviewer" : ""} Run${what}`;
 }

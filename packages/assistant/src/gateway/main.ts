@@ -5,9 +5,10 @@
  * in its env or on its command line. It answers over IPC with the loopback
  * port it listens on, and stops when the factory goes away. Over the same
  * IPC channel, which only the factory holds, the factory hands it each
- * GitHub write the owner approved (ADR-0015).
+ * GitHub write the owner approved (ADR-0015), the owner's MCP connections
+ * whenever they change, and asks it to list a connection's tools (ADR-0017).
  */
-import type { FromGateway, GatewayConfig, GitHubWrite } from "../gateway-protocol.ts";
+import { checkMcpConnections, type FromGateway, type GatewayConfig, type GitHubWrite, type McpProposedCall } from "../gateway-protocol.ts";
 import { startGateway } from "./gateway.ts";
 
 if (!process.send) {
@@ -36,14 +37,9 @@ function readConfig(): Promise<GatewayConfig> {
 const text = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 function parseConfig(value: unknown): GatewayConfig {
-  const { key, google, github, claude, anthropicApiBase, ollamaBase } = (value ?? {}) as Record<string, unknown>;
+  const { key, github, claude, anthropicApiBase, ollamaBase, mcp, mcpTestBase } = (value ?? {}) as Record<string, unknown>;
   if (!text(key)) throw new Error("no key");
   const config: { -readonly [K in keyof GatewayConfig]: GatewayConfig[K] } = { key };
-  if (google !== undefined) {
-    const { clientId, clientSecret, refreshToken, apiBase } = google as Record<string, unknown>;
-    if (!text(clientId) || !text(clientSecret) || !text(refreshToken)) throw new Error("bad google");
-    config.google = { clientId, clientSecret, refreshToken, ...(text(apiBase) && { apiBase }) };
-  }
   if (github !== undefined) {
     const { token, notificationsToken, apiBase } = github as Record<string, unknown>;
     if (!text(token)) throw new Error("bad github");
@@ -56,17 +52,46 @@ function parseConfig(value: unknown): GatewayConfig {
   }
   if (text(anthropicApiBase)) config.anthropicApiBase = anthropicApiBase;
   if (text(ollamaBase)) config.ollamaBase = ollamaBase;
+  if (mcp !== undefined) config.mcp = checkMcpConnections(mcp);
+  if (text(mcpTestBase)) config.mcpTestBase = mcpTestBase;
   return config;
 }
 
 // The factory went away: so does the gateway, and the tokens with it.
 process.on("disconnect", () => process.exit(0));
 try {
-  const gateway = await startGateway(await readConfig(), { log: (line) => console.error(line) });
-  // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel, and its one request is an approved GitHub write.
+  const gateway = await startGateway(await readConfig(), {
+    log: (line) => console.error(line),
+    // A rotated OAuth refresh token goes back to the factory to keep, over the IPC channel only.
+    onMcpRefreshTokenRenewed: (renewal) => send({ type: "McpRefreshTokenRenewed", ...renewal }),
+    // A call that found a connection's credential refused or its sign-in expired: the factory marks the card at once.
+    onMcpSignInRefused: (refused) => send({ type: "McpSignInRefused", ...refused }),
+  });
+  // The factory–gateway channel (ADR-0015): only the factory holds this IPC channel. It carries approved GitHub writes, the MCP connections and approved calls to their Ask tools (ADR-0017).
   process.on("message", (message: unknown) => {
-    const { type, requestId, writeId, write } = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;
-    if (type !== "GitHubWrite" || typeof requestId !== "string" || typeof writeId !== "string") return;
+    const { type, requestId, writeId, write, connections, name, callId, call } = (typeof message === "object" && message !== null ? message : {}) as Record<string, unknown>;
+    if (typeof requestId !== "string") return;
+    if (type === "McpSetConnections") {
+      gateway.setMcpConnections(connections);
+      send({ type: "McpConnectionsSet", requestId });
+      return;
+    }
+    if (type === "McpListTools") {
+      void gateway
+        .listMcpTools(String(name))
+        .catch(() => ({ ok: false as const, refusal: "unreachable" as const, reason: "The Assistant gateway couldn't list the MCP connection's tools." }))
+        .then((result) => send({ type: "McpToolsListed", requestId, result }));
+      return;
+    }
+    if (type === "McpApprovedCall") {
+      // The gateway checks the call itself, field by field, and lists the tools again before anything reaches the server.
+      void gateway
+        .callApprovedMcpTool(String(callId), call as McpProposedCall)
+        .catch(() => ({ ok: false as const, refusal: "server-error" as const, reason: "The Assistant gateway couldn't make the call." }))
+        .then((result) => send({ type: "McpApprovedCallDone", requestId, result }));
+      return;
+    }
+    if (type !== "GitHubWrite" || typeof writeId !== "string") return;
     // The gateway checks the write itself, field by field, before anything reaches GitHub.
     void gateway
       .writeGitHub(writeId, write as GitHubWrite)

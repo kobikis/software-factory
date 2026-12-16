@@ -4,13 +4,14 @@ import { pathToFileURL } from "node:url";
 import { deliveredBranchFor } from "@software-factory/foreman";
 import type {
   ChangeSize,
-  Check,
   DeliveredBranch,
   LocalRepos,
   NewRepo,
   ProposedBranch,
+  PullRequestChecks,
   RepoDoc,
   RepoDocs,
+  RepoFileEntry,
   RepoHost,
   RepoPullRequest,
 } from "@software-factory/foreman";
@@ -199,6 +200,18 @@ export class LocalRepoHost implements RepoHost {
     return read(await this.#repoDir(targetRepo), ["cat-file", "blob", `${DEFAULT_BRANCH}:${path}`]);
   }
 
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    await this.#folder(targetRepo);
+    if (paths.length === 0) return [];
+    const listed = await must(await this.#repoDir(targetRepo), ["ls-tree", "-r", "-z", "--full-tree", DEFAULT_BRANCH, "--", ...paths]);
+    const files = new Map<string, string>();
+    for (const entry of listed.split("\0")) {
+      const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(entry);
+      if (match) files.set(match[2]!, match[1]!);
+    }
+    return [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([path, blob]) => ({ path, blob }));
+  }
+
   async repoExists(targetRepo: string): Promise<boolean> {
     return (await localFolder(this.#localRepos, targetRepo)).ok;
   }
@@ -255,8 +268,13 @@ export class LocalRepoHost implements RepoHost {
    * A Local repo has no host CI. Its merge Gate's one Check, `local tests`, is
    * run by the Foreman itself through the agent runner (see local-tests.ts).
    */
-  async checks(_targetRepo: string, _number: string): Promise<readonly Check[]> {
-    return [];
+  async checks(_targetRepo: string, _number: string): Promise<PullRequestChecks> {
+    return { checks: [] };
+  }
+
+  /** A Local repo has no CI on its default branch either: its Gates order by merge alone. */
+  async postMergeChecks(_targetRepo: string, _number: string): Promise<PullRequestChecks> {
+    return { checks: [] };
   }
 
   /** A Delivered branch's size is in its `stat`, which the merge Gate reads; there is no host to ask. */

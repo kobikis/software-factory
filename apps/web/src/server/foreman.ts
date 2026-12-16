@@ -1,7 +1,8 @@
-import { assistantDataDirFromEnv, ProcessAssistant, type AssistantConnectorReason } from "@software-factory/assistant";
+import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  sandboxImageProblem,
   FileStateStore,
   isLocalRepo,
   ONBOARDING_FILES,
@@ -12,6 +13,7 @@ import {
   systemClock,
   type AgentRunner,
   type BrainStore,
+  type ClaudeAccountRefusalKind,
   type Foreman,
   type ForemanOptions,
   type Repo,
@@ -21,9 +23,13 @@ import {
   type SupervisorModel,
   type SupervisorOptions,
   type RepoDocs,
+  type SandboxImages,
   type Tracker,
 } from "@software-factory/foreman";
 import {
+  CANNED_REFUSALS,
+  CANNED_OLD_FORM_DOCKERFILE,
+  CANNED_REPO_DOCKERFILE,
   CannedAgentRunner,
   CannedSupervisor,
   createFakePorts,
@@ -37,9 +43,11 @@ import {
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
+  CLONE_LOCKS,
   DirectoryEvidenceStore,
   evidenceStoreFromEnv,
   localClones,
+  sandboxImageOverrideFromEnv,
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
@@ -54,9 +62,15 @@ import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
 import type { AssistantRunning } from "./connections";
 import { assistantLaunchEnv } from "./assistant-launch-env";
+import { getConnectionSecrets } from "./connection-secrets";
+import { mcpHostResolver } from "./mcp-connections";
+import { sandboxImagesFromEnv } from "./sandbox-images";
+import { mcpOAuthHttp } from "./mcp-oauth-http";
 import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
+import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
 import { carriedAgentSettings } from "./agent-mode";
+import { drainExitFromEnv } from "./agent-mode-changes";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -88,6 +102,7 @@ const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
+  __softwareFactorySandboxImages?: SandboxImages;
   __softwareFactoryAssistant?: ProcessAssistant;
 };
 
@@ -107,6 +122,15 @@ export function getEvidenceStore(): DirectoryEvidenceStore | InMemoryEvidenceSto
   holder.__softwareFactoryEvidence ??=
     process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? evidenceStoreFromEnv(process.env) : new InMemoryEvidenceStore();
   return holder.__softwareFactoryEvidence;
+}
+
+/**
+ * The sandbox images the Foreman builds and Runs start in (ADR-0018): the
+ * Target Repo page's build log link reads each image's last build log from them.
+ */
+export function getSandboxImages(): SandboxImages {
+  holder.__softwareFactorySandboxImages ??= sandboxImagesFromEnv(process.env, factoryDataDirFromEnv(process.env));
+  return holder.__softwareFactorySandboxImages;
 }
 
 /**
@@ -149,7 +173,8 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
     return {
       agentRunner,
       supervisor,
-      repo: new GitRepo({ repoDir }),
+      // Deleting an Order's worktrees and branches waits for Runs making or removing theirs in the same clone.
+      repo: new GitRepo({ repoDir, locks: CLONE_LOCKS }),
       repoHost: localOrGitHubRepoHost(new GitHubRepoHost({ repoDir }), new LocalRepoHost({ repoDir, localRepos: local })),
       repoDocs: localOrGitHubRepoDocs(new GitHubRepoDocs(), new LocalRepoDocs({ repoDir, localRepos: local })),
     };
@@ -162,10 +187,23 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
       ...(evidence instanceof InMemoryEvidenceStore && { evidenceStore: evidence }),
       // Canned Runs die with the server, so the ones started after a restart need names of their own.
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
+      refusals: cannedRefusals(process.env.FACTORY_FAKE_CLAUDE_REFUSALS),
     }),
     repo,
     repoHost: fakeRepoHost(repo, local),
   };
+}
+
+/**
+ * FACTORY_FAKE_CLAUDE_REFUSALS: comma-separated `credit` or `credential`, one
+ * per canned Run Claude's account refuses, the first Runs started; to try the
+ * Claude account hold without spending anything. Anything else is ignored.
+ */
+function cannedRefusals(value: string | undefined): ClaudeAccountRefusalKind[] {
+  return (value ?? "")
+    .split(",")
+    .map((kind) => kind.trim())
+    .filter((kind): kind is ClaudeAccountRefusalKind => Object.hasOwn(CANNED_REFUSALS, kind));
 }
 
 /**
@@ -180,6 +218,14 @@ function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
   // so the canned Verifier would otherwise never find how to boot the app.
   for (const newRepo of (process.env.FACTORY_FAKE_NEW_REPOS ?? "").split(",").map((name) => name.trim())) {
     if (newRepo !== "") host.setFiles(newRepo, isLocalRepo(newRepo) ? [ONBOARDING_FILES.runRecipe] : []);
+  }
+  // Comma-separated repos the fake world gives a short .sandcastle/Dockerfile on main, so a Repo image can be tried without Docker.
+  for (const withToolchain of (process.env.FACTORY_FAKE_REPO_DOCKERFILES ?? "").split(",").map((name) => name.trim())) {
+    if (withToolchain !== "") host.writeFile(withToolchain, ONBOARDING_FILES.sandboxImage, CANNED_REPO_DOCKERFILE);
+  }
+  // Comma-separated repos the fake world gives a .sandcastle/Dockerfile still in the old full-template form, which the factory refuses.
+  for (const oldForm of (process.env.FACTORY_FAKE_OLD_FORM_DOCKERFILES ?? "").split(",").map((name) => name.trim())) {
+    if (oldForm !== "") host.writeFile(oldForm, ONBOARDING_FILES.sandboxImage, CANNED_OLD_FORM_DOCKERFILE);
   }
   // Comma-separated owner/name repos (or `owner/prefix*`) the fake world treats as not on GitHub until the owner says Create.
   for (const missing of (process.env.FACTORY_FAKE_MISSING_REPOS ?? "").split(",").map((name) => name.trim())) {
@@ -208,13 +254,13 @@ function supervisorOptions(): SupervisorOptions {
 /**
  * Restarts the Assistant's process, which starts again with the connection
  * env as it is now: how a change on the Connections page reaches it. Then
- * asks it again whether it reads Gmail, Calendar and Drive, so the Google
- * card and the Assistant page show what the new process says.
+ * asks it again whether it reads GitHub, so the GitHub card shows what the
+ * new process says.
  */
 export async function restartAssistant(): Promise<void> {
   const foreman = getForeman();
   await holder.__softwareFactoryAssistant?.restart();
-  await foreman.refreshAssistantConnectors();
+  await foreman.refreshAssistantGitHub();
 }
 
 /** What answers the owner in the running Assistant (on Claude, with its model and budget), as its process said: what the model card shows. */
@@ -232,11 +278,6 @@ export function onAssistantIsolationChanged(listener: () => void): void {
   holder.__softwareFactoryAssistant?.onIsolationChanged(listener);
 }
 
-/** Why the running Assistant says it isn't connected although it has Google access (its Assistant gateway is down), if it said so. */
-export function assistantConnectorsReason(): AssistantConnectorReason | undefined {
-  return holder.__softwareFactoryAssistant?.connectorsReason();
-}
-
 function assistant(): ProcessAssistant {
   holder.__softwareFactoryAssistant = new ProcessAssistant({
     dataDir: assistantDataDirFromEnv(process.env),
@@ -246,7 +287,7 @@ function assistant(): ProcessAssistant {
       factoryDataDirFromEnv(process.env),
     ],
     // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
-    // (and the fake Google's address only while the factory runs with it). Its tokens go only to the
+    // (and the fake GitHub's address only while the factory runs with it). Its tokens go only to the
     // Assistant gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
     env: () => assistantLaunchEnv(connectionEnv()),
     // In its locked-down container when "Run the Assistant in" says so (ASSISTANT_ISOLATION=docker); never a process instead.
@@ -304,16 +345,20 @@ function githubTracker(): boolean {
 function trackers(github: boolean, fake: Tracker): (targetRepo: string) => Tracker {
   const folder = join(factoryDataDirFromEnv(process.env), process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "trackers" : "canned-trackers");
   const made = new Map<string, Tracker>();
-  return (targetRepo) => {
+  const trackerFor = (targetRepo: string): Tracker => {
     if (!isLocalRepo(targetRepo) && !github) return fake;
     if (!made.has(targetRepo)) {
       made.set(
         targetRepo,
-        isLocalRepo(targetRepo) ? new FileTracker({ dir: join(folder, ...targetRepo.split("/")) }) : new GitHubTracker({ repo: targetRepo }),
+        isLocalRepo(targetRepo)
+          ? // A blocker in another of the Order's Local repos (`local/name#n`) is read from that repo's files.
+            new FileTracker({ dir: join(folder, ...targetRepo.split("/")), repos: (repo) => (isLocalRepo(repo) ? trackerFor(repo) : undefined) })
+          : new GitHubTracker({ repo: targetRepo }),
       );
     }
     return made.get(targetRepo)!;
   };
+  return trackerFor;
 }
 
 /**
@@ -340,6 +385,12 @@ function eventLog(): SqliteEventLog {
   return new SqliteEventLog({ path: join(factoryDataDirFromEnv(process.env), file) });
 }
 
+/** FACTORY_SANDBOX_IMAGE, as the start settled it: a name Docker wouldn't take is ignored (agent-mode.ts). */
+function sandboxImageOverride(): string | undefined {
+  const image = sandboxImageOverrideFromEnv(process.env);
+  return image !== undefined && sandboxImageProblem(image) === undefined ? image : undefined;
+}
+
 export function getForeman(): Foreman {
   if (holder.__softwareFactoryForeman) return holder.__softwareFactoryForeman;
   const fakes = createFakePorts();
@@ -356,6 +407,9 @@ export function getForeman(): Foreman {
   if (repoHost instanceof InMemoryRepoHost) world.repoHost = repoHost;
   if (brainStore instanceof InMemoryBrainStore) world.brain = brainStore;
   const carried = carriedAgentSettings();
+  const imageOverride = sandboxImageOverride();
+  // Restart when idle: under the always-on service a drain ends with an exit launchd restarts on; elsewhere it is refused.
+  const exitForRestart = drainExitFromEnv(process.env);
   holder.__softwareFactoryForeman = createForeman(
     {
       ...fakes,
@@ -376,15 +430,26 @@ export function getForeman(): Foreman {
       supervisor,
       // Add skill (Factory settings, Assistant settings) fetches from GitHub with the factory's gh, or a made-up GitHub for the e2e tests.
       skillSource: skillSourceFromEnv(process.env),
+      // An MCP connection's URL is checked after DNS when the owner saves it; the e2e tests' fake looks nothing up.
+      hostResolver: mcpHostResolver(process.env),
+      connectionSecrets: getConnectionSecrets(),
+      oauthHttp: mcpOAuthHttp(process.env),
+      // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
+      claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
+      // The sandbox image each Run starts in: built by the factory with real agents (ADR-0018), the fake's otherwise.
+      sandboxImages: getSandboxImages(),
     },
     // Schedules keep the owner's time: the host's time zone, which TZ sets.
-    // The owner's latest agent mode and sandbox image, saved in either agents' checkpoint (README "Agents").
+    // The owner's latest agent mode, saved in either agents' checkpoint (README "Agents").
+    // FACTORY_SANDBOX_IMAGE, when the env file sets it, is the image every Run uses instead.
     {
       settings: startingSettings(),
+      ...(imageOverride !== undefined && { sandboxImage: imageOverride }),
       ...assistantHeartbeat(),
       supervisor: supervisorOptions(),
       timeZone: hostTimeZone(),
       ...(carried !== undefined && { carriedSettings: carried }),
+      ...(exitForRestart !== undefined && { exitForRestart }),
     },
   );
   return holder.__softwareFactoryForeman;

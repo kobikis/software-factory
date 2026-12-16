@@ -1,4 +1,5 @@
 import { acceptanceCriteria, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
+import { pathMatchesAny } from "./path-globs.ts";
 import type { Lens } from "./lenses.ts";
 import type { Ticket } from "./ports/index.ts";
 import { skillPrompt, SKILLS_PLUGIN } from "./skills.ts";
@@ -65,6 +66,10 @@ export const LENS_PACKS: Readonly<Record<Lens, LensPack>> = {
   doubt: {
     reviewFocus:
       "every claim in the Implementer's summary (and its evidence map, if it gave one): take each claim in turn and try to prove it false from the code and the tests, and list each claim you disproved or that nothing proves",
+  },
+  docs: {
+    reviewFocus:
+      "the repo's user docs, the paths the `docs` line of the Run Recipe's `## Docs` section names: is every user-visible change in this Ticket (new or changed config fields and their defaults, warnings, errors, events, provider options, endpoints and screens) explained there, accurately and where a reader would look for it? Request changes for anything missing or wrong. Don't ask for a changelog entry: the Order writes that once, before Verifying",
   },
 };
 
@@ -156,27 +161,6 @@ export function mayChange(profile: PermissionProfile, path: string): boolean {
   return profile.editablePaths === undefined || pathMatchesAny(path, profile.editablePaths);
 }
 
-/** Whether `path` matches any of the globs: a double star spans folders, a single star stays within one folder. */
-export function pathMatchesAny(path: string, globs: readonly string[]): boolean {
-  return globs.some((glob) => globPattern(glob).test(path));
-}
-
-function globPattern(glob: string): RegExp {
-  let pattern = "";
-  for (let index = 0; index < glob.length; index++) {
-    const char = glob[index]!;
-    if (glob.startsWith("**/", index)) {
-      pattern += "(?:.*/)?";
-      index += 2;
-    } else if (glob.startsWith("**", index)) {
-      pattern += ".*";
-      index += 1;
-    } else if (char === "*") pattern += "[^/]*";
-    else pattern += char.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${pattern}$`);
-}
-
 function packOf(role: string): RolePack | undefined {
   return Object.hasOwn(ROLE_PACKS, role) ? ROLE_PACKS[role as TicketRole] : undefined;
 }
@@ -205,7 +189,7 @@ export function evidenceMapInstructions(ticket: Ticket): readonly string[] {
   if (criteria.length === 0) return [];
   return [
     "",
-    `End your final message with an evidence map: a fenced \`\`\`${EVIDENCE_MAP_FENCE} block with one line per proof, "<criterion>. <file> @ <commit> — what it shows", where <criterion> numbers the Ticket's acceptance criteria from 1 (${criteria.length} here), <file> is a committed test (or other file) your commits on this branch changed, and <commit> is the sha it is in. Every criterion needs at least one line; give a criterion more lines for more proofs. For example:`,
+    `End your final message with an evidence map: a fenced \`\`\`${EVIDENCE_MAP_FENCE} block with one line per proof, "<criterion>. <file> @ <commit> — what it shows", where <criterion> numbers the Ticket's acceptance criteria from 1 (${criteria.length} here), <file> is a committed test (or other file) changed on this branch since the Integration Branch, and <commit> is the sha of a commit on this branch that changed it (yours, or an earlier attempt's still on the branch). Every criterion needs at least one line; give a criterion more lines for more proofs. For example:`,
     "",
     `\`\`\`${EVIDENCE_MAP_FENCE}`,
     "1. src/theme.test.ts @ 1a2b3c4 — saving on change",
@@ -226,21 +210,61 @@ export interface ImplementerPass {
   readonly findings?: string;
   readonly evidenceProblems?: readonly string[];
   readonly from?: "review" | "diffCheck";
+  /** A conflict pass: the Ticket's branch conflicts with the Integration Branch, whose merge the Run starts with in progress. */
+  readonly conflict?: ConflictPass;
+}
+
+/** What a conflict pass resolves (see landing.ts). */
+export interface ConflictPass {
+  /** The Integration Branch, merged into the Ticket's branch with `git merge --no-commit` before the agent starts. */
+  readonly integrationBranch: string;
+  /** The conflicted paths, sorted. */
+  readonly paths: readonly string[];
+  /** The Tickets whose landed work changed those paths, each with the conflicted paths it changed (and its name, as `ticketName` gives it, when not `#id`). */
+  readonly tickets: readonly { readonly id: string; readonly name?: string; readonly title: string; readonly paths: readonly string[] }[];
+  /** The owner asked for this pass after an earlier one left the same conflict ("Resolve the conflict"). */
+  readonly again?: boolean;
+}
+
+/** A conflict pass's instructions: the merge in progress, each conflicted path with the Tickets that changed it, and how to resolve. */
+export function conflictPassInstructions({ integrationBranch, paths, tickets, again }: ConflictPass): readonly string[] {
+  const changedBy = (path: string) => {
+    const by = tickets.filter((ticket) => ticket.paths.includes(path)).map((ticket) => `Ticket ${ticket.name ?? `#${ticket.id}`}: ${ticket.title}`);
+    return by.length === 0 ? "" : ` (changed by ${by.join("; ")})`;
+  };
+  return [
+    `Your earlier work on this Ticket is already on this branch, but the Integration Branch ${integrationBranch} has moved on since and conflicts with it, so it can't land. The factory started your worktree with \`git merge --no-commit ${integrationBranch}\` in progress, the conflicts left in place in:`,
+    "",
+    ...paths.map((path) => `- ${path}${changedBy(path)}`),
+    "",
+    "Resolve every conflict so that this Ticket's intent and the other Tickets' intent both hold: keep what they landed, and fit your change around it. Don't abort the merge, rebase or reset. Run the tests, then `git add` the resolved files and `git commit` to conclude the merge.",
+    "",
+    ...(again === true
+      ? [
+          "An earlier conflict pass on this Ticket ended with these same paths still conflicted, and the owner asked for one more. Before you finish, check that no conflict marker is left and that `git status` shows the merge concluded.",
+          "",
+        ]
+      : []),
+  ];
 }
 
 /**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
  * it, the skill packs of its Roles less the Role-pack skills the owner
- * disabled (`disabled`), and what the pass is for.
+ * disabled (`disabled`), and what the pass is for. `name` is the Ticket as
+ * the Order names it (`ticketName`): `#3`, or `owner/name#3` in a multi-repo Order.
  */
 export function implementerPrompt(
   ticket: Ticket,
   roles: readonly string[],
-  { findings, evidenceProblems, from = "review" }: ImplementerPass = {},
+  { findings, evidenceProblems, from = "review", conflict }: ImplementerPass = {},
   disabled: ReadonlySet<string> = new Set(),
+  name = `#${ticket.id}`,
 ): string {
   const task =
-    evidenceProblems !== undefined
+    conflict !== undefined
+      ? "Resolve the merge conflict on"
+      : evidenceProblems !== undefined
       ? "Fix the evidence map of"
       : findings === undefined
         ? "Implement"
@@ -250,7 +274,7 @@ export function implementerPrompt(
   const skills = skillPackOf(roles, disabled);
   const { editablePaths } = implementerPermissions(roles);
   return [
-    skillPrompt(IMPLEMENTER_SKILL, `${task} Ticket #${ticket.id}: ${ticket.title}`),
+    skillPrompt(IMPLEMENTER_SKILL, `${task} Ticket ${name}: ${ticket.title}`),
     "",
     ticket.body,
     "",
@@ -267,6 +291,7 @@ export function implementerPrompt(
           findings,
           "",
         ]),
+    ...(conflict === undefined ? [] : conflictPassInstructions(conflict)),
     ...(evidenceProblems === undefined
       ? []
       : [

@@ -1,30 +1,56 @@
 import { join } from "node:path";
-import type { TaskCost, TaskSkills } from "../protocol.ts";
-import type { Connectors } from "./connectors.ts";
+import type { TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
+import type { McpCaller } from "./mcp-gateway.ts";
 import type { RememberedTask } from "./memory.ts";
 import type { WebPage } from "../web-fetch.ts";
 
 /**
- * What the model may look things up in for one Task: the owner's Gmail,
- * Calendar and Drive and GitHub (read-only), its own memory, and the public web. Each
+ * What the model may look things up in for one Task: the owner's GitHub
+ * (read-only), its MCP connections' tools, its own memory, and the public web. Each
  * Task gets its own, so the access log knows which Task every lookup was for.
  */
 export interface Lookups {
-  readonly connectors: Connectors;
   /** The owner's GitHub, read-only. Without it, no GitHub tools. */
   readonly github?: GitHubConnector | undefined;
   /** The owner's GitHub notifications, read-only. Without them, no `github_notifications` tool. */
   readonly githubNotifications?: GitHubNotificationsConnector | undefined;
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
+  /**
+   * An Order's status as the factory tells it (spec #175): the Order with this
+   * id (or its first characters), or the latest open one. Text only; it asks
+   * the factory, which only reads. Without it, no `order_status` tool.
+   */
+  readonly orderStatus?: ((orderId?: string) => Promise<string>) | undefined;
+  /**
+   * The owner's MCP connections this Task may use, each with its pinned On
+   * tools, as the factory sent them with the Task (ADR-0017). Only the Claude
+   * runtime offers them (tools.ts, `mcpTools`). Without them, no MCP tools.
+   */
+  readonly mcpTools?: readonly TaskMcpConnection[] | undefined;
+  /**
+   * Calls one of those tools through the Assistant gateway's `/mcp/<name>`
+   * route (mcp-gateway.ts), which checks it again. Watched by the access log
+   * and marking the Task as having read external content.
+   */
+  readonly callMcp?: McpCaller | undefined;
+  /**
+   * Proposes a call to one of the Task's Ask tools to the owner (ADR-0017):
+   * the connection, the tool and the exact arguments, carried by the Task's
+   * report as an outbound action. Nothing is called. Returns what the model
+   * is told: that it went to the owner and won't run now, or why it wasn't
+   * proposed (arguments over 3,000 characters as JSON, or not an Ask tool of
+   * the Task's).
+   */
+  readonly proposeMcp?: ((connection: string, tool: string, args: { readonly [key: string]: unknown }) => string) | undefined;
   /** Reads one public web page (`fetchPublicPage` over main.ts's transport). Without it, no `web_fetch` tool. */
   readonly web?: ((url: string) => Promise<WebPage>) | undefined;
   /**
-   * Tells the Task it read untrusted content (mail, the calendar, Drive or
+   * Tells the Task it read untrusted content (GitHub, an MCP tool's answer or
    * the web), so what it remembers of the Task is marked as coming from
-   * external content. Its connectors and `web` already say so when used; a
+   * external content. Its lookups and `web` already say so when used; a
    * runtime calls this for what doesn't go through them, such as web search.
    */
   readonly readExternal?: (() => void) | undefined;

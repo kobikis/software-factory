@@ -12,6 +12,7 @@ const IMPLEMENTER: RunRequest = {
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   ticketId: "34",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
   baseBranch: BASE,
   diffCheck: DEFAULT_DIFF_CHECK_RULES,
 };

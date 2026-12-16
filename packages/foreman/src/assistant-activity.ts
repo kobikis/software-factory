@@ -29,10 +29,6 @@ export function createAssistantActivity(host: { assistant: AssistantPort; now():
 
 /** Each lookup tool, as the owner reads it. */
 export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
-  gmail_search: "Gmail search",
-  calendar_events: "Calendar listing",
-  drive_search: "Drive search",
-  drive_read: "Drive read",
   github_search: "GitHub search",
   github_read: "GitHub issue or PR",
   github_file: "GitHub file",
@@ -41,18 +37,59 @@ export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
   web_fetch: "Web page",
   web_search: "Web search",
   memory_recall: "Memory recall",
+  order_status: "Order status",
+  mcp_call: "MCP call",
 };
 
-export const ASSISTANT_LOOKUP_TOOLS = Object.keys(ASSISTANT_LOOKUP_LABELS) as AssistantLookupTool[];
+/** The lookup tools a filter offers one by one. MCP calls are offered by connection instead (`assistantActivityFilters`). */
+export const ASSISTANT_LOOKUP_TOOLS = (Object.keys(ASSISTANT_LOOKUP_LABELS) as AssistantLookupTool[]).filter((tool) => tool !== "mcp_call");
+
+/** What the Activity filter narrows to: one lookup tool, or one MCP connection's calls. */
+export interface AssistantActivityFilter {
+  readonly tool?: AssistantLookupTool | undefined;
+  readonly connection?: string | undefined;
+}
+
+/** A filter's value for one MCP connection's calls. */
+const MCP_FILTER_PREFIX = "mcp:";
+
+/**
+ * The Activity filter's choices, each a value and its label: every lookup
+ * tool, then each MCP connection (`MCP: <name>`): the owner's now, and any
+ * other the log still holds calls of.
+ */
+export function assistantActivityFilters(entries: readonly AssistantAccessEntry[], connections: readonly string[]): { value: string; label: string }[] {
+  const named = [...new Set([...connections, ...entries.flatMap((entry) => (entry.mcp?.connection === undefined ? [] : [entry.mcp.connection]))])];
+  return [
+    ...ASSISTANT_LOOKUP_TOOLS.map((tool) => ({ value: tool, label: ASSISTANT_LOOKUP_LABELS[tool] })),
+    ...named.map((connection) => ({ value: `${MCP_FILTER_PREFIX}${connection}`, label: `MCP: ${connection}` })),
+  ];
+}
+
+/** A filter's value (from `assistantActivityFilters`) as what it narrows to; anything else narrows to nothing. */
+export function assistantActivityFilter(value: string): AssistantActivityFilter {
+  if (value.startsWith(MCP_FILTER_PREFIX) && value.length > MCP_FILTER_PREFIX.length) return { connection: value.slice(MCP_FILTER_PREFIX.length) };
+  return (ASSISTANT_LOOKUP_TOOLS as readonly string[]).includes(value) ? { tool: value as AssistantLookupTool } : {};
+}
 
 /** How many lookups Slack's `assistant activity` shows. */
 export const SLACK_ACTIVITY_COUNT = 10;
 
 const TITLE_LENGTH = 80;
 
-/** One lookup in a line: which tool, the query as given, and how many results came back (or why none did). */
+/**
+ * One lookup in a line: which tool, the query as given, and how many results
+ * came back (or why none did). An MCP call says which connection and tool,
+ * its arguments, and whether it worked: never what it answered.
+ */
 export function assistantActivityLine(entry: AssistantAccessEntry): string {
   const query = entry.query.trim() === "" ? "(everything)" : `“${entry.query}”`;
+  if (entry.tool === "mcp_call") {
+    const outcome = entry.outcome === "not-connected" ? "not reachable" : entry.outcome === "failed" ? "failed" : "succeeded";
+    // An approved call to an Ask tool, which the gateway made on the owner's word (ADR-0017).
+    const approved = entry.mcp?.approved === true ? " (approved by you)" : "";
+    return `MCP ${entry.mcp?.connection ?? "(no connection reached)"} · ${entry.mcp?.tool ?? "(unknown)"}${approved} ${query}: ${outcome}`;
+  }
   const found =
     entry.outcome === "not-connected"
       ? "not connected"
@@ -87,17 +124,19 @@ export interface AssistantActivityGroup {
 
 /**
  * The lookups grouped by what they were for, the group with the latest
- * lookup first; with `tool`, only that tool's lookups; with `taskId`, only
+ * lookup first; with `tool`, only that tool's lookups; with `connection`,
+ * only the calls to that MCP connection's tools; with `taskId`, only
  * that Task's.
  */
 export function assistantActivityGroups(
   entries: readonly AssistantAccessEntry[],
   tasks: readonly AssistantTaskView[],
-  { tool, taskId }: { readonly tool?: AssistantLookupTool | undefined; readonly taskId?: string | undefined } = {},
+  { tool, connection, taskId }: AssistantActivityFilter & { readonly taskId?: string | undefined } = {},
 ): AssistantActivityGroup[] {
   const groups = new Map<string, { title: string; taskId?: string; entries: AssistantAccessEntry[] }>();
   for (const entry of entries.toSorted((a, b) => b.at.localeCompare(a.at))) {
     if (tool !== undefined && entry.tool !== tool) continue;
+    if (connection !== undefined && entry.mcp?.connection !== connection) continue;
     if (taskId !== undefined && (entry.source !== "task" || entry.sourceId !== taskId)) continue;
     const key = `${entry.source}:${entry.sourceId}`;
     let group = groups.get(key);

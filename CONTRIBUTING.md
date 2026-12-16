@@ -2,6 +2,8 @@
 
 Thanks for looking. This is a personal project built in the open: issues and pull requests are welcome, but there is no roadmap promise or fixed review time.
 
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Before you start
 
 - It runs on **macOS** only (the macOS Keychain, a LaunchAgent for the always-on service). Real agent Runs need **Docker Desktop**, the GitHub CLI and the `claude` CLI.

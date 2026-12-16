@@ -45,6 +45,7 @@ describe("starting an Order", () => {
         id: expect.any(String),
         request: "Add a dark mode toggle",
         targetRepo: "kobikis/example-app",
+        targetRepos: ["kobikis/example-app"],
         phase: "Intake",
         createdAt: "2026-12-04T10:00:00.000Z",
         startedFrom: "ui",

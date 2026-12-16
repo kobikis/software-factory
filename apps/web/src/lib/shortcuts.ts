@@ -69,8 +69,7 @@ export const SHORTCUTS = {
   inboxAnswer: { keys: ["E"], scope: "inbox", label: "Answer" },
   orderRailToggle: { keys: ["]"], scope: "order", label: "Collapse or expand the side panel" },
   assistantSideToggle: { keys: ["]"], scope: "assistant", label: "Collapse or expand the side panel" },
-  fieldSubmit: { keys: ["Mod+Enter"], scope: "field", label: "Send what you typed (an answer, a comment, a new Order)" },
-  chatSend: { keys: ["Enter"], scope: "field", label: "Send a message to the Assistant (⇧↵ or Ctrl+↵ for a new line)" },
+  chatSend: { keys: ["Enter"], scope: "field", label: "Send what you typed (⇧↵ or Ctrl+↵ for a new line)" },
 } as const satisfies Record<string, ShortcutDefinition>;
 
 /**

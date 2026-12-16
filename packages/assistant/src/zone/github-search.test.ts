@@ -10,7 +10,6 @@ import { InMemoryAccessLog } from "./access-log.ts";
 import { AgentSdkRuntime, GITHUB_PROMPTS } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { InMemoryConnectors } from "./connectors.ts";
 import { InMemoryGitHub, NO_GITHUB, type GitHubConnector, type GitHubIssueHit } from "./github-connector.ts";
 import { InMemoryAssistantMemory, listMemory } from "./memory.ts";
 import { localModelFetch, OllamaRuntime } from "./ollama-runtime.ts";
@@ -49,7 +48,7 @@ async function task(runtime: AssistantRuntime, text: string, reach: GitHubConnec
   const memory = new InMemoryAssistantMemory();
   const sent: FromAssistant[] = [];
   const web = vi.fn(async (url: string) => ({ url, status: 200, text: "A page.", truncated: false }));
-  const zone = createAssistant({ runtime, memory, connectors: new InMemoryConnectors(), github: reach, web, accessLog, now: () => NOW, send: (message) => sent.push(message) });
+  const zone = createAssistant({ runtime, memory, github: reach, web, accessLog, now: () => NOW, send: (message) => sent.push(message) });
   await zone.handle({ type: "StartTask", taskId: "t1", text });
   const { entries } = await listMemory(memory, { limit: 1 });
   const done = sent.find((message) => message.type === "Answered" || message.type === "Failed");
@@ -167,7 +166,6 @@ describe("github_search, on a local model", () => {
       model: "llama3.2:3b",
       gateway: { url: gatewayUrl, key: KEY },
       fetch: localModelFetch((url, init) => globalThis.fetch(url, init), gatewayUrl),
-      connectors: "connected",
       github: () => "connected",
     });
     return { ollama, runtime };

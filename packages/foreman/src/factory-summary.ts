@@ -1,5 +1,6 @@
 import { codingHoursEnd } from "./coding-hours.ts";
 import type { CostReport } from "./costs.ts";
+import type { DrainView } from "./drain.ts";
 import { isOpenOrder } from "./order-summary.ts";
 import type { OrderView } from "./orders.ts";
 import type { Settings } from "./settings.ts";
@@ -40,11 +41,12 @@ export function workingRunCount(orders: readonly OrderView[]): number {
 
 /**
  * Whether new Runs may start factory-wide, and if not, what holds them, most
- * pressing first: the owner's own pause, the monthly ceiling (only the owner
- * lifts either), a plan limit, then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
+ * pressing first: a drain (the factory restarts when idle), the owner's own pause, the monthly ceiling (only the owner
+ * lifts either), Claude's account refusing the work (until the owner
+ * resumes), a plan limit, then Coding Hours. An Order's own cap holds only that Order, so it isn't here.
  */
 export interface NewRunsStatus {
-  readonly state: "Open" | "Paused" | "Ceiling" | "PlanLimit" | "CodingHours";
+  readonly state: "Open" | "Draining" | "Paused" | "Ceiling" | "ClaudeAccount" | "PlanLimit" | "CodingHours";
   /** "Coding Hours until 19:00" */
   readonly text: string;
 }
@@ -54,15 +56,20 @@ export function newRunsStatus({
   orders,
   costs,
   now,
+  drain,
 }: {
   readonly settings: Settings;
   readonly orders: readonly OrderView[];
   readonly costs: CostReport;
   readonly now: Date;
+  /** The restart the owner asked for when idle, if one is under way. */
+  readonly drain?: DrainView | undefined;
 }): NewRunsStatus {
   const timeZone = settings.codingHours.timeZone;
+  if (drain) return { state: "Draining", text: drain.restarting ? "Restarting" : "Draining: restarts when idle" };
   if (settings.newRunsPaused) return { state: "Paused", text: "Paused until you resume" };
   if (costs.newRunsPaused) return { state: "Ceiling", text: "Paused at the monthly ceiling" };
+  if (orders.some((order) => order.hold?.reason === "ClaudeAccount")) return { state: "ClaudeAccount", text: "Held: Claude's account refused the work" };
   // Any Order a plan limit holds, a Retro's too: only an Order that still runs things is ever held.
   const planLimit = orders.find((order) => order.hold?.reason === "PlanLimit" && order.hold.until)?.hold?.until;
   if (planLimit) return { state: "PlanLimit", text: `Plan limit until ${clockTime(planLimit, { timeZone })}` };
@@ -113,15 +120,20 @@ export interface TargetRepoSummary {
   readonly openOrders: number;
 }
 
-/** Each Target Repo the Orders work on, once: those with open Orders first, then by their newest Order. */
+/**
+ * Each Target Repo the Orders work on, once: those with open Orders first, then by their newest Order.
+ * A multi-repo Order counts under each of its repos.
+ */
 export function targetRepoSummaries(orders: readonly OrderView[]): TargetRepoSummary[] {
   const repos = new Map<string, { openOrders: number; newest: string }>();
   for (const order of orders) {
-    const repo = repos.get(order.targetRepo) ?? { openOrders: 0, newest: order.createdAt };
-    repos.set(order.targetRepo, {
-      openOrders: repo.openOrders + (isOpenOrder(order) ? 1 : 0),
-      newest: order.createdAt > repo.newest ? order.createdAt : repo.newest,
-    });
+    for (const targetRepo of order.targetRepos) {
+      const repo = repos.get(targetRepo) ?? { openOrders: 0, newest: order.createdAt };
+      repos.set(targetRepo, {
+        openOrders: repo.openOrders + (isOpenOrder(order) ? 1 : 0),
+        newest: order.createdAt > repo.newest ? order.createdAt : repo.newest,
+      });
+    }
   }
   return [...repos]
     .sort(([, a], [, b]) => Number(b.openOrders > 0) - Number(a.openOrders > 0) || b.newest.localeCompare(a.newest))

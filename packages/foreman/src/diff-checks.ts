@@ -2,10 +2,11 @@ import type { ForemanContext } from "./context.ts";
 import { DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckText, testsToRemove, type DiffCheckResult, type DiffCheckRules } from "./diff-check.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import { attemptPasses, type OrderView, type RunView, type TicketView } from "./orders.ts";
+import { attemptPasses, ticketRepo, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import type { RepoHost, Ticket, Tracker } from "./ports/index.ts";
 import type { ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /** How many times one attempt's Diff check may send a pass back before the attempt fails. */
 export const MAX_DIFF_CHECK_SEND_BACKS = 3;
@@ -48,7 +49,7 @@ export interface DiffChecksDeps extends Pick<ForemanContext, "order"> {
   /** Where the Target Repo's Run Recipe is read, on its default branch. */
   readonly repoHost: Pick<RepoHost, "readFile">;
   /** The tracker of an Order's Target Repo. */
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /** Starts another Implementer pass of the Ticket on its branch for this reason (its prompt built by the Foreman). Returns its Run's id, or undefined if it couldn't start. */
@@ -79,7 +80,7 @@ function sameFindings(a: DiffCheckResult, b: DiffCheckResult): boolean {
 export function createDiffChecks(deps: DiffChecksDeps) {
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.trackerOf(order).comment(ticketId, body);
+      await deps.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment the Diff check on Ticket ${ticketId}`, error);
     }
@@ -87,7 +88,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
 
   async function published(order: OrderView, ticketId: string): Promise<Ticket | undefined> {
     try {
-      return await deps.trackerOf(order).getTicket(ticketId);
+      return await deps.ticketTracker(order, ticketId).getTicket(ticketId);
     } catch (error) {
       console.error(`Foreman could not read Ticket ${ticketId} to send its Diff check back`, error);
       return undefined;
@@ -108,7 +109,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
     const next = await deps.startPass(deps.order(orderId), tracked, { findings: diffCheckText(result), from: "diffCheck" });
     if (next === undefined) {
-      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its Diff check.`);
+      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket ${ticketName(deps.order(orderId), ticketId)} to fix its Diff check.`);
       return;
     }
     await deps.changeTicket(deps.order(orderId), ticketId, { state: "Running", runId: next });
@@ -116,12 +117,12 @@ export function createDiffChecks(deps: DiffChecksDeps) {
 
   return {
     /**
-     * The Diff check for an Implementer pass of the Ticket: its Target Repo's
+     * The Diff check for an Implementer pass of the Ticket: its own Target Repo's
      * settings, read afresh from the default branch's Run Recipe (else the
      * defaults, and why), and the test files the Ticket's text says to remove.
      */
     async forPass(order: OrderView, ticket: Ticket): Promise<PassDiffCheck> {
-      const settings = await readDiffCheckSettings(deps.repoHost, order.targetRepo);
+      const settings = await readDiffCheckSettings(deps.repoHost, ticketRepo(order, ticket.id));
       const rules = { ...settings.rules, removableTests: testsToRemove(ticket.body) };
       return { rules, ...(settings.problem !== undefined && { problem: settings.problem }) };
     },
@@ -158,7 +159,7 @@ export function createDiffChecks(deps: DiffChecksDeps) {
       }
       const tracked = await published(order, ticketId);
       if (!tracked) {
-        await deps.failRun(run.id, `Couldn't read Ticket #${ticketId} to send its Diff check findings back.`);
+        await deps.failRun(run.id, `Couldn't read Ticket ${ticketName(order, ticketId)} to send its Diff check findings back.`);
         return;
       }
       await deps.startWhenAllowed(deps.order(order.id), () => sendBack(order.id, ticketId, run.id, tracked, result));

@@ -5,8 +5,8 @@
  * real Ollama. It keeps every request it gets, so a test can see exactly
  * what reached the "model".
  *
- * Its chat is scripted: offered `gmail_search` and asked about mail, it
- * calls that tool; given a tool's result, it answers from it; asked to
+ * Its chat is scripted: offered `memory_recall` and asked to recall
+ * something (`recall: <words>`), it calls that tool, a private read; given a tool's result, it answers from it; asked to
  * fetch a page (`fetch <url>`), it calls `web_fetch`; otherwise it answers
  * `[fake ollama <model>] Local answer to "<request>"`. A test can replace
  * the chat with `chat`.
@@ -75,10 +75,8 @@ export function scriptedChat(request: FakeOllamaChatRequest): FakeOllamaReply {
   if (/^Reply with the word OK/.test(asked)) return { content: "OK" };
   const page = /fetch (\S+)/i.exec(asked)?.[1];
   if (page !== undefined && offered.has("web_fetch")) return { toolCalls: [{ name: "web_fetch", arguments: { url: page } }] };
-  if (/\b(mail|inbox)\b/i.test(asked) && offered.has("gmail_search")) {
-    const query = /mail:\s*(.+)$/i.exec(asked)?.[1]?.trim();
-    return { toolCalls: [{ name: "gmail_search", arguments: query === undefined ? {} : { query } }] };
-  }
+  const recall = /\brecall:\s*(.+)$/i.exec(asked)?.[1]?.trim();
+  if (recall !== undefined && offered.has("memory_recall")) return { toolCalls: [{ name: "memory_recall", arguments: { query: recall } }] };
   return { content: `[fake ollama ${request.model}] Local answer to "${asked}"` };
 }
 

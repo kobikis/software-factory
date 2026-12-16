@@ -8,7 +8,6 @@ import { AssistantModelControls } from "./assistant-model-controls";
 import { ConnectionCard } from "./connection-card";
 import { FactoryClaudeCard } from "./factory-claude-card";
 import { GitHubCard } from "./github-card";
-import { GoogleCard } from "./google-card";
 import { SlackCard } from "./slack-card";
 import { TelegramCard } from "./telegram-card";
 
@@ -43,8 +42,6 @@ function ConnectionFor({ connection }: { connection: ConnectionView }) {
       return <SlackCard connection={connection} />;
     case "telegram":
       return <TelegramCard connection={connection} />;
-    case "google-assistant":
-      return <GoogleCard connection={connection} />;
     case "github-assistant":
       return <GitHubCard connection={connection} />;
     case "assistant-model":

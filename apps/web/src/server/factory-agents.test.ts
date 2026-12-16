@@ -22,7 +22,7 @@ import { createFactoryClaudeConnection } from "./factory-claude";
 /** Built at run time, never printed. */
 const plantedKey = () => ["sk-ant-", "api03-", "PLANTED", randomBytes(12).toString("hex")].join("");
 
-const REQUEST = { role: "frontend", prompt: "Build it", orderId: "0c9e4f7a-1111-2222-3333-444455556666", targetRepo: "kobikis/example-app" };
+const REQUEST = { role: "frontend", prompt: "Build it", orderId: "0c9e4f7a-1111-2222-3333-444455556666", targetRepo: "kobikis/example-app", image: "software-factory-sandbox:0123456789ab" };
 
 /** The real agents' env file with no Claude credential in it. */
 function realEnv(): Env {

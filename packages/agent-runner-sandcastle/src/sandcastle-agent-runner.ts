@@ -8,7 +8,7 @@ import {
   errorText,
   runBranch,
   MAX_FINISH_CHECK_CONTINUATIONS,
-  plural,
+  timeLimitWords,
   pathMatchesAny,
   usd,
   LIBRARY_PLUGIN,
@@ -81,6 +81,9 @@ export const NO_CLAUDE_CREDENTIAL =
   "The factory has no Claude credential, so the Run was not started: paste an Anthropic API key on Factory settings → Claude for the factory, " +
   "or set ANTHROPIC_API_KEY in the env file, then retry.";
 
+/** Why a Run with no sandbox image (saved by a runner from before per-Run images) didn't go on. */
+export const NO_IMAGE = "The Run has no sandbox image to work in (it was saved before the factory chose one per Run), so it starts again.";
+
 /** A Run's id, as `startRun` makes it: a random UUID. */
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -120,6 +123,12 @@ interface Run {
   evidenceDir?: string;
   /** The host folder holding its Skills from the Skill Library as the `library` plugin, for a Run that has any. */
   pluginDir?: string;
+  /**
+   * Its Skills as it started with them, kept in memory (never saved) while it
+   * works or once it finished, so a finished Run the Foreman continues gets
+   * them again in a new folder: every turn has the same Skills.
+   */
+  skills?: NonNullable<RunRequest["skills"]>;
   controller?: AbortController;
   /** Events reach the Foreman one at a time, in order. */
   reports: Promise<void>;
@@ -166,6 +175,16 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#store = options.store;
     this.#skillsDir = options.skillsDir ?? join(tmpdir(), "software-factory-run-skills");
     this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
+  }
+
+  /**
+   * At the factory's start, before recovery starts any Run's work again: the
+   * sandbox containers an earlier factory process left running (killed with
+   * its Runs at work, their agents still going) are stopped and removed, so
+   * they no longer work on the Runs' branches beside the new ones.
+   */
+  async stopLeftoverSandboxes(): Promise<void> {
+    await this.#sandbox.stopLeftovers?.();
   }
 
   /**
@@ -234,7 +253,9 @@ export class SandcastleAgentRunner implements AgentRunner {
         const runs = [...this.#runs.values()]
           .filter((run) => run.state === "WaitingOnOwner")
           .map((run): SavedRun => {
-            const { secrets: _, ...request } = run.request;
+            const { secrets: _, companions, ...rest } = run.request;
+            // A Companion's secrets are never kept either: after a restart its app starts without them.
+            const request = { ...rest, ...(companions !== undefined && { companions: companions.map(({ secrets: _secrets, ...companion }) => companion) }) };
             return {
               id: run.id,
               request,
@@ -275,7 +296,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       cost: NO_COST,
       commits: [],
       ...(evidenceDir !== undefined && { evidenceDir }),
-      ...(pluginDir !== undefined && { pluginDir }),
+      ...(pluginDir !== undefined && { pluginDir, skills }),
       reports: Promise.resolve(),
     };
     this.#runs.set(id, run);
@@ -314,6 +335,22 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#turn(run, reply, run.sessionId, turn.secrets);
   }
 
+  /**
+   * The Foreman sends a finished Run's work back (an Onboarding whose image
+   * didn't build, or whose tests failed in it): the same session goes on, on
+   * the same branch and in the same image, with `prompt`. Only while this
+   * runner still has the Run: a finished Run isn't kept across a restart.
+   */
+  async continueRun(runId: string, prompt: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Finished") throw new Error(`Run ${runId} is ${run.state}, not finished`);
+    if (run.sessionId === undefined) throw new Error(`Run ${runId}'s session was not captured, so it can't be continued`);
+    // Its Skills went with its last turn: written again, as they were when it started, and checked as on every turn.
+    if (run.skills !== undefined && run.pluginDir === undefined) run.pluginDir = await this.#libraryPlugin(run.id, run.skills);
+    run.state = "Running";
+    this.#turn(run, prompt, run.sessionId);
+  }
+
   /** The factory's Claude credential the Run started with, for the Supervisor's assessments of it; undefined for a Run it doesn't know or that has none. */
   claudeCredentialOf(runId: string): ClaudeCredential | undefined {
     return this.#runs.get(runId)?.claude;
@@ -333,6 +370,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     run.state = "Stopped";
     run.controller?.abort(new Error(`Run ${runId} was stopped`));
     this.#removeLibraryPlugin(run);
+    delete run.skills;
     if (waiting) this.#save();
   }
 
@@ -389,6 +427,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       try {
         const ran = await this.#sandbox.runCommand({
           targetRepo: request.targetRepo,
+          image: request.image,
           branch: request.testBranch,
           baseBranch: request.branch,
           command: request.test.command,
@@ -437,16 +476,25 @@ export class SandcastleAgentRunner implements AgentRunner {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: NO_CLAUDE_CREDENTIAL, retry: false });
       return;
     }
+    // Only a Run a runner from before per-Run images saved has none: never its agent's doing, so the Foreman starts it again.
+    if (typeof run.request.image !== "string" || run.request.image === "") {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: NO_IMAGE, sandbox: true });
+      return;
+    }
     let result: SandboxResult | undefined;
     let failure: unknown;
     try {
       result = await this.#sandbox.invoke({
+        runId: run.id,
         targetRepo: run.request.targetRepo,
+        image: run.request.image,
         branch: run.branch,
         ...(run.request.baseBranch !== undefined && { baseBranch: run.request.baseBranch }),
         ...(run.request.readOnly === true && { readOnly: true }),
         ...(run.request.editablePaths !== undefined && { editablePaths: run.request.editablePaths }),
         ...(run.request.finishCheck !== undefined && { finishCheck: run.request.finishCheck }),
+        ...(run.request.diffCheck !== undefined && { diffCheck: run.request.diffCheck }),
+        ...(run.request.criteriaCount !== undefined && { criteriaCount: run.request.criteriaCount }),
         model: run.model,
         prompt,
         appendSystemPrompt:
@@ -457,6 +505,11 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.pluginDir !== undefined && { pluginDir: run.pluginDir }),
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
+        // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
+        ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
+        // A Verifier's Companion repos come up again for each of its turns.
+        ...(run.request.companions !== undefined && { companions: run.request.companions }),
+        ...(run.request.readOnlyRepos !== undefined && { readOnlyRepos: run.request.readOnlyRepos }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });
@@ -534,8 +587,9 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (failure !== undefined || transcript.result?.isError) {
       const failureText = failure === undefined ? "" : errorText(failure);
       const planLimit = transcript.planLimit(failureText);
-      const reason = planLimit?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }) });
+      const account = planLimit ? undefined : transcript.claudeAccount(failureText);
+      const reason = planLimit?.message ?? account?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }), ...(account && { account }) });
       return;
     }
 
@@ -692,7 +746,10 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#report(run, event);
     run.state = state;
     delete run.controller;
-    if (state !== "WaitingOnOwner") this.#removeLibraryPlugin(run);
+    // Only a finished Run may be continued: any other end needs its Skills no more. A finished Run without them in
+    // memory (it waited across a restart) keeps its folder, the only copy, until the runner's next start sweeps it.
+    if (state !== "WaitingOnOwner" && !(state === "Finished" && run.skills === undefined)) this.#removeLibraryPlugin(run);
+    if (state !== "WaitingOnOwner" && state !== "Finished") delete run.skills;
     this.#save();
   }
 
@@ -726,7 +783,7 @@ function stillFailing(check: FinishCheck): string {
   const limit = check.timeLimitSeconds;
   const how =
     check.timedOut === true
-      ? `ran past their time limit${limit === undefined ? "" : ` of ${limit % 60 === 0 ? plural(limit / 60, "minute") : plural(limit, "second")}`}`
+      ? `ran past their time limit${limit === undefined ? "" : ` of ${timeLimitWords(limit)}`}`
       : "fail";
   const command = check.command === undefined ? "" : ` (\`${check.command}\`)`;
   const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n${check.output}`;

@@ -6,12 +6,13 @@ import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
+import { Markdown, webLink } from "@/components/markdown";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { SkillsUsed } from "@/components/skills-used";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { submitOnEnter } from "@/lib/field-submit";
-import { keyHints, SHORTCUTS } from "@/lib/shortcuts";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
@@ -26,14 +27,16 @@ export function AssistantChat() {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const form = useRef<HTMLFormElement>(null);
+  const end = useRef<HTMLDivElement>(null);
 
-  // A new Task (or the first snapshot) brings the latest into view, as a chat does.
-  const seen = useRef(0);
+  // The chat always shows its latest message, as a chat does: on opening, and
+  // whenever a Task arrives or one's answer, failure or approvals change. It
+  // scrolls to a mark after the box, since the box is sticky and so always
+  // counts as in view.
+  const latest = chatSignature(assistantTasks);
   useEffect(() => {
-    if (assistantTasks.length > seen.current) form.current?.scrollIntoView({ block: "end" });
-    seen.current = assistantTasks.length;
-  }, [assistantTasks.length]);
+    if (latest !== "") end.current?.scrollIntoView({ block: "end" });
+  }, [latest]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -72,7 +75,6 @@ export function AssistantChat() {
         )}
       </div>
       <form
-        ref={form}
         onSubmit={submit}
         aria-label="New Assistant Task"
         className="sticky bottom-0 z-10 mt-4 flex flex-col gap-2 border-t border-border-subtle bg-background pt-3 pb-4"
@@ -100,17 +102,25 @@ export function AssistantChat() {
           <Button type="submit" disabled={sending}>
             Ask
           </Button>
-          <span id="assistant-ask-hint" className="text-xs text-muted-foreground">
-            <kbd className="rounded-sm border border-input px-1 py-px">{keyHints(SHORTCUTS.chatSend.keys)}</kbd> to send ·{" "}
-            <kbd className="rounded-sm border border-input px-1 py-px">⇧↵</kbd> or <kbd className="rounded-sm border border-input px-1 py-px">Ctrl ↵</kbd> new line
-          </span>
+          <SendKeysHint id="assistant-ask-hint" />
         </div>
       </form>
+      <div ref={end} aria-hidden />
     </section>
   );
 }
 
-function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
+/** What the chat shows, in short: it changes whenever a message is added or grows. */
+function chatSignature(tasks: readonly AssistantTaskView[]): string {
+  return tasks
+    .map((task) =>
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+    )
+    .join("|");
+}
+
+/** One Task: the owner's words as typed, then the Assistant's answer or failure as Markdown, and what it proposed. */
+export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
   return (
     <li className="flex flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
       <Message
@@ -125,7 +135,7 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
           </>
         }
       >
-        <p className="m-0 whitespace-pre-wrap">{task.text}</p>
+        <p className="m-0 text-sm whitespace-pre-wrap">{task.text}</p>
       </Message>
       <Message
         avatar={<Sparkles aria-hidden className="size-3.5" />}
@@ -155,12 +165,12 @@ function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; sche
           </>
         }
       >
-        {task.result !== undefined && <p className="m-0 whitespace-pre-wrap">{task.result}</p>}
+        {task.result !== undefined && <Markdown source={task.result} renderLink={webLink} compact className="text-sm leading-relaxed" testId="assistant-answer" />}
         {task.failure !== undefined && (
-          <p role="status" className="m-0 flex items-center gap-1.5 text-failed">
-            <CircleAlert aria-hidden className="size-4 shrink-0" />
-            Couldn&apos;t do that: {task.failure}
-          </p>
+          <div role="status" className="flex items-start gap-1.5 text-sm text-failed">
+            <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
+            <Markdown source={`Couldn't do that: ${task.failure}`} renderLink={webLink} compact />
+          </div>
         )}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.approvals && task.approvals.length > 0 && (
@@ -194,7 +204,9 @@ const APPROVAL_STATUS: Record<AssistantApprovalView["status"], string> = {
   Waiting: "waiting for you in the Inbox",
   Approved: "approved",
   Writing: "posting on GitHub",
+  Calling: "calling the tool",
   Rejected: "rejected",
+  Withdrawn: "withdrawn",
   Done: "done",
   Failed: "couldn't be done",
   Unknown: "not known yet",
@@ -233,7 +245,15 @@ function Approval({ approval }: { approval: AssistantApprovalView }) {
           </Link>
         </>
       )}
-      {approval.detail && <>. {approval.detail}</>}
+      {approval.detail &&
+        (approval.mcp !== undefined && approval.status === "Done" ? (
+          // A tool's answer: a third party's text, shown as it came, never as Markdown.
+          <pre className="mt-1 max-h-[320px] overflow-auto font-sans text-sm whitespace-pre-wrap" data-testid="mcp-answer">
+            {approval.detail}
+          </pre>
+        ) : (
+          <Markdown source={approval.detail} renderLink={webLink} compact className="mt-1" />
+        ))}
       {isGitHubLink(approval.url) && (
         <>
           {" "}

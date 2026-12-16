@@ -22,11 +22,11 @@ import type { ForemanContext } from "./context.ts";
  * The services the owner connects the factory to, in the order the
  * Connections page shows them: Claude for the factory (the Anthropic API key its
  * coding agents and Supervisor run on), Slack (a Surface), Telegram (an Assistant-only
- * Surface), Google for the Assistant (its read-only Gmail, Calendar and
- * Drive), GitHub for the Assistant (its GitHub reads), and the Assistant's model (canned, Claude with its own credentials,
- * or a local model on Ollama).
+ * Surface), GitHub for the Assistant (its GitHub reads), and the Assistant's model (canned, Claude with its own credentials,
+ * or a local model on Ollama). The Assistant reaches Google only through MCP connections (ADR-0017, spec #225),
+ * which have their own state (mcp-connections.ts).
  */
-export const CONNECTION_NAMES = ["factory-claude", "slack", "telegram", "google-assistant", "github-assistant", "assistant-model"] as const;
+export const CONNECTION_NAMES = ["factory-claude", "slack", "telegram", "github-assistant", "assistant-model"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -100,22 +100,6 @@ export interface TelegramConnectionDetails {
   readonly fake?: boolean;
 }
 
-/** Google for the Assistant's non-secret details: whose mail it reads, and with which permissions. */
-export interface GoogleAssistantConnectionDetails {
-  /** The Google account's address. */
-  readonly account?: string;
-  /** The scopes Google granted. */
-  readonly scopes?: readonly string[];
-  /** The owner said the consent screen is in Testing, so the grant expires after 7 days. */
-  readonly testing?: boolean;
-  /** ISO-8601 time Google ends the grant: 7 days after it was given, when the consent screen is in Testing. */
-  readonly expiresAt?: string;
-  /** The owner's own OAuth client is saved, so Connect Google can start. */
-  readonly client?: boolean;
-  /** Made-up mail, calendar and Drive instead of Google (`ASSISTANT_CONNECTORS=demo`). */
-  readonly demo?: boolean;
-}
-
 /** GitHub for the Assistant's non-secret details: whose token it holds, which repos it reaches and what it can read. Never the token. */
 export interface GitHubAssistantConnectionDetails {
   /** The token's GitHub login. */
@@ -171,7 +155,6 @@ export interface ConnectionDetailsByName {
   readonly "factory-claude": FactoryClaudeConnectionDetails;
   readonly slack: SlackConnectionDetails;
   readonly telegram: TelegramConnectionDetails;
-  readonly "google-assistant": GoogleAssistantConnectionDetails;
   readonly "github-assistant": GitHubAssistantConnectionDetails;
   readonly "assistant-model": AssistantModelConnectionDetails;
 }
@@ -278,15 +261,6 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     owner: (value) => (isTelegramUserId(value) ? undefined : "is a Telegram user id"),
     fake: flag,
   },
-  "google-assistant": {
-    account: text,
-    scopes: (value) =>
-      Array.isArray(value) && value.length <= 20 && value.every((scope) => text(scope) === undefined) ? undefined : "must be a list of scopes",
-    testing: flag,
-    expiresAt: time,
-    client: flag,
-    demo: flag,
-  },
   "github-assistant": {
     login: (value) => (typeof value === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(value) ? undefined : "is a GitHub login"),
     repos: (value) => (Array.isArray(value) && value.length <= 20 && value.every(isGitHubRepo) ? undefined : "must be a list of owner/name repos"),
@@ -389,7 +363,7 @@ export function createConnections(context: Pick<ForemanContext, "now" | "emit">)
      * ConnectionChanged saying why. Every report is recorded, even one that
      * looks the same (a new token saved over the old one is still a change),
      * except with `onlyIfChanged`: what the factory finds by itself (the
-     * Assistant's word on Google) is history only when it changes the card.
+     * Assistant's word on GitHub) is history only when it changes the card.
      */
     async set(
       report: ConnectionReport,

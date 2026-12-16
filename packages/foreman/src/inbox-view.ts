@@ -1,5 +1,13 @@
 import { BRAIN_PATHS } from "./brain.ts";
-import { INBOX_OUTCOME_WORDS, isDeliveredItem, type ApprovableBrainProposal, type InboxItem, type InboxItemKind, type MergeGateItem } from "./inbox.ts";
+import {
+  INBOX_OUTCOME_WORDS,
+  isDeliveredItem,
+  type ApprovableBrainProposal,
+  type ClaudeAccountItem,
+  type InboxItem,
+  type InboxItemKind,
+  type MergeGateItem,
+} from "./inbox.ts";
 import { surfacePlace, type OrderView, type VerifyingRound } from "./orders.ts";
 import type { ChangeSize, Check } from "./ports/index.ts";
 
@@ -33,6 +41,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   SeamCheck: "factory",
   VerifyingEscalation: "factory",
   VerifierFailed: "factory",
+  RunFailed: "factory",
   MergeGate: "factory",
   FailedTicket: "factory",
   Onboarding: "factory",
@@ -41,9 +50,13 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   OrderCap: "factory",
   MonthlyCeiling: "factory",
   PlanLimit: "factory",
+  ClaudeAccount: "factory",
   CreateRepo: "factory",
   DeliveryRefused: "factory",
+  PostMergeChecks: "factory",
   SandboxGatewayDown: "factory",
+  SandboxBuildFailed: "factory",
+  SandboxDockerfileOldForm: "factory",
   AssistantAction: "assistant",
   OrderSuggestion: "assistant",
   Schedule: "assistant",
@@ -72,6 +85,10 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
   switch (item.kind) {
     case "PlanLimit":
       return `${plural(item.orderIds.length, "Order")} paused`;
+    case "ClaudeAccount": {
+      const held = claudeAccountStopOrders(item, orders);
+      return held.length === 0 ? "No open Orders" : held.map((order) => order.request).join("; ");
+    }
     case "MonthlyCeiling":
       return "Every Order";
     case "AssistantAction":
@@ -81,15 +98,36 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
       return "An Assistant schedule";
     case "UnknownSender":
       return `${item.senderLabel} on ${SENDER_CHANNEL_TITLES[item.channel]}`;
+    case "SandboxBuildFailed":
+      return item.targetRepo ?? "The sandbox base image";
+    case "SandboxDockerfileOldForm":
+      return item.targetRepo;
   }
   const order = orders.find((candidate) => candidate.id === item.orderId);
   return order?.request ?? `Order ${item.orderId}`;
 }
 
-/** The Order's open Inbox items, oldest first, including a plan-limit pause that holds it. Resolved items in `inbox` are left out. */
+/**
+ * The Orders Stop on a Claude account item abandons, as they are now: each
+ * open Order the item names or the hold holds, except one already merged
+ * (in Retro), whose Retro carries on once the hold is gone. Stop's
+ * confirmation names these, and Stop abandons these.
+ */
+export function claudeAccountStopOrders(item: Pick<ClaudeAccountItem, "orderIds">, orders: readonly OrderView[]): OrderView[] {
+  return orders.filter(
+    (order) =>
+      (item.orderIds.includes(order.id) || order.hold?.reason === "ClaudeAccount") && !["Retro", "Closed", "Abandoned"].includes(order.phase),
+  );
+}
+
+/** The Order's open Inbox items, oldest first, including a plan-limit pause or a Claude account hold that holds it. Resolved items in `inbox` are left out. */
 export function orderInboxItems(order: Pick<OrderView, "id">, inbox: readonly InboxItem[]): InboxItem[] {
   return inbox
-    .filter((item) => !item.resolution && (item.orderId === order.id || (item.kind === "PlanLimit" && item.orderIds.includes(order.id))))
+    .filter(
+      (item) =>
+        !item.resolution &&
+        (item.orderId === order.id || ((item.kind === "PlanLimit" || item.kind === "ClaudeAccount") && item.orderIds.includes(order.id))),
+    )
     .toSorted((a, b) => a.openedAt.localeCompare(b.openedAt));
 }
 
@@ -153,7 +191,7 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
     case "lesson":
       if (proposal.repeats !== undefined) return `${BRAIN_PATHS.lessons}/${proposal.repeats}.md`;
       if (proposal.scope !== "repo") return `${BRAIN_PATHS.lessons}/`;
-      return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in the Target Repo`;
+      return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in ${proposal.repo ?? "the Target Repo"}`;
   }
 }
 

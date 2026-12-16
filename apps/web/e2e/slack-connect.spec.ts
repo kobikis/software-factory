@@ -233,7 +233,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
 test("when Slack refuses the stored tokens, the card needs attention and offers to connect again or disconnect", async ({ page }) => {
   const slack = { name: "slack", state: "needs-attention", details: {}, problem: "Slack refused the stored tokens. Connect Slack again." };
   const others = [
-    { name: "google-assistant", state: "not-connected", details: {} },
+    { name: "github-assistant", state: "not-connected", details: {} },
     { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
   ];
   const snapshot = { orders: [], inbox: [], resolvedInbox: [], assistantTasks: [], assistantNotices: [], connections: [slack, ...others] };

@@ -18,6 +18,7 @@ import {
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
+import { Markdown, webLink } from "@/components/markdown";
 import { SkillsUsed } from "@/components/skills-used";
 import { LOG_TONES, RUN_STATUS_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
@@ -132,7 +133,11 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
                 <span className="text-muted-foreground">—</span>
               )}
               <span className={cn("truncate", TONE_CLASSES[LOG_TONES[entry.tone]].text)}>{entry.kind}</span>
-              <span className="break-words whitespace-pre-wrap">{entry.text}</span>
+              {entry.markdown ? (
+                <Markdown source={entry.text} renderLink={webLink} compact />
+              ) : (
+                <span className="break-words whitespace-pre-wrap">{entry.text}</span>
+              )}
             </li>
           ))}
         </ol>

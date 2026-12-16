@@ -1,6 +1,7 @@
 import type { OrderCost } from "./costs.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
-import type { Cost, FinishCheck, RunActivity } from "./ports/agent-runner.ts";
+import type { FailureSignature } from "./failure-signatures.ts";
+import type { Cost, FinishCheck, PassedTree, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { EvidenceMap } from "./evidence-map.ts";
 import type { CommitSummary } from "./ports/repo.ts";
@@ -10,6 +11,7 @@ import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { TicketArea, TicketRisk } from "./tickets.ts";
+import { ticketRef } from "./ticket-ids.ts";
 
 /**
  * The phases an Order moves through. The lifecycle is a fixed state machine
@@ -49,8 +51,23 @@ export function surfacePlace(surface: Surface): string {
 export interface OrderView {
   readonly id: string;
   readonly request: string;
-  /** The repo the Order works on: `owner/name`. When the owner typed a folder path, what that path resolved to. */
+  /**
+   * The Order's first Target Repo: `owner/name`, where its spec issue lives
+   * and every Ticket's repo unless the Ticket names another. When the owner
+   * typed a folder path, what that path resolved to. Always `targetRepos[0]`.
+   */
   readonly targetRepo: string;
+  /**
+   * Every Target Repo the Order changes, first one first; never empty.
+   * Orders saved before Orders had several read as `[targetRepo]` (`withOrderRepos`).
+   */
+  readonly targetRepos: readonly string[];
+  /**
+   * The Target Repo a multi-repo Order is onboarding now, while in the
+   * Onboarding phase, when it isn't the first: its repos that need it are
+   * onboarded one after another, before grilling. None: the first repo.
+   */
+  readonly onboardingRepo?: string;
   /** The folder path the owner typed as the Target Repo (trailing slashes dropped), when they gave one. */
   readonly localPath?: string;
   readonly phase: OrderPhase;
@@ -77,10 +94,30 @@ export interface OrderView {
   readonly integrationBranch?: string;
   /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
   readonly dossier?: string;
-  /** What the Order's Runs have spent so far, in total and by Role. */
+  /** What the Order's Runs have spent so far, in total and by Role (and, for a multi-repo Order, by Target Repo). */
   readonly cost: OrderCost;
   /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */
   readonly costCapUsd: number;
+  /** True once the owner set the cap themselves (SetOrderCap): the spec Gate's estimate then leaves it alone. */
+  readonly capSetByOwner?: true;
+  /**
+   * Set when the spec Gate was approved without a ceiling and the repo has
+   * history (cap-estimate.ts): when the Tickets are cut, the cap becomes
+   * 1.5 × their count × `perLandedTicketUsd` (`applied` from then on), and
+   * each later cut of feedback Tickets raises it by 1.5 × their count × the
+   * same. A multi-repo Order's has `byRepo`, every repo's own basis (the
+   * fields above are its first repo's), and its cap is the sum over the
+   * repos of 1.5 × that repo's Tickets × that repo's cost per landed Ticket.
+   * The owner setting the cap themselves removes it.
+   */
+  readonly capFromTickets?: {
+    readonly perLandedTicketUsd: number;
+    readonly orders: number;
+    readonly applied?: true;
+    readonly byRepo?: readonly { readonly targetRepo: string; readonly perLandedTicketUsd: number; readonly orders: number }[];
+  };
+  /** ISO-8601: when the Order closed. Orders closed before it was kept have none. */
+  readonly closedAt?: string;
   /**
    * Set while the Order is on hold: it starts no new Runs, in whatever phase
    * it is in, and its working Runs finish. Unlike the Paused phase (every
@@ -89,14 +126,47 @@ export interface OrderView {
   readonly hold?: OrderHold;
   /** The Order's Holdout Scenarios and how each Verifying round judged them, once grilling wrote them. */
   readonly holdout?: HoldoutView;
-  /** The Order's one PR from its Integration Branch to main and its Checks, once Verifying first passed. */
+  /**
+   * The Order's one changelog entry, once its last Ticket landed in a repo
+   * whose Run Recipe names a changelog (changelog.ts): written before Verifying.
+   */
+  readonly changelog?: ChangelogView;
+  /**
+   * A multi-repo Order's changelog entries, one for each of its Target Repos
+   * whose Run Recipe names a changelog (changelog.ts). A one-repo Order keeps
+   * its one entry in `changelog` instead.
+   */
+  readonly changelogs?: readonly RepoChangelogView[];
+  /** A one-repo Order's PR from its Integration Branch to main and its Checks, once Verifying first passed. */
   readonly mergeGate?: MergeGateView;
+  /**
+   * A multi-repo Order's merge Gate in each Target Repo (#210), first repo
+   * first, once Verifying first passed; its `mergeGate` stays unset. None for
+   * a one-repo Order.
+   */
+  readonly mergeGates?: readonly RepoMergeGateView[];
   /**
    * Set while a new Order waits in Intake because its Target Repo already has
    * as many open Orders as the Settings allow. It starts, oldest first, when
    * one of them merges or is abandoned.
    */
   readonly queued?: { readonly since: string };
+}
+
+/** How the Order's changelog entry went: its Run writing it, the entry on the Integration Branch, or missing and why. */
+export interface ChangelogView {
+  /** The changelog file, from the Run Recipe's Docs section. */
+  readonly path: string;
+  /** The changelog Run, once it started. */
+  readonly runId?: string;
+  readonly state: "writing" | "written" | "missing";
+  /** Why a missing entry is missing. */
+  readonly reason?: string;
+}
+
+/** One Target Repo's changelog entry of a multi-repo Order, written on that repo's Integration Branch. */
+export interface RepoChangelogView extends ChangelogView {
+  readonly targetRepo: string;
 }
 
 /**
@@ -110,6 +180,46 @@ export interface MergeGateView {
   readonly checks: readonly Check[];
   /** True while the Foreman waits for pending Checks before opening the Gate. */
   readonly checking: boolean;
+  /** The commit the factory pushed to the PR, whose Checks the Gate waits for. */
+  readonly head?: string;
+}
+
+/**
+ * One Target Repo's merge Gate in a multi-repo Order (#210). A repo's Gate
+ * becomes due once Verifying passed and every repo it depends on (through
+ * cross-repo blockers) has merged and passed its Checks on main.
+ */
+export interface RepoMergeGateView {
+  readonly targetRepo: string;
+  /**
+   * - waiting: not due yet. With `waitsFor`, for those repos' merges and
+   *   their Checks on main; without, for the Order to pass Verifying (again).
+   * - open: due. Its PR is pushed (`mergeGate`), its Checks read, and its
+   *   item opens in the Inbox once they are done (`mergeGate.checking` false).
+   * - merged: its PR merged into main; `afterMerge` holds its Checks there
+   *   while other repos' Gates wait for them.
+   * - unchanged: the Order cut no Tickets in it, so there is nothing to merge.
+   */
+  readonly state: "waiting" | "open" | "merged" | "unchanged";
+  /** The repos whose merge and Checks on main a waiting Gate waits for, in the Order's repo order. */
+  readonly waitsFor?: readonly string[];
+  /** Its PR and the Checks on it, once pushed. Kept when the Order goes back to Building, so the same PR is pushed again. */
+  readonly mergeGate?: MergeGateView;
+  /** The Checks on main after its merge, read only when another repo's Gate waits for them (not for a Local repo). */
+  readonly afterMerge?: AfterMergeView;
+}
+
+/** A merged repo's Checks on its default branch, which the repos depending on it wait for. */
+export interface AfterMergeView {
+  /** The commit on main the PR merged as, when the host says. */
+  readonly commit?: string;
+  readonly checks: readonly Check[];
+  /**
+   * checking: still being read; passed: none failed; failed: one failed or
+   * stayed pending, and a PostMergeChecks item asks the owner; overridden:
+   * the owner chose to go on anyway.
+   */
+  readonly state: "checking" | "passed" | "failed" | "overridden";
 }
 
 /**
@@ -141,8 +251,15 @@ export interface VerifyingRound {
   /**
    * How many of the Target Repo's Holdout Suite scenarios (S1, S2, …) the
    * round checked after the Order's own, as the suite stood when it started.
+   * Only rounds started before #212 have it; later ones have `suite`.
    */
   readonly suiteScenarios?: number;
+  /**
+   * How many scenarios the round took from each Holdout Suite page it read
+   * (each Target Repo's, and the cross-repo one), as the suite stood when it
+   * started: Brain path → count. A page it doesn't name gave none.
+   */
+  readonly suite?: Readonly<Record<string, number>>;
   /** Each scenario's verdict, in scenario order, once the Verifier has given them. */
   readonly results?: readonly ScenarioResult[];
   /** Whether the app booted from its Run Recipe, if the Verifier said. */
@@ -177,10 +294,13 @@ export interface BootResult {
 export interface OrderHold {
   /**
    * OrderCap: the Order's Cost reached its cap, until the owner continues it.
-   * PlanLimit: Claude's plan hit its usage limit, until it resets. A cap
-   * outranks a plan limit, since only the owner can lift it.
+   * PlanLimit: Claude's plan hit its usage limit, until it resets.
+   * ClaudeAccount: Claude's account refused the work (credit ran out, or the
+   * credential was refused), until the owner resumes. A cap outranks both,
+   * and a Claude account hold outranks a plan limit, since only the owner
+   * can lift them; Runs start only once nothing holds them.
    */
-  readonly reason: "OrderCap" | "PlanLimit";
+  readonly reason: "OrderCap" | "PlanLimit" | "ClaudeAccount";
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly since: string;
   /** ISO-8601, when a plan-limit hold lifts on its own. */
@@ -215,6 +335,13 @@ export type TicketProgress =
 export interface TicketView {
   /** The tracker's id for the Ticket. */
   readonly id: string;
+  /**
+   * The Target Repo the Ticket belongs to, one of its Order's: its issue,
+   * Integration Branch, Repo image, finish check, Diff check and conflict
+   * passes are that repo's. Tickets saved before Tickets had one read as the
+   * Order's first repo (`withOrderRepos`).
+   */
+  readonly targetRepo: string;
   readonly title: string;
   /** The Ticket's Roles, e.g. "backend". */
   readonly roles: readonly string[];
@@ -224,8 +351,12 @@ export interface TicketView {
   readonly areas?: readonly TicketArea[];
   /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
   readonly lenses?: readonly RoutedLens[];
-  /** Ids of the Tickets that block this one. */
+  /** Repo-relative paths or globs the PM expects it to touch (see touches.ts). */
+  readonly touches?: readonly string[];
+  /** Ids of the Tickets that block this one: the PM's blockers and the ones its touches added. */
   readonly blockedBy: readonly string[];
+  /** The blockers its touches added, each with why, e.g. "both touch CLAUDE.md". */
+  readonly sequencedAfter?: readonly { readonly ticketId: string; readonly reason: string }[];
   readonly state: TicketProgress;
   /**
    * The Ticket's latest Implementer Run, once it has been dispatched. Each
@@ -244,6 +375,21 @@ export interface TicketView {
   readonly cost?: Cost;
   /** The latest Implementer pass's checked evidence map: each acceptance criterion and the committed files that prove it. */
   readonly evidenceMap?: EvidenceMap;
+  /**
+   * A conflict pass that is due but hasn't started (held while the Order may
+   * not start Runs): the paths where the Ticket's branch conflicts with the
+   * Integration Branch, and the Implementer Run whose work it is. Cleared when
+   * the pass starts. Kept in the checkpoint, so a restart starts it.
+   */
+  readonly conflict?: PendingConflict;
+}
+
+/** A Ticket's conflict pass, due to start (see landing.ts). */
+export interface PendingConflict {
+  readonly paths: readonly string[];
+  readonly implementerRunId: string;
+  /** The owner asked for it after an earlier pass left the same conflict ("Resolve the conflict"). */
+  readonly again?: true;
 }
 
 /** A spec as published to the tracker. */
@@ -284,6 +430,14 @@ export interface GrillingRound {
   /** 1 for the Order's first round, then 2, 3, … */
   readonly number: number;
   readonly questions: readonly GrillingQuestion[];
+  /** A repo the PM proposes adding to the Order's Target Repos. The owner accepts or declines it with the round's answer. */
+  readonly proposedRepo?: ProposedRepo;
+}
+
+/** A Target Repo the grilling PM proposes adding, and why. */
+export interface ProposedRepo {
+  readonly targetRepo: string;
+  readonly reason?: string;
 }
 
 export interface GrillingQuestion {
@@ -330,22 +484,47 @@ export interface RunView {
   readonly attempt?: number;
   /** Why a failed Run failed, e.g. that it stalled. */
   readonly failure?: string;
+  /** A failed Ticket Run's failure signature (failure-signatures.ts): the same one twice in a row stops its Ticket. */
+  readonly failureSignature?: FailureSignature;
   /** ISO-8601, when the Run last did something. */
   readonly lastActivityAt?: string;
   /** What the agent did lately, oldest first; only the latest few are kept. */
   readonly activity?: readonly RunActivityEntry[];
   /** ISO-8601, when the Run started. */
   readonly startedAt?: string;
+  /**
+   * The Run reached its start while its repo's image was still awaited (being
+   * built, or its Dockerfile unreadable), on a path that doesn't wait for it:
+   * it shows as a sandbox start failure and starts again after the backoff,
+   * but never counts toward its slot's sandbox start failures.
+   */
+  readonly waitedForImage?: true;
+  /** The sandbox image the Run started in, which it keeps for all its turns (ADR-0018); old images in use by a Run working or waiting on the owner aren't cleaned up. */
+  readonly image?: string;
   /** What the Supervisor made of the Run while it worked, once it assessed it. */
   readonly supervision?: RunSupervision;
+  /** The repo a Run with no Ticket worked in when it was started for one of the Order's repos (an Onboarding Run's): its Cost counts under that repo. */
+  readonly targetRepo?: string;
+  /**
+   * The repo a Verifier Run works in when it isn't the Order's first (#212):
+   * where it boots the app, and whose dev secrets it holds. Its Cost still
+   * counts for the whole Order, so this isn't `targetRepo`.
+   */
+  readonly worksIn?: string;
   /** An Implementer Run's latest finish check: its Target Repo's tests when it said it was done, or why they didn't run. */
   readonly finishCheck?: FinishCheck;
+  /** The tree an Implementer Run's tests passed on, which the Ticket's next pass gets (`FinishCheckRequest.passedTree`). */
+  readonly passedTree?: PassedTree;
   /** A finished Implementer Run's Diff check: its findings by file and line, never what matched. */
   readonly diffCheck?: DiffCheckResult;
   /** Why an Implementer pass was checked with the default Diff check: its Run Recipe's Diff check section, or the recipe, couldn't be read. */
   readonly diffCheckProblem?: string;
   /** What was wrong with a finished Implementer pass's evidence map, which sent its work back or failed its attempt. */
   readonly evidenceProblems?: readonly string[];
+  /** A conflict pass's: the paths where the Ticket's branch conflicted with the Integration Branch, which it started with the merge in progress to resolve. */
+  readonly conflicts?: readonly string[];
+  /** A conflict pass's: the Tickets whose landed work it conflicted with, by id. The same paths and Tickets again mean the pass didn't resolve it. */
+  readonly conflictsWith?: readonly string[];
   /**
    * The Skill Library's Skills the Run was given, by name, at the versions it
    * started with (it keeps them for all its turns), sorted by name. None: it
@@ -494,4 +673,33 @@ export function attemptPasses(order: OrderView, run: RunView): RunView[] {
       (candidate.attempt ?? 1) === (run.attempt ?? 1) &&
       (candidate.status === "Finished" || candidate.id === run.id),
   );
+}
+
+/**
+ * The Target Repo of the Order's Ticket `ticketId`: the repo its issue,
+ * Integration Branch, Repo image, finish check, Diff check and conflict
+ * passes belong to. The Order's first repo for a Run with no Ticket (a PM,
+ * Verifier or changelog Run); for a Ticket the Order doesn't know, the repo
+ * its id names (ticket-ids.ts).
+ */
+export function ticketRepo(order: Pick<OrderView, "targetRepo" | "tickets">, ticketId: string | undefined): string {
+  if (ticketId === undefined) return order.targetRepo;
+  return order.tickets.find((ticket) => ticket.id === ticketId)?.targetRepo ?? ticketRef(order, ticketId).targetRepo;
+}
+
+/**
+ * An Order as saved before Orders had several Target Repos and Tickets had
+ * one, brought up to date with no migration step: its `targetRepos` is
+ * `[targetRepo]`, and each Ticket without a repo gets the Order's first. An
+ * up-to-date Order comes back as it is.
+ */
+export function withOrderRepos(saved: OrderView): OrderView {
+  const legacy = saved as Omit<OrderView, "targetRepos" | "tickets"> & {
+    readonly targetRepos?: readonly string[];
+    readonly tickets: readonly (Omit<TicketView, "targetRepo"> & { readonly targetRepo?: string })[];
+  };
+  const targetRepos = legacy.targetRepos !== undefined && legacy.targetRepos.length > 0 ? legacy.targetRepos : [legacy.targetRepo];
+  const tickets = legacy.tickets.map((ticket): TicketView => (ticket.targetRepo === undefined ? { ...ticket, targetRepo: legacy.targetRepo } : (ticket as TicketView)));
+  const unchanged = targetRepos === legacy.targetRepos && tickets.every((ticket, index) => ticket === legacy.tickets[index]);
+  return unchanged ? saved : { ...legacy, targetRepos, tickets };
 }

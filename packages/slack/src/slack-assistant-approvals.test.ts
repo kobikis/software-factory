@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand, type InboxItem } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700100001.000100" };
 
@@ -49,7 +49,7 @@ describe("Assistant actions in Slack", () => {
     await vi.waitFor(() => expect(messageAbout(item("AssistantAction").id)).toBeDefined());
     const message = messageAbout(item("AssistantAction").id)!;
     expect(message).toMatchObject({ ...THREAD, text: expect.stringContaining("*Inbox:* Approve the Assistant's action: Reply to Dana") });
-    const blocks = JSON.stringify(message.blocks);
+    const blocks = blocksText(message.blocks);
     expect(blocks).toContain("dana@example.com");
     expect(blocks).toContain("Friday &lt;10&gt; works.");
     const buttons = message.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };
@@ -97,7 +97,7 @@ describe("Order suggestions in Slack", () => {
     await vi.waitFor(() => expect(messageAbout(item("OrderSuggestion").id)).toBeDefined());
     const message = messageAbout(item("OrderSuggestion").id)!;
     expect(message.text).toContain("*Inbox:* The Assistant suggests an Order: Fix the CSV export crash");
-    const blocks = JSON.stringify(message.blocks);
+    const blocks = blocksText(message.blocks);
     expect(blocks).toContain("kobikis/example-app");
     expect(blocks).toContain("A customer emailed.");
     const buttons = message.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };
@@ -169,5 +169,105 @@ describe("Order suggestions in Slack", () => {
 
     expect(foreman.orders()).toEqual([]);
     await vi.waitFor(() => expect(messageAbout(itemId)!.text).toContain("*Dismissed* via Slack."));
+  });
+
+  it("name every Target Repo of a multi-repo suggestion, and a rewrite can list several, separated by commas", async () => {
+    const { ports, foreman, slack, commands, taskId, item, messageAbout } = await setup();
+    const repos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"] as const;
+    await ports.assistant.suggestOrder(taskId, "s1", { ...SUGGESTION, targetRepo: repos[0], targetRepos: repos });
+    const itemId = item("OrderSuggestion").id;
+    await vi.waitFor(() => expect(messageAbout(itemId)).toBeDefined());
+    expect(blocksText(messageAbout(itemId)!.blocks)).toContain("*Target Repos:* `kobikis/turncall-builder-api`, `kobikis/turncall-builder-web`");
+
+    await slack.receive(click("inbox_rewrite", itemId, messageAbout(itemId)!.ts));
+    const { view } = slack.modals().at(-1)!;
+    expect(JSON.stringify(view.blocks)).toContain('"initial_value":"kobikis/turncall-builder-api, kobikis/turncall-builder-web"');
+    await slack.receive({
+      type: "view_submission",
+      team: { id: "T1" },
+      user: { id: "UOWNER" },
+      api_app_id: "A1",
+      view: {
+        id: "V1",
+        ...view,
+        state: {
+          values: {
+            request: { request: { type: "plain_text_input", value: "Add a CSV export" } },
+            target_repo: { target_repo: { type: "plain_text_input", value: "kobikis/api, kobikis/web" } },
+          },
+        },
+      },
+    });
+
+    expect(commands.find((command) => command.type === "ResolveInboxItem")).toMatchObject({ request: "Add a CSV export", targetRepos: ["kobikis/api", "kobikis/web"] });
+    expect(commands.find((command) => command.type === "ResolveInboxItem")).not.toHaveProperty("targetRepo");
+    expect(foreman.orders()).toEqual([expect.objectContaining({ targetRepos: ["kobikis/api", "kobikis/web"] })]);
+  });
+});
+
+describe("Assistant items with no Slack thread", () => {
+  /** The Task is asked in the UI, so its items have no Slack thread of their own. */
+  async function setupAskedInUi({ ownerUserId }: { ownerUserId: string | undefined } = { ownerUserId: "UOWNER" }) {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const foreman = createForeman(ports);
+    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId });
+    const asked = await foreman.execute({ type: "StartAssistantTask", text: "Anything urgent in my email?", from: "ui" });
+    if (!asked.ok) throw new Error(asked.error);
+    const inboxMessage = () => slack.messages().find((message) => message.text.startsWith("*Inbox:*"));
+    return { ports, foreman, slack, taskId: asked.taskId, inboxMessage };
+  }
+
+  function clickIn(channel: string, actionId: string, itemId: string, messageTs: string) {
+    return {
+      ...click(actionId, itemId, messageTs),
+      container: { type: "message", message_ts: messageTs, channel_id: channel, is_ephemeral: false },
+      channel: { id: channel },
+      message: { type: "message", ts: messageTs, text: "" },
+    };
+  }
+
+  it("go to the owner's DM with the bot, not the factory channel, and a click there resolves the item in place", async () => {
+    const { ports, foreman, slack, taskId, inboxMessage } = await setupAskedInUi();
+
+    await ports.assistant.proposeAction(taskId, "a1", { kind: "send", target: "dana@example.com", summary: "Reply to Dana", body: "Hi" });
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("Reply to Dana") }));
+    expect(inboxMessage()).not.toHaveProperty("threadTs");
+    const itemId = foreman.inbox()[0]!.id;
+
+    await slack.receive(clickIn("DOWNER", "inbox_approve", itemId, inboxMessage()!.ts));
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("*Approved* via Slack.") }));
+    expect(slack.messages().filter((message) => message.channel === "CFACTORY")).toEqual([]);
+  });
+
+  it("put an Order suggestion in the owner's DM, and resolving it in the UI updates that message", async () => {
+    const { ports, foreman, slack, taskId, inboxMessage } = await setupAskedInUi();
+
+    await ports.assistant.suggestOrder(taskId, "s1", { request: "Fix the CSV export crash", targetRepo: "kobikis/example-app", reason: "A customer emailed." });
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "DOWNER", text: expect.stringContaining("Fix the CSV export crash") }));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "reject", from: "ui" });
+
+    await vi.waitFor(() => expect(inboxMessage()!.text).toContain("*Dismissed* via UI."));
+    expect(slack.messages()).toHaveLength(1);
+  });
+
+  it("go to the factory channel while no owner is set, so nothing is lost", async () => {
+    const { ports, foreman, taskId, inboxMessage } = await setupAskedInUi({ ownerUserId: undefined });
+
+    await ports.assistant.proposeAction(taskId, "a1", { kind: "send", target: "dana@example.com", summary: "Reply to Dana", body: "Hi" });
+
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "CFACTORY", text: expect.stringContaining("Reply to Dana") }));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(inboxMessage()).toMatchObject({ channel: "CFACTORY", text: expect.stringContaining("*Approved*") }));
+  });
+
+  it("leave factory items in the factory channel", async () => {
+    const { foreman, slack } = await setupAskedInUi();
+
+    await foreman.reportUnknownSender({ channel: "slack", senderId: "USTRANGER", senderLabel: "Slack user USTRANGER" });
+
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "CFACTORY", text: expect.stringContaining("*Inbox:*") })]));
   });
 });

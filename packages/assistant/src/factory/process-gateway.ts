@@ -13,7 +13,11 @@ import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaBase } from "../local-m
  * never the tokens.
  */
 
-/** The env-file variables that hold what the gateway keeps from the Assistant: they never reach the Assistant's process. */
+/**
+ * The env-file variables that hold what the gateway keeps from the Assistant: they never reach the Assistant's process.
+ * The retired Google for the Assistant's (spec #225) stay on the list, so an old env file still setting them can't
+ * hand them to the Assistant; nothing reads them any more.
+ */
 export const GATEWAY_HELD_VARIABLES = [
   "ASSISTANT_GOOGLE_CLIENT_ID",
   "ASSISTANT_GOOGLE_CLIENT_SECRET",
@@ -25,11 +29,11 @@ export const GATEWAY_HELD_VARIABLES = [
   "ASSISTANT_GITHUB_TOKEN",
   "ASSISTANT_GITHUB_API_BASE",
   "ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN",
+  "ASSISTANT_MCP_TEST_BASE",
 ] as const;
 
 /** What the gateway holds for the Assistant, in words the Assistant may know: never a value. */
 export interface GatewayHolds {
-  readonly google: boolean;
   /** It holds the Assistant's GitHub token. */
   readonly github?: boolean;
   /** It holds the Assistant's GitHub notifications token too. */
@@ -55,30 +59,20 @@ export function newGatewayKey(): string {
 
 /**
  * What the gateway would hold, from the factory's env: the Assistant's
- * Google access when all three of its values are set (and its connectors
- * aren't the demo ones), its GitHub token (ASSISTANT_GITHUB_TOKEN, likewise
- * not with demo connectors) with its notifications token beside it
+ * GitHub token (ASSISTANT_GITHUB_TOKEN, not with GitHub's made-up demo repo, ASSISTANT_CONNECTORS=demo) with its notifications token beside it
  * (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN, never without the GitHub token), and its Claude credential (the Console API key
  * ahead of a subscription token, as the Assistant has always taken them).
  * On a local model (ASSISTANT_RUNTIME=ollama) it holds no Claude credential
  * at all, so nothing the Assistant reads can reach Anthropic, and forwards
  * to Ollama at ASSISTANT_OLLAMA_URL (Ollama's own default when unset) only
  * if that is on this machine's loopback.
- * ASSISTANT_GOOGLE_API_BASE, ASSISTANT_GITHUB_API_BASE and ASSISTANT_ANTHROPIC_API_BASE point it at
+ * ASSISTANT_GITHUB_API_BASE and ASSISTANT_ANTHROPIC_API_BASE point it at
  * test-only fakes on loopback (the gateway refuses any other address; the
- * web server passes on the first two, and only with its fake Google or GitHub).
+ * web server passes on the first, and only with its fake GitHub).
  * Nothing to hold, no gateway.
  */
 export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayConfig; holds: GatewayHolds } | undefined {
   const value = (name: string) => env[name]?.trim() || undefined;
-  const clientId = value("ASSISTANT_GOOGLE_CLIENT_ID");
-  const clientSecret = value("ASSISTANT_GOOGLE_CLIENT_SECRET");
-  const refreshToken = value("ASSISTANT_GOOGLE_REFRESH_TOKEN");
-  const apiBase = value("ASSISTANT_GOOGLE_API_BASE");
-  const google =
-    value("ASSISTANT_CONNECTORS") !== "demo" && clientId !== undefined && clientSecret !== undefined && refreshToken !== undefined
-      ? { clientId, clientSecret, refreshToken, ...(apiBase !== undefined && { apiBase }) }
-      : undefined;
   const githubToken = value("ASSISTANT_GITHUB_TOKEN");
   const githubBase = value("ASSISTANT_GITHUB_API_BASE");
   const notificationsToken = value("ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN");
@@ -98,25 +92,32 @@ export function gatewayConfigFromEnv(env: Env, key: string): { config: GatewayCo
       : oauthToken !== undefined
         ? ({ kind: "oauth-token", value: oauthToken } as const)
         : undefined;
-  if (google === undefined && github === undefined && claude === undefined && ollama === undefined) return undefined;
+  if (github === undefined && claude === undefined && ollama === undefined) return undefined;
   const anthropicApiBase = claude === undefined ? undefined : value("ASSISTANT_ANTHROPIC_API_BASE");
   return {
     config: {
       key,
-      ...(google !== undefined && { google }),
       ...(github !== undefined && { github }),
       ...(claude !== undefined && { claude }),
       ...(anthropicApiBase !== undefined && { anthropicApiBase }),
       ...(ollama !== undefined && { ollamaBase: ollama }),
     },
     holds: {
-      google: google !== undefined,
       ...(github !== undefined && { github: true }),
       ...(github?.notificationsToken !== undefined && { githubNotifications: true }),
       ...(claude !== undefined && { claude: claude.kind }),
       ...(ollama !== undefined && { ollama: true }),
     },
   };
+}
+
+/**
+ * The test-only fake MCP server's base (ASSISTANT_MCP_TEST_BASE), for the
+ * gateway's start-up line: every MCP connection then goes to it on loopback.
+ * The web server passes it on only with its fake MCP server (FACTORY_FAKE_MCP=1).
+ */
+export function mcpTestBaseFromEnv(env: Env): string | undefined {
+  return env.ASSISTANT_MCP_TEST_BASE?.trim() || undefined;
 }
 
 /** What the gateway would hold, from the factory's env, without starting one or making it a key. */

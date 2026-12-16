@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { capBasis, ticketsCap, ticketsCapText, type CapEstimate } from "./cap-estimate.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
 import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
@@ -8,9 +9,9 @@ import type {
   MonthlyCeilingItem,
   OrderCapItem,
 } from "./inbox.ts";
-import type { OrderView, RunView, Surface } from "./orders.ts";
+import type { OrderView, RunView, Surface, TicketView } from "./orders.ts";
 import type { Cost } from "./ports/agent-runner.ts";
-import { applySettings, isPositiveAmount, mergeSettingsChanges, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
+import { applySettings, isPositiveAmount, mergeSettingsChanges, withoutRetiredSettings, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
 import { usd } from "./text.ts";
 import type { CarriedSettings, OwnerSettingsTimes } from "./owner-settings.ts";
 
@@ -24,10 +25,17 @@ export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit"
   abandon(order: OrderView, from: Surface): Promise<void>;
   /** Dispatches every Order's Frontier that may start Runs. */
   reconcile(): Promise<void>;
-  /** Why no new Run may start anywhere now (Coding Hours, the plan limit), or undefined when they may. */
-  newRunsWait(): string | undefined;
+  /**
+   * Why no new Run may start now (Coding Hours, the plan limit, the sandbox
+   * images), anywhere or for `order`'s Target Repo, or undefined when they may.
+   */
+  newRunsWait(order?: OrderView): string | undefined;
+  /** Just before a Run of the Order would start: makes sure its Target Repo's sandbox image is there, or being built. */
+  prepareRun(order: OrderView): Promise<void>;
   /** The Settings changed. */
   settingsChanged(): void;
+  /** The Order's cap no longer holds it: a hold on every Order (Claude's account refusing the work) may take it in. */
+  released(order: OrderView): Promise<void>;
 }
 
 
@@ -72,7 +80,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
   }
 
   function mayStartRuns(orderId: string): boolean {
-    return !newRunsPaused() && !host.order(orderId)?.hold && host.newRunsWait() === undefined;
+    const order = host.order(orderId);
+    return !newRunsPaused() && !order?.hold && host.newRunsWait(order) === undefined;
   }
 
   function openCeilingItem(): MonthlyCeilingItem | undefined {
@@ -137,6 +146,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     const { hold: _hold, ...order } = host.order(orderId)!;
     const resumed = host.save(order);
     await host.emit({ type: "OrderReleased", at: at(), order: resumed });
+    await host.released(resumed);
     await releaseHeld();
   }
 
@@ -150,11 +160,23 @@ export function createBudget(host: BudgetHost, initial: Settings) {
     await host.reconcile();
   }
 
+  /** The Order's cap is `capUsd` now: a hold at the old cap lifts if it's under the new one, or the Order goes on hold at it. */
+  /** `from`: the Surface the owner changed it on; none when the factory did. */
+  async function changeCap(order: OrderView, capUsd: number, from: Surface | undefined, fields: Partial<OrderView> = {}): Promise<void> {
+    const changed = host.save({ ...order, ...fields, costCapUsd: capUsd });
+    await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
+    if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
+      await releaseOrder(order.id, { outcome: "Withdrawn", ...(from !== undefined && { from }), comment: "The Order's cap was raised." });
+    } else {
+      await checkOrderCap(order.id);
+    }
+  }
+
   function heldNotice(order: OrderView): string {
     if (order.hold?.reason === "OrderCap") {
       return `The Order is on hold at its ${usd(order.costCapUsd)} cap, so its next Run waits until you continue it.`;
     }
-    const wait = host.newRunsWait();
+    const wait = host.newRunsWait(order);
     if (wait !== undefined) return wait;
     return `New Runs are paused at the ${usd(settings.monthlyCeilingUsd)} monthly ceiling, so the Order's next Run waits.`;
   }
@@ -177,11 +199,12 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** Picks up where the factory left off before a restart. Owner Settings that no longer apply are dropped. */
     restore(state: BudgetState): void {
-      const applied = applySettings(initial, state.ownerSettings);
+      const ownerSettings = withoutRetiredSettings(state.ownerSettings);
+      const applied = applySettings(initial, ownerSettings);
       if ("settings" in applied) {
         settings = applied.settings;
-        ownerChanges = state.ownerSettings;
-        ownerChangedAt = state.ownerSettingsAt ?? {};
+        ownerChanges = ownerSettings;
+        ownerChangedAt = withoutRetiredSettings(state.ownerSettingsAt ?? {});
       } else {
         console.error(`Foreman dropped the owner's saved Settings: ${applied.error}`);
       }
@@ -197,7 +220,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
      */
     carry(carried: CarriedSettings): void {
       const newer = Object.fromEntries(
-        Object.entries(carried.change).filter(([name]) => {
+        Object.entries(withoutRetiredSettings(carried.change)).filter(([name]) => {
           const when = carried.at[name];
           const mine = ownerChangedAt[name];
           return when !== undefined && (mine === undefined || Date.parse(when) > Date.parse(mine));
@@ -226,6 +249,7 @@ export function createBudget(host: BudgetHost, initial: Settings) {
 
     /** Starts a Run for the Order now, or holds it until the Order may start Runs again, and tells the owner. */
     async startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void> {
+      await host.prepareRun(order);
       if (mayStartRuns(order.id)) {
         await start();
         return;
@@ -289,14 +313,51 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       if (!isOpen(order)) return { ok: false, error: "That Order is no longer open." };
       if (!isPositiveAmount(command.capUsd)) return { ok: false, error: "An Order's cap must be a positive dollar amount." };
 
-      const changed = host.save({ ...order, costCapUsd: command.capUsd });
-      await host.emit({ type: "OrderCapChanged", at: at(), order: changed });
-      if (changed.hold?.reason === "OrderCap" && changed.cost.total.estimatedUsd < changed.costCapUsd) {
-        await releaseOrder(order.id, { outcome: "Withdrawn", from: command.from, comment: "The Order's cap was raised." });
-      } else {
-        await checkOrderCap(order.id);
-      }
+      const { capFromTickets: _estimate, ...rest } = order;
+      await changeCap(rest, command.capUsd, command.from, { capSetByOwner: true });
       return { ok: true, orderId: order.id };
+    },
+
+    /**
+     * The owner approved the Order's spec. With a ceiling, it is the Order's
+     * cap now. Without one, an Order whose repo has history gets its cap when
+     * its Tickets are cut (`ticketsCut`); a cap the owner set themselves
+     * stays, and without history so does the Settings default cap.
+     */
+    async approveSpec(order: OrderView, estimate: CapEstimate, capUsd: number | undefined, from: Surface): Promise<void> {
+      if (capUsd !== undefined) {
+        await changeCap(order, capUsd, from, { capSetByOwner: true });
+        return;
+      }
+      const basis = capBasis(estimate);
+      // A multi-repo Order needs every repo's history (an estimate from before it had several repos has one repo's).
+      if (order.capSetByOwner || basis === undefined || (order.targetRepos.length > 1 && basis.byRepo === undefined)) return;
+      host.save({ ...order, capFromTickets: basis });
+    },
+
+    /**
+     * The Order's Tickets were cut: one approved without a ceiling gets its
+     * cap, 1.5 × their count × its cost per landed Ticket; a later cut of
+     * feedback Tickets raises that cap by 1.5 × the new count × the same. A
+     * multi-repo Order's is the sum of that over its repos, each with its own
+     * Tickets and cost per landed Ticket. A cap the owner set themselves has
+     * no basis, so it stays.
+     */
+    async ticketsCut(orderId: string, tickets: readonly Pick<TicketView, "targetRepo">[]): Promise<void> {
+      const order = host.order(orderId);
+      const basis = order?.capFromTickets;
+      if (!order || !basis || tickets.length === 0) return;
+      const raisedFrom = basis.applied ? order.costCapUsd : undefined;
+      const byRepo = basis.byRepo
+        ?.map((repo) => ({ ...repo, ticketCount: tickets.filter((ticket) => ticket.targetRepo === repo.targetRepo).length }))
+        .filter((repo) => repo.ticketCount > 0);
+      const added = byRepo
+        ? byRepo.reduce((sum, repo) => sum + ticketsCap(repo.perLandedTicketUsd, repo.ticketCount), 0)
+        : ticketsCap(basis.perLandedTicketUsd, tickets.length);
+      const capUsd = Math.round(((raisedFrom ?? 0) + added) * 100) / 100;
+      const noted = await host.post(order, { author: "Factory", text: ticketsCapText(capUsd, tickets.length, basis, raisedFrom, byRepo) });
+      // No Surface acted: a cap hold the new cap lifts is resolved by the factory.
+      await changeCap(noted, capUsd, undefined, { capFromTickets: { ...basis, applied: true } });
     },
 
     async updateSettings(command: UpdateSettings): Promise<CommandResult<UpdateSettings>> {

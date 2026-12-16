@@ -105,7 +105,7 @@ describe("the Order's Integration Branch", () => {
     expect(ticket("Header toggle")).toMatchObject({ state: "Done", commits: [{ subject: "Add the toggle" }] });
   });
 
-  it("fails a Ticket Run whose work conflicts with what already landed, with the files in the reason", async () => {
+  it("gives a Ticket whose work conflicts with what already landed a conflict pass, and leaves the Integration Branch as it was", async () => {
     const { ports, events, order, ticket, cut, work } = await approvedOrder();
     await cut();
     const tokens = await work("Theme tokens", [{ subject: "Dark tokens", files: { "src/theme.ts": "dark" } }]);
@@ -115,13 +115,11 @@ describe("the Order's Integration Branch", () => {
 
     await ports.agentRunner.finishReviewed(persist.runId, "Saved it.", { branch: persist.branch, commits: persist.shas });
 
-    const reason = `Its branch ${persist.branch} conflicts with the Integration Branch ${order().integrationBranch} in src/theme.ts.`;
-    expect(events.find((event) => event.type === "RunFailed" && event.runId === persist.runId)).toMatchObject({ reason });
-    expect(order().runs.find((run) => run.id === persist.runId)?.status).toBe("Failed");
-    // A failed attempt like any other: the Ticket is retried from the Integration Branch as it now stands.
-    expect(ticket("Persist the choice")).toMatchObject({ state: "Retrying" });
-    expect(ticket("Persist the choice").commits).toBeUndefined();
-    expect(order().conversation.at(-1)?.text).toContain(reason);
+    expect(events.filter((event) => event.type === "RunFailed")).toEqual([]);
+    expect(order().runs.find((run) => run.id === persist.runId)?.status).toBe("Finished");
+    expect(ticket("Persist the choice")).toMatchObject({ state: "Running" });
+    expect(ticket("Persist the choice").runId).not.toBe(persist.runId);
+    expect(order().conversation.at(-1)?.text).toContain(`Ticket #${ticket("Persist the choice").id}'s branch conflicts with the Integration Branch in src/theme.ts.`);
     expect(await ports.repo.log(TARGET_REPO, order().integrationBranch!)).toEqual(before);
     expect((await ports.tracker.getTicket(ticket("Persist the choice").id))?.state).toBe("open");
   });
@@ -134,7 +132,7 @@ describe("the Order's Integration Branch", () => {
     await ports.agentRunner.finishReviewed(runId, "", { branch: "factory/gone", commits: ["abc"] });
 
     expect(ticket("Theme tokens").state).toBe("Retrying");
-    expect(order().conversation.at(-1)?.text).toMatch(/Couldn't merge factory\/gone into the Integration Branch: .*factory\/gone/);
+    expect(order().conversation.at(-1)?.text).toMatch(/Couldn't merge the Integration Branch .* into factory\/gone: .*factory\/gone/);
   });
 
   it("starts no Ticket Run when the Integration Branch can't be created, and says why", async () => {

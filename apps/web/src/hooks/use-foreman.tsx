@@ -1,14 +1,16 @@
 "use client";
 
 import type {
-  AssistantConnectorState,
   AssistantNotice,
   AssistantTaskView,
   ConnectionView,
   CostReport,
+  DrainView,
   ForemanEvent,
   InboxItem,
+  McpConnectionView,
   OrderView,
+  SandboxImageChanged,
   ScheduleView,
   Settings,
 } from "@software-factory/foreman";
@@ -31,8 +33,10 @@ interface Snapshot {
   readonly assistantNotices: AssistantNotice[];
   readonly schedules: ScheduleView[];
   readonly connections: ConnectionView[];
-  /** Missing until the Assistant has said. */
-  readonly assistantConnectors?: AssistantConnectorState;
+  /** Missing from an older server. */
+  readonly mcpConnections?: McpConnectionView[];
+  /** Missing unless the factory drains (restart when idle). */
+  readonly drain?: DrainView;
 }
 
 /** The Foreman's state as the UI sees it, live. */
@@ -50,12 +54,16 @@ export interface ForemanState {
   readonly assistantNotices: readonly AssistantNotice[];
   /** The owner's scheduled Assistant Tasks, in the order they were made. */
   readonly schedules: readonly ScheduleView[];
-  /** Each connection (Slack, Google for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
+  /** Each connection (Slack, GitHub for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive; undefined until it has said. */
-  readonly assistantConnectors?: AssistantConnectorState;
+  /** The owner's MCP connections, in the order they were added; empty until the first snapshot. */
+  readonly mcpConnections: readonly McpConnectionView[];
   /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
   readonly assistantActivityClearedAt?: string;
+  /** The latest change to a Target Repo's sandbox image (or the base image's), if since this page loaded: its page reads it again. */
+  readonly sandboxImageChanged?: SandboxImageChanged;
+  /** The restart the owner asked for when idle, while it waits for the work in flight; undefined when none. */
+  readonly drain?: DrainView | undefined;
   /** The event stream's state, which the sidebar's connection dot shows. */
   readonly status: ConnectionStatus;
 }
@@ -70,6 +78,7 @@ const INITIAL: ForemanState = {
   assistantNotices: [],
   schedules: [],
   connections: [],
+  mcpConnections: [],
   status: "Connecting…",
 };
 
@@ -169,8 +178,16 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "ConnectionChanged") {
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
-  if (event.type === "AssistantConnectorsReported") change.assistantConnectors = event.connectors;
+  if (event.type === "McpConnectionChanged") {
+    // A renamed connection replaces the one it was.
+    const was = event.previousName ?? event.connection.name;
+    const at = current.mcpConnections.findIndex((connection) => connection.name === was);
+    change.mcpConnections = at === -1 ? [...current.mcpConnections, event.connection] : current.mcpConnections.with(at, event.connection);
+  }
+  if (event.type === "McpConnectionRemoved") change.mcpConnections = current.mcpConnections.filter((connection) => connection.name !== event.name);
   if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
+  if (event.type === "SandboxImageChanged") change.sandboxImageChanged = event;
+  if (event.type === "DrainChanged") change.drain = event.drain;
   if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped") {
     const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
     change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);

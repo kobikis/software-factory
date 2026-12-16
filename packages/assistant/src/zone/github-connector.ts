@@ -7,7 +7,7 @@
  * allow-list (github-gateway-connector.ts).
  */
 import { isGitHubRepo } from "../gateway-protocol.ts";
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 
 /** An issue or pull request as GitHub's search finds it: its facts, never its body. */
 export interface GitHubIssueHit {

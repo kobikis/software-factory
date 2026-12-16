@@ -1,16 +1,19 @@
 "use client";
 
-import type { ScheduleChange, ScheduleRule, ScheduleView, Weekday } from "@software-factory/foreman";
+import type { ScheduleChange, ScheduleRule, ScheduleSendTo, ScheduleView, Weekday } from "@software-factory/foreman";
 import { scheduleLastResult, scheduleNextRun, scheduleWhen, WEEKDAYS } from "@software-factory/foreman/client";
 import { CalendarClock, CircleAlert } from "lucide-react";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { Eyebrow } from "@/components/eyebrow";
+import { Markdown, webLink } from "@/components/markdown";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { submitOnEnter } from "@/lib/field-submit";
 import { inboxItemHref } from "@/lib/inbox-href";
 import { EMPTY_SCHEDULE_DRAFT, scheduleCommand, type ScheduleDraft } from "@/lib/schedule-draft";
 import { cn } from "@/lib/utils";
@@ -22,6 +25,13 @@ const REPEATS: readonly { readonly value: ScheduleRule["kind"]; readonly label: 
   { value: "weekdays", label: "Every weekday" },
   { value: "weekly", label: "Weekly, on some days" },
   { value: "monthly", label: "Monthly, on a date" },
+];
+
+/** Where a run goes besides the Assistant page, as the form offers it and a schedule shows it. */
+const SEND_TO: readonly { readonly value: ScheduleSendTo | ""; readonly label: string; readonly shown?: string }[] = [
+  { value: "", label: "Assistant page only" },
+  { value: "slack", label: "Slack DM too", shown: "to your Slack DM" },
+  { value: "telegram", label: "Telegram too", shown: "to Telegram" },
 ];
 
 const DAY_LABELS: Readonly<Record<Weekday, string>> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
@@ -87,12 +97,11 @@ function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleV
         <strong className="font-semibold text-foreground">#{schedule.number}</strong>
         <span>· {STATUS_WORDS[schedule.status]}</span>
         {schedule.from === "slack" && <span>· from Slack</span>}
+        {schedule.sendTo !== undefined && <span>· {SEND_TO.find((option) => option.value === schedule.sendTo)?.shown}</span>}
       </span>
       <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
       <p className="m-0 text-xs text-muted-foreground">{scheduleWhen(schedule)}</p>
-      <p className="m-0 text-xs text-muted-foreground">
-        {scheduleNextRun(schedule)} · {lastResult}
-      </p>
+      <Markdown source={`${scheduleNextRun(schedule)} · ${lastResult}`} renderLink={webLink} compact className="text-xs text-muted-foreground" />
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {schedule.status === "Waiting" && (
           <Link href={approvalId ? inboxItemHref(approvalId) : "/inbox"} className="text-xs text-link underline underline-offset-2">
@@ -134,6 +143,7 @@ function NewScheduleForm() {
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const edit = (change: Partial<ScheduleDraft>) => setDraft((current) => ({ ...current, ...change }));
+  const hint = useId();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -156,11 +166,14 @@ function NewScheduleForm() {
         <Textarea
           value={draft.text}
           onChange={(e) => edit({ text: e.target.value })}
+          onKeyDown={submitOnEnter}
           rows={2}
           placeholder="Summarise unread mail from my manager"
+          aria-describedby={hint}
           className="resize-y text-sm"
         />
       </Label>
+      <SendKeysHint id={hint} className="-mt-1.5" />
       <div className="grid grid-cols-2 gap-2">
         <Label>
           Repeat
@@ -202,6 +215,16 @@ function NewScheduleForm() {
           <Input type="number" min={1} max={31} required value={draft.day} onChange={(e) => edit({ day: e.target.value })} />
         </Label>
       )}
+      <Label>
+        Send to
+        <select value={draft.sendTo} onChange={(e) => edit({ sendTo: e.target.value as ScheduleSendTo | "" })} className={SELECT_CLASSES}>
+          {SEND_TO.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </Label>
       <Label>
         Only if there&apos;s unread mail from
         <Input value={draft.skipFrom} onChange={(e) => edit({ skipFrom: e.target.value })} placeholder="optional, e.g. dana@example.com" />

@@ -9,7 +9,7 @@ const DAY = 86_400_000;
 const NOW = new Date("2026-12-05T10:00:00.000Z");
 
 function entry(at: string, query = "invoice"): AccessEntry {
-  return { at, source: "task", sourceId: "t1", tool: "gmail_search", query, results: 2 };
+  return { at, source: "task", sourceId: "t1", tool: "github_search", query, results: 2 };
 }
 
 describe("the Assistant's access log, as JSON lines in its own data folder", () => {

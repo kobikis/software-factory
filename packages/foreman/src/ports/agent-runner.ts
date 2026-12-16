@@ -19,6 +19,14 @@ export interface AgentRunner {
    * one resumed turn only; the runner keeps nothing of them afterwards.
    */
   resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void>;
+  /**
+   * Continues a Run that finished, in its same agent session, with `prompt`:
+   * the Foreman found its work not done yet (an Onboarding whose sandbox
+   * image didn't build, or whose tests failed in it). The Run works again on
+   * the same branch and reports as before. Refused for a Run that hasn't
+   * finished, or whose session the runner no longer has (e.g. after a restart).
+   */
+  continueRun(runId: string, prompt: string): Promise<void>;
   /** Stops a Run, working or waiting. A stopped Run reports nothing more. */
   stopRun(runId: string): Promise<void>;
   /**
@@ -55,8 +63,16 @@ export interface AgentRunner {
    */
   reattach(runId: string, onEvent: (event: RunEvent) => Promise<void>, turn?: ResumedTurn): Promise<ReattachedRun>;
   /**
+   * After the factory restarts, first of all, before any Run is reattached or
+   * its work starts again: stops what an earlier factory process left at work
+   * (the real runner: its sandbox containers, whose agents outlive a killed
+   * factory). The Foreman goes on whether this resolves or rejects. Without
+   * it, there is nothing to stop.
+   */
+  stopLeftoverSandboxes?(): Promise<void>;
+  /**
    * Runs a Target Repo's test command (its Run Recipe's Test section) once,
-   * in a sandbox of the image agent Runs use (the repo's own only once the factory supports per-repo images), on a throwaway copy of `branch`'s tip:
+   * in a sandbox of `request.image`, on a throwaway copy of `branch`'s tip:
    * no agent, no tokens, and no credentials of any kind (ADR-0007). Nothing
    * is committed to `branch`. Returns once the run has started; `onResult`
    * gets its outcome, failed if the sandbox itself couldn't run it, and
@@ -78,6 +94,8 @@ export interface TestRunRequest {
   readonly testBranch: string;
   /** The test command and its time limit, from the Run Recipe on the default branch. */
   readonly test: FinishCheckRequest;
+  /** The sandbox image the tests run in: the one the Target Repo's Runs start in now (ADR-0018). */
+  readonly image: string;
 }
 
 /** How a test run went. */
@@ -120,6 +138,13 @@ export interface RunRequest {
   /** The Order's Target Repo, as `owner/name`. A real runner works in a clone of it. */
   readonly targetRepo?: string;
   /**
+   * The sandbox image the Run works in, every turn of it, and its finish
+   * check with it: chosen by the Foreman just before the Run starts (the
+   * Base image, or FACTORY_SANDBOX_IMAGE; ADR-0018). A Run keeps it while it
+   * works or waits, whatever is built meanwhile.
+   */
+  readonly image: string;
+  /**
    * Where the Run's branch starts, if the branch doesn't exist yet: the
    * Order's Integration Branch for a Ticket Run. Otherwise the default branch.
    */
@@ -160,6 +185,12 @@ export interface RunRequest {
    */
   readonly diffCheck?: DiffCheckRules;
   /**
+   * An Implementer Run's Ticket's acceptance criteria, counted. The sandbox's
+   * Stop hook checks the agent's evidence map covers them before the tests,
+   * as the Foreman checks it after the Run. None or 0: nothing to prove.
+   */
+  readonly criteriaCount?: number;
+  /**
    * Environment variables for this Run's agent process only, by name: the dev
    * and test values of the Run Recipe's Required secrets. A runner passes them
    * to the sandbox at run time and never logs, persists or bakes them into an
@@ -182,6 +213,85 @@ export interface RunRequest {
    * the prompt. None: the Run gets no library Skills.
    */
   readonly skills?: readonly DeliveredSkill[];
+  /**
+   * A conflict pass's: the branch (the Order's Integration Branch) the runner
+   * merges into the Run's branch with `git merge --no-commit` once its
+   * worktree is made, before the agent's first turn, conflicts left in place
+   * for the agent to resolve and commit. Commits that come only from this
+   * branch aren't the Run's: the runner leaves them out of `RunFinished.commits`.
+   */
+  readonly mergeAtStart?: string;
+  /**
+   * A Verifier Run's Companion repos (#203): the apps of other repos its
+   * Target Repo's app needs running, from its Run Recipe's Companions
+   * section. Before each of the Run's turns, the runner starts each one in a
+   * sandbox of its own, from `ref`, in `image`, booted with `boot`, and
+   * waits until it passes its health check and listens on `port`, where the
+   * Run's own sandbox reaches it as `localhost:<port>`; it stops them when
+   * the turn ends. One that doesn't come up fails the Run with
+   * a reason naming its repo. Finish checks and other Runs have none.
+   */
+  readonly companions?: readonly CompanionApp[];
+  /**
+   * Other repos the Run may read but never change, such as a multi-repo
+   * Order's other Target Repos for its PM (#204) and Implementers (#208).
+   * Before each of the Run's turns, the runner checks each one out as it
+   * stands then, from its `commit`, else its `branch`, else its default
+   * branch, and mounts it read-only at `readOnlyRepoPath(repo)`; it removes
+   * the copy when the turn ends. None: the Run sees only its Target Repo.
+   */
+  readonly readOnlyRepos?: readonly ReadOnlyRepo[];
+}
+
+/** A repo a Run reads but never changes, mounted read-only in its sandbox at `readOnlyRepoPath(repo)`. */
+export interface ReadOnlyRepo {
+  /** The repo, as `owner/name` or a Local repo's `local/…`. */
+  readonly repo: string;
+  /**
+   * A branch of the repo's clone to read it from, such as the Order's
+   * Integration Branch there. None: its default branch as its host has it
+   * when the turn starts.
+   */
+  readonly branch?: string;
+  /** The exact commit to read it at, which wins over `branch`: a copy pinned to where the repo stood when the Run started. */
+  readonly commit?: string;
+}
+
+/** A Companion repo's app, as a Verifier Run's runner starts it beside the Run's sandbox. */
+export interface CompanionApp {
+  /** The Companion repo, as `owner/name`. */
+  readonly repo: string;
+  /**
+   * The branch of the Companion repo its app runs from. None: the repo's
+   * default branch as it is on its host when the turn starts. (A Companion
+   * repo the Order changes will run from the Order's Integration Branch
+   * there, #212.)
+   */
+  readonly ref?: string;
+  /** Its Repo image (ADR-0018): the image its own Runs start in now. */
+  readonly image: string;
+  /** The port its app must listen on, from the Companions section. */
+  readonly port: number;
+  /** How its app is started, from its own Run Recipe on its default branch. */
+  readonly boot: CompanionBoot;
+  /**
+   * The dev values of its own Run Recipe's Required secrets, by name: for
+   * its app's process only, never the Verifier's, and never saved, logged or
+   * baked into an image (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+/** The shell commands that start a Companion repo's app, from its Run Recipe, run from its repo's root. */
+export interface CompanionBoot {
+  /** Its Boot command, which keeps running: started in the background. */
+  readonly boot: string;
+  /** Its Seed command, run once Boot has started; none when the recipe says None. */
+  readonly seed?: string;
+  /** Its Health check command, tried until it passes. */
+  readonly healthCheck: string;
+  /** How long the health check may take to pass, in seconds. */
+  readonly healthCheckSeconds: number;
 }
 
 /** What a resumed turn gets besides the owner's reply. */
@@ -235,6 +345,17 @@ export interface FinishCheck {
   readonly command?: string;
   /** The bounded tail of a failing run's output. */
   readonly output?: string;
+  /**
+   * A pass's tree: `git write-tree` of the worktree the tests passed on (its
+   * tracked files and untracked ones that aren't ignored). The Foreman hands
+   * it to the Ticket's next pass, which then doesn't run the tests on the same tree.
+   */
+  readonly tree?: string;
+  /**
+   * A pass the hook didn't run again: no file in the worktree changed since
+   * the test command last passed there, at this time (ISO-8601).
+   */
+  readonly unchangedSince?: string;
   /** The tests ran past their time limit (in seconds), which counts as failing. */
   readonly timedOut?: boolean;
   readonly timeLimitSeconds?: number;
@@ -243,9 +364,20 @@ export interface FinishCheck {
    * working, on this continuation (1 or 2). A check without one is the turn's last.
    */
   readonly continuation?: number;
+  /**
+   * The cheap checks that found something before the tests, which then didn't
+   * run: the Diff check, the evidence map, or both. `output` has what they
+   * found. Always a continuation: once those are spent, the tests run as before.
+   */
+  readonly foundBeforeTests?: readonly FinishCheckStage[];
   /** Why a check was skipped. */
   readonly reason?: string;
+  /** How long the hook's checks took, in milliseconds, as it measured them (hooks from before it measured send none). */
+  readonly durationMs?: number;
 }
+
+/** A check the finish-check hook makes before the tests (finish-check-stop-hook.ts). */
+export type FinishCheckStage = "diffCheck" | "evidenceMap";
 
 /** How an Implementer Run's finish check runs its Target Repo's tests, from the Run Recipe's Test section. */
 export interface FinishCheckRequest {
@@ -253,6 +385,21 @@ export interface FinishCheckRequest {
   readonly command: string;
   /** Past this, the tests count as failing. */
   readonly timeoutSeconds: number;
+  /**
+   * The Run Recipe's `## Test (failed first)` command, which reruns only the
+   * tests that failed: after a failure the finish check runs it first, and
+   * `command` once it passes (both within the one time limit).
+   */
+  readonly failedFirstCommand?: string;
+  /** The tree an earlier pass of the Ticket passed these tests on: the finish check doesn't run them again on the same tree. */
+  readonly passedTree?: PassedTree;
+}
+
+/** A tree a Ticket's tests passed on, from its finish check's report, with the test command and when (ISO-8601). */
+export interface PassedTree {
+  readonly tree: string;
+  readonly command: string;
+  readonly at: string;
 }
 
 /** The owner's Claude plan refused more work until it resets. */
@@ -260,6 +407,20 @@ export interface PlanLimit {
   /** ISO-8601, when the plan's limit resets, if the agent said. */
   readonly resetsAt?: string;
   /** What the agent reported, e.g. "You've hit your session limit · resets 3:45pm". */
+  readonly message: string;
+}
+
+/** Why Claude's account refused the work: its credit ran out, or it refused the credential. */
+export type ClaudeAccountRefusalKind = "credit" | "credential";
+
+/**
+ * Claude's account refused the work: its credit ran out ("Credit balance is
+ * too low"), or Claude refused the credential (401, an invalid or revoked
+ * key, an expired subscription token). No retry fixes it until the owner does.
+ */
+export interface ClaudeAccountRefusal {
+  readonly kind: ClaudeAccountRefusalKind;
+  /** What the agent reported, with anything shaped like a credential redacted. */
   readonly message: string;
 }
 
@@ -303,6 +464,12 @@ export type RunEvent =
       readonly reason: string;
       /** Set when the Run failed because the owner's plan hit its usage limit. */
       readonly planLimit?: PlanLimit;
+      /**
+       * Set when the Run failed because Claude's account refused the work:
+       * never the Run's doing, so it isn't a failed attempt, and every open
+       * Order is held until the owner resumes (see pauses.ts).
+       */
+      readonly account?: ClaudeAccountRefusal;
       /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
       readonly retry?: false;
       /**
@@ -361,6 +528,12 @@ export type BrainProposal =
       readonly title: string;
       readonly text: string;
       readonly corrects?: string;
+      /**
+       * The Order's Target Repos the decision is about, two or more: a
+       * contract between them (an endpoint and its caller, the merge order).
+       * Only a multi-repo Order's Runs name them.
+       */
+      readonly repos?: readonly string[];
     }
   | {
       /** A new line for the owner's working preferences. */
@@ -379,6 +552,12 @@ export type BrainProposal =
       readonly text: string;
       readonly scope?: LessonScope;
       readonly path?: string;
+      /**
+       * The Target Repo a repo lesson is about. A multi-repo Order's repo
+       * lesson must name one of its repos; a one-repo Order's defaults to its
+       * repo, and the Foreman leaves the field out then.
+       */
+      readonly repo?: string;
       /** Who a Brain lesson is for; untagged means everyone. A repo lesson has none: every agent reads the repo's instructions. */
       readonly audience?: readonly LessonAudience[];
       /** Which areas of code a Brain lesson applies to; untagged means all. */

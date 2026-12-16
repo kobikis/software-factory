@@ -2,6 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { latestAttempt, withRun, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { duration } from "./retries.ts";
 import type { Clock } from "./ports/index.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * Sandbox start failures: a Run that failed before its agent started, while its
@@ -66,6 +67,8 @@ function sandboxFailuresBefore(order: OrderView, run: RunView): number {
   const before = order.runs.slice(0, order.runs.findIndex((candidate) => candidate.id === run.id));
   let count = 0;
   for (const candidate of before.filter((earlier) => sameSlot(run, earlier)).reverse()) {
+    // A Run that waited for its repo's image counts for nothing, nor ends the run of failures.
+    if (candidate.waitedForImage === true) continue;
     if (candidate.status !== "SandboxFailed") break;
     count++;
   }
@@ -77,7 +80,7 @@ export function createSandboxFailures(deps: SandboxFailuresDeps) {
     /** A Run failed to start its sandbox. */
     async failed(order: OrderView, run: RunView, reason: string): Promise<void> {
       const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
-      const sandboxFailures = sandboxFailuresBefore(order, run) + 1;
+      const sandboxFailures = run.waitedForImage === true ? 0 : sandboxFailuresBefore(order, run) + 1;
       if (sandboxFailures >= MAX_SANDBOX_FAILURES) {
         if (ticket) await deps.failRun(run.id, reason, { retry: false, reason: `failed to start its sandbox ${sandboxFailures} times in a row` });
         else await deps.failRun(run.id, reason);
@@ -91,20 +94,19 @@ export function createSandboxFailures(deps: SandboxFailuresDeps) {
         runId: run.id,
         reason,
       });
+      /** What the Order is told, once for as long as Runs wait for their repo's image (they try again every backoff). */
+      const say = async (text: string) => {
+        const said = run.waitedForImage === true ? reason : text;
+        if (run.waitedForImage !== true || failed.conversation.at(-1)?.text !== said) await deps.post(failed, { author: "Factory", text: said });
+      };
       if (!ticket) {
-        await deps.post(failed, {
-          author: "Factory",
-          text: `Sandbox failed to start, not a failed attempt: the ${run.role.toUpperCase()} Run starts again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}. ${reason}`,
-        });
+        await say(`Sandbox failed to start, not a failed attempt: the ${run.role.toUpperCase()} Run starts again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}. ${reason}`);
         deps.clock.setTimer(SANDBOX_RETRY_BACKOFF_MS, () => deps.serially(() => deps.startAgain(order.id, run)));
         return;
       }
       // The Ticket moved on meanwhile, e.g. its Order was abandoned.
       if (ticket.state !== "Running" && ticket.state !== "InReview") return;
-      await deps.post(failed, {
-        author: "Factory",
-        text: `Sandbox failed to start, not a failed attempt: the ${run.role.toUpperCase()} Run of Ticket #${ticket.id} starts again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}. ${reason}`,
-      });
+      await say(`Sandbox failed to start, not a failed attempt: the ${run.role.toUpperCase()} Run of Ticket ${ticketName(order, ticket.id)} starts again in ${duration(SANDBOX_RETRY_BACKOFF_MS)}. ${reason}`);
       if (run.reviewer === true) {
         deps.clock.setTimer(SANDBOX_RETRY_BACKOFF_MS, () => deps.serially(() => deps.retryReviewer(order.id, ticket.id, run.id)));
         return;

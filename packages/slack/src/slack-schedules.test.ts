@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const HOUR = 3_600_000;
 
@@ -81,7 +81,7 @@ describe("schedules asked for in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
     const [item] = slack.messages();
     expect(item).toMatchObject({ channel: "CWORK", threadTs: payload.event.ts, text: expect.stringContaining("*Inbox:* Approve a schedule: every Monday at 08:00") });
-    const blocks = JSON.stringify(item!.blocks);
+    const blocks = blocksText(item!.blocks);
     expect(blocks).toContain("summarise unread mail from my manager &amp; Dana");
     expect(blocks).toContain("Asia/Jerusalem");
     const buttons = item!.blocks!.find((block) => block.type === "actions") as { elements: { text: { text: string } }[] };
@@ -158,6 +158,20 @@ describe("schedules asked for in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts })]));
   });
 
+  it("asked for in the UI wait for approval in the owner's DM, and approving there updates the message", async () => {
+    const { slack, foreman } = await setup();
+
+    await foreman.execute({ type: "ScheduleFromChat", words: "every monday 9:00 week ahead", from: "ui" });
+
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("*Inbox:* Approve a schedule") })]));
+    expect(slack.messages()[0]).not.toHaveProperty("threadTs");
+
+    await slack.receive(click("inbox_approve", foreman.inbox()[0]!.id, "DOWNER", slack.messages()[0]!.ts));
+
+    expect(foreman.schedules()).toEqual([expect.objectContaining({ status: "Active" })]);
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("*Approved* via Slack.") })]));
+  });
+
   it("post the start of a late run as late", async () => {
     const { slack, foreman, ports } = await setup();
     await slack.receive(mention(slack.botUserId, "schedule every day at 8 summarise my mail"));
@@ -169,6 +183,94 @@ describe("schedules asked for in Slack", () => {
 
     await vi.waitFor(() =>
       expect(slack.messages().at(-1)!.text).toBe("Running schedule #1: summarise my mail\n_Late: it was missed while the factory was off._"),
+    );
+  });
+});
+
+describe("runs of a schedule set up in the owner's DM", () => {
+  async function scheduledInDm() {
+    const context = await setup();
+    const { slack, foreman } = context;
+    await slack.receive(directMessage("schedule every day at 8 summarise my mail"));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    // The schedule's approval stays in the thread it was asked in.
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", threadTs: expect.any(String) })]));
+    await context.ports.clock.advance(HOUR);
+    const taskId = context.ports.assistant.tasks[0]!.taskId;
+    const runMessages = () => slack.messages().slice(1);
+    return { ...context, taskId, runMessages };
+  }
+
+  it("answer as a new message in the DM, with no start line", async () => {
+    const { ports, taskId, runMessages } = await scheduledInDm();
+
+    await ports.assistant.answer(taskId, "Two new mails.");
+
+    await vi.waitFor(() => expect(runMessages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: "*Assistant:* Two new mails." })]));
+    expect(runMessages()[0]).not.toHaveProperty("threadTs");
+  });
+
+  it("say a failure as a new message in the DM", async () => {
+    const { ports, taskId, runMessages } = await scheduledInDm();
+
+    await ports.assistant.fail(taskId, "Gmail is unreachable.");
+
+    await vi.waitFor(() => expect(runMessages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("Gmail is unreachable.") })]));
+    expect(runMessages()[0]).not.toHaveProperty("threadTs");
+  });
+
+  it("post a proposal as a new message in the DM; approving it updates that message and tells what came of it there", async () => {
+    const { slack, foreman, ports, taskId, runMessages } = await scheduledInDm();
+
+    await ports.assistant.proposeAction(taskId, "a1", { kind: "send", target: "dana@example.com", summary: "Reply to Dana", body: "Hi" });
+
+    await vi.waitFor(() =>
+      expect(runMessages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("*Inbox:* Approve the Assistant's action: Reply to Dana") })]),
+    );
+    expect(runMessages()[0]).not.toHaveProperty("threadTs");
+    const itemId = foreman.inbox().find((item) => item.kind === "AssistantAction")!.id;
+
+    await slack.receive(click("inbox_approve", itemId, "DOWNER", runMessages()[0]!.ts));
+    await ports.assistant.settleAction("a1", { performed: true, detail: "Sent to dana@example.com." });
+
+    await vi.waitFor(() =>
+      expect(runMessages()).toEqual([
+        expect.objectContaining({ channel: "DOWNER", text: expect.stringContaining("*Approved* via Slack.") }),
+        expect.objectContaining({ channel: "DOWNER", text: "*Assistant:* Done: Reply to Dana. Sent to dana@example.com." }),
+      ]),
+    );
+    expect(runMessages()[1]).not.toHaveProperty("threadTs");
+  });
+
+  it("stay in their thread, start line and all, when the schedule was set up in a channel", async () => {
+    const { slack, foreman, ports } = await setup();
+    const payload = mention(slack.botUserId, "schedule every day at 8 summarise my mail");
+    await slack.receive(payload);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.clock.advance(HOUR);
+
+    await ports.assistant.fail(ports.assistant.tasks[0]!.taskId, "Gmail is unreachable.");
+
+    await vi.waitFor(() =>
+      expect(slack.messages().slice(1)).toEqual([
+        expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: "Running schedule #1: summarise my mail" }),
+        expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: expect.stringContaining("Gmail is unreachable.") }),
+      ]),
+    );
+  });
+
+  it("leave a Task asked in the DM, not scheduled, in its thread", async () => {
+    const { slack, ports } = await setup();
+    const payload = directMessage("ask what's on my calendar?");
+    await slack.receive(payload);
+
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing today.");
+
+    await vi.waitFor(() =>
+      expect(slack.messages()).toEqual([
+        expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts, text: "Asked the Assistant. It's working on it." }),
+        expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts, text: "*Assistant:* Nothing today." }),
+      ]),
     );
   });
 });
@@ -240,6 +342,30 @@ describe("managing schedules in Slack", () => {
     await slack.receive(mention(slack.botUserId, "schedule pause 9"));
 
     await vi.waitFor(() => expect(slack.messages().at(-1)!.text).toBe("Couldn't change schedule #9: There is no such schedule."));
+  });
+
+  it("sends each run of a schedule made in the UI with Send to Slack DM as a new message in the owner's DM", async () => {
+    const { slack, foreman, ports } = await setup();
+    const created = await foreman.execute({ type: "CreateSchedule", text: "Daily digest", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "slack" });
+    expect(created.ok).toBe(true);
+
+    await ports.clock.advance(HOUR);
+    const { taskId } = ports.assistant.tasks[0]!;
+    await ports.assistant.answer(taskId, "Two new mails.");
+
+    await vi.waitFor(() => expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: "*Assistant:* Two new mails." })]));
+    expect(slack.messages()[0]).not.toHaveProperty("threadTs");
+  });
+
+  it("keeps runs of a schedule made in the UI with Send to Telegram out of Slack", async () => {
+    const { slack, foreman, ports } = await setup();
+    await foreman.execute({ type: "CreateSchedule", text: "Fares", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "telegram" });
+
+    await ports.clock.advance(HOUR);
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "done");
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(slack.messages()).toEqual([]);
   });
 
   it("keeps runs of schedules made in the UI out of Slack", async () => {

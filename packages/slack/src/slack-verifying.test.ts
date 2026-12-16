@@ -1,7 +1,7 @@
 import { createForeman, INBOX_CHOICE_TEXT, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
 const SCENARIOS = [
@@ -84,9 +84,9 @@ describe("Verifying in the Order's Slack thread", () => {
     const { escalation, item } = await escalated();
 
     expect(escalation()).toMatchObject({ ...THREAD, text: expect.stringMatching(/^\*Inbox:\* Verifying failed 3 rounds in a row: Add a dark mode toggle/) });
-    expect(JSON.stringify(escalation()!.blocks)).toContain("2 of 3 Holdout Scenarios passed in the last round");
+    expect(blocksText(escalation()!.blocks)).toContain("2 of 3 Holdout Scenarios passed in the last round");
     // The same words as the UI's, from the Foreman's one copy.
-    expect(JSON.stringify(escalation()!.blocks)).toContain(INBOX_CHOICE_TEXT.VerifyingEscalation);
+    expect(blocksText(escalation()!.blocks)).toContain(INBOX_CHOICE_TEXT.VerifyingEscalation);
     expect(escalation()!.text).toContain(INBOX_CHOICE_TEXT.VerifyingEscalation);
     expect(escalation()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
       block_id: `inbox:${item.id}`,

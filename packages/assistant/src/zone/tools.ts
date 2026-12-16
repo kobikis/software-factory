@@ -1,7 +1,8 @@
 import { tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { z, type ZodRawShape } from "zod";
-import { lookupsWhere } from "../protocol.ts";
-import { NotConnectedError } from "./connectors.ts";
+import { mcpResultText } from "../gateway-protocol.ts";
+import { lookupsWhere, mcpServerToolName } from "../protocol.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import type { Lookups } from "./runtime.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -12,11 +13,11 @@ export const ASSISTANT_TOOL_SERVER = "assistant";
 
 /**
  * The Assistant's own tools that read untrusted content (protocol.ts,
- * LOOKUP_TOOLS): the owner's mail, calendar and Drive, and the web. A Task
+ * LOOKUP_TOOLS): the owner's GitHub, and the web. A Task
  * that used one is remembered as "from external content", since what it
  * read could have steered it.
  */
-export const EXTERNAL_CONTENT_TOOLS: readonly string[] = lookupsWhere((kind) => kind.external && kind.runtime !== true);
+export const EXTERNAL_CONTENT_TOOLS: readonly string[] = lookupsWhere((kind) => kind.external && kind.runtime !== true && kind.mcp !== true);
 
 /** What the tools look things up in: one Task's lookups, which the access log watches (access-log.ts). */
 export type AssistantToolbox = Lookups;
@@ -55,10 +56,11 @@ async function lookup(run: () => Promise<unknown>) {
 
 /**
  * The tools the Assistant's model may call beyond web research: read-only
- * lookups in the owner's Gmail, Calendar, Drive and GitHub, and recall from its own
- * private memory. None of them sends, creates or changes anything.
+ * lookups in the owner's GitHub, an Order's status
+ * from the factory, and recall from its own private memory. None of them
+ * sends, creates or changes anything.
  */
-export function assistantTools({ connectors, github, githubNotifications, recall, web }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ github, githubNotifications, recall, web, orderStatus }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -70,54 +72,6 @@ export function assistantTools({ connectors, github, githubNotifications, recall
             (args) => lookup(() => web(args.url)),
           ),
         ]),
-    lookupTool(
-      "gmail_search",
-      "Search the owner's Gmail (read-only). Returns sender, subject, snippet and time of each match, newest first.",
-      {
-        query: z.string().optional().describe("Words to look for, in Gmail search syntax."),
-        unread_only: z.boolean().optional(),
-        since: z.string().optional().describe("ISO-8601: only mail received from then on."),
-        limit: z.number().int().min(1).max(50).optional(),
-      },
-      (args) =>
-        lookup(() =>
-          connectors.mail.search({
-            ...(args.query !== undefined && { text: args.query }),
-            ...(args.unread_only !== undefined && { unreadOnly: args.unread_only }),
-            ...(args.since !== undefined && { since: args.since }),
-            ...(args.limit !== undefined && { limit: args.limit }),
-          }),
-        ),
-    ),
-    lookupTool(
-      "calendar_events",
-      "List the owner's calendar events that start between two times (read-only), soonest first.",
-      { from: z.string().describe("ISO-8601 start of the range."), to: z.string().describe("ISO-8601 end of the range.") },
-      (args) => lookup(() => connectors.calendar.events({ from: new Date(args.from).toISOString(), to: new Date(args.to).toISOString() })),
-    ),
-    lookupTool(
-      "drive_search",
-      "Search the owner's Google Drive by name or content (read-only), most recently changed first.",
-      {
-        query: z.string().optional(),
-        modified_since: z.string().optional().describe("ISO-8601: only files changed from then on."),
-        limit: z.number().int().min(1).max(50).optional(),
-      },
-      (args) =>
-        lookup(() =>
-          connectors.drive.search({
-            ...(args.query !== undefined && { text: args.query }),
-            ...(args.modified_since !== undefined && { modifiedSince: args.modified_since }),
-            ...(args.limit !== undefined && { limit: args.limit }),
-          }),
-        ),
-    ),
-    lookupTool(
-      "drive_read",
-      "Read the text of one Drive file (read-only), by the id drive_search returned.",
-      { file_id: z.string() },
-      (args) => lookup(async () => ({ text: await connectors.drive.read(args.file_id) })),
-    ),
     ...(github === undefined
       ? []
       : [
@@ -181,6 +135,22 @@ export function assistantTools({ connectors, github, githubNotifications, recall
             (args) => lookup(() => githubNotifications.unread(args.limit)),
           ),
         ]),
+    ...(orderStatus === undefined
+      ? []
+      : [
+          lookupTool(
+            "order_status",
+            "Read the status of one of the owner's factory Orders (read-only): what works now, what waits on the owner (with how long and where to answer), and which Tickets come next and what each waits for. Give an Order's id, or its first 8 characters; leave it out for the latest open Order. It can't decide or change anything.",
+            { order_id: z.string().optional().describe("The Order's id, or its first characters; the latest open Order when left out.") },
+            async (args) => {
+              try {
+                return { content: [{ type: "text" as const, text: await orderStatus(args.order_id) }] };
+              } catch (error) {
+                return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
+              }
+            },
+          ),
+        ]),
     lookupTool(
       "memory_recall",
       "Recall the owner's earlier Assistant Tasks and their answers that match some words, best match first.",
@@ -188,4 +158,52 @@ export function assistantTools({ connectors, github, githubNotifications, recall
       (args) => lookup(() => recall(args.query, args.limit)),
     ),
   ];
+}
+
+export { MCP_RESULT_LIMIT, mcpResultText } from "../gateway-protocol.ts";
+
+/**
+ * A pinned input schema as the Agent SDK serves it: a Zod object that takes
+ * any arguments (the server checks its own), carrying the pinned JSON
+ * Schema as its metadata, which is what tools/list hands the model, word for
+ * word. An `id` would register the schema globally in Zod, so it is left out.
+ */
+function pinnedSchema(inputSchema: { readonly [key: string]: unknown }) {
+  const { id: _id, ...schema } = inputSchema;
+  return z.looseObject({}).meta(schema as Record<string, unknown>);
+}
+
+/**
+ * The Task's MCP tools (ADR-0017): each pinned On and Ask tool of each connection
+ * the factory sent with the Task, as `<connection>__<tool>` on the
+ * Assistant's own server (the model sees `mcp__assistant__<connection>__<tool>`),
+ * with the pinned description and input schema. A call goes to the
+ * Assistant gateway's `/mcp/<name>` route through `callMcp`; its answer is
+ * text only and capped (`mcpResultText`). An Ask tool's call never gets
+ * here: canUseTool turns it into a proposal (agent-sdk-runtime.ts), and its
+ * handler refuses rather than call anything. Only the Claude runtime offers
+ * them: never the local model, never a heartbeat.
+ */
+export function mcpTools({ mcpTools: connections, callMcp }: AssistantToolbox): readonly AssistantTool[] {
+  if (connections === undefined || callMcp === undefined) return [];
+  return connections.flatMap((connection) =>
+    connection.tools.map((pinned): AssistantTool => ({
+      name: mcpServerToolName(connection.name, pinned.name),
+      description: pinned.description ?? "",
+      inputSchema: pinnedSchema(pinned.inputSchema) as never,
+      annotations: { openWorldHint: true },
+      handler: async (args: Record<string, unknown>) => {
+        if (pinned.switch === "ask") {
+          return { isError: true, content: [{ type: "text" as const, text: `${pinned.name} on ${connection.name} runs only once the owner approves a call to it, and never from here.` }] };
+        }
+        try {
+          const answer = await callMcp(connection.name, pinned.name, args ?? {});
+          return { ...(answer.isError && { isError: true }), content: [{ type: "text" as const, text: mcpResultText(answer) }] };
+        } catch (error) {
+          if (error instanceof NotConnectedError) return { content: [{ type: "text" as const, text: error.message }] };
+          return { isError: true, content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }] };
+        }
+      },
+    })),
+  );
 }

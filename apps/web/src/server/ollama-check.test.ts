@@ -37,7 +37,7 @@ describe("checking the local model (against the fake Ollama)", () => {
     const missing = await check(ollama.url, "mistral:7b");
 
     expect(withTools).toMatchObject({ ok: true, answered: true, tools: true });
-    expect((withTools as { message: string }).message).toContain("llama3.2:3b answered a tiny prompt, locally and free. It can use tools: Gmail, Calendar, Drive and memory lookups");
+    expect((withTools as { message: string }).message).toContain("llama3.2:3b answered a tiny prompt, locally and free. It can use tools: GitHub and memory lookups");
     expect(withoutTools).toMatchObject({ ok: true, answered: true, tools: false });
     expect((withoutTools as { message: string }).message).toContain("It can't use tools, so it answers from the request alone");
     expect((missing as { message: string }).message).toContain("It doesn't have mistral:7b: pull it with `ollama pull mistral:7b`, or pick another.");

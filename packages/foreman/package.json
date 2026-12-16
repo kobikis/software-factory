@@ -1,12 +1,16 @@
 {
   "name": "@software-factory/foreman",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
     "./fakes": "./src/fakes/index.ts",
-    "./testing": "./src/testing/index.ts"
+    "./fake-oauth": "./src/fakes/fake-oauth-server.ts",
+    "./testing": "./src/testing/index.ts",
+    "./finish-check-hook-script": "./src/finish-check-hook-script.ts",
+    "./owner-session": "./src/owner-session.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

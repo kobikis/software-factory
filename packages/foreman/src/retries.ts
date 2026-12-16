@@ -2,6 +2,22 @@ import { READY_FOR_HUMAN } from "./labels.ts";
 import type { FailedTicketItem } from "./inbox.ts";
 import type { RunView, StreamedActivity, TicketView } from "./orders.ts";
 import type { Clock, Timer } from "./ports/index.ts";
+import { FAILURE_KIND_WORDS, repeatedFailureText, timesInARow, type FailureSignature, type RepeatedFailure } from "./failure-signatures.ts";
+
+/**
+ * How a Run is failed: `retry: false` hands its Ticket straight to the owner
+ * (saying why in `reason`); `signature` is the failure's signature when the
+ * caller knows it better than the Run shows (a conflict); `repeated` says it
+ * failed the same way as before, which stops the Ticket at once.
+ */
+export interface FailRunOptions {
+  readonly retry?: boolean;
+  readonly reason?: string;
+  readonly signature?: FailureSignature;
+  readonly repeated?: true;
+  /** How many times in a row it failed the same way, when more than twice (a conflict pass limit). */
+  readonly times?: number;
+}
 
 /**
  * Retries and stalled Runs. A Ticket gets this many attempts (Implementer
@@ -27,13 +43,16 @@ export function retryBackoffMs(failures: number): number {
 /** Why a stalled Run failed. */
 export const STALLED_REASON = `No activity for ${STALL_TIMEOUT_MS / 60_000} minutes, so the Run was stopped.`;
 
+/** Why a Reviewer's Question or credential request left the Inbox: another Run of its attempt failed first. */
+export const REVIEW_ENDED_REASON = "The Ticket's attempt failed, so this Reviewer was stopped and its review ended.";
+
 /** What the owner is told in the Order's conversation when a Ticket's Run failed. */
-export function failureMessage(run: RunView, reason: string, ticket: TicketView, retryInMs?: number): string {
+export function failureMessage(run: RunView, reason: string, ticket: TicketView, retryInMs?: number, name = `#${ticket.id}`): string {
   const failed = `The ${run.role.toUpperCase()} Run failed: ${reason}`;
   if (retryInMs === undefined) {
-    return `${failed} Ticket #${ticket.id} failed ${MAX_ATTEMPTS} times, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+    return `${failed} Ticket ${name} failed ${MAX_ATTEMPTS} times, so it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
   }
-  return `${failed} Retrying Ticket #${ticket.id} in ${duration(retryInMs)} (attempt ${(run.attempt ?? 1) + 1} of ${MAX_ATTEMPTS}).`;
+  return `${failed} Retrying Ticket ${name} in ${duration(retryInMs)} (attempt ${(run.attempt ?? 1) + 1} of ${MAX_ATTEMPTS}).`;
 }
 
 export function duration(ms: number): string {
@@ -43,23 +62,38 @@ export function duration(ms: number): string {
   return seconds === 1 ? "1 second" : `${seconds} seconds`;
 }
 
-/** The Inbox headline for a Ticket that failed every attempt. */
-export function failedTicketTitle(ticket: TicketView): string {
-  return `Retry or take over Ticket #${ticket.id}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
+/** The Inbox headline for a Ticket that failed every attempt, or stopped on the same failure twice in a row. */
+export function failedTicketTitle(ticket: TicketView, repeated?: RepeatedFailure, name = `#${ticket.id}`): string {
+  if (repeated !== undefined) return `Ticket ${name} stopped: ${ticket.title} (the same ${FAILURE_KIND_WORDS[repeated.kind]} ${timesInARow(repeated)})`;
+  return `Retry or take over Ticket ${name}: ${ticket.title} (failed ${MAX_ATTEMPTS} times)`;
 }
 
-/** Each failed attempt of the latest round, oldest first, as the Inbox item lists them. */
+/** What the owner is told in the Order's conversation when a Ticket stops on the same failure twice in a row. */
+export function repeatedStopText(ticketId: string, repeated: RepeatedFailure, name = `#${ticketId}`): string {
+  return `Ticket ${name} hit the same ${FAILURE_KIND_WORDS[repeated.kind]} ${timesInARow(repeated)}, so a retry wouldn't help: it's marked ${READY_FOR_HUMAN} and waits for you in the Inbox.`;
+}
+
+/**
+ * Each failed attempt of the latest round, oldest first, as the Inbox item
+ * lists them: the Run that failed each attempt first, one per attempt, however
+ * many of its Runs (a review round's Reviewers, say) failed.
+ */
 export function failedAttempts(runs: readonly RunView[], ticketId: string): FailedTicketItem["attempts"] {
-  return runs
-    .filter((run) => run.ticketId === ticketId && run.status === "Failed")
+  const firstFailures = new Map<number, RunView>();
+  for (const run of runs) {
+    if (run.ticketId !== ticketId || run.status !== "Failed") continue;
+    if (!firstFailures.has(run.attempt ?? 1)) firstFailures.set(run.attempt ?? 1, run);
+  }
+  return [...firstFailures.values()]
     .slice(-MAX_ATTEMPTS)
     .map((run) => ({ runId: run.id, attempt: run.attempt ?? 1, reason: run.failure ?? "Unknown" }));
 }
 
 /** The tracker comment that hands a Ticket to the owner. */
-export function gaveUpComment(attempts: FailedTicketItem["attempts"]): string {
+export function gaveUpComment(attempts: FailedTicketItem["attempts"], repeated?: RepeatedFailure): string {
   return [
-    `**The factory gave up on this Ticket after ${attempts.length} failed attempts:**`,
+    ...(repeated === undefined ? [] : [`**The factory stopped this Ticket early.** ${repeatedFailureText(repeated)}`, ""]),
+    `**The factory gave up on this Ticket after ${attempts.length} failed ${attempts.length === 1 ? "attempt" : "attempts"}:**`,
     "",
     ...attempts.map(({ attempt, reason }) => `${attempt}. ${reason}`),
     "",

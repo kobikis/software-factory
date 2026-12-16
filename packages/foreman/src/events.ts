@@ -2,11 +2,15 @@ import type { AssistantNotice } from "./assistant-heartbeat.ts";
 import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
+import type { DrainView } from "./drain.ts";
+import type { OrderBlockedNotice } from "./order-blocked.ts";
 import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
-import type { AssistantConnectorState, AssistantGitHubState } from "./ports/assistant.ts";
+import type { AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
+import type { McpConnectionView } from "./mcp-connections.ts";
+import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
 import type { SkillVersion } from "./skill-library.ts";
 
 /**
@@ -34,6 +38,7 @@ export type ForemanEvent =
   | OrderCapChanged
   | OrderHeld
   | OrderReleased
+  | TargetRepoAdded
   | SettingsChanged
   | AssistantTaskStarted
   | AssistantTaskFinished
@@ -41,14 +46,108 @@ export type ForemanEvent =
   | AssistantApprovalChanged
   | AssistantNoticePosted
   | ConnectionChanged
-  | AssistantConnectorsReported
   | AssistantGitHubReported
   | ScheduleCreated
   | ScheduleChanged
   | ScheduleRan
   | ScheduleSkipped
   | AssistantMemoryChanged
-  | AssistantActivityCleared;
+  | AssistantActivityCleared
+  | McpConnectionChanged
+  | McpConnectionRemoved
+  | SandboxImageChanged
+  | DrainChanged
+  | OrderBlocked;
+
+/**
+ * What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or changed
+ * whether it may receive what the Assistant has read (`reads-switched`), or the gateway listed its tools, or an OAuth
+ * sign-in finished or failed.
+ */
+export type McpConnectionChange =
+  | "added"
+  | "edited"
+  | "turned-on"
+  | "turned-off"
+  | "checked"
+  | "tool-switched"
+  | "tool-reviewed"
+  | "reads-switched"
+  | "signed-in"
+  | "sign-in-failed";
+
+/**
+ * An MCP connection changed (ADR-0017). `connection` is its view then: its
+ * name, URL, switches and tools as listed, never a secret.
+ */
+export interface McpConnectionChanged {
+  readonly type: "McpConnectionChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly change: McpConnectionChange;
+  readonly connection: McpConnectionView;
+  /** Who changed it; none when the factory's heartbeat had the gateway list the tools. */
+  readonly from?: Surface;
+  /** For `tool-switched` and `tool-reviewed`: which tool, and its switch now. */
+  readonly tool?: string;
+  readonly switch?: McpToolSwitch;
+  /** For `checked` that listed the tools: what the gateway reported changed, new and gone since the pins. */
+  readonly drift?: AssistantMcpToolDrift;
+  /** For `edited` with a new name: the name it had. */
+  readonly previousName?: string;
+  readonly order?: undefined;
+}
+
+/** The owner removed an MCP connection, with its switches and pins. */
+export interface McpConnectionRemoved {
+  readonly type: "McpConnectionRemoved";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly name: string;
+  readonly from: Surface;
+  readonly order?: undefined;
+}
+
+/**
+ * A Target Repo's Repo image changed: it started or finished building,
+ * failed, or the owner chose Use the base image or Rebuild. Without a
+ * `targetRepo`, the Base image did, which every repo's depends on. Its page
+ * reads the repo's image again (`Foreman.sandboxImage`).
+ */
+export interface SandboxImageChanged {
+  readonly type: "SandboxImageChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  /** The repo whose image changed; none when it was the Base image. */
+  readonly targetRepo?: string;
+  readonly order?: undefined;
+}
+
+/**
+ * An item that stops an Order (a Question, an OrderCap or a FailedTicket) is
+ * still open a minute after it opened: the owner's phone hears of it, once
+ * (order-blocked.ts). A notice only; the item is decided where it always is.
+ */
+export interface OrderBlocked {
+  readonly type: "OrderBlocked";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly notice: OrderBlockedNotice;
+  readonly order?: undefined;
+}
+
+/**
+ * The owner asked the factory to restart when idle (Drain), or cancelled it,
+ * or what it waits for changed, or nothing is left and it restarts. Without
+ * `drain` the factory no longer drains.
+ */
+export interface DrainChanged {
+  readonly type: "DrainChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly drain?: DrainView;
+  readonly order?: undefined;
+}
 
 /**
  * The owner forgot something the Assistant remembered, forgot everything, or
@@ -121,15 +220,6 @@ export interface ConnectionChanged {
   readonly at: string;
   readonly reason: ConnectionChangeReason;
   readonly connection: ConnectionView;
-  readonly order?: undefined;
-}
-
-/** The Assistant said whether it reads the owner's Gmail, Calendar and Drive. */
-export interface AssistantConnectorsReported {
-  readonly type: "AssistantConnectorsReported";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly connectors: AssistantConnectorState;
   readonly order?: undefined;
 }
 
@@ -206,6 +296,17 @@ export interface OrderCapChanged extends OrderEvent {
 /** The Order is on hold: it starts no new Runs, and `order.hold` says why. */
 export interface OrderHeld extends OrderEvent {
   readonly type: "OrderHeld";
+}
+
+/**
+ * The owner accepted the grilling PM's proposed Target Repo: `targetRepo` is
+ * now the last of `order.targetRepos`. Declining records nothing.
+ */
+export interface TargetRepoAdded extends OrderEvent {
+  readonly type: "TargetRepoAdded";
+  readonly targetRepo: string;
+  /** The Surface the owner accepted it on. */
+  readonly from: Surface;
 }
 
 /** The Order is off hold and may start Runs again. */

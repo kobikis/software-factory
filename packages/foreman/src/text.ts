@@ -40,6 +40,11 @@ export function plural(count: number, noun: string, nouns = `${noun}s`): string 
   return `${count} ${count === 1 ? noun : nouns}`;
 }
 
+/** A time limit in seconds, in words: "10 minutes" when it is whole minutes, else "90 seconds". */
+export function timeLimitWords(seconds: number): string {
+  return seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second");
+}
+
 /** "15:45", 24-hour, or "15:45:02" with seconds: in `timeZone`, or the viewer's own when none is given. */
 export function clockTime(at: Date | string, { timeZone, seconds = false }: { readonly timeZone?: string; readonly seconds?: boolean } = {}): string {
   return new Intl.DateTimeFormat("en-GB", {

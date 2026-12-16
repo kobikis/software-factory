@@ -1,6 +1,7 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
+import { ownerSessionValue } from "@software-factory/foreman/owner-session";
 import { fakeGitHubAssistantOn } from "./fake-github-flag";
-import { fakeGoogleAssistantOn } from "./fake-google-flag";
+import { fakeMcpOn } from "./fake-mcp-flag";
 import { fakeSkillSourceOn } from "./fake-skill-source-flag";
 import { isLoopbackHost } from "./loopback";
 
@@ -29,13 +30,13 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
     // The fake signs anyone in as any address: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_LOGIN is a test-only fake Google: never use it with real agents or beyond loopback." };
   }
-  if (fakeGoogleAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
-    // Its consent page and APIs answer without a login: they are for the end-to-end tests only.
-    return { mode: "refuse", reason: "FACTORY_FAKE_GOOGLE_ASSISTANT is a test-only fake Google: never use it with real agents or beyond loopback." };
-  }
   if (fakeGitHubAssistantOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // Its API answers without a login: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_GITHUB_ASSISTANT is a test-only fake GitHub: never use it with real agents or beyond loopback." };
+  }
+  if (fakeMcpOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
+    // It answers without a login, and its DNS says every name is public: it is for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_MCP is a test-only fake MCP server: never use it with real agents or beyond loopback." };
   }
   if (fakeSkillSourceOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // Its made-up Skills, scripts among them, could reach real Runs: it is for the end-to-end tests only.
@@ -57,10 +58,6 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   return { mode: "open" };
 }
 
-/** The session cookie's value: an HMAC keyed by the token, so the cookie never holds the token itself. */
-export function ownerSessionValue(token: string): string {
-  return createHmac("sha256", token).update("software-factory owner session v1").digest("hex");
-}
 
 /** Whether the browser reached this server over https (directly, or through `tailscale serve`). */
 export function isHttps(request: Request): boolean {

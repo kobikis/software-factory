@@ -1,7 +1,8 @@
 import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES } from "@software-factory/foreman";
 import { cannedVerdict, createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
+import type { RichTextBlock } from "./rich-text.ts";
 import { APPROVE_ACTION } from "./render.ts";
 
 // A Local repo (`local/notes`, a folder under the root with no GitHub origin)
@@ -59,7 +60,7 @@ describe("a Delivered branch's Inbox item in Slack", () => {
   it("shows where the branch is, the exact merge command, the diff stat and the patch, with Done and Reject", async () => {
     const { itemMessage } = await awaitingDeliveredOnboarding();
 
-    const blocks = JSON.stringify(itemMessage()!.blocks);
+    const blocks = blocksText(itemMessage()!.blocks);
     expect(blocks).toContain(`Branch \`factory/onboarding\` is in \`${ROOT}/notes\`. Merge it there, on \`main\`:`);
     expect(blocks).toContain("git merge factory/onboarding");
     expect(blocks).toContain(`${ONBOARDING_FILES.runRecipe} | 1 +`);
@@ -152,7 +153,7 @@ describe("a Local repo's refused delivery in Slack", () => {
 
     const refused = () => slack.messages().find((message) => message.text.startsWith("*Inbox:* Let the factory deliver"));
     await vi.waitFor(() => expect(refused()).toBeDefined());
-    const blocks = JSON.stringify(refused()!.blocks);
+    const blocks = blocksText(refused()!.blocks);
     expect(blocks).toContain("is checked out in your folder");
     expect(blocks).toContain("The factory tries again at <!date^");
     expect(blocks).toContain("Try now");
@@ -162,12 +163,12 @@ describe("a Local repo's refused delivery in Slack", () => {
 describe("a Local repo's merge Gate in Slack", () => {
   it("shows its local tests pending, then updates the same message with their result and output", async () => {
     const { ports, gateMessage } = await atLocalMergeGate();
-    expect(JSON.stringify(gateMessage()!.blocks)).toContain("local tests: pending");
+    expect(blocksText(gateMessage()!.blocks)).toContain("local tests: pending");
 
     await ports.agentRunner.finishTests({ outcome: "failed", output: "FAIL src/toggle.test.ts\n1 failed" });
 
-    await vi.waitFor(() => expect(JSON.stringify(gateMessage()!.blocks)).toContain("local tests: failed"));
-    const blocks = JSON.stringify(gateMessage()!.blocks);
+    await vi.waitFor(() => expect(blocksText(gateMessage()!.blocks)).toContain("local tests: failed"));
+    const blocks = blocksText(gateMessage()!.blocks);
     expect(blocks).toContain("The local tests (`npm ci &amp;&amp; npm test`) fail on the Integration Branch.");
     expect(blocks).toContain("FAIL src/toggle.test.ts");
   });
@@ -178,15 +179,13 @@ describe("a Local repo's merge Gate in Slack", () => {
 
     await ports.agentRunner.finishTests({ outcome: "failed", output });
 
-    await vi.waitFor(() => expect(JSON.stringify(gateMessage()!.blocks)).toContain("local tests: failed"));
-    const block = (gateMessage()!.blocks ?? []).map((candidate) => JSON.stringify(candidate)).find((text) => text.includes("local tests output"))!;
-    const text = (JSON.parse(block) as { text: { text: string } }).text.text;
-    const fenced = text.slice(text.indexOf("```"));
-    expect(fenced.startsWith("```")).toBe(true);
-    expect(fenced.endsWith("```")).toBe(true);
-    expect(fenced.slice(3, -3)).not.toMatch(/``/);
-    expect(fenced).toContain("&lt;dark&gt;");
-    expect(fenced.replaceAll("​", "")).toContain("1 failed `");
+    await vi.waitFor(() => expect(blocksText(gateMessage()!.blocks)).toContain("local tests: failed"));
+    const block = gateMessage()!.blocks!.find((candidate) => blocksText([candidate]).includes("local tests output")) as RichTextBlock;
+    // A rich text code block shows the output exactly as written: no escapes, and its backticks never end the block.
+    expect(block.elements.find((element) => element.type === "rich_text_preformatted")).toEqual({
+      type: "rich_text_preformatted",
+      elements: [{ type: "text", text: output }],
+    });
   });
 
   it("refuses Done while the local tests fail, saying why in the thread", async () => {

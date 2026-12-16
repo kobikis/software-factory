@@ -9,6 +9,7 @@ const PM_REQUEST: RunRequest = {
   prompt: "/mattpocock-skills:grill-with-docs Add a dark mode toggle",
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
 };
 
 function harness() {
@@ -41,6 +42,37 @@ describe("SandcastleAgentRunner", () => {
       targetRepo: "kobikis/example-app",
     });
     expect(turn.invocation.resumeSession).toBeUndefined();
+  });
+
+  it("tells the sandbox which Run each turn is for, so its container is marked with it", async () => {
+    const { sandbox, runner, onEvent } = harness();
+
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+
+    expect((await sandbox.next()).invocation.runId).toBe(runId);
+  });
+
+  it("stops the sandboxes an earlier factory process left running, through its sandbox", async () => {
+    const sandbox = new ScriptedSandbox();
+    let stopped = 0;
+    const runner = new SandcastleAgentRunner({ sandbox: Object.assign(sandbox, { stopLeftovers: async () => void stopped++ }) });
+
+    await runner.stopLeftoverSandboxes();
+
+    expect(stopped).toBe(1);
+  });
+
+  it("works every turn in the sandbox image the Run's request names", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+    const first = await sandbox.next();
+    expect(first.invocation.image).toBe("software-factory-sandbox:0123456789ab");
+    first.stream(line.init("session-1"), line.result({ text: "<questions>[{\"question\":\"Who?\"}]</questions>", sessionId: "session-1" })).exit();
+    await reported("RunAsked");
+
+    await runner.resumeRun(runId, "Everyone.");
+
+    expect((await sandbox.next()).invocation.image).toBe("software-factory-sandbox:0123456789ab");
   });
 
   it("turns a questions block at the end of the agent's turn into RunAsked", async () => {
@@ -94,6 +126,61 @@ describe("SandcastleAgentRunner", () => {
       branch: first.invocation.branch,
       commits: ["a1", "b2"],
     });
+  });
+
+  it("continues a finished Run in its same session with the Foreman's prompt, on its branch, then finishes with all its commits", async () => {
+    const { sandbox, runner, onEvent, events, reported } = harness();
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("session-abc"), line.result({ text: "Onboarded.\n<promise>COMPLETE</promise>", sessionId: "session-abc" })).exit({ commits: ["a1"] });
+    await reported("RunFinished");
+
+    await runner.continueRun(runId, "The image didn't build: fix it.");
+
+    const second = await sandbox.next();
+    expect(second.invocation).toMatchObject({
+      prompt: "The image didn't build: fix it.",
+      resumeSession: "session-abc",
+      branch: first.invocation.branch,
+      image: PM_REQUEST.image,
+    });
+    second
+      .stream(line.init("session-abc"), line.result({ text: "Fixed.\n<promise>COMPLETE</promise>", sessionId: "session-abc" }))
+      .exit({ commits: ["b2"] });
+    await vi.waitFor(() => expect(events.filter((event) => event.type === "RunFinished")).toHaveLength(2));
+    expect(events.findLast((event) => event.type === "RunFinished")).toEqual({
+      type: "RunFinished",
+      runId,
+      summary: "Fixed.",
+      branch: first.invocation.branch,
+      commits: ["a1", "b2"],
+    });
+  });
+
+  it("starts a conflict pass's first turn with the Integration Branch's merge in progress, and no later turn", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const request: RunRequest = { ...PM_REQUEST, role: "backend", ticketId: "12", mergeAtStart: "factory/order-0c9e4f7a/integration" };
+    const { runId } = await runner.startRun(request, onEvent);
+    const first = await sandbox.next();
+    expect(first.invocation.mergeAtStart).toBe("factory/order-0c9e4f7a/integration");
+    first.stream(line.init("s"), line.result({ text: "Which side wins?", sessionId: "s" })).exit();
+    await reported("RunAsked");
+
+    await runner.resumeRun(runId, "Keep both.");
+
+    expect((await sandbox.next()).invocation.mergeAtStart).toBeUndefined();
+  });
+
+  it("only continues a Run that finished", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+    const turn = await sandbox.next();
+
+    await expect(runner.continueRun(runId, "too early")).rejects.toThrow(/not finished/);
+    turn.stream(line.init("s"), line.result({ text: "Who?", sessionId: "s" })).exit();
+    await reported("RunAsked");
+    await expect(runner.continueRun(runId, "an answer")).rejects.toThrow(/not finished/);
+    await expect(runner.continueRun("no-such-run", "hi")).rejects.toThrow(/No Run/);
   });
 
   it("treats a turn that ends in plain words as one question to the owner", async () => {
@@ -300,6 +387,92 @@ describe("SandcastleAgentRunner", () => {
         .exit();
 
       await reported("RunAsked");
+    });
+
+    it("reports Claude's account refusing the work for lack of credit, from the result text", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).stream(line.init("s"), line.result({ text: "Credit balance is too low", isError: true })).exit();
+
+      expect(await reported("RunFailed")).toEqual({
+        type: "RunFailed",
+        runId,
+        reason: "Credit balance is too low",
+        account: { kind: "credit", message: "Credit balance is too low" },
+      });
+    });
+
+    it("reports a credit refusal from Claude Code's exit error", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).crash(new Error("claude-code exited with code 1: Credit balance is too low"));
+
+      expect((await reported("RunFailed")).account).toEqual({ kind: "credit", message: "claude-code exited with code 1: Credit balance is too low" });
+    });
+
+    it.each([
+      'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
+      "Invalid API key · Please run /login",
+      'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
+      "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+    ])("reports Claude refusing the credential: %s", async (text) => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).stream(line.init("s"), line.result({ text, isError: true })).exit();
+
+      expect((await reported("RunFailed")).account).toEqual({ kind: "credential", message: text });
+    });
+
+    it("redacts a credential the refusal message quotes, in the reason too", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+      const planted = ["sk", "ant", "api03", "Zq9".repeat(12)].join("-");
+
+      (await sandbox.next()).crash(new Error(`claude-code exited with code 1: API Error: 401 Invalid bearer token: Bearer ${planted}`));
+
+      const failed = await reported("RunFailed");
+      expect(failed.account?.kind).toBe("credential");
+      expect(JSON.stringify(failed)).not.toContain(planted);
+      expect(JSON.stringify(failed)).not.toContain("Zq9Zq9");
+      expect(failed.account?.message).toContain("Invalid bearer token");
+    });
+
+    it.each([
+      "The app's login test fails: its API answers 401 Unauthorized for an expired token.",
+      'Tests fail: POST /api/session returned 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
+      "I couldn't finish: the app's own client got authentication_error from its backend (invalid x-api-key).",
+    ])("gives no account refusal for the agent quoting a Target Repo's own 401: %s", async (text) => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).stream(line.init("s"), line.result({ text, isError: true })).exit();
+
+      const failed = await reported("RunFailed");
+      expect(failed.reason).toBe(text);
+      expect(failed.account).toBeUndefined();
+    });
+
+    it("gives no account refusal for a Target Repo's 401 in the agent's error output", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).crash(new Error("claude-code exited with code 1: npm test: GET /me answered 401: authentication_error, bad token"));
+
+      expect((await reported("RunFailed")).account).toBeUndefined();
+    });
+
+    it("gives an ordinary failure no account refusal", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      (await sandbox.next()).stream(line.init("s"), line.result({ text: "Tests fail: tokens missing", isError: true })).exit();
+
+      const failed = await reported("RunFailed");
+      expect(failed.reason).toBe("Tests fail: tokens missing");
+      expect(failed.account).toBeUndefined();
     });
 
     it("fails a turn that ends with nothing to say", async () => {

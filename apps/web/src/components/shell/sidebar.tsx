@@ -4,7 +4,7 @@ import { monthCost, newRunsStatus, plural, targetRepoSummaries, usd, workingRunC
 import { PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Fragment, useEffect, useId, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { PanelToggle } from "@/components/resizable-panel";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -20,10 +20,10 @@ import { Eyebrow } from "@/components/eyebrow";
  * The app shell's sidebar (the mockup's Sidebar): the factory's name and live
  * connection, the command menu button, then the places, keeping the factory
  * and the Assistant apart: the Inbox with its count (one list for both); the
- * Factory group (Orders, Brain, Factory settings, the Target Repos and the
- * month's Cost card); the Assistant group (Assistant, Assistant settings);
- * and General settings at the bottom. Drawn fixed on wide screens and in a
- * Sheet on narrow ones.
+ * Factory group (Orders, Brain, Factory settings); the Assistant group
+ * (Assistant, Assistant settings), each under a rule; then, at the bottom,
+ * the Target Repos, the month's Cost card and General settings. Drawn fixed
+ * on wide screens and in a Sheet on narrow ones.
  *
  * On wide screens it is `collapsible`: its button at the bottom (or **[**)
  * collapses it to an icon rail, which keeps the places' icons (named in their
@@ -122,16 +122,11 @@ function Places() {
         <Place item={INBOX_PLACE} />
       </ul>
       {NAV_GROUPS.map((group) => (
-        <PlaceGroup key={group.id} group={group}>
-          {group.id === "factory" && (
-            <>
-              <TargetRepos />
-              <CostCard />
-            </>
-          )}
-        </PlaceGroup>
+        <PlaceGroup key={group.id} group={group} />
       ))}
       <div className="grow" />
+      <TargetRepos />
+      <CostCard />
       <ul className="flex flex-col gap-0.5">
         <Place item={GENERAL_SETTINGS_PLACE} />
       </ul>
@@ -139,12 +134,12 @@ function Places() {
   );
 }
 
-/** A side's places under its name (a rule between groups on the icon rail), and what else belongs to that side. */
-function PlaceGroup({ group, children }: { group: NavGroup; children?: ReactNode }) {
+/** A side's places under its name, with a rule above each group so the sides stay visibly apart. */
+function PlaceGroup({ group }: { group: NavGroup }) {
   // The sidebar is drawn twice at phone width (the hidden wide one, and the sheet's), so its ids are per drawing.
   const id = `${useId()}-${group.id}`;
   return (
-    <div role="group" aria-labelledby={id} className="flex flex-col gap-2.5 sidebar-collapsed:border-t sidebar-collapsed:border-border sidebar-collapsed:pt-3">
+    <div role="group" aria-labelledby={id} className="flex flex-col gap-2.5 border-t border-border pt-3">
       <Eyebrow id={id} className="px-2.5 sidebar-collapsed:sr-only">
         {group.label}
       </Eyebrow>
@@ -153,7 +148,6 @@ function PlaceGroup({ group, children }: { group: NavGroup; children?: ReactNode
           <Place key={item.href} item={item} />
         ))}
       </ul>
-      {children}
     </div>
   );
 }
@@ -243,7 +237,7 @@ function useNow(everyMs = 30_000): Date {
 
 /** The month's Cost against the monthly ceiling, the Runs working, and whether new Runs may start. */
 function CostCard() {
-  const { orders, costs, settings } = useForemanOrders();
+  const { orders, costs, settings, drain } = useForemanOrders();
   const now = useNow();
   if (!costs || !settings) {
     return (
@@ -256,7 +250,7 @@ function CostCard() {
   }
   const month = monthCost(costs, settings, now);
   const working = workingRunCount(orders);
-  const newRuns = newRunsStatus({ settings, orders, costs, now });
+  const newRuns = newRunsStatus({ settings, orders, costs, now, drain });
   const percent = Math.round(month.share * 100);
   return (
     <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-popover p-3 sidebar-collapsed:hidden" data-testid="cost-card">

@@ -443,7 +443,7 @@ describe("Settings", () => {
       },
       promoteAfter: 3,
       agentMode: "pretend",
-      sandboxImage: "software-factory-sandbox",
+      morningDigest: true,
     });
   });
 

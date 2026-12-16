@@ -56,7 +56,7 @@ describe("the Assistant in its Docker container", () => {
   it("runs under its runner's own names, so a second runner (the contract test's) leaves the owner's Assistant alone", async () => {
     const { instance, containers } = inContainer({ ASSISTANT_CONNECTORS: "demo" }, new FakeAssistantContainers({ names: assistantContainerNames("-contract-9z") }));
 
-    expect(await instance.connectors()).toBe("demo");
+    expect(await instance.github()).toEqual({ github: "demo", notifications: "demo" });
 
     expect(containers.specs[0]).toMatchObject({ name: "sf-assistant-contract-9z", network: "sf-assistant-contract-9z" });
   });
@@ -64,7 +64,7 @@ describe("the Assistant in its Docker container", () => {
   it("starts in its locked-down container on the internal network, with a gateway beside it on the Mac that holds every token", async () => {
     const { instance, containers, dataDir } = inContainer(PLANTED);
 
-    expect(await instance.connectors()).toBe("connected");
+    expect(await instance.github()).toEqual({ github: "connected", notifications: "connected" });
 
     expect(containers.specs).toHaveLength(1);
     const [spec] = containers.specs;
@@ -78,7 +78,6 @@ describe("the Assistant in its Docker container", () => {
       ASSISTANT_DATA_DIR: dataDir,
       ASSISTANT_CHANNEL: "stdio",
       ASSISTANT_GATEWAY_URL: "http://sf-assistant-gateway:8080",
-      ASSISTANT_GATEWAY_GOOGLE: "1",
       ASSISTANT_GATEWAY_GITHUB: "1",
       ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS: "1",
       ASSISTANT_GATEWAY_CLAUDE: "api-key",
@@ -91,7 +90,7 @@ describe("the Assistant in its Docker container", () => {
 
   it("gets the gateway's key as the first line on its stdin; no credential and no key is in its env, its argv, its mount or its spec (planted-token scan)", async () => {
     const { instance, containers } = inContainer(PLANTED);
-    await instance.connectors();
+    await instance.github();
 
     const [first] = containers.firstLines;
     const key = (JSON.parse(first!) as { gatewayKey: string }).gatewayKey;
@@ -128,13 +127,14 @@ describe("the Assistant in its Docker container", () => {
     expect(await instance.changeMemory({ forgetEverything: true })).toMatchObject({ forgotten: 1 });
     expect((await instance.listMemory({ limit: 10 })).entries).toEqual([]);
     expect(Array.isArray(await instance.accessLog())).toBe(true);
-    expect(await instance.countUnreadMail({ from: "ops@example.com" })).toBe(1);
+    // Without a Gmail MCP connection it counts nothing, and the factory lets the run go ahead (spec #225).
+    await expect(instance.countUnreadMail({ from: "ops@example.com" })).rejects.toThrow(/There is no MCP connection on gmailmcp\.googleapis\.com/);
   });
 
   it("has a gateway beside it even when it holds nothing, since the gateway is the container's only way out (web pages included)", async () => {
     const { instance, containers } = inContainer({});
 
-    await instance.connectors();
+    await instance.github();
 
     expect(containers.prepared[0]?.gatewayPort).toEqual(expect.any(Number));
     expect(containers.specs[0]!.env.ASSISTANT_GATEWAY_URL).toBe("http://sf-assistant-gateway:8080");
@@ -156,7 +156,7 @@ describe("the Assistant in its Docker container", () => {
   it("tries its container again on a restart after it couldn't start, saying again why not while it still can't", async () => {
     let problem: string | undefined = "Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop.";
     const { instance, containers } = inContainer({}, new FakeAssistantContainers({ problem: () => problem }));
-    await expect(instance.connectors()).rejects.toThrow(/Docker isn't running/);
+    await expect(instance.github()).rejects.toThrow(/Docker isn't running/);
 
     await expect(instance.restart()).rejects.toThrow(/Docker isn't running/);
     problem = undefined;
@@ -173,8 +173,8 @@ describe("the Assistant in its Docker container", () => {
     // What the model card hears, so it shows Needs attention and clears it without waiting for a save.
     const heard: { mode: string; problem?: string }[] = [];
     instance.onIsolationChanged((isolation) => heard.push(isolation));
-    await expect(instance.connectors()).rejects.toThrow(/make assistant-image/);
-    await expect(instance.connectors()).rejects.toThrow(/make assistant-image/);
+    await expect(instance.github()).rejects.toThrow(/make assistant-image/);
+    await expect(instance.github()).rejects.toThrow(/make assistant-image/);
 
     problem = undefined;
     const { reports, onReport } = collect();

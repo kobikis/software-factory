@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
+import { factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
@@ -66,7 +67,6 @@ export interface SandcastleConfig {
   readonly evidenceDir: string;
   /** Where each Run with Skills from the Skill Library gets a folder holding them as the `library` plugin, removed once it is over. */
   readonly skillsDir: string;
-  readonly imageName?: string;
   readonly models: Readonly<Record<string, string>>;
   readonly agentEnv?: Readonly<Record<string, string>>;
   /** Where agents in their sandboxes reach the Brain's MCP server. */
@@ -74,6 +74,18 @@ export interface SandcastleConfig {
 }
 
 const MODEL_VAR = /^FACTORY_MODEL_([A-Z0-9_]+)$/;
+
+/** What the sandbox gateway's relay runs on, whatever sandbox images the factory builds (ADR-0018). */
+export const RELAY_IMAGE = "node:22-bookworm";
+
+/**
+ * FACTORY_SANDBOX_IMAGE: an image every Run uses instead of the ones the
+ * factory builds, for debugging (ADR-0018). Undefined when unset.
+ */
+export function sandboxImageOverrideFromEnv(env: Readonly<Record<string, string | undefined>>): string | undefined {
+  const image = env.FACTORY_SANDBOX_IMAGE?.trim();
+  return image ? image : undefined;
+}
 
 export type { ClaudeCredential } from "./sandbox.ts";
 
@@ -131,7 +143,6 @@ export function sandcastleConfigFromEnv(
     reposDir: env.FACTORY_REPOS_DIR || join(home, ".local", "share", "software-factory", "repos"),
     evidenceDir: env.FACTORY_EVIDENCE_DIR || join(home, ".local", "share", "software-factory", "evidence"),
     skillsDir: env.FACTORY_RUN_SKILLS_DIR || join(home, ".local", "share", "software-factory", "run-skills"),
-    ...(env.FACTORY_SANDBOX_IMAGE && { imageName: env.FACTORY_SANDBOX_IMAGE }),
     models,
     ...(agentEnv !== undefined && { agentEnv }),
     // Docker Desktop forwards host.docker.internal to this Mac's loopback, where the UI server listens.
@@ -175,6 +186,8 @@ export interface SandboxNetworkSettings {
   readonly brainMcpUrl: string;
   /** Where the gateway forwards Brain MCP requests when locked: the factory as this machine reaches it. */
   readonly brainMcpUpstream: string;
+  /** What the gateway's relay runs on when locked: always RELAY_IMAGE, never a sandbox image. */
+  readonly relayImage?: string;
 }
 
 /**
@@ -205,11 +218,11 @@ export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | unde
       ...(github && { github }),
     },
     brainMcpUrl: brainMcpUpstream,
-    // The relay needs Node, which the sandbox image has; without one set, the image the sandbox image is built from.
-    relayImage: config.imageName ?? "node:22-bookworm",
+    // The relay needs only Node: plain node:22-bookworm, never a sandbox image, so a new image never needs a restart.
+    relayImage: RELAY_IMAGE,
     agentUser: user,
   });
-  return { network, agentEnv: {}, brainMcpUrl: network.brainMcpUrl, brainMcpUpstream };
+  return { network, agentEnv: {}, brainMcpUrl: network.brainMcpUrl, brainMcpUpstream, relayImage: RELAY_IMAGE };
 }
 
 /** Verifier Runs' evidence folders under FACTORY_EVIDENCE_DIR, which the real runner mounts into their sandboxes. */
@@ -225,6 +238,9 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
  * gives when it starts (by default the env file's): the factory passes the
  * connection env's, so a key saved on the Claude for the factory card reaches
  * the Runs that start after, without a restart. It starts without any.
+ * Its sandbox containers are marked as this factory's (by its clones
+ * folder), removed when the factory is told to stop, and those an earlier
+ * process left are stopped at the next start (factory-sandboxes.ts).
  */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -246,12 +262,12 @@ export function sandcastleAgentRunnerFromEnv(
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir, realHost, localRepoClones),
-      ...(config.imageName !== undefined && { imageName: config.imageName }),
       ...(Object.keys(agentEnv).length > 0 && { agentEnv }),
       ...(network !== undefined && { network }),
       brainMcpUrl,
       limits,
       ...(brainMcpToken !== undefined && { brainMcpToken }),
+      sandboxes: factorySandboxes({ instance: config.reposDir }),
     }),
   });
 }

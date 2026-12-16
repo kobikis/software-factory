@@ -2,24 +2,18 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 
-// What the Assistant read. The server's Assistant reads made-up demo data
-// (ASSISTANT_CONNECTORS=demo) with the canned runtime, which looks things up
-// on cue ("look up mail: …", "look up drive: …"), and a heartbeat every 3
-// seconds adds its own lookups. These tests share the one access log, and the
+// What the Assistant read. The server's Assistant reads GitHub's made-up demo
+// repo (ASSISTANT_CONNECTORS=demo) with the canned runtime, which looks things
+// up on cue ("look up github: …", "look up github issue: …"), and a heartbeat
+// every 3 seconds adds its own lookups (the demo's GitHub notifications). These tests share the one access log, and the
 // last one clears it, so they run in order.
 test.describe.configure({ mode: "serial" });
 
-/** What the demo connectors hold: mail subjects, snippets and senders, an event title, a file's name and text. None may show. */
-const DEMO_CONTENTS = [
-  "URGENT: the demo server is down",
-  "The demo server stopped answering.",
-  "This week in Node",
-  "ops@example.com",
-  "news@example.com",
-  "Design review",
-  "Demo plan",
-  "Show the factory.",
-];
+/** What GitHub's made-up demo holds: titles, bodies, comments and reviews. None may show. */
+const DEMO_CONTENTS = ["Demo: fix the login page", "Demo: makes the login page load faster.", "Demo: the tests fail, looking.", "Demo: please add a test."];
+
+const SEARCH_TASK = "look up github: login";
+const READ_TASK = "look up github issue: demo-org/demo#7";
 
 interface PostedMessage {
   channel: string;
@@ -60,48 +54,43 @@ function taskGroup(page: Page, text: string) {
 }
 
 test("the Activity tab lists each Task's lookups, newest first, without anything the Assistant read", async ({ page }) => {
-  const mailTask = "look up mail: demo";
-  const driveTask = "look up drive: plan";
-  await askAndWait(page, mailTask);
-  await askAndWait(page, driveTask);
+  await askAndWait(page, SEARCH_TASK);
+  await askAndWait(page, READ_TASK);
 
   await page.goto("/assistant");
   await page.getByRole("tab", { name: "Activity" }).click();
   await expect(page).toHaveURL(/\?tab=activity$/);
 
-  await expect(taskGroup(page, driveTask).getByRole("listitem")).toHaveText([
-    /Drive read “demo-plan”: 1 result$/,
-    /Drive search “plan · limit 5”: 1 result$/,
-  ]);
-  await expect(taskGroup(page, mailTask).getByRole("listitem")).toHaveText([/Gmail search “demo · limit 5”: 1 result$/]);
-  // Heartbeats look things up too, under their own heading.
-  await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" }).first()).toContainText("Gmail search “unread only · since");
+  await expect(taskGroup(page, READ_TASK).getByRole("listitem")).toHaveText([/GitHub issue or PR “demo-org\/demo#7”: 1 result$/]);
+  await expect(taskGroup(page, SEARCH_TASK).getByRole("listitem")).toHaveText([/GitHub search “login · limit 5”: 2 results$/]);
+  // Heartbeats look things up too, under their own heading. With no Gmail or Calendar MCP connection, only GitHub's notifications (spec #225).
+  await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" }).first()).toContainText("GitHub notifications");
 
   const shown = await activity(page).innerText();
   for (const content of DEMO_CONTENTS) expect(shown).not.toContain(content);
   // The Tasks' answers do name what they found: that's the Chat tab, not the log.
   await page.getByRole("tab", { name: "Chat" }).click();
-  await expect(page.getByRole("list", { name: "Assistant Tasks" })).toContainText("Demo plan says: Show the factory.");
+  await expect(page.getByRole("list", { name: "Assistant Tasks" })).toContainText("Demo: makes the login page load faster.");
 
   await page.goto("/assistant?tab=activity");
-  await expect(taskGroup(page, driveTask)).toBeVisible();
+  await expect(taskGroup(page, READ_TASK)).toBeVisible();
   await expectAccessibleInBothThemes(page);
 });
 
 test("filters the lookups by tool", async ({ page }) => {
-  await askAndWait(page, "look up drive: plan");
+  await askAndWait(page, READ_TASK);
   await page.goto("/assistant?tab=activity");
-  await expect(taskGroup(page, "look up drive: plan")).toBeVisible();
+  await expect(taskGroup(page, READ_TASK)).toBeVisible();
 
-  await activity(page).getByLabel("Tool").selectOption({ label: "Drive read" });
+  await activity(page).getByLabel("Tool or connection").selectOption({ label: "GitHub issue or PR" });
 
-  await expect(taskGroup(page, "look up drive: plan").getByRole("listitem")).toHaveText([/Drive read “demo-plan”: 1 result$/]);
+  await expect(taskGroup(page, READ_TASK).getByRole("listitem")).toHaveText([/GitHub issue or PR “demo-org\/demo#7”: 1 result$/]);
   await expect(activity(page).getByRole("region", { name: "Heartbeat (urgent check)" })).toHaveCount(0);
-  await expect(activity(page).getByRole("listitem").filter({ hasText: "Gmail search" })).toHaveCount(0);
+  await expect(activity(page).getByRole("listitem").filter({ hasText: "GitHub search" })).toHaveCount(0);
 });
 
 test("each Task in the chat links to its own lookups, and the filter clears", async ({ page }) => {
-  const text = `look up mail: demo ${randomUUID().slice(0, 8)}`;
+  const text = `look up github: demo ${randomUUID().slice(0, 8)}`;
   await askAndWait(page, text);
   await page.goto("/assistant");
 
@@ -111,7 +100,7 @@ test("each Task in the chat links to its own lookups, and the filter clears", as
   await expect(page).toHaveURL(/\?tab=activity&task=[^&]+$/);
   await expect(page.getByRole("tab", { name: "Activity", selected: true })).toBeVisible();
   await expect(activity(page).getByRole("region")).toHaveCount(1);
-  await expect(taskGroup(page, text).getByRole("listitem")).toHaveText([/Gmail search “demo [0-9a-f]{8} · limit 5”: no results$/]);
+  await expect(taskGroup(page, text).getByRole("listitem")).toHaveText([/GitHub search “demo [0-9a-f]{8} · limit 5”: no results$/]);
   await expect(activity(page)).toContainText(`Showing only the lookups for Task: ${text}`);
 
   await activity(page).getByRole("button", { name: "Show all lookups" }).click();
@@ -122,7 +111,7 @@ test("each Task in the chat links to its own lookups, and the filter clears", as
 });
 
 test("Slack's `assistant activity` shows the same entries, in the same words, by DM", async ({ page, request: api }) => {
-  await askAndWait(page, "look up mail: demo");
+  await askAndWait(page, SEARCH_TASK);
   // Slack lists the latest 10: wait for that many, as heartbeats add theirs (this file can run alone).
   await expect
     .poll(async () => ((await (await page.request.get("/api/assistant/activity")).json()) as { entries: unknown[] }).entries.length, { timeout: 20_000 })
@@ -144,7 +133,7 @@ test("Slack's `assistant activity` shows the same entries, in the same words, by
   let reply: PostedMessage | undefined;
   await expect
     .poll(async () => {
-      reply = (await fakeSlack(api)).messages.findLast((message) => message.channel === "UOWNER" && message.text.startsWith("*What the Assistant read*"));
+      reply = (await fakeSlack(api)).messages.findLast((message) => message.channel === "DOWNER" && message.text.startsWith("*What the Assistant read*"));
       return reply?.text;
     })
     .toMatch(/^\*What the Assistant read\*, latest 10 of \d+:/);
@@ -169,7 +158,7 @@ test("Slack's `assistant activity` shows the same entries, in the same words, by
 });
 
 test("Clear log deletes everything after a confirmation", async ({ page }) => {
-  const text = `look up drive: plan`;
+  const text = READ_TASK;
   await askAndWait(page, text);
   await page.goto("/assistant?tab=activity");
   await expect(taskGroup(page, text)).toBeVisible();

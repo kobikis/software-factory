@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { bootSteps, parseVerdict, verifierPrompt, type HoldoutScenario, type RunEvent } from "@software-factory/foreman";
 import { describe, expect, it, vi } from "vitest";
-import { DirectoryEvidenceStore, SandcastleAgentRunner, sandcastleConfigFromEnv, sandcastleSandbox } from "./index.ts";
+import { DirectoryEvidenceStore, DockerSandboxImages, SandcastleAgentRunner, sandboxImageOverrideFromEnv, sandcastleConfigFromEnv, sandcastleSandbox } from "./index.ts";
 
 /**
  * Opt-in: the real Verifier against a sample Target Repo
@@ -19,9 +19,7 @@ import { DirectoryEvidenceStore, SandcastleAgentRunner, sandcastleConfigFromEnv,
  * credential (ANTHROPIC_API_KEY), and it spends real tokens (one Opus Verifier turn). The
  * sample repo is copied into a temp git repo, so no GitHub repo is involved:
  *
- *   docker build -t sandcastle:factory packages/agent-runner-sandcastle/sandbox \
- *     --build-arg AGENT_UID=$(id -u) --build-arg AGENT_GID=$(id -g)
- *   SF_VERIFIER_E2E=1 FACTORY_SANDBOX_IMAGE=sandcastle:factory ANTHROPIC_API_KEY=… \
+ *   SF_VERIFIER_E2E=1 ANTHROPIC_API_KEY=… \
  *     npx vitest run packages/agent-runner-sandcastle/src/verifier.e2e.test.ts
  */
 const FIXTURE = new URL("../fixtures/sample-target-repo/", import.meta.url);
@@ -73,10 +71,16 @@ if (process.env.SF_VERIFIER_E2E !== "1") {
             evidenceFolder: (runId) => evidence.folderFor(runId),
             sandbox: sandcastleSandbox({
               repoDir: async () => repoDir,
-              ...(config.imageName !== undefined && { imageName: config.imageName }),
               ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
             }),
           });
+          // The factory's Base image, built first if no image has its hash; or FACTORY_SANDBOX_IMAGE.
+          let image = sandboxImageOverrideFromEnv(process.env);
+          if (image === undefined) {
+            const built = await new DockerSandboxImages({ dataDir: join(temp, "data") }).ensureBase();
+            if (!built.ok) throw new Error(`${built.error}\n${built.logTail}`);
+            image = built.image;
+          }
           const recipe = bootSteps(await readFile(join(repoDir, "docs/agents/run-recipe.md"), "utf8"))!;
           const order = { request: "A sample app", targetRepo: "sample/sample-target-repo", integrationBranch: INTEGRATION_BRANCH };
           const events: RunEvent[] = [];
@@ -86,6 +90,7 @@ if (process.env.SF_VERIFIER_E2E !== "1") {
               role: "verifier",
               orderId: ORDER_ID,
               targetRepo: order.targetRepo,
+              image,
               baseBranch: INTEGRATION_BRANCH,
               prompt: verifierPrompt(order, SCENARIOS, 1, recipe),
               collectsEvidence: true,

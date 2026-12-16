@@ -47,6 +47,25 @@ test("the owner schedules an Assistant Task on the Assistant page, and pauses, r
   await expect(row).toHaveCount(0);
 });
 
+test("the owner sends a schedule's runs to their Slack DM too, and the schedule says so; the form starts back on the Assistant page only", async ({ page }) => {
+  const text = `Daily digest ${randomUUID()}`;
+  await openAssistant(page);
+  const form = page.getByRole("form", { name: "New schedule" });
+  await expect(form.getByLabel("Send to")).toHaveValue("");
+
+  await form.getByLabel("Task").fill(text);
+  await form.getByLabel("Time").fill("07:00");
+  await form.getByLabel("Send to").selectOption({ label: "Slack DM too" });
+  await form.getByRole("button", { name: "Add schedule" }).click();
+
+  const row = scheduleRow(page, text);
+  await expect(row).toContainText("· to your Slack DM");
+  await expect(form.getByLabel("Send to")).toHaveValue("");
+  await row.getByRole("button", { name: /^Delete schedule/ }).click();
+  await row.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(row).toHaveCount(0);
+});
+
 test("the Schedules form says what's wrong with a schedule the Foreman refuses", async ({ page }) => {
   await openAssistant(page);
   const form = page.getByRole("form", { name: "New schedule" });

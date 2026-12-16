@@ -9,7 +9,7 @@ import { ItemDetail } from "./item-detail";
 // the labels from inbox.ts.
 
 const base = { openedAt: "2026-12-04T10:00:00.000Z", orderId: "o1" };
-const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", tickets: [] } as unknown as OrderView;
+const order = { id: "o1", request: "Add a dark mode toggle", targetRepo: "kobikis/turncall", targetRepos: ["kobikis/turncall"], tickets: [] } as unknown as OrderView;
 const delivered: DeliveredBranch = {
   branch: "factory/order-71c2a0e4",
   folder: "/code/notes",
@@ -23,7 +23,12 @@ const holdout = { passed: 3, scenarioCount: 3, results: [{ scenarioId: "H1", pas
 const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 4.1 };
 
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
-const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", { item: InboxItem; shows: string[]; controls: string[] }>> = {
+const SAMPLES: Readonly<
+  Record<
+    InboxItemKind | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
+    { item: InboxItem; shows: string[]; controls: string[] }
+  >
+> = {
   SpecGate: {
     item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
     shows: ["Spec (Ticket #7)", "Acceptance criteria"],
@@ -64,6 +69,35 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["Attempt 1:", "Tests failed."],
     controls: ["Retry", "Take over…"],
   },
+  "FailedTicket (a repeated conflict)": {
+    item: {
+      ...base,
+      id: "i8c",
+      kind: "FailedTicket",
+      title: "Ticket #4 stopped: Persist the choice (the same conflict twice in a row)",
+      ticketId: "4",
+      attempts: [{ runId: "r4", attempt: 1, reason: "Its conflict pass ended with the branch still conflicting." }],
+      repeated: { kind: "conflict", subject: ["src/theme.ts"], reason: "Its conflict pass ended with the branch still conflicting." },
+    },
+    shows: ["Two conflict passes in a row left the branch conflicting with the Integration Branch in the same files: src/theme.ts.", "Attempt 1:"],
+    controls: ["Retry anyway", "Resolve the conflict", "Take over…"],
+  },
+  "FailedTicket (the same failing tests)": {
+    item: {
+      ...base,
+      id: "i8t",
+      kind: "FailedTicket",
+      title: "Ticket #4 stopped: Persist the choice (the same failing tests twice in a row)",
+      ticketId: "4",
+      attempts: [
+        { runId: "r4", attempt: 1, reason: "Tests still failing." },
+        { runId: "r5", attempt: 2, reason: "Tests still failing." },
+      ],
+      repeated: { kind: "tests", subject: ["tests/test_a.py::test_b"], reason: "Tests still failing." },
+    },
+    shows: ["Two attempts in a row ended with the same tests failing: tests/test_a.py::test_b.", "Attempt 2:"],
+    controls: ["Retry anyway", "Take over…"],
+  },
   VerifyingEscalation: {
     item: { ...base, id: "i9", kind: "VerifyingEscalation", title: "Verifying keeps failing", failedRounds: 3, passed: 1, scenarioCount: 3 },
     shows: ["3 Verifying rounds failed", "1 of 3 Holdout Scenarios"],
@@ -84,6 +118,19 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     shows: ["You've hit your limit", "a guess"],
     controls: ["Resume now", "Keep waiting…"],
   },
+  ClaudeAccount: {
+    item: {
+      id: "i22",
+      openedAt: base.openedAt,
+      kind: "ClaudeAccount",
+      title: "Claude's account refused the work: its credit ran out. 1 Order is held until you resume.",
+      refusal: "credit",
+      message: "Credit balance is too low",
+      orderIds: ["o1"],
+    },
+    shows: ["Credit balance is too low", "credit ran out", "Claude Console", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "Factory settings → Claude for the factory", "Opened"],
+    controls: ["Resume", "Stop…"],
+  },
   MergeGate: {
     item: { ...base, id: "i13", kind: "MergeGate", title: "Merge Dark mode into main", pullRequest: { number: "18", url: "https://example.com/pr/18" }, changeSize: { files: 4, insertions: 120, deletions: 14 }, checks: [{ name: "CI / e2e", state: "passed" }], holdout, cost },
     shows: ["Checks", "1 of 1 Check passed", "Holdout Scenarios", "3 of 3 Holdout Scenarios passed", "Change", "+120 −14 · 4 files", "CI / e2e", "Saw the toggle.", "PR #18", "Cost: $4.10 estimated"],
@@ -102,7 +149,8 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
   OrderSuggestion: {
     item: { id: "i16", openedAt: base.openedAt, kind: "OrderSuggestion", title: "The Assistant suggests an Order", taskId: "t2", suggestionId: "s1", suggestion: { request: "Fix the CSV export", targetRepo: "kobikis/turncall", reason: "An email asked." } },
     shows: ["Why: An email asked.", "Request", "Fix the CSV export", "Target Repo"],
-    controls: ["Start Order", "Dismiss…"],
+    // The rewrite's Target Repo fields can take more repos, for a multi-repo Order.
+    controls: ["Add a Target Repo", "Start Order", "Dismiss…"],
   },
   CreateRepo: {
     item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },
@@ -113,6 +161,20 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     item: { ...base, id: "i18", kind: "DeliveryRefused", title: "Let the factory deliver", branch: "factory/order-1", reason: "It is checked out.", tries: 2, nextTryAt: "2026-12-04T10:05:00.000Z" },
     shows: ["factory/order-1", "2 tries", "It is checked out.", "tries again at"],
     controls: ["Try now", "Stop…"],
+  },
+  PostMergeChecks: {
+    item: {
+      ...base,
+      id: "i40",
+      kind: "PostMergeChecks",
+      title: "kobikis/api's Checks failed on main after merging Export",
+      targetRepo: "kobikis/api",
+      pullRequest: { number: "7", url: "https://github.com/kobikis/api/pull/7" },
+      checks: [{ name: "publish image", state: "failed" }],
+      waiting: ["kobikis/web"],
+    },
+    shows: ["PR #7", "kobikis/api", "publish image", "kobikis/web"],
+    controls: ["Go on", "Stop…"],
   },
   SandboxGatewayDown: {
     item: {
@@ -126,6 +188,84 @@ const SAMPLES: Readonly<Record<InboxItemKind | "MergeGate (Delivered branch)", {
     },
     shows: ["The sandbox gateway isn't running, so the Run was not started: Docker is down."],
     controls: ["Retry", "Stop…"],
+  },
+  SandboxBuildFailed: {
+    item: {
+      id: "i23",
+      openedAt: base.openedAt,
+      kind: "SandboxBuildFailed",
+      title: "The sandbox base image failed to build. Every Run waits until you retry.",
+      image: "software-factory-sandbox:0123456789ab",
+      error: "docker build exited with code 1.",
+      logTail: "#7 [4/9] RUN apt-get install -y gh\n#7 ERROR: process did not complete successfully: exit code: 100",
+    },
+    shows: [
+      "The factory couldn't build its sandbox base image software-factory-sandbox:0123456789ab: docker build exited with code 1.",
+      "Every Run waits until it's built",
+      "End of the build log",
+      "#7 ERROR: process did not complete successfully: exit code: 100",
+      "Retry builds the base image again",
+    ],
+    controls: ["Retry"],
+  },
+  "SandboxBuildFailed (a repo's image)": {
+    item: {
+      id: "i24",
+      openedAt: base.openedAt,
+      kind: "SandboxBuildFailed",
+      title: "kobikis/turncall's Repo image failed to build. Its Runs wait until you retry or use the base image.",
+      targetRepo: "kobikis/turncall",
+      dockerfileHash: "0123456789abcdef",
+      image: "sandcastle:kobikis-turncall-0123456789ab",
+      error: "docker build exited with code 1.",
+      logTail: "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
+    },
+    shows: [
+      "The factory couldn't build kobikis/turncall's Repo image sandcastle:kobikis-turncall-0123456789ab from .sandcastle/Dockerfile on its default branch: docker build exited with code 1.",
+      "Its Runs wait until it's built",
+      "End of the build log",
+      "E: Unable to locate package postgresql-15-pgvector",
+      "Use the base image runs the repo's Runs on the base image until that file changes.",
+    ],
+    controls: ["Retry", "Use the base image…"],
+  },
+  SandboxDockerfileOldForm: {
+    item: {
+      id: "i25",
+      openedAt: base.openedAt,
+      kind: "SandboxDockerfileOldForm",
+      title: "kobikis/turncall's .sandcastle/Dockerfile needs converting to the short form. Its Runs wait until you convert it or use the base image.",
+      targetRepo: "kobikis/turncall",
+      dockerfileHash: "0123456789abcdef",
+      problem: "its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE",
+    },
+    shows: [
+      "The factory won't build .sandcastle/Dockerfile on kobikis/turncall's default branch: it isn't in the short form (its first FROM isn't ${FACTORY_BASE_IMAGE} after ARG FACTORY_BASE_IMAGE).",
+      "Its Runs wait until then, and none counts as a failed attempt.",
+      "The short form ARG FACTORY_BASE_IMAGE FROM ${FACTORY_BASE_IMAGE}",
+      "USER root RUN apt-get update",
+      "How to write .sandcastle/Dockerfile (docs: Sandbox images)",
+      "Check again reads .sandcastle/Dockerfile from the default branch again",
+    ],
+    controls: ["Check again", "Use the base image…"],
+  },
+  RunFailed: {
+    item: {
+      ...base,
+      id: "i22",
+      kind: "RunFailed",
+      title: "The PM Run failed while grilling: Add a dark mode toggle",
+      step: "grilling",
+      runId: "r10",
+      role: "pm",
+      reason: "claude-code exited with code 1: the agent crashed",
+      lastActivity: [
+        { kind: "text", text: "Reading the header.", at: "2026-12-04T09:59:00.000Z" },
+        { kind: "toolCall", name: "Read", args: "src/header.tsx", at: "2026-12-04T09:59:30.000Z" },
+      ],
+    },
+    shows: ["claude-code exited with code 1: the agent crashed", "Last activity", "Said: Reading the header.", "Read src/header.tsx", "grilling carries on from its conversation"],
+    controls: ["Retry", "Abandon…"],
   },
   Schedule: {
     item: { id: "i20", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },
@@ -223,5 +363,60 @@ describe("the Inbox's detail pane", () => {
     expect(html).toContain('aria-label="Changes to preferences.md"');
     expect(render(item)).toContain("Removed: - Tabs");
     expect(render(item)).toContain("Added: - Spaces");
+  });
+});
+
+describe("agent prose in the Inbox's detail pane", () => {
+  const html = (item: InboxItem) => renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+  /** A hostile line an agent may have copied from what it read: a tracking pixel, a javascript: link, raw HTML. */
+  const HOSTILE = "![pixel](https://evil.example/p.png) [run me](javascript:alert(1)) <img src=x onerror=alert(1)>";
+  const expectSafe = (page: string) => {
+    expect(page).not.toContain("<img");
+    expect(page).not.toContain("javascript:");
+    expect(page).not.toContain("evil.example");
+    expect(page).toContain("&lt;img src=x");
+  };
+
+  it("renders an agent's question, its preamble and recommended answer as Markdown, safely", () => {
+    const page = html({
+      ...SAMPLES.Question.item,
+      preamble: `Rows are **soft-deleted**. ${HOSTILE}`,
+      questions: [{ question: "Include `deleted_at` rows? See [the schema](https://example.com/schema).", recommendedAnswer: "- No\n- Unless *asked*" }],
+    } as InboxItem);
+    expect(page).toMatch(/<strong[^>]*>soft-deleted<\/strong>/);
+    expect(page).toMatch(/<code[^>]*>deleted_at<\/code>/);
+    expect(page).toContain('<a href="https://example.com/schema" target="_blank" rel="noopener noreferrer"');
+    expect(page).toMatch(/Recommended:[\s\S]*<ul[^>]*>[\s\S]*<em>asked<\/em>/);
+    expectSafe(page);
+  });
+
+  it("renders an Onboarding summary, an Order suggestion's reason and a Credential request's reason as Markdown, safely", () => {
+    for (const item of [
+      { ...SAMPLES.Onboarding.item, summary: `Added **docs/agents/run-recipe.md**. ${HOSTILE}` },
+      { ...SAMPLES.OrderSuggestion.item, suggestion: { ...(SAMPLES.OrderSuggestion.item as Extract<InboxItem, { kind: "OrderSuggestion" }>).suggestion, reason: `An **email** asked. ${HOSTILE}` } },
+      { ...SAMPLES.CredentialRequest.item, reason: `To run the **migration**. ${HOSTILE}` },
+    ] as InboxItem[]) {
+      const page = html(item);
+      expect(page, item.kind).toMatch(/<strong[^>]*>(docs\/agents\/run-recipe.md|email|migration)<\/strong>/);
+      expectSafe(page);
+    }
+  });
+
+  it("renders the Verifier's Holdout evidence as Markdown, safely", () => {
+    const gate = SAMPLES.MergeGate.item as Extract<InboxItem, { kind: "MergeGate" }>;
+    const page = html({
+      ...gate,
+      holdout: { ...gate.holdout, boot: { passed: true, evidence: "`npm start` answered on **:3000**" }, results: [{ scenarioId: "H1", passed: true, evidence: `Saw the **toggle**. ${HOSTILE}` }] },
+    });
+    expect(page).toMatch(/<strong[^>]*>toggle<\/strong>/);
+    expect(page).toMatch(/<code[^>]*>npm start<\/code>/);
+    expectSafe(page);
+  });
+
+  it("links only http, https and mailto addresses in a spec, whoever wrote it", () => {
+    const spec = SAMPLES.SpecGate.item as Extract<InboxItem, { kind: "SpecGate" }>;
+    const page = html({ ...spec, spec: { ...spec.spec, body: `## Notes\n\n[the RFC](https://example.com/rfc) ${HOSTILE}` } });
+    expect(page).toContain('<a href="https://example.com/rfc" target="_blank" rel="noopener noreferrer"');
+    expectSafe(page);
   });
 });

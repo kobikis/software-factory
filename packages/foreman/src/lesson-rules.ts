@@ -14,13 +14,23 @@ import { plural } from "./text.ts";
 export interface ProposedRule {
   readonly lesson: string;
   readonly line: string;
+  /** The repo whose Run Recipe it goes to, as a multi-repo Order's Retro names it. */
+  readonly repo?: string;
 }
 
-const RULE_BLOCK = /<diff-check-rule(?:\s+lesson\s*=\s*"([^"]*)")?\s*>([\s\S]*?)<\/diff-check-rule>/g;
+const RULE_BLOCK = /<diff-check-rule((?:\s+[a-z]+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/diff-check-rule>/g;
+
+/** The value of the block attribute `name` in `attributes` (` lesson="a" repo="b"`), if given. */
+export function blockAttribute(attributes: string, name: string): string | undefined {
+  return new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`).exec(attributes)?.[1]?.trim();
+}
 
 /** The Diff check rules a Retro Run proposed, and its retro without their blocks. */
 export function takeDiffCheckRules(summary: string): { retro: string; rules: ProposedRule[] } {
-  const rules = [...summary.matchAll(RULE_BLOCK)].map((match) => ({ lesson: (match[1] ?? "").trim(), line: match[2]!.trim() }));
+  const rules = [...summary.matchAll(RULE_BLOCK)].map((match) => {
+    const repo = blockAttribute(match[1] ?? "", "repo");
+    return { lesson: blockAttribute(match[1] ?? "", "lesson") ?? "", line: match[2]!.trim(), ...(repo !== undefined && repo !== "" && { repo }) };
+  });
   return { retro: summary.replace(RULE_BLOCK, "").trim(), rules };
 }
 
@@ -65,13 +75,20 @@ function settingsText(settings: DiffCheckSettings): string {
 }
 
 /** Asks the Retro for a Diff check rule for each lesson to enforce, or nothing when there are none. */
-export function ruleRequest(lessons: readonly BrainLesson[], targetRepo: string, settings: DiffCheckSettings, promoteAfter: number): string[] {
+export function ruleRequest(
+  lessons: readonly BrainLesson[],
+  targetRepo: string,
+  settings: DiffCheckSettings,
+  promoteAfter: number,
+  /** A multi-repo Order's Retro: asked per repo, each rule naming the repo it goes to. */
+  multiRepo = false,
+): string[] {
   if (lessons.length === 0) return [];
   return [
-    "## Lessons to enforce",
+    multiRepo ? `## Lessons to enforce in ${targetRepo}` : "## Lessons to enforce",
     "",
     `These lessons recurred ${plural(promoteAfter, "time")} or more despite being taught, so advice isn't enough. For each one whose mistake a scan of the lines a pass adds could catch in ${targetRepo}, propose one rule for its Run Recipe's \`## Diff check\` section instead of another repeat, in a block of its own:`,
-    `<diff-check-rule lesson="<lesson id>">pattern <name>: /<regex>/<flags> in <paths></diff-check-rule>`,
+    `<diff-check-rule lesson="<lesson id>"${multiRepo ? ` repo="${targetRepo}"` : ""}>pattern <name>: /<regex>/<flags> in <paths></diff-check-rule>`,
     `A pattern fails a pass that adds a line matching the JavaScript regex in the files the comma-separated globs name (e.g. \`src/**\`). Its name has only letters, digits, ".", "_" and "-"; its flags are any of i, m, s and u; its regex is at most ${MAX_PATTERN_LENGTH} characters. Make it narrow enough that correct code never trips it.`,
     "A rule may instead lower a limit: `new file lines: <N>` or `change lines: <N>`.",
     `The Diff check of ${targetRepo} today: ${settingsText(settings)}.`,

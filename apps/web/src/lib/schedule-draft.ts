@@ -1,4 +1,4 @@
-import type { CreateSchedule, ScheduleRule, Weekday } from "@software-factory/foreman";
+import type { CreateSchedule, ScheduleRule, ScheduleSendTo, Weekday } from "@software-factory/foreman";
 
 /** What the Assistant page's Schedules form holds while the owner fills it in. */
 export interface ScheduleDraft {
@@ -16,6 +16,8 @@ export interface ScheduleDraft {
   readonly skipFrom: string;
   /** The skip check's words, if any. */
   readonly skipMatching: string;
+  /** Where each run also goes: "" for the Assistant page alone. */
+  readonly sendTo: ScheduleSendTo | "";
 }
 
 export const EMPTY_SCHEDULE_DRAFT: ScheduleDraft = {
@@ -27,6 +29,7 @@ export const EMPTY_SCHEDULE_DRAFT: ScheduleDraft = {
   day: "1",
   skipFrom: "",
   skipMatching: "",
+  sendTo: "",
 };
 
 function rule(draft: ScheduleDraft): ScheduleRule {
@@ -54,6 +57,7 @@ export function scheduleCommand(draft: ScheduleDraft): CreateSchedule {
     ...((from !== "" || matching !== "") && {
       skipIf: { kind: "unread-mail", ...(from !== "" && { from }), ...(matching !== "" && { matching }) },
     }),
+    ...(draft.sendTo !== "" && { sendTo: draft.sendTo }),
     from: "ui",
   };
 }

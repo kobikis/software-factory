@@ -9,6 +9,13 @@ export interface RepoHost {
   /** The text of the file at `path` on the Target Repo's default branch, or undefined if there is none. */
   readFile(targetRepo: string, path: string): Promise<string | undefined>;
   /**
+   * The files on the Target Repo's default branch at or under each of
+   * `paths` (a file, or a folder and every file in it), sorted by path, each
+   * once, with its git blob id, which changes exactly when its content does.
+   * A path that isn't there gives none. A Run Recipe's Warm inputs are read so.
+   */
+  listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]>;
+  /**
    * Pushes `branch` from the factory's clone of the Target Repo and opens a pull
    * request from it into the repo's default branch, or returns the open one
    * for that branch, which the push has just updated. A Local repo gets no
@@ -31,9 +38,19 @@ export interface RepoHost {
   isMerged(targetRepo: string, number: string): Promise<boolean>;
   /**
    * The Checks (CI and the like) on the pull request's latest push, in the
-   * host's order. A repo without CI has none, which is not the same as pending.
+   * host's order, with the commit they were read on when the host says. A
+   * repo without CI has none, which is not the same as pending.
    */
-  checks(targetRepo: string, number: string): Promise<readonly Check[]>;
+  checks(targetRepo: string, number: string): Promise<PullRequestChecks>;
+  /**
+   * The Checks on the default branch's commit that the merged pull request
+   * became (its merge commit), such as an image publish that runs on every
+   * push to main, with that commit as `head` when the host says. A
+   * multi-repo Order's Gates that depend on the repo wait for them. A host
+   * that registers CI late may report none right after the merge. A repo
+   * without CI on its default branch, or a Local repo, has none.
+   */
+  postMergeChecks(targetRepo: string, number: string): Promise<PullRequestChecks>;
   /**
    * How big the pull request is: files changed, lines added and removed (on
    * GitHub, the PR's `changed_files`, `additions` and `deletions`). None where
@@ -60,6 +77,12 @@ export interface RepoHost {
    * the owner said Create; agents never create repos.
    */
   createRepo(input: NewRepo): Promise<void>;
+}
+
+/** A file on a Target Repo's default branch: its repo-relative path and its git blob id. */
+export interface RepoFileEntry {
+  readonly path: string;
+  readonly blob: string;
 }
 
 export interface NewRepo {
@@ -122,6 +145,19 @@ export interface DeliveredBranch {
   readonly patch: string;
   /** True when `patch` was cut short. */
   readonly patchTruncated: boolean;
+}
+
+/** What the host reads of a pull request's Checks. */
+export interface PullRequestChecks {
+  /**
+   * The commit they were read on (GitHub's `headRefOid`), when the host says.
+   * A host that says registers a push's CI some time after the push, so until
+   * it reports the pushed commit, or soon after, the set may be empty or hold
+   * only Checks that don't depend on the commit: the merge Gate waits out a
+   * settle window. A host that doesn't say has the push's Checks at once.
+   */
+  readonly head?: string;
+  readonly checks: readonly Check[];
 }
 
 /** One Check on a pull request's latest push, such as a CI job. */

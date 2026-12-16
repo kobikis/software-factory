@@ -22,7 +22,13 @@ import {
   type SkillListing,
   choiceText,
   createRepoText,
+  claudeAccountText,
+  inboxItemSubject,
+  rejectionConfirmation,
+  runActivityLine,
+  runFailedRetryText,
   githubActionText,
+  mcpActionText,
   isGitHubLink,
   SETTLED_APPROVAL_WORDS,
   type SettledApprovalStatus,
@@ -33,6 +39,15 @@ import {
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
   INBOX_RESOLUTION,
+  offersConflictResolution,
+  offersReject,
+  RESOLVE_CONFLICT_LABEL,
+  repeatedFailureText,
+  rejectIsAWayOn,
+  sandboxBuildFailedText,
+  sandboxDockerfileOldFormText,
+  SANDBOX_IMAGES_DOCS_URL,
+  SHORT_FORM_DOCKERFILE_EXAMPLE,
   isAimedLesson,
   isAnswerItem,
   isDeliveredItem,
@@ -49,7 +64,9 @@ import {
   type DecisionItemKind,
   tokenCount,
   usd,
+  capEstimateText,
   type ConversationMessage,
+  type ProposedRepoDecision,
   type DeliveredBranch,
   type FactoryStatus,
   type InboxDecision,
@@ -72,7 +89,9 @@ import {
   type ScheduleView,
   type ScheduleChange,
 } from "@software-factory/foreman";
+import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
+import { richText, richTextElements } from "./rich-text.ts";
 
 /** Slack mrkdwn treats these three characters as control characters. */
 export function escapeMrkdwn(text: string): string {
@@ -84,10 +103,11 @@ export function unescapeMrkdwn(text: string): string {
   return text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
-/** The Order's Target Repo; when the owner typed a folder path, the path and what it resolved to. */
-function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "localPath">): string {
+/** The Order's Target Repos; when the owner typed a folder path, the path and what it resolved to. */
+function targetRepoLabel(order: Pick<OrderView, "targetRepo" | "targetRepos" | "localPath">): string {
   const repo = `\`${escapeMrkdwn(order.targetRepo)}\``;
-  return order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  const first = order.localPath ? `\`${escapeMrkdwn(order.localPath)}\` → ${repo}` : repo;
+  return [first, ...order.targetRepos.slice(1).map((other) => `\`${escapeMrkdwn(other)}\``)].join(", ");
 }
 
 export function renderOrderStarted(order: OrderView): string {
@@ -194,6 +214,27 @@ export function renderAssistantTaskEnded(task: AssistantTaskView): string {
   return [answer, ...(task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []), ...used].join("\n");
 }
 
+/**
+ * The Assistant's answer as a Slack message: the answer is the Markdown the
+ * Assistant wrote, so its headings, lists, links and code read as rich text.
+ */
+export function renderAssistantTaskEndedMessage(task: AssistantTaskView): { text: string; blocks: SlackBlock[] } {
+  const text = renderAssistantTaskEnded(task);
+  if (task.status === "Failed") return { text, blocks: [richText(text)] };
+  const answer = richTextElements(task.result ?? "", "markdown");
+  const label = { type: "text" as const, text: "Assistant: ", style: { bold: true } };
+  const first = answer[0];
+  const elements =
+    first?.type === "rich_text_section"
+      ? [{ ...first, elements: [label, ...first.elements] }, ...answer.slice(1)]
+      : [{ type: "rich_text_section" as const, elements: [{ ...label, text: "Assistant:" }] }, ...answer];
+  const footer = text.split("\n").filter((line) => line.startsWith("_Cost: ") || line.startsWith("_Skills used: "));
+  return {
+    text,
+    blocks: [{ type: "rich_text", elements: [...elements, ...(footer.length > 0 ? richTextElements(footer.join("\n")) : [])] }],
+  };
+}
+
 /** A Settings page: linked by its title when the UI's address is known, else its path. */
 function settingsPageLink(page: SettingsPageName, uiUrl: string | undefined): string {
   const { path, title } = SETTINGS_PAGES[page];
@@ -236,10 +277,11 @@ export function renderSkillsRefusal(error: string): string {
   return `Couldn't read the Skill Library: ${escapeMrkdwn(error)}`;
 }
 
-/** The Assistant's digest or urgent news, as it reads in the factory channel. */
+/** The Assistant's digest, urgent news or one-off notice, as it reads in the factory channel. */
 export function renderAssistantNotice(notice: AssistantNotice): string {
   const text = escapeMrkdwn(notice.text);
-  return notice.kind === "Digest" ? `*Assistant digest*\n${text}` : `:rotating_light: *Assistant:* ${text}`;
+  if (notice.kind === "Digest") return `*Assistant digest*\n${text}`;
+  return notice.kind === "Urgent" ? `:rotating_light: *Assistant:* ${text}` : `*Assistant:* ${text}`;
 }
 
 /**
@@ -361,10 +403,23 @@ function connectionPages(connections: readonly ConnectionView[], uiUrl: string |
     .join("; ");
 }
 
+/** What the owner says in a grilling reply to accept or decline the round's proposed Target Repo. */
+export const ACCEPT_REPO = "accept repo";
+export const DECLINE_REPO = "decline repo";
+
+/** The owner's decision on a proposed Target Repo in a thread reply: one of the two phrases, anywhere, in any case. Neither or both decide nothing. */
+export function proposedRepoDecision(reply: string): ProposedRepoDecision | undefined {
+  const accept = /\baccept\s+repo\b/i.test(reply);
+  const decline = /\bdecline\s+repo\b/i.test(reply);
+  if (accept === decline) return undefined;
+  return accept ? "accept" : "decline";
+}
+
 /** One conversation message as it reads in the Order's thread. */
 export function renderMessage(message: ConversationMessage): string {
   const text = escapeMrkdwn(message.text);
   if (message.round) {
+    const proposed = message.round.proposedRepo;
     return [
       `*Grilling round ${message.round.number}*`,
       ...(text === "" ? [] : [text]),
@@ -374,7 +429,12 @@ export function renderMessage(message: ConversationMessage): string {
           ? []
           : [`      _Recommended:_ ${escapeMrkdwn(question.recommendedAnswer)}`]),
       ]),
-      "_Reply in this thread to answer, e.g. “1 yes, 2 no”._",
+      ...(proposed === undefined
+        ? ["_Reply in this thread to answer, e.g. “1 yes, 2 no”._"]
+        : [
+            `*Proposed Target Repo:* ${escapeMrkdwn(proposed.targetRepo)}${proposed.reason === undefined ? "" : `: ${escapeMrkdwn(proposed.reason)}`}`,
+            `_Reply in this thread to answer, e.g. “1 yes, 2 no”, and say “${ACCEPT_REPO}” or “${DECLINE_REPO}” for the proposed repo._`,
+          ]),
     ].join("\n");
   }
   switch (message.author) {
@@ -397,6 +457,8 @@ export const ANSWER_MODAL = "inbox_answer";
 export const ANSWER_INPUT = "answer";
 /** The button on an Order suggestion that opens the rewrite modal, and that modal's callback id. */
 export const REWRITE_ACTION = "inbox_rewrite";
+/** The button on a Ticket stopped on a repeated conflict that starts one more conflict pass ("Resolve the conflict"). */
+export const RESOLVE_CONFLICT_ACTION = "inbox_resolve_conflict";
 export const REWRITE_MODAL = "inbox_rewrite";
 /** The block and action ids of the rewrite modal's request and Target Repo fields. */
 export const REWRITE_REQUEST = "request";
@@ -410,13 +472,15 @@ export const REJECT_BACK_TO = "back_to";
 
 /** Slack caps a section's text at 3000 characters. */
 const SECTION_LIMIT = 2900;
+/** At most this much of a spec Gate's merge order goes above the spec, so the spec still shows. */
+const MERGE_ORDER_LIMIT = 1000;
 
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
 
 function section(text: string): SlackBlock {
-  return { type: "section", text: { type: "mrkdwn", text } };
+  return richText(text);
 }
 
 
@@ -430,6 +494,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SeamCheck":
     case "VerifyingEscalation":
     case "VerifierFailed":
+    case "RunFailed":
     case "Onboarding":
     case "OrderCap":
     case "MonthlyCeiling":
@@ -437,11 +502,15 @@ function inboxHeadline(item: InboxItem): string {
     case "FailedTicket":
     case "MergeGate":
     case "PlanLimit":
+    case "ClaudeAccount":
     case "AssistantAction":
     case "OrderSuggestion":
     case "CreateRepo":
     case "DeliveryRefused":
+    case "PostMergeChecks":
     case "SandboxGatewayDown":
+    case "SandboxBuildFailed":
+    case "SandboxDockerfileOldForm":
     case "Schedule":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
@@ -450,8 +519,14 @@ function inboxHeadline(item: InboxItem): string {
 
 function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
-    case "SpecGate":
-      return escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT));
+    case "SpecGate": {
+      // Approve here sets no ceiling: the cap follows the estimate (the web Inbox takes one).
+      const repos = item.targetRepos === undefined ? "" : `_Target Repos: ${escapeMrkdwn(item.targetRepos.join(", "))}_\n\n`;
+      const mergeOrder = item.mergeOrder === undefined ? "" : `*Merge order*\n${escapeMrkdwn(truncate(item.mergeOrder, MERGE_ORDER_LIMIT))}\n\n`;
+      const estimate = item.estimate === undefined ? "" : `_${escapeMrkdwn(capEstimateText(item.estimate))}_\n\n`;
+      const lead = repos + mergeOrder + estimate;
+      return lead + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - lead.length));
+    }
     case "Onboarding": {
       const lead = !item.pullRequest
         ? "The Onboarding Run found nothing to change. Approving records the repo as onboarded."
@@ -489,6 +564,8 @@ function inboxDetail(item: InboxItem): string {
       return `Cost ${usd(item.costUsd)} this month (${item.month}). Running Runs finish; no new Run starts until you continue, the month ends, or the ceiling is raised.`;
     case "PlanLimit":
       return `_${escapeMrkdwn(item.message)}_\nThe paused Orders resume on their own at <!date^${Math.floor(Date.parse(item.resetsAt) / 1000)}^{date_short_pretty} {time}|${item.resetsAt}>${item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.`;
+    case "ClaudeAccount":
+      return truncate(`_${escapeMrkdwn(item.message)}_\n${mrkdwnOf(claudeAccountText(item.refusal))}`, SECTION_LIMIT);
     case "Question":
     case "SeamCheck": {
       const lines = [
@@ -514,22 +591,26 @@ function inboxDetail(item: InboxItem): string {
     }
     case "FailedTicket": {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);
-      return truncate(lines.join("\n"), SECTION_LIMIT);
+      const repeated = item.repeated === undefined ? [] : [escapeMrkdwn(repeatedFailureText(item.repeated)), ""];
+      return truncate([...repeated, ...lines].join("\n"), SECTION_LIMIT);
     }
     case "MergeGate":
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
     case "AssistantAction": {
       if (item.action.github !== undefined) return githubActionFields(item.action.github);
+      if (item.action.mcp !== undefined) return actionFields(mcpActionText(item.action.mcp), "Tool");
       const { kind, target, body } = item.action;
       const lead = `_The Assistant would ${kind} this (${escapeMrkdwn(target)}). Nothing happens unless you approve._`;
       return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
     }
     case "OrderSuggestion": {
-      const { request, targetRepo, reason } = item.suggestion;
+      const { request, targetRepo, targetRepos, reason } = item.suggestion;
       return truncate(
         [
           `*Request:* ${escapeMrkdwn(request)}`,
-          `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`,
+          targetRepos === undefined
+            ? `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`
+            : `*Target Repos:* ${targetRepos.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(", ")}`,
           ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
           "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
         ].join("\n"),
@@ -554,8 +635,37 @@ function inboxDetail(item: InboxItem): string {
         `Couldn't deliver branch \`${escapeMrkdwn(item.branch)}\` into your folder (${item.tries} ${item.tries === 1 ? "try" : "tries"}): ${escapeMrkdwn(item.reason)}\nThe factory tries again at <!date^${Math.floor(Date.parse(item.nextTryAt) / 1000)}^{time}|${item.nextTryAt}>.`,
         SECTION_LIMIT,
       );
+    case "PostMergeChecks":
+      return truncate(
+        [
+          `${link(item.pullRequest.url, `PR #${item.pullRequest.number}`)} merged into \`${escapeMrkdwn(item.targetRepo)}\`'s main, and its Checks there didn't pass.`,
+          `*Checks on main:* ${item.checks.length === 0 ? "none read" : item.checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
+          `*Waiting:* the merge Gate of ${item.waiting.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(" and ")}`,
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
+    case "SandboxBuildFailed":
+      return truncate(
+        `${escapeMrkdwn(sandboxBuildFailedText(item))}\n*End of the build log:*\n${item.logTail === "" ? "_The build wrote nothing before it stopped._" : codeBlock(item.logTail, SECTION_LIMIT - 400, "end")}`,
+        SECTION_LIMIT,
+      );
+    case "SandboxDockerfileOldForm":
+      return truncate(
+        `${mrkdwnOf(sandboxDockerfileOldFormText(item))}\n*The short form:*\n${codeBlock(SHORT_FORM_DOCKERFILE_EXAMPLE, SECTION_LIMIT - 1200)}\n${link(SANDBOX_IMAGES_DOCS_URL, "How to write .sandcastle/Dockerfile (docs: Sandbox images)")}`,
+        SECTION_LIMIT,
+      );
+    case "RunFailed": {
+      const lines = [`*Why:* ${escapeMrkdwn(item.reason)}`];
+      if (item.lastActivity.length > 0) {
+        lines.push("*Last activity:*", ...item.lastActivity.map((entry) => `• ${escapeMrkdwn(runActivityLine(entry))}`));
+      } else {
+        lines.push("_The Run reported no activity before it failed._");
+      }
+      lines.push(escapeMrkdwn(runFailedRetryText(item.step)));
+      return truncate(lines.join("\n"), SECTION_LIMIT);
+    }
   }
 }
 
@@ -585,7 +695,7 @@ function mergeGateDetail(item: MergeGateItem): string {
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
-      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to main.`,
+      : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to ${item.targetRepo === undefined ? "main" : `\`${escapeMrkdwn(item.targetRepo)}\`'s main`}.`,
     ...(size ? [`*Change:* ${changeSizeText(size)}`] : []),
     checks.length === 0
       ? "*Checks:* none on this repo."
@@ -605,9 +715,9 @@ function mergeGateDetail(item: MergeGateItem): string {
 }
 
 /** What the owner can do about an open item, and the buttons to do it. */
-function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
-  const button = (action_id: string, text: string, style?: "primary" | "danger") =>
-    ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text } }) as const;
+function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: string; buttons: SlackBlock & { type: "actions" } } {
+  const button = (action_id: string, text: string, style?: "primary" | "danger", confirm?: types.ConfirmationDialog) =>
+    ({ type: "button", action_id, ...(style && { style }), value: item.id, text: { type: "plain_text", text }, ...(confirm && { confirm }) }) as const;
   const actions = (...elements: ReturnType<typeof button>[]) => ({ type: "actions" as const, block_id: `inbox:${item.id}`, elements });
   const prompt = choiceText(item);
   if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
@@ -622,16 +732,40 @@ function inboxActions(item: InboxItem): { prompt: string; buttons: SlackBlock & 
       ),
     };
   }
+  // Retry only (a failed sandbox base image build): there is nothing to reject.
+  if (!offersReject(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary")) };
+  // A repo's failed image build or old-form Dockerfile: Use the base image is a way on, not a refusal.
+  if (rejectIsAWayOn(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject)) };
+  // Stop on a Claude account hold abandons Orders, so Slack asks first, naming them, as the UI does.
+  const confirm = item.kind === "ClaudeAccount" ? rejectConfirmDialog(item, inboxItemSubject(item, orders)) : undefined;
+  // A Ticket stopped on a repeated conflict has a third choice: one more conflict pass.
+  const resolve = offersConflictResolution(item) ? [button(RESOLVE_CONFLICT_ACTION, RESOLVE_CONFLICT_LABEL)] : [];
   return {
     prompt,
-    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), button(REJECT_ACTION, labels.reject, "danger")),
+    buttons: actions(button(APPROVE_ACTION, labels.approve, "primary"), ...resolve, button(REJECT_ACTION, labels.reject, "danger", confirm)),
+  };
+}
+
+/** Slack's own confirmation before a rejection acts: the question every Surface asks (rejectionConfirmation). */
+function rejectConfirmDialog(item: InboxItem & { readonly kind: DecisionItemKind }, subject: string): types.ConfirmationDialog {
+  const { question, action } = rejectionConfirmation(item, subject);
+  return {
+    title: { type: "plain_text", text: truncate(action, 100) },
+    text: { type: "plain_text", text: truncate(question, 300) },
+    confirm: { type: "plain_text", text: action },
+    deny: { type: "plain_text", text: "Not now" },
+    style: "danger",
   };
 }
 
 /** A GitHub action's fields (ADR-0015), every one as it would be posted (the repo as code); its text follows in code blocks. */
 function githubActionFields(github: AssistantGitHubWrite): string {
-  const { lead, fields } = githubActionText(github);
-  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === "Repo" ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
+  return actionFields(githubActionText(github), "Repo");
+}
+
+/** An action's lead and fields, with the one field that names something exactly (`code`) as code. */
+function actionFields({ lead, fields }: { lead: string; fields: readonly { label: string; value: string }[] }, code: string): string {
+  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === code ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
 }
 
 /** How many characters a text's code block may hold before the next block takes over: Slack caps a section at 3000. */
@@ -643,11 +777,20 @@ const CODE_CHUNK = 2800;
  * are exactly the text that would be posted.
  */
 function githubTextBlocks(github: AssistantGitHubWrite): SlackBlock[] {
-  if (github.body === "") return [];
+  return textBlocks(github.body);
+}
+
+/**
+ * `body` as Slack code blocks, so none of it is read as formatting, split
+ * where a block would pass Slack's limit: joined, they are exactly `body`. A
+ * GitHub action's text, or an MCP call's arguments as pretty-printed JSON.
+ */
+function textBlocks(body: string): SlackBlock[] {
+  if (body === "") return [];
   const chunks: string[] = [];
   let chunk = "";
   let size = 0;
-  for (const character of github.body) {
+  for (const character of body) {
     // What each character becomes in the block: an escape, or a backtick and the zero-width space that may follow it.
     const cost = character === "&" ? 5 : character === "<" || character === ">" ? 4 : character === "`" ? 2 : character.length;
     if (size + cost > CODE_CHUNK) {
@@ -662,16 +805,17 @@ function githubTextBlocks(github: AssistantGitHubWrite): SlackBlock[] {
   return chunks.map((text) => section(codeBlock(text, CODE_CHUNK + 50)));
 }
 
-/** An open Inbox item, with the buttons that resolve it. */
-export function renderInboxItem(item: InboxItem): { text: string; blocks: SlackBlock[] } {
+/** An open Inbox item, with the buttons that resolve it. `orders` names the Orders an item about several holds. */
+export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = []): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
-  const { prompt, buttons } = inboxActions(item);
+  const { prompt, buttons } = inboxActions(item, orders);
   return {
     text: `${headline}\n${prompt}`,
     blocks: [
       section(headline),
       section(inboxDetail(item)),
       ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
+      ...(item.kind === "AssistantAction" && item.action.mcp !== undefined ? textBlocks(mcpActionText(item.action.mcp).text ?? "") : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       section(`_${prompt}_`),
@@ -800,7 +944,10 @@ export function rejectModal(context: RejectContext, kind?: DecisionItemKind): Sl
  * Holds an Order suggestion's request and Target Repo for the owner to
  * rewrite. Submitting starts the Order with what the fields hold.
  */
-export function rewriteModal(context: RejectContext, suggestion: { readonly request: string; readonly targetRepo?: string }): SlackModal {
+export function rewriteModal(
+  context: RejectContext,
+  suggestion: { readonly request: string; readonly targetRepo?: string; readonly targetRepos?: readonly string[] },
+): SlackModal {
   const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
     type: "input" as const,
     block_id: id,
@@ -822,7 +969,7 @@ export function rewriteModal(context: RejectContext, suggestion: { readonly requ
     close: { type: "plain_text", text: "Cancel" },
     blocks: [
       field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo)", suggestion.targetRepo, false),
+      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo; several separated by commas)", suggestion.targetRepos?.join(", ") ?? suggestion.targetRepo, false),
     ],
   };
 }
@@ -859,6 +1006,13 @@ export function answerModal(context: AnswerContext): SlackModal {
   };
 }
 
-export function renderDecisionRefusal(decision: InboxDecision, error: string): string {
-  return `Couldn't ${decision}: ${escapeMrkdwn(error)}`;
+/** "Couldn't approve: …"; on a Claude account item, in its buttons' words ("Couldn't resume: …", "Couldn't stop: …"). */
+/** What Slack says when the Foreman refuses Resolve the conflict. */
+export function renderResolveConflictRefusal(error: string): string {
+  return `Couldn't resolve the conflict: ${escapeMrkdwn(error)}`;
+}
+
+export function renderDecisionRefusal(decision: InboxDecision, error: string, kind?: InboxItemKind): string {
+  const verb = kind === "ClaudeAccount" ? INBOX_DECISION_LABELS.ClaudeAccount[decision].toLowerCase() : decision;
+  return `Couldn't ${verb}: ${escapeMrkdwn(error)}`;
 }

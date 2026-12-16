@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory } from "./own-factory";
 
-// The Assistant's Memory, on Assistant settings, with the canned Assistant (its connectors
-// are demo data on the main server). Other tests share the main server and
+// The Assistant's Memory, on Assistant settings, with the canned Assistant (its GitHub
+// is the made-up demo repo on the main server). Other tests share the main server and
 // its Assistant's memory, so the tests there find and forget only their own
 // entries; pausing and Forget everything run on a factory of their own.
 
@@ -46,19 +46,19 @@ test("the memory route takes JSON only and answers {ok, …} like the activity r
 test("the owner finds what the Assistant remembers of a Task, sees where it came from, and forgets it", async ({ page }) => {
   const word = randomUUID();
   const plain = `Which TOML parsers does Node have? ${word}`;
-  const fromMail = `look up mail: invoice ${word}`;
+  const fromMail = `look up github: login ${word}`;
   await page.goto("/assistant");
   await expect(page.getByTestId("assistant-status")).toHaveText("Live");
   await askInChat(page, plain);
   await page.getByLabel("Ask the Assistant").fill(fromMail);
   await page.getByRole("button", { name: "Ask" }).click();
-  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: fromMail })).toContainText("Mail matching");
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: fromMail })).toContainText("GitHub issues and PRs matching");
 
   await openMemory(page);
   await page.getByRole("searchbox", { name: "Search memory" }).fill(word);
 
   await expect(summary(page)).toHaveText(`2 memories match “${word}”.`);
-  // Newest first; the one that read mail is marked.
+  // Newest first; the one that read GitHub is marked.
   await expect(memories(page).first()).toContainText(fromMail);
   await expect(memories(page).first()).toContainText("from external content");
   const plainRow = memories(page).filter({ hasText: plain });

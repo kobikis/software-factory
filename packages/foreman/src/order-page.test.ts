@@ -3,7 +3,9 @@ import { createForeman, type InboxItem, type OrderView, type RunView } from "./i
 import { createFakePorts } from "./fakes/index.ts";
 import {
   durationText,
+  finishCheckText,
   orderCapUse,
+  orderCostByRepo,
   orderCostByRole,
   orderOrigin,
   orderPhaseSteps,
@@ -108,6 +110,46 @@ describe("an Order's Cost by Role", () => {
     expect(orderCostByRole(order())).toEqual([]);
   });
 
+  it("is broken down by Target Repo for a multi-repo Order, with the whole Order's Runs apart", () => {
+    const usd = (estimatedUsd: number) => ({ ...NO_COST, estimatedUsd });
+    const api = "kobikis/api";
+    const web = "kobikis/web";
+    const view = order({
+      targetRepo: api,
+      targetRepos: [api, web],
+      tickets: [
+        { id: "1", targetRepo: api, title: "Endpoint", roles: ["backend"], blockedBy: [], state: "Done" },
+        { id: `${web}#1`, targetRepo: web, title: "Button", roles: ["frontend"], blockedBy: ["1"], state: "Running" },
+      ],
+      runs: [
+        run({ role: "onboarding", targetRepo: web }),
+        run({ role: "pm" }),
+        run({ role: "backend", ticketId: "1" }),
+        run({ role: "frontend", ticketId: `${web}#1` }),
+        run({ role: "frontend", ticketId: `${web}#1`, reviewer: true }),
+      ],
+      cost: {
+        total: usd(8),
+        byRole: [],
+        byRepo: [
+          { targetRepo: api, cost: usd(2) },
+          { targetRepo: web, cost: usd(4) },
+        ],
+        orderWide: usd(2),
+      },
+    });
+
+    expect(orderCostByRepo(view).map(({ targetRepo, runs, cost, share }) => ({ targetRepo, runs, usd: cost.estimatedUsd, share }))).toEqual([
+      { targetRepo: api, runs: 1, usd: 2, share: 0.25 },
+      { targetRepo: web, runs: 3, usd: 4, share: 0.5 },
+      { targetRepo: undefined, runs: 1, usd: 2, share: 0.25 },
+    ]);
+  });
+
+  it("isn't broken down by repo for an Order of one repo", () => {
+    expect(orderCostByRepo(order({ runs: [run({ role: "pm" })] }))).toEqual([]);
+  });
+
   it("says how much of its cap the Order's Cost uses, and whether it reached it", () => {
     expect(orderCapUse({ cost: { total: { ...NO_COST, estimatedUsd: 5 }, byRole: [] }, costCapUsd: 20 })).toEqual({ costUsd: 5, capUsd: 20, share: 0.25, reached: false });
     expect(orderCapUse({ cost: { total: { ...NO_COST, estimatedUsd: 25 }, byRole: [] }, costCapUsd: 20 })).toEqual({ costUsd: 25, capUsd: 20, share: 1, reached: true });
@@ -115,7 +157,7 @@ describe("an Order's Cost by Role", () => {
 });
 
 describe("a Run's log", () => {
-  it("puts the agent's activity, finish checks and the Supervisor's interventions in time order, in words", () => {
+  it("puts the agent's activity, finish checks and the Supervisor's interventions in time order, in words; only the agent's own words are Markdown", () => {
     const log = runLog(
       run({
         status: "Running",
@@ -136,7 +178,7 @@ describe("a Run's log", () => {
 
     expect(log).toEqual([
       { at: "2026-12-04T10:00:01.000Z", kind: "Read", text: "docs/agents/run-recipe.md", tone: "tool" },
-      { at: "2026-12-04T10:00:05.000Z", kind: "Says", text: "Working on Ticket #3.", tone: "text" },
+      { at: "2026-12-04T10:00:05.000Z", kind: "Says", text: "Working on Ticket #3.", tone: "text", markdown: true },
       { at: "2026-12-04T10:00:07.000Z", kind: "Supervisor", text: "Supervisor: Steered. work_off_track 0.86", tone: "warning" },
       {
         at: "2026-12-04T10:00:09.000Z",
@@ -147,6 +189,35 @@ describe("a Run's log", () => {
       { at: "2026-12-04T10:00:20.000Z", kind: "Check", text: "Finish check passed: the tests pass (npm test).", tone: "done" },
       { at: "2026-12-04T10:00:30.000Z", kind: "Check", text: "Finish check skipped: The Run Recipe has no Test section yet.", tone: "warning" },
     ]);
+  });
+
+  it("says when the tests passed earlier on the same files and didn't run again", () => {
+    expect(finishCheckText({ outcome: "passed", command: "npm test", unchangedSince: "2026-12-04T09:41:00.000Z" })).toMatch(
+      /^Finish check passed: the tests pass \(npm test\), unchanged since \d\d:\d\d\.$/,
+    );
+  });
+
+  it("says when the Diff check or the evidence map stopped the agent before the tests ran", () => {
+    const found = (foundBeforeTests: readonly ("diffCheck" | "evidenceMap")[]) =>
+      runLog(
+        run({
+          status: "Running",
+          activity: [
+            {
+              at: "2026-12-04T10:00:09.000Z",
+              kind: "finishCheck",
+              check: { outcome: "failed", command: "npm test", output: "Diff check: 1 finding.", foundBeforeTests, continuation: 1 },
+            },
+          ],
+        }),
+      )[0];
+
+    expect(found(["diffCheck"])).toMatchObject({
+      kind: "Check",
+      text: "Finish check: the Diff check found problems, so the tests didn't run. The agent keeps working (continuation 1 of 2).",
+      tone: "failed",
+    });
+    expect(found(["diffCheck", "evidenceMap"])?.text).toMatch(/^Finish check: the Diff check and the evidence map check found problems/);
   });
 
   it("ends with why the Run stopped: a sandbox or plan-limit interruption isn't a failed attempt", () => {
@@ -231,6 +302,7 @@ describe("an Order's phases as steps", () => {
     const capped = order({ phase: "Grilling", hold: { reason: "OrderCap", since: "2026-12-04T10:00:00.000Z" } });
     expect(steps(capped)[1]).toBe("Grilling:current/On hold at its cap");
     expect(steps(order({ hold: { reason: "PlanLimit", since: "2026-12-04T10:00:00.000Z" } }))[3]).toBe("Building:current/On hold: plan limit");
+    expect(steps(order({ hold: { reason: "ClaudeAccount", since: "2026-12-04T10:00:00.000Z" } }))[3]).toBe("Building:current/On hold: Claude account");
     expect(steps(order(), { state: "CodingHours", text: "Coding Hours until 19:00" })[3]).toBe("Building:current/Coding Hours until 19:00");
     expect(steps(order(), { state: "Open", text: "Runs may start" })[3]).toBe("Building:current");
     expect(steps(order({ phase: "Intake", queued: { since: "2026-12-04T10:00:00.000Z" } }))[0]).toBe("Intake:current/Queued behind the repo's other Orders");
@@ -260,6 +332,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: "order-1",
     request: "Add a dark mode toggle",
     targetRepo: "kobikis/example-app",
+    targetRepos: [fields.targetRepo ?? "kobikis/example-app"],
     phase: "Building",
     createdAt: "2026-12-04T10:00:00.000Z",
     conversation: [],
@@ -413,6 +486,20 @@ describe("what an Order waits on", () => {
     });
   });
 
+  it("is the Claude account item for an Order it holds, even before the PM's grilling round", () => {
+    const account: InboxItem = {
+      kind: "ClaudeAccount",
+      id: "item-account",
+      openedAt: "2026-12-04T10:00:00.000Z",
+      title: "Claude's account refused the work: its credit ran out. 1 Order is held until you resume.",
+      refusal: "credit",
+      message: "Credit balance is too low",
+      orderIds: ["order-1"],
+    };
+    const held = order({ phase: "Grilling", awaitingAnswer: true, hold: { reason: "ClaudeAccount", since: "2026-12-04T10:00:00.000Z" } });
+    expect(orderWaitingOn(held, [account])).toMatchObject({ on: "owner", title: account.title, item: account, answerHere: false });
+  });
+
   it("is the item that lifts a hold before the PM's grilling round, which can't go on while the Order is held", () => {
     const capItem: InboxItem = {
       kind: "OrderCap",
@@ -442,6 +529,9 @@ describe("what an Order waits on", () => {
     expect(orderWaitingOn(order({ phase: "Verifying", runs: [run({ role: "verifier" })] }), []).reason).toBe(
       "The Verifier is working. The next decision is the Merge Gate.",
     );
+    expect(orderWaitingOn(order({ phase: "Verifying", runs: [run({ role: "changelog" })] }), []).reason).toBe(
+      "The changelog Run is working. The next decision is the Merge Gate.",
+    );
   });
 
   it("says why a queued Order waits, and that the merge Gate waits for its Checks", () => {
@@ -458,6 +548,12 @@ describe("what an Order waits on", () => {
   it("says a plan-limit hold lifts on its own when no Inbox item is left to act on", () => {
     expect(orderWaitingOn(order({ hold: { reason: "PlanLimit", since: "2026-12-04T10:00:00.000Z" } }), []).reason).toBe(
       "Claude's plan limit was reached. It starts no new Runs until the limit resets, then resumes on its own.",
+    );
+  });
+
+  it("says Claude's account holds the Order until the owner resumes", () => {
+    expect(orderWaitingOn(order({ hold: { reason: "ClaudeAccount", since: "2026-12-04T10:00:00.000Z" } }), []).reason).toBe(
+      "Claude's account refused the work. It starts no new Runs until you fix the account and resume from the Inbox.",
     );
   });
 

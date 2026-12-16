@@ -1,13 +1,15 @@
+import { integrationBranchOf, runBranch } from "./branches.ts";
 import type { ForemanContext } from "./context.ts";
 import { acceptanceCriteria, checkEvidenceMap } from "./evidence-map.ts";
-import { attemptPasses, withRun, type OrderView, type TicketView } from "./orders.ts";
+import { attemptPasses, ticketRepo, withRun, type OrderView, type TicketView } from "./orders.ts";
 import type { Repo, Ticket, Tracker } from "./ports/index.ts";
 import type { ImplementerPass } from "./roles.ts";
 import { errorText } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save"> {
   readonly repo: Repo;
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may. */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /** Starts another Implementer pass of the Ticket's current attempt for this reason (its prompt built by the Foreman), Diff-checked like every pass. Returns its Run's id, or undefined if it couldn't start. */
@@ -20,18 +22,20 @@ export interface EvidenceChecksDeps extends Pick<ForemanContext, "order" | "save
 /**
  * Evidence maps (see evidence-map.ts): when a Ticket's Implementer pass
  * finishes, its evidence map is checked against the Ticket's acceptance
- * criteria and what the attempt's commits changed, before any Reviewer runs.
- * A good map is kept on the Ticket; a bad one sends the work back to one more
- * Implementer pass with what's wrong, and a second bad map in the same
- * attempt fails it. A Ticket without acceptance criteria has nothing to prove.
+ * criteria and the Ticket branch's work, before any Reviewer runs. A good map
+ * is kept on the Ticket; a bad one sends the work back to one more Implementer
+ * pass with what's wrong, and a second bad map in the same attempt fails it.
+ * A Ticket without acceptance criteria has nothing to prove.
  *
- * A send-back pass may cite files an earlier pass of the same attempt
- * committed: they are all on the Ticket's branch, and the work is judged whole.
+ * The work is what the Reviewers and the Diff check judge: every commit on the
+ * Ticket's branch that the Integration Branch doesn't have yet. Every pass and
+ * every attempt of a Ticket works on the same branch, so a map may cite a
+ * commit an earlier pass or an earlier, failed attempt made there.
  */
 export function createEvidenceChecks(deps: EvidenceChecksDeps) {
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await deps.trackerOf(order).comment(ticketId, body);
+      await deps.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment the evidence map check on Ticket ${ticketId}`, error);
     }
@@ -44,7 +48,7 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     if (ticket?.state !== "Running" || ticket.runId !== runId) return;
     const passId = await deps.startPass(order, tracked, { evidenceProblems: problems });
     if (passId === undefined) {
-      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket #${ticketId} to fix its evidence map.`);
+      await deps.failRun(runId, `Couldn't start another Implementer pass on Ticket ${ticketName(order, ticketId)} to fix its evidence map.`);
       return;
     }
     await deps.changeTicket(deps.order(orderId), ticketId, { state: "Running", runId: passId });
@@ -60,12 +64,12 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
     async implementerFinished(order: OrderView, runId: string, ticketId: string, summary: string, again = false): Promise<string | undefined> {
       let tracked: Ticket | undefined;
       try {
-        tracked = await deps.trackerOf(order).getTicket(ticketId);
+        tracked = await deps.ticketTracker(order, ticketId).getTicket(ticketId);
       } catch (error) {
         console.error(`Foreman could not read Ticket ${ticketId} to check its evidence map`, error);
       }
       if (!tracked) {
-        await deps.failRun(runId, `Couldn't read Ticket #${ticketId} from the tracker to check its evidence map.`);
+        await deps.failRun(runId, `Couldn't read Ticket ${ticketName(order, ticketId)} from the tracker to check its evidence map.`);
         return undefined;
       }
       const criteria = acceptanceCriteria(tracked.body);
@@ -73,12 +77,16 @@ export function createEvidenceChecks(deps: EvidenceChecksDeps) {
 
       const run = order.runs.find((candidate) => candidate.id === runId)!;
       const passes = attemptPasses(order, run);
-      const commits = [...new Set(passes.flatMap((pass) => pass.commits ?? []))];
+      const branch = run.branch ?? runBranch({ orderId: order.id, ticketId, role: run.role }, runId);
+      const integrationBranch = order.integrationBranch ?? integrationBranchOf(order.id);
+      let commits: readonly string[];
       let changedFiles: readonly string[];
       try {
-        changedFiles = await deps.repo.changedFiles(order.targetRepo, commits);
+        const targetRepo = ticketRepo(order, ticketId);
+        commits = (await deps.repo.log(targetRepo, branch, integrationBranch)).map((commit) => commit.sha);
+        changedFiles = await deps.repo.changedFiles(targetRepo, commits);
       } catch (error) {
-        await deps.failRun(runId, `Couldn't read what this attempt's commits changed to check its evidence map: ${errorText(error)}`);
+        await deps.failRun(runId, `Couldn't read what the commits on ${branch} changed to check its evidence map: ${errorText(error)}`);
         return undefined;
       }
 

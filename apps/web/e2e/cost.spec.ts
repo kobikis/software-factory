@@ -25,6 +25,8 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   const cost = page.getByRole("tabpanel", { name: "Cost" });
   await expect(cost.getByRole("table", { name: "Cost by Role" }).getByRole("row", { name: /pm/ })).toContainText("$0.02");
   await expect(cost.getByRole("table", { name: "Cost by Run" }).getByRole("row", { name: /PM/ })).toContainText("$0.02");
+  // An Order of one repo has no breakdown by repo.
+  await expect(cost.getByRole("table", { name: "Cost by Target Repo" })).toHaveCount(0);
 
   // Answering starts the next turn, and its Cost arrives live.
   await page.getByRole("tab", { name: "Overview" }).click();

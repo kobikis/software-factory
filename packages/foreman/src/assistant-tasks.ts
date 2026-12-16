@@ -3,7 +3,9 @@ import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantAp
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
+import type { ScheduleSendTo } from "./schedules.ts";
 import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
+import type { AssistantTaskMcpConnection } from "./ports/assistant.ts";
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import { errorText } from "./text.ts";
@@ -19,6 +21,8 @@ export interface AssistantTaskView {
   readonly from: Surface;
   /** Set when the Task was asked in Slack: the thread its answer goes to. */
   readonly slackThread?: SlackThread;
+  /** A scheduled run's: also sent, as a new message, to the owner's Slack DM or Telegram chat (the schedule's Send to). */
+  readonly sendTo?: ScheduleSendTo;
   readonly status: AssistantTaskStatus;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly startedAt: string;
@@ -71,15 +75,18 @@ export interface ScheduledTaskRequest {
   readonly text: string;
   readonly from: Surface;
   readonly slackThread?: SlackThread;
+  readonly sendTo?: ScheduleSendTo;
   readonly scheduleId: string;
   readonly late: boolean;
 }
 
 /** What Assistant Tasks need from the Foreman that hosts them. */
-export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "startOrder"> {
+export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openInboxItem" | "closeInboxItem" | "inbox" | "startOrder"> {
   readonly assistant: AssistantPort;
   /** The Skills a Task starting now gets (SkillLibrary.deliver for the Assistant). */
   skills(): Promise<readonly DeliveredSkill[]>;
+  /** The MCP connections' pinned On tools a Task starting now gets (ADR-0017). */
+  mcpTools(): readonly AssistantTaskMcpConnection[];
   now(): string;
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
@@ -144,7 +151,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Hands the Assistant a checked Task, with its Skills (read already, or read
    * now), and tells every Surface. Returns the Task's id.
    */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "scheduleId" | "late">, read?: TaskSkillsRead): Promise<string> {
+  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead): Promise<string> {
     const skills = read ?? (await readSkills());
     const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
     const task = save({ id: randomUUID(), ...fields, status: "Working", startedAt: host.now(), ...(given && { skills: given }) });
@@ -153,9 +160,10 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
       return task.id;
     }
+    const mcp = host.mcpTools();
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }) },
+        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }) },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {
@@ -207,6 +215,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         text: request.text,
         from: request.from,
         ...(request.slackThread && { slackThread: request.slackThread }),
+        ...(request.sendTo && { sendTo: request.sendTo }),
         scheduleId: request.scheduleId,
         ...(request.late && { late: true as const }),
       });
@@ -221,6 +230,9 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     },
     /** The owner's decision on an action the Assistant proposed or an Order it suggested. */
     resolve: approvals.resolve,
+    /** Closes as Withdrawn the open proposals of calls to an MCP connection's tools (or one tool's) that can no longer be made. */
+    withdrawMcp: approvals.withdrawMcp,
+    carryingOut: approvals.carryingOut,
     /** What to keep across a restart: every Task, and what each one proposed. */
     snapshot(): AssistantTasksState {
       return { tasks: [...tasks.values()], proposed: approvals.snapshot() };

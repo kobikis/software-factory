@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -46,6 +46,7 @@ describe("writing the spec", () => {
         role: "pm",
         orderId,
         targetRepo: "kobikis/example-app",
+        image: FAKE_BASE_IMAGE,
         prompt: expect.stringMatching(/^\/mattpocock-skills:to-spec /),
         model: "claude-opus-5-5",
         budgetUsd: 5,
@@ -119,6 +120,7 @@ describe("the Inbox", () => {
       openedAt: "2026-12-04T10:00:00.000Z",
       title: "Approve the spec: Dark mode toggle",
       spec: order().spec,
+      estimate: { targetRepo: "kobikis/example-app", orders: 0, defaultCapUsd: 20 },
     };
     expect(foreman.inbox()).toEqual([item]);
     expect(events.at(-1)).toEqual({ type: "InboxItemOpened", at: "2026-12-04T10:00:00.000Z", item, order: order() });

@@ -11,6 +11,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
     id: `order-${nextId}`,
     request: `Request ${nextId}`,
     targetRepo: "kobikis/turncall",
+    targetRepos: [fields.targetRepo ?? "kobikis/turncall"],
     phase: "Building",
     createdAt: "2026-12-01T10:00:00.000Z",
     conversation: [],
@@ -24,7 +25,7 @@ function order(fields: Partial<OrderView> = {}): OrderView {
 }
 
 function ticket(id: string, state: TicketView["state"], fields: Partial<TicketView> = {}): TicketView {
-  return { id, title: `Ticket ${id}`, roles: ["backend"], blockedBy: [], state, ...fields };
+  return { id, targetRepo: "kobikis/turncall", title: `Ticket ${id}`, roles: ["backend"], blockedBy: [], state, ...fields };
 }
 
 function run(fields: Partial<RunView>): RunView {
@@ -97,6 +98,7 @@ describe("what's happening, when the Order needs the owner", () => {
       [{ kind: "FailedTicket", ticketId: "4", attempts: [{}, {}, {}] }, "Ticket #4 · failed 3 attempts"],
       [{ kind: "VerifyingEscalation", failedRounds: 3, passed: 4, scenarioCount: 6 }, "Verifying · 3 rounds failed, 4 of 6 Holdout Scenarios passed"],
       [{ kind: "VerifierFailed", round: 2, attempts: 3, reason: "stalled" }, "Verifying · the Verifier failed round 2"],
+      [{ kind: "RunFailed", step: "spec", runId: "r", role: "pm", reason: "boom", lastActivity: [] }, "Run failed · the PM Run failed while writing the spec"],
       [
         { kind: "CredentialRequest", runId: "r", targetRepo: "kobikis/turncall", secrets: ["STRIPE_KEY", "DB_URL"], reason: "" },
         "Real credentials requested · STRIPE_KEY, DB_URL",
@@ -108,6 +110,9 @@ describe("what's happening, when the Order needs the owner", () => {
       expect(detail(o, [item({ orderId: o.id, ...fields })])).toBe(expected);
     }
     expect(detail(o, [item({ kind: "PlanLimit", orderIds: [o.id], resetsAt: "", resetKnown: true, message: "" })])).toBe("On hold · plan limit");
+    const account = item({ kind: "ClaudeAccount", orderIds: [o.id], refusal: "credit", message: "Credit balance is too low" });
+    expect(detail(o, [account])).toBe("On hold · Claude's account refused the work");
+    expect(group(o, [account])).toBe("NeedsYou");
   });
 
   it("picks the oldest of several items", () => {
@@ -172,6 +177,7 @@ describe("what's happening, phase by phase", () => {
     const since = "2026-12-01T10:00:00.000Z";
     expect(detail(order({ hold: { reason: "OrderCap", since } }))).toBe("On hold · reached its $20.00 cap");
     expect(detail(order({ hold: { reason: "PlanLimit", since } }))).toBe("On hold · plan limit");
+    expect(detail(order({ hold: { reason: "ClaudeAccount", since } }))).toBe("On hold · Claude's account refused the work");
   });
 
   it("names the Verifying round", () => {

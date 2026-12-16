@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, MAX_ATTEMPTS, type ForemanEvent } from "./index.ts";
+import { createForeman, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/example-app";
@@ -215,23 +215,25 @@ describe("Role Reviewers", () => {
     );
   });
 
-  it("hand the Ticket to the owner once every attempt's review failed", async () => {
+  it("hand the Ticket to the owner once two attempts' reviews in a row failed the same way", async () => {
     const { foreman, ports, ticket, implement, reviewers } = await building({ maxReviewRounds: 1 });
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       await implement("Persist the choice", `Attempt ${attempt}.`, { "src/store.ts": `save ${attempt}` });
       const { backend, frontend } = reviewers();
       await ports.agentRunner.finish(backend!.runId, "1. Still missing a test.\n<verdict>changes</verdict>");
       await ports.agentRunner.finish(frontend!.runId, PASS);
-      // Each retry waits out its backoff: 1 minute, then 2.
-      if (attempt < MAX_ATTEMPTS) await ports.clock.advance(attempt * 60_000);
+      // The retry waits out its backoff: 1 minute.
+      if (attempt < 2) await ports.clock.advance(attempt * 60_000);
     }
 
-    expect(ticket("Persist the choice")).toMatchObject({ state: "Failed", failures: MAX_ATTEMPTS });
+    // The same failure twice in a row (failure signatures): the third attempt isn't used.
+    expect(ticket("Persist the choice")).toMatchObject({ state: "Failed", failures: 2 });
     expect(foreman.inbox()).toEqual([
       expect.objectContaining({
         kind: "FailedTicket",
         ticketId: ticket("Persist the choice").id,
-        attempts: [1, 2, 3].map((attempt) => ({
+        repeated: expect.objectContaining({ kind: "reason" }),
+        attempts: [1, 2].map((attempt) => ({
           runId: expect.any(String),
           attempt,
           reason: "Its Reviewers still request changes after 1 review round.",

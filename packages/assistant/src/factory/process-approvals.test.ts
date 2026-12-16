@@ -37,6 +37,27 @@ describe.each(MODES)("the Assistant's process and the owner's approvals, run as 
     });
   });
 
+  it("reports one Order suggestion carrying every repo a repeated repo: names", async () => {
+    const reports = await runTask(
+      assistant(mode),
+      "suggest an Order: Add a CSV export repo:kobikis/turncall-builder-api repo:kobikis/turncall-builder-web",
+    );
+
+    expect(reports.filter((report) => report.type === "OrderSuggested")).toEqual([
+      {
+        type: "OrderSuggested",
+        taskId: "t1",
+        suggestionId: "t1:suggestion:1",
+        suggestion: {
+          request: "Add a CSV export",
+          targetRepo: "kobikis/turncall-builder-api",
+          targetRepos: ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"],
+          reason: "You asked the canned Assistant to suggest it.",
+        },
+      },
+    ]);
+  });
+
   it("proposes an action, and carries it out only when the owner approves it", async () => {
     const instance = assistant(mode);
     const reports = await runTask(instance, "send dana@example.com: Friday at 10 works.");

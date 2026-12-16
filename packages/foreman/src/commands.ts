@@ -1,7 +1,10 @@
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
+import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
 import type { SlackThread, Surface } from "./orders.ts";
+import type { DrainView } from "./drain.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
+import type { ScheduleSendTo } from "./schedules.ts";
 import type { SettingsChange } from "./settings.ts";
 
 /**
@@ -15,6 +18,7 @@ export type ForemanCommand =
   | AbandonOrder
   | DeleteOrder
   | ResolveInboxItem
+  | ResolveConflict
   | AnswerQuestion
   | SetOrderCap
   | UpdateSettings
@@ -25,7 +29,127 @@ export type ForemanCommand =
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
-  | ClearAssistantActivity;
+  | ClearAssistantActivity
+  | RebuildSandboxImage
+  | McpConnectionCommand
+  | Drain
+  | CancelDrain;
+
+/**
+ * The owner's MCP connection commands (ADR-0017). Only the UI's Assistant
+ * settings sends them: the Foreman refuses them from Slack and Telegram, and
+ * no env or config file holds a connection.
+ */
+export type McpConnectionCommand =
+  | AddMcpConnection
+  | EditMcpConnection
+  | RemoveMcpConnection
+  | SetMcpConnectionEnabled
+  | SetMcpConnectionMayReceiveReads
+  | CheckMcpConnection
+  | SetMcpToolSwitch
+  | ReviewMcpTool;
+
+/** The owner adds an MCP connection: its name, its HTTPS URL and how the gateway signs in. Its tools are listed at once. */
+export interface AddMcpConnection {
+  readonly type: "AddMcpConnection";
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  /** For `header-token`: the header the token goes in, as the owner named it; none (or empty) for `Authorization: Bearer …`. */
+  readonly header?: string;
+  /** For `header-token`: the token, which the Foreman keeps only in the Keychain and hands only to the Assistant gateway. */
+  readonly token?: string;
+  /** For `oauth`, when the server doesn't register clients by itself: the client ID the owner registered with it. */
+  readonly clientId?: string;
+  /** For `oauth`: that client's secret, if it has one. Kept only in the Keychain. */
+  readonly clientSecret?: string;
+  readonly from: Surface;
+}
+
+/**
+ * The owner renames an MCP connection, points it at a new URL (a new server:
+ * its tools are listed afresh, and a header token is asked for again),
+ * changes how it signs in, or replaces its token or header, or an OAuth
+ * connection's client. An empty `header` goes back to `Authorization: Bearer …`.
+ */
+export interface EditMcpConnection {
+  readonly type: "EditMcpConnection";
+  readonly name: string;
+  readonly newName?: string;
+  readonly url?: string;
+  readonly signIn?: McpSignIn;
+  readonly header?: string;
+  readonly token?: string;
+  /** For `oauth`: a client ID (and secret) the owner pasted, replacing the client: the owner signs in again with it. */
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+  readonly from: Surface;
+}
+
+/** The owner removes an MCP connection, with its switches and pins. */
+export interface RemoveMcpConnection {
+  readonly type: "RemoveMcpConnection";
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/** The whole-connection switch: an off connection reaches nothing, and keeps its tools' switches and pins. */
+export interface SetMcpConnectionEnabled {
+  readonly type: "SetMcpConnectionEnabled";
+  readonly name: string;
+  readonly enabled: boolean;
+  readonly from: Surface;
+}
+
+/**
+ * The connection's "may receive what the Assistant has read" setting, off by
+ * default. While it is off, its On tools close for the rest of a Task once
+ * the Task has read anything private; Ask tools stay open.
+ */
+export interface SetMcpConnectionMayReceiveReads {
+  readonly type: "SetMcpConnectionMayReceiveReads";
+  readonly name: string;
+  readonly mayReceiveReads: boolean;
+  readonly from: Surface;
+}
+
+/** The card's Check: the gateway lists the connection's tools again. */
+export interface CheckMcpConnection {
+  readonly type: "CheckMcpConnection";
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/**
+ * The owner sets one tool's Off / Ask / On switch. `definition` is the tool
+ * as the card showed it: Ask or On pins it, and only if it is still the
+ * definition the gateway last listed.
+ */
+export interface SetMcpToolSwitch {
+  readonly type: "SetMcpToolSwitch";
+  readonly name: string;
+  readonly tool: string;
+  readonly switch: McpToolSwitch;
+  readonly definition: McpToolDefinition;
+  readonly from: Surface;
+}
+
+/**
+ * The owner reviews a tool the server changed or removed since they pinned it
+ * (ADR-0017). `keep` keeps its switch and pins `definition`, the tool as the
+ * card showed it, only if it is still what the gateway last listed; `off`
+ * sets it Off, dropping its pin (and forgetting a tool the server removed).
+ */
+export interface ReviewMcpTool {
+  readonly type: "ReviewMcpTool";
+  readonly name: string;
+  readonly tool: string;
+  readonly decision: "keep" | "off";
+  /** For `keep`: the tool as the card showed it. */
+  readonly definition?: McpToolDefinition;
+  readonly from: Surface;
+}
 
 /** The owner forgets one thing the Assistant remembers, by its memory entry id. */
 export interface ForgetAssistantMemory {
@@ -58,6 +182,17 @@ export interface ClearAssistantActivity {
 }
 
 /**
+ * The owner asks for a Target Repo's sandbox image to be built again now, from
+ * its Target Repo page: its `.sandcastle/Dockerfile` read afresh from its
+ * default branch, built through the build queue without the layer cache.
+ */
+export interface RebuildSandboxImage {
+  readonly type: "RebuildSandboxImage";
+  readonly targetRepo: string;
+  readonly from: Surface;
+}
+
+/**
  * The owner schedules an Assistant Task on the Assistant page's Schedules
  * form: it is active at once. From any other Surface it waits for the
  * owner's approval in the Inbox, like a schedule asked for in chat.
@@ -72,6 +207,8 @@ export interface CreateSchedule {
   readonly from: Surface;
   /** Set when made in Slack: the thread or DM each run answers in. */
   readonly slackThread?: SlackThread;
+  /** The Assistant page's form only: also send each run to the owner's Slack DM or Telegram chat. */
+  readonly sendTo?: ScheduleSendTo;
 }
 
 /**
@@ -121,6 +258,19 @@ export interface AnswerQuestion {
 }
 
 /**
+ * "Resolve the conflict", the owner's third choice on a FailedTicket item
+ * whose Ticket stopped because conflict passes kept leaving the same
+ * conflict: one more conflict pass, with a fresh prompt, instead of a fresh
+ * round of attempts (Retry anyway) or taking it over. Refused on any other
+ * item, and from Telegram.
+ */
+export interface ResolveConflict {
+  readonly type: "ResolveConflict";
+  readonly itemId: string;
+  readonly from: Surface;
+}
+
+/**
  * The owner's decision on an open Inbox item. Approving the spec Gate moves the
  * Order to Ticketing; rejecting it needs a comment and resumes grilling with it.
  * For a cap item, approve means continue and reject means stop.
@@ -137,10 +287,17 @@ export interface ResolveInboxItem {
   readonly request?: string;
   /** Approving an Order suggestion only: the Target Repo, as `owner/name`, instead of the one the Assistant named. */
   readonly targetRepo?: string;
+  /** Approving an Order suggestion only: several Target Repos (first first) instead of the ones the Assistant named. Wins over `targetRepo`. */
+  readonly targetRepos?: readonly string[];
   /** Approving a Brain lesson only: who it's for, instead of the audience the Retro proposed. */
   readonly audience?: readonly LessonAudience[];
   /** Approving a Brain lesson only: the areas it applies to, instead of the ones the Retro proposed. */
   readonly areas?: readonly LessonArea[];
+  /**
+   * Approving the spec Gate only: the Order's cap from now on, as the owner set it.
+   * Without one, the cap is set from the estimate when the Tickets are cut.
+   */
+  readonly capUsd?: number;
   /** The Surface the owner acted on. */
   readonly from: Surface;
 }
@@ -154,9 +311,17 @@ export interface Answer {
   readonly type: "Answer";
   readonly orderId: string;
   readonly text: string;
+  /**
+   * The owner's decision on the Target Repo the round proposes adding
+   * (`GrillingRound.proposedRepo`): required when it proposes one, refused when
+   * it doesn't. Accepting adds the repo; declining leaves the list as it was.
+   */
+  readonly proposedRepo?: ProposedRepoDecision;
   /** The Surface the owner answered on, so the others can mirror it. */
   readonly from: Surface;
 }
+
+export type ProposedRepoDecision = "accept" | "decline";
 
 /** Stops an open Order for good, along with its Runs. */
 export interface AbandonOrder {
@@ -183,8 +348,14 @@ export interface StartOrder {
   readonly type: "StartOrder";
   /** The owner's request, in their words. */
   readonly request: string;
-  /** The Target Repo, as `owner/name`. */
-  readonly targetRepo: string;
+  /**
+   * The Order's Target Repos, in order: the first is where its spec issue
+   * lives. Each is `owner/name`, a folder path or a Local repo's `local/…`;
+   * all on GitHub or all Local. A repo named twice counts once.
+   */
+  readonly targetRepos?: readonly string[];
+  /** The one Target Repo of a single-repo Order, as callers gave it before Orders had several. Used when `targetRepos` is absent. */
+  readonly targetRepo?: string;
   /** Set when the Order was started from Slack: the thread that becomes the Order's thread. */
   readonly slackThread?: SlackThread;
 }
@@ -211,6 +382,30 @@ export interface UpdateSettings {
   readonly from: Surface;
 }
 
+/**
+ * Where a restart may be asked for: the web UI (Factory settings → Restart),
+ * or `cli`, the owner's `npm run restart:drain` on the factory's Mac, which
+ * posts to the local API logged in with the owner's session. Never Slack or
+ * Telegram.
+ */
+export type DrainOrigin = Surface | "cli";
+
+/**
+ * Restart when idle (spec #175 change 9): no new Run or Assistant Task
+ * starts, and once none is at work the factory exits for launchd to start it
+ * again. Only the web UI and the CLI send it.
+ */
+export interface Drain {
+  readonly type: "Drain";
+  readonly from: DrainOrigin;
+}
+
+/** Lifts a drain that hasn't restarted yet: work starts again. Only the web UI and the CLI send it. */
+export interface CancelDrain {
+  readonly type: "CancelDrain";
+  readonly from: DrainOrigin;
+}
+
 export interface CommandRefusal {
   readonly ok: false;
   readonly error: string;
@@ -221,10 +416,14 @@ export interface CommandRefusal {
  * factory-wide; an Inbox item may or may not belong to an Order.
  */
 export type CommandResult<C extends ForemanCommand = ForemanCommand> =
-  | (C extends UpdateSettings
+  | (C extends UpdateSettings | RebuildSandboxImage | CancelDrain
       ? { readonly ok: true }
+      : C extends Drain
+        ? { readonly ok: true; readonly drain: DrainView }
       : C extends ResolveInboxItem
         ? { readonly ok: true; readonly orderId?: string }
+      : C extends ResolveConflict
+        ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string }
           : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
@@ -233,5 +432,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
               : C extends ClearAssistantActivity
                 ? { readonly ok: true; readonly removed: number }
-                : { readonly ok: true; readonly orderId: string })
+                : C extends McpConnectionCommand
+                  ? { readonly ok: true; readonly name: string }
+                  : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

@@ -6,8 +6,17 @@ export type AgentModeSource = "env" | "settings" | "default" | "dev";
 /** How the factory runs its agents since it started (README "Agents"): what the server settled at start. */
 export interface RunningAgentMode {
   readonly mode: AgentMode;
-  readonly sandboxImage: string;
-  readonly sources: { readonly mode: AgentModeSource; readonly sandboxImage: Exclude<AgentModeSource, "dev"> };
+  readonly sources: { readonly mode: AgentModeSource };
+  /**
+   * FACTORY_SANDBOX_IMAGE, when the env file sets it: the image every Run
+   * uses instead of the ones the factory builds (ADR-0018).
+   */
+  readonly imageOverride?: string;
+}
+
+/** What Factory settings → Agents, Slack and the start-up log say while FACTORY_SANDBOX_IMAGE is set. */
+export function sandboxImageOverrideText(image: string): string {
+  return `FACTORY_SANDBOX_IMAGE is set in the env file, so every Run uses ${image} and the factory builds no sandbox image. Remove it to use the images the factory builds.`;
 }
 
 /** What the Agents section says about the running mode and the saved one, and whether it offers Restart now. */
@@ -37,18 +46,20 @@ const SOURCE_LABELS: Record<AgentModeSource, string> = {
 };
 
 /**
- * The agent mode and sandbox image the factory uses from its next start, as
- * read-only lines (Slack's `settings`): the env file's where it sets them,
- * else the saved ones, and what a restart would change.
+ * The agent mode the factory uses from its next start, and the sandbox
+ * image, as read-only lines (Slack's `settings`): the env file's where it
+ * sets them, else the saved mode and the images the factory builds, and what
+ * a restart would change.
  */
-export function agentModeLines(saved: Pick<Settings, "agentMode" | "sandboxImage">, running?: RunningAgentMode): string[] {
-  const fromEnv = (source: AgentModeSource | undefined) => source === "env";
-  const mode = fromEnv(running?.sources.mode) ? running!.mode : saved.agentMode;
-  const image = fromEnv(running?.sources.sandboxImage) ? running!.sandboxImage : saved.sandboxImage;
+export function agentModeLines(saved: Pick<Settings, "agentMode">, running?: RunningAgentMode): string[] {
+  const fromEnv = running?.sources.mode === "env";
+  const mode = fromEnv ? running!.mode : saved.agentMode;
   const notice = running === undefined ? undefined : agentModeNotice({ running, saved, underService: true });
   return [
-    `Agent mode: ${AGENT_MODE_LABELS[mode]} (${AGENT_MODE_HINTS[mode]})${fromEnv(running?.sources.mode) ? " (set in the env file)" : ""}`,
-    `Sandbox image: ${image}${fromEnv(running?.sources.sandboxImage) ? " (set in the env file)" : ""}`,
+    `Agent mode: ${AGENT_MODE_LABELS[mode]} (${AGENT_MODE_HINTS[mode]})${fromEnv ? " (set in the env file)" : ""}`,
+    running?.imageOverride === undefined
+      ? "Sandbox image: the factory's base image, which it builds itself"
+      : `Sandbox image: ${running.imageOverride} for every Run (FACTORY_SANDBOX_IMAGE, set in the env file)`,
     ...(notice === undefined ? [] : [`${notice.title}: ${notice.text}`]),
   ];
 }
@@ -93,9 +104,8 @@ export function agentModeSourceLabel(source: AgentModeSource): string {
 
 /**
  * Whether the factory runs what is saved: a dev run never takes the saved
- * mode; otherwise a restart is needed while the saved mode (or, with real
- * agents, the saved sandbox image) differs from the running one, except for
- * values the env file sets, which win. Undefined when they match.
+ * mode; otherwise a restart is needed while the saved mode differs from the
+ * running one, unless the env file sets it, which wins. Undefined when they match.
  */
 export function agentModeNotice({
   running,
@@ -103,7 +113,7 @@ export function agentModeNotice({
   underService,
 }: {
   running: RunningAgentMode;
-  saved: Pick<Settings, "agentMode" | "sandboxImage">;
+  saved: Pick<Settings, "agentMode">;
   underService: boolean;
 }): AgentModeNotice | undefined {
   if (running.sources.mode === "dev") {
@@ -115,12 +125,8 @@ export function agentModeNotice({
     };
   }
   const mode = running.sources.mode === "env" ? running.mode : saved.agentMode;
-  const image = running.sources.sandboxImage === "env" ? running.sandboxImage : saved.sandboxImage;
   const how = underService ? "" : " Restart it the way you started it (make service-restart for the always-on service).";
   const restart = (text: string): AgentModeNotice => ({ kind: "restart", title: "Restart the factory to use this", text: `${text}${how}`, restartNow: underService });
   if (mode !== running.mode) return restart(`It's running ${MODE_NAMES[running.mode]}; ${MODE_NAMES[mode]} start after a restart.`);
-  if (mode === "real" && image !== running.sandboxImage) {
-    return restart(`Real agents are running on ${running.sandboxImage}; Runs use ${image} after a restart.`);
-  }
   return undefined;
 }

@@ -4,7 +4,7 @@
  * (`docker run -i`) over JSON lines on stdin and stdout, using the messages
  * in protocol.ts either way (channel.ts). Its environment holds the
  * Assistant's own settings and nothing of the factory's. It reaches nothing
- * itself: every request, web pages included, goes to its Assistant gateway.
+ * itself: every request, web pages and MCP tool calls included, goes to its Assistant gateway.
  *
  * Environment:
  * - ASSISTANT_DATA_DIR: its private folder (required);
@@ -14,33 +14,29 @@
  * - ASSISTANT_MODEL (default claude-sonnet-5-5), ASSISTANT_TASK_BUDGET_USD (default 1): only a
  *   listed model and a budget from 0.05 to 20 count; anything else falls back to the default, with the reason logged;
  * - ASSISTANT_CANNED_DELAY_MS: how long a canned Task takes (tests);
- * - ASSISTANT_CONNECTORS=demo: made-up mail, calendar and Drive instead (tests, trying it out);
+ * - ASSISTANT_CANNED_HOLD_FILE: a canned Task answers only once this file exists, so a test decides when it ends (tests);
+ * - ASSISTANT_CONNECTORS=demo: GitHub's made-up repo and notifications instead of the owner's GitHub (tests, trying it out);
  * - set by the factory only: ASSISTANT_CHANNEL=stdio in its container; ASSISTANT_GATEWAY_URL and ASSISTANT_GATEWAY_KEY, where its
  *   Assistant gateway listens on loopback (or the relay's address, from its container) and the key it carries there
- *   (in its container, the key comes as the first line on stdin instead); ASSISTANT_GATEWAY_GOOGLE=1
- *   when the gateway holds its read-only Google access, ASSISTANT_GATEWAY_GITHUB=1 when it holds its
+ *   (in its container, the key comes as the first line on stdin instead); ASSISTANT_GATEWAY_GITHUB=1 when it holds its
  *   GitHub token, ASSISTANT_GATEWAY_GITHUB_NOTIFICATIONS=1 when it holds its GitHub notifications token too,
  *   and ASSISTANT_GATEWAY_CLAUDE
  *   (`api-key` or `oauth-token`) when it holds its Claude credential; ASSISTANT_GATEWAY_OLLAMA=1 when it forwards to
  *   the local model (and then it holds no Claude credential at all).
- * It never holds a token itself: not Google's, not GitHub's, not Claude's (ADR-0004,
- * amendment). Without Google access its connectors say they aren't
- * connected; if the gateway that holds it is down, they say that, and the
- * factory hears `not-connected` with the reason `gateway-down`. If Google
- * refuses its token while it runs, it tells the factory "refused"; likewise
- * if GitHub refuses its GitHub token or its notifications token.
+ * It never holds a token itself: not GitHub's, not Claude's, not an MCP connection's (ADR-0004,
+ * amendment). It reaches the owner's Google account only through the owner's MCP connections to
+ * Google's own servers (ADR-0017, spec #225). If GitHub refuses its GitHub token or its notifications
+ * token while it runs, it tells the factory "refused".
  */
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { assistantSettingsFromEnv } from "../assistant-settings.ts";
 import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
 import type { GatewayClaudeKind } from "../gateway-protocol.ts";
-import type { AssistantConnectorReason, AssistantConnectorState, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
+import type { AssistantConnectorState, AssistantRuntimeName, FromAssistant } from "../protocol.ts";
 import { FileAccessLog } from "./access-log.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { demoConnectors, NO_CONNECTORS, type Connectors } from "./connectors.ts";
-import { gatewayDownConnectors, gatewayEndpoints, GoogleConnectors, readOnlyFetch, type FetchFn, type GoogleEndpoints } from "./google-connectors.ts";
 import { demoGitHub, NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import { GatewayGitHub, GITHUB_GATEWAY_DOWN, githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 import {
@@ -57,6 +53,8 @@ import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
 import type { WebPage } from "../web-fetch.ts";
 import { openChannel } from "./channel.ts";
 import { gatewayWeb, type WebFetchFn } from "./web-gateway.ts";
+import { gatewayMcp, MCP_GATEWAY_DOWN, type McpCaller, type McpFetchFn } from "./mcp-gateway.ts";
+import { gatewayMcpReads, MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 
 const env = process.env;
 const dataDir = env.ASSISTANT_DATA_DIR;
@@ -75,54 +73,6 @@ const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: c
  */
 const gatewayKey = channel.gatewayKey ?? env.ASSISTANT_GATEWAY_KEY;
 const gateway = env.ASSISTANT_GATEWAY_URL && gatewayKey ? { url: env.ASSISTANT_GATEWAY_URL, key: gatewayKey } : undefined;
-
-/**
- * The owner's Gmail, Calendar and Drive through the Assistant gateway,
- * which holds the Assistant's read-only Google access, if it does; and which
- * of those it is. Without Google access every lookup says it isn't
- * connected; with a gateway that is down, every lookup says that.
- */
-function ownerConnectors(): { connectors: Connectors; state: AssistantConnectorState; reason?: AssistantConnectorReason } {
-  if (env.ASSISTANT_CONNECTORS === "demo") return { connectors: demoConnectors(new Date()), state: "demo" };
-  if (env.ASSISTANT_GATEWAY_GOOGLE !== "1") return { connectors: NO_CONNECTORS, state: "not-connected" };
-  const down = { connectors: gatewayDownConnectors(), state: "not-connected" as const, reason: "gateway-down" as const };
-  if (gateway === undefined) return down;
-  let endpoints: GoogleEndpoints;
-  try {
-    endpoints = gatewayEndpoints(gateway.url);
-  } catch (error) {
-    console.error(`The Assistant ignores its Assistant gateway: ${error instanceof Error ? error.message : String(error)}`);
-    return down;
-  }
-  return {
-    connectors: new GoogleConnectors({
-      key: gateway.key,
-      fetch: readOnlyFetch(globalThis.fetch as FetchFn, endpoints),
-      endpoints,
-      // Tells the factory, in one word, so the owner sees "needs attention" and can reconnect.
-      onRefused: () => sayConnectors("refused"),
-      // Tells the factory it can't read Google, and why, until the gateway answers again.
-      onGatewayDown: () => sayConnectors("not-connected", "gateway-down"),
-      onGatewayAnswered: () => {
-        if (connectorReason === "gateway-down") sayConnectors("connected");
-      },
-    }),
-    state: "connected",
-  };
-}
-let connectorState: AssistantConnectorState;
-let connectorReason: AssistantConnectorReason | undefined;
-function sayConnectors(state: AssistantConnectorState, reason?: AssistantConnectorReason): void {
-  if (state === connectorState && reason === connectorReason) return;
-  connectorState = state;
-  connectorReason = reason;
-  send({ type: "ConnectorsReported", connectors: state, ...(reason !== undefined && { reason }) });
-}
-const owner = ownerConnectors();
-const connectors = owner.connectors;
-connectorState = owner.state;
-connectorReason = owner.reason;
-if (connectorReason === "gateway-down") console.error("The Assistant has Google access, but its Assistant gateway isn't running, so it isn't connected.");
 
 /**
  * The owner's GitHub through the Assistant gateway, which holds the
@@ -191,7 +141,8 @@ if (runtimeName === "agent-sdk") for (const problem of settings.problems) consol
 
 async function runtime(): Promise<AssistantRuntime> {
   if (runtimeName === "canned") {
-    return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0 });
+    const holdFile = env.ASSISTANT_CANNED_HOLD_FILE;
+    return new CannedResearchRuntime({ delayMs: Number(env.ASSISTANT_CANNED_DELAY_MS ?? 0) || 0, ...(holdFile && { holdFile }) });
   }
   if (runtimeName === "ollama") {
     const { localModelFetch, OllamaRuntime } = await import("./ollama-runtime.ts");
@@ -201,7 +152,6 @@ async function runtime(): Promise<AssistantRuntime> {
       ...local,
       gateway: localGateway,
       fetch: localGateway === undefined ? undefined : localModelFetch(globalThis.fetch as LocalModelFetchFn, localGateway.url),
-      connectors: connectorState,
       github: () => githubState,
       githubNotifications: () => githubNotificationsState,
     });
@@ -215,7 +165,6 @@ async function runtime(): Promise<AssistantRuntime> {
     model: settings.model,
     taskBudgetUsd: settings.taskBudgetUsd,
     path: env.PATH ?? "/usr/bin:/bin",
-    connectors: connectorState,
     github: () => githubState,
     githubNotifications: () => githubNotificationsState,
   });
@@ -237,14 +186,47 @@ function ownerWeb(): ((url: string) => Promise<WebPage>) | undefined {
 }
 const web = ownerWeb();
 
+/**
+ * Its calls to the owner's MCP connections' On tools (ADR-0017): only
+ * through the gateway's `/mcp/<name>` route, which holds each connection's
+ * URL and credential and checks every call. Without a gateway, every call
+ * says the gateway is down: nothing in this process reaches an MCP server.
+ */
+function ownerMcp(): McpCaller {
+  if (gateway === undefined) return MCP_GATEWAY_DOWN;
+  try {
+    return gatewayMcp(globalThis.fetch as McpFetchFn, gateway.url, gateway.key);
+  } catch (error) {
+    console.error(`The Assistant calls no MCP tools: ${error instanceof Error ? error.message : String(error)}`);
+    return MCP_GATEWAY_DOWN;
+  }
+}
+
+/**
+ * Its model-free reads of the owner's mail and calendar, for the heartbeat,
+ * the digest and a schedule's skip check (spec #225): only through the
+ * gateway's `/mcp-reads/…` route, on the owner's MCP connections to
+ * Google's Gmail and Calendar servers. Without a gateway, neither is connected.
+ */
+function ownerMcpReads(): McpReads {
+  if (gateway === undefined) return MCP_READS_GATEWAY_DOWN;
+  try {
+    return gatewayMcpReads(globalThis.fetch as McpFetchFn, gateway.url, gateway.key);
+  } catch (error) {
+    console.error(`The Assistant reads no mail or calendar without a model: ${error instanceof Error ? error.message : String(error)}`);
+    return MCP_READS_GATEWAY_DOWN;
+  }
+}
+
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
   memory,
-  connectors,
   github: ownedGitHub.github,
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   ...(web !== undefined && { web }),
+  mcp: ownerMcp(),
+  mcpReads: ownerMcpReads(),
   // What it looked up, never what it read: the factory reads it only by asking (README "What the Assistant read").
   accessLog: new FileAccessLog(join(dataDir, "access-log.jsonl")),
   now: () => new Date(),
@@ -261,8 +243,6 @@ send({
   type: "Ready",
   pid: process.pid,
   cwd: process.cwd(),
-  connectors: connectorState,
-  ...(connectorReason !== undefined && { connectorsReason: connectorReason }),
   github: githubState,
   githubNotifications: githubNotificationsState,
   runtime: runtimeName,

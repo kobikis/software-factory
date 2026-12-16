@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { FromAssistant, TaskCost } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CANNED_TASK_COST, CannedResearchRuntime } from "./canned-runtime.ts";
-import { InMemoryConnectors, NO_CONNECTORS } from "./connectors.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
@@ -24,7 +23,7 @@ function scriptedRuntime(answer: (text: string) => string): AssistantRuntime & {
 function assistant(runtime: AssistantRuntime = scriptedRuntime((text) => `Findings on ${text}`)) {
   const memory = new InMemoryAssistantMemory();
   const sent: FromAssistant[] = [];
-  const zone = createAssistant({ runtime, memory, connectors: new InMemoryConnectors(), now: () => new Date("2026-12-04T10:00:00Z"), send: (message) => sent.push(message) });
+  const zone = createAssistant({ runtime, memory, now: () => new Date("2026-12-04T10:00:00Z"), send: (message) => sent.push(message) });
   return { zone, memory, sent };
 }
 
@@ -47,7 +46,6 @@ describe("the Assistant's request interface", () => {
     const zone = createAssistant({
       runtime: new CannedResearchRuntime(),
       memory: new InMemoryAssistantMemory(),
-      connectors: NO_CONNECTORS,
       now: () => new Date("2026-12-04T10:00:00Z"),
       send: (message) => sent.push(message),
     });

@@ -1,5 +1,7 @@
 import {
   isAnswerItem,
+  type AssistantTaskView,
+  proposedRepoOf,
   isSettledApproval,
   rejectionComment,
   scheduleWords,
@@ -30,7 +32,7 @@ import {
   renderAssistantMemoryRefusal,
   renderAssistantNotice,
   renderAssistantRefusal,
-  renderAssistantTaskEnded,
+  renderAssistantTaskEndedMessage,
   renderAssistantApprovalSettled,
   renderAssistantActivity,
   renderAssistantActivityRefusal,
@@ -40,6 +42,7 @@ import {
   renderScheduleRefusal,
   renderSchedules,
   REWRITE_ACTION,
+  RESOLVE_CONFLICT_ACTION,
   rewriteModal,
   ANSWER_ACTION,
   answerModal,
@@ -48,6 +51,7 @@ import {
   REJECT_ACTION,
   rejectModal,
   renderDecisionRefusal,
+  renderResolveConflictRefusal,
   renderInboxItem,
   renderResolvedInboxItem,
   type RejectContext,
@@ -62,13 +66,18 @@ import {
   renderRefusal,
   renderStatus,
   unescapeMrkdwn,
+  proposedRepoDecision,
 } from "./render.ts";
-import type { SlackApi } from "./slack-api.ts";
+import { type SlackApi, withRichText } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
   readonly foreman: SurfaceForeman;
   readonly slack: SlackApi;
-  /** Where Orders started on another Surface get their Slack thread. */
+  /**
+   * Where Orders started on another Surface get their Slack thread, and where
+   * factory Inbox items with no thread go. The Assistant's output with no
+   * thread goes to the owner's DM instead, and here only while no owner is set.
+   */
   readonly factoryChannel: string;
   /**
    * Where the Surface keeps which Slack message shows each open Inbox item,
@@ -191,6 +200,8 @@ export interface SlackSurface {
 
 const MENTION = /<@[A-Z0-9]+>/g;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
+/** Every `repo:` in a mention: repeating it names several Target Repos (a multi-repo Order). */
+const TARGET_REPOS = /(?:^|\s)repo:(\S+)/gi;
 const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
 /** `cap $40` in an Order's thread sets its cap. */
@@ -224,7 +235,9 @@ interface ReplyPlace {
   readonly threadTs?: string | undefined;
 }
 
-export function createSlackSurface({ foreman, slack, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents }: SlackSurfaceOptions): SlackSurface {
+  // Every message reads as rich text, as the owner's own messages do.
+  const slack = withRichText(slackApi);
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   const loaded = loadInboxMessages();
@@ -283,7 +296,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "InboxItemUpdated": {
         // The item's message changes in place, buttons and all, e.g. when a merge Gate's local tests end.
         const posted = inboxMessages.get(event.item.id);
-        if (posted) await slack.updateMessage({ ...posted, ...renderInboxItem(event.item) });
+        if (posted) await slack.updateMessage({ ...posted, ...renderInboxItem(event.item, foreman.orders()) });
         return;
       }
       case "InboxItemResolved": {
@@ -303,24 +316,31 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "AssistantTaskFailed": {
         // Only Tasks asked in Slack are answered there; the UI's Assistant chat shows them all.
         const { task } = event;
-        if (!task.slackThread) return;
-        const started =
-          task.scheduleId === undefined
-            ? ASSISTANT_WORKING
-            : renderScheduledTaskStarted(task, foreman.schedules().find((schedule) => schedule.id === task.scheduleId));
-        const text = event.type === "AssistantTaskStarted" ? started : renderAssistantTaskEnded(task);
-        await slack.postMessage({ ...task.slackThread, text });
+        const where = taskPlace(task);
+        if (!where) return;
+        if (event.type === "AssistantTaskStarted") {
+          // A run posted top-level says nothing until its answer, so each run is one new message.
+          if (where.threadTs === undefined) return;
+          const started =
+            task.scheduleId === undefined
+              ? ASSISTANT_WORKING
+              : renderScheduledTaskStarted(task, foreman.schedules().find((schedule) => schedule.id === task.scheduleId));
+          await slack.postMessage({ ...where, text: started });
+          return;
+        }
+        await slack.postMessage({ ...where, ...renderAssistantTaskEndedMessage(task) });
         return;
       }
       case "AssistantNoticePosted":
-        await slack.postMessage({ channel: factoryChannel, text: renderAssistantNotice(event.notice) });
+        await slack.postMessage({ channel: assistantChannel(), text: renderAssistantNotice(event.notice) });
         return;
       case "AssistantApprovalChanged": {
-        // The decision shows on the item's own message; what came of an approved action goes to the Task's thread.
+        // The decision shows on the item's own message; what came of an approved action goes where the Task posts.
         const { task, itemId } = event;
         const approval = task.approvals?.find((candidate) => candidate.itemId === itemId);
-        if (!task.slackThread || approval === undefined || !isSettledApproval(approval.status)) return;
-        await slack.postMessage({ ...task.slackThread, text: renderAssistantApprovalSettled({ ...approval, status: approval.status }) });
+        const where = taskPlace(task);
+        if (!where || approval === undefined || !isSettledApproval(approval.status)) return;
+        await slack.postMessage({ ...where, text: renderAssistantApprovalSettled({ ...approval, status: approval.status }) });
         return;
       }
       case "OrderPhaseChanged":
@@ -333,8 +353,9 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       case "OrderCapChanged":
       case "OrderHeld":
       case "OrderReleased":
+      // An added Target Repo is told in the thread by the Factory's message.
+      case "TargetRepoAdded":
       case "SettingsChanged":
-      case "AssistantConnectorsReported":
       // A schedule's approval reaches Slack as an Inbox item and its runs as Tasks; skips are only logged.
       case "ScheduleCreated":
       case "ScheduleChanged":
@@ -347,35 +368,71 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
     }
   }
 
-  /** The Slack thread of the Assistant Task an item came from, or of the schedule it approves, when it was asked in Slack. */
-  function assistantThread(item: InboxItem) {
-    if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
-    if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
-    return foreman.assistantTasks().find((task) => task.id === item.taskId)?.slackThread;
+  /**
+   * Where the Assistant's own output goes when it has no thread: the owner's
+   * DM with the bot (their user id as the channel), so the factory channel
+   * carries only factory work. With no owner set, the factory channel.
+   */
+  function assistantChannel(): string {
+    return owner()?.trim() || factoryChannel;
+  }
+
+  /** An item the Assistant raised: an action, an Order suggestion or a schedule to approve. */
+  function isAssistantItem(item: InboxItem): boolean {
+    return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule";
   }
 
   /**
-   * Posts an open item in its Order's thread, an Assistant proposal in the
-   * thread its Task was asked in, and anything else in the factory channel.
+   * Where an Assistant Task asked in Slack posts: its thread, except that a
+   * scheduled Task set up in a DM posts top-level there, so each run arrives
+   * as a new message rather than under an old one's replies. A channel's
+   * runs keep their thread; its top level would be noisy.
+   */
+  function taskPlace(task: AssistantTaskView): { readonly channel: string; readonly threadTs?: string } | undefined {
+    // A run of a schedule made on the Assistant page with Send to Slack DM: a new message in the owner's DM.
+    if (!task.slackThread) return task.sendTo === "slack" ? { channel: assistantChannel() } : undefined;
+    if (task.scheduleId !== undefined && task.slackThread.channel.startsWith("D")) return { channel: task.slackThread.channel };
+    return task.slackThread;
+  }
+
+  /** Where an item goes: the Slack place of the Assistant Task it came from, or the thread of the schedule it approves, when asked in Slack. */
+  function assistantThread(item: InboxItem) {
+    if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
+    if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
+    const task = foreman.assistantTasks().find((candidate) => candidate.id === item.taskId);
+    return task && taskPlace(task);
+  }
+
+  /**
+   * Posts an open item in its Order's thread, an Assistant item in the
+   * thread its Task (or schedule) was asked in, or in the owner's DM when it
+   * has none, and anything else in the factory channel.
    */
   async function postInboxItem(item: InboxItem, order: OrderView | undefined): Promise<void> {
     if (inboxMessages.has(item.id)) return;
     // An Order without a thread yet gets the item when its thread is linked.
     if (order && !order.slackThread) return;
-    const where = order?.slackThread ?? assistantThread(item) ?? { channel: factoryChannel };
-    const { ts } = await slack.postMessage({ ...where, ...renderInboxItem(item) });
-    inboxMessages.set(item.id, { channel: where.channel, ts });
+    const where = order?.slackThread ?? assistantThread(item) ?? { channel: isAssistantItem(item) ? assistantChannel() : factoryChannel };
+    // Slack says where it landed: a post to the owner's user id lands in a DM channel, which updating it needs.
+    const posted = await slack.postMessage({ ...where, ...renderInboxItem(item, foreman.orders()) });
+    inboxMessages.set(item.id, { channel: posted.channel, ts: posted.ts });
     await saveInboxMessages();
+  }
+
+  /** What the owner added to a decision in a modal: a comment, where a rejected merge Gate goes back to, or a rewritten Order suggestion. */
+  interface DecisionDetails {
+    readonly comment?: string;
+    readonly backTo?: string;
+    readonly rewrite?: { readonly request: string } & ({ readonly targetRepo: string } | { readonly targetRepos: readonly string[] });
   }
 
   async function decide(
     decision: InboxDecision,
     itemId: string,
     where: { channel?: string | undefined; threadTs?: string | undefined },
-    comment?: string,
-    backTo?: string,
-    rewrite?: { readonly request: string; readonly targetRepo: string },
+    { comment, backTo, rewrite }: DecisionDetails = {},
   ): Promise<void> {
+    const kind = [...foreman.inbox(), ...foreman.resolvedInbox()].find((item) => item.id === itemId)?.kind;
     const result = await foreman.execute({
       type: "ResolveInboxItem",
       itemId,
@@ -386,12 +443,19 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       ...rewrite,
       from: "slack",
     });
-    if (result.ok || where.channel === undefined) return;
-    await slack.postMessage({
-      channel: where.channel,
-      ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
-      text: renderDecisionRefusal(decision, result.error),
-    });
+    if (!result.ok) await refused(where, renderDecisionRefusal(decision, result.error, kind));
+  }
+
+  /** Resolve the conflict: its own command, which the Foreman takes only on a Ticket stopped on a repeated conflict. */
+  async function resolveConflict(itemId: string, where: { channel?: string | undefined; threadTs?: string | undefined }): Promise<void> {
+    const result = await foreman.execute({ type: "ResolveConflict", itemId, from: "slack" });
+    if (!result.ok) await refused(where, renderResolveConflictRefusal(result.error));
+  }
+
+  /** Says in the item's channel (and thread) why the Foreman refused the owner's choice. */
+  async function refused(where: { channel?: string | undefined; threadTs?: string | undefined }, text: string): Promise<void> {
+    if (where.channel === undefined) return;
+    await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text });
   }
 
   async function postToThread(order: OrderView, message: ConversationMessage): Promise<void> {
@@ -628,12 +692,13 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderAbandonRefusal(result.error) });
         return;
       }
-      const targetRepo = TARGET_REPO.exec(text)?.[1] ?? "";
-      const request = text.replace(TARGET_REPO, " ").replace(/\s+/g, " ").trim();
+      const repos = [...text.matchAll(TARGET_REPOS)].map((match) => match[1]!);
+      const request = text.replace(TARGET_REPOS, " ").replace(/\s+/g, " ").trim();
       const result = await foreman.execute({
         type: "StartOrder",
         request,
-        targetRepo,
+        // One repo (or none) goes as it always has; a repeated repo: makes one Order on all of them.
+        ...(repos.length > 1 ? { targetRepos: repos } : { targetRepo: repos[0] ?? "" }),
         slackThread: { channel: event.channel, threadTs },
       });
       if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderRefusal(result.error) });
@@ -668,10 +733,14 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
           return;
         }
         if (!(await fromOwner(event.user, "change", { channel: event.channel, threadTs: event.thread_ts }))) return;
+        const text = unescapeMrkdwn(event.text);
+        // Only a round proposing a Target Repo reads “accept repo” / “decline repo” as the decision on it.
+        const decision = proposedRepoOf(order) === undefined ? undefined : proposedRepoDecision(text);
         const result = await foreman.execute({
           type: "Answer",
           orderId: order.id,
-          text: unescapeMrkdwn(event.text),
+          text,
+          ...(decision !== undefined && { proposedRepo: decision }),
           from: "slack",
         });
         if (!result.ok) {
@@ -697,6 +766,10 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
       if (!(await fromOwner(click.userId, "change", click))) return;
       if (click.actionId === APPROVE_ACTION) {
         await decide("approve", click.value, click);
+        return;
+      }
+      if (click.actionId === RESOLVE_CONFLICT_ACTION) {
+        await resolveConflict(click.value, click);
         return;
       }
       const context: RejectContext = {
@@ -741,7 +814,7 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (!(await fromOwner(userId, "change", context))) return;
-      await decide("reject", context.itemId, context, comment, backTo);
+      await decide("reject", context.itemId, context, { comment, ...(backTo !== undefined && { backTo }) });
     },
     async onAnswerSubmitted({ privateMetadata, answer, userId }) {
       let context: AnswerContext;
@@ -769,7 +842,9 @@ export function createSlackSurface({ foreman, slack, factoryChannel, messageStor
         return;
       }
       if (!(await fromOwner(userId, "change", context))) return;
-      await decide("approve", context.itemId, context, undefined, undefined, { request, targetRepo });
+      // Several Target Repos are typed separated by commas; one is passed on as typed, as before.
+      const repos = targetRepo.split(",").map((repo) => repo.trim()).filter((repo) => repo !== "");
+      await decide("approve", context.itemId, context, { rewrite: { request, ...(repos.length > 1 ? { targetRepos: repos } : { targetRepo }) } });
     },
     stop: unsubscribe,
   };

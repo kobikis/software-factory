@@ -1,4 +1,4 @@
-import type { FinishCheckRequest } from "@software-factory/foreman";
+import type { CompanionApp, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -22,18 +22,27 @@ export interface Sandbox {
    */
   passDiff?(work: PassWork): Promise<PassChanges>;
   /**
-   * Runs one shell command, not an agent, in a sandbox of the Target Repo's
-   * image on `branch`, a throwaway branch cut from `baseBranch`, and then
+   * Runs one shell command, not an agent, in a sandbox of `command.image`
+   * on `branch`, a throwaway branch cut from `baseBranch`, and then
    * removes that branch and its worktree. The sandbox gets no secrets and no
    * mounts. Resolves with how the command ended; rejects when the sandbox
    * couldn't run it. Without it, the runner can't run tests.
    */
   runCommand?(command: SandboxCommand): Promise<SandboxCommandResult>;
+  /**
+   * At the factory's start, before any Run works again: stops and removes
+   * the sandboxes an earlier process of this factory left running (it was
+   * killed with its Runs at work), and only those. Never rejects. Without it,
+   * nothing is stopped.
+   */
+  stopLeftovers?(): Promise<void>;
 }
 
 /** A shell command to run in a sandbox, such as a Target Repo's tests. */
 export interface SandboxCommand {
   readonly targetRepo: string;
+  /** The Docker image the sandbox runs: the one the Target Repo's Runs start in now. */
+  readonly image: string;
   /** The throwaway branch the sandbox's worktree is on. */
   readonly branch: string;
   /** Where `branch` is cut from: the branch under test. */
@@ -80,8 +89,12 @@ export interface ClaudeCredential {
 }
 
 export interface SandboxInvocation {
+  /** The Run the turn is for, which its sandbox container is marked with. */
+  readonly runId?: string;
   /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
   readonly targetRepo: string;
+  /** The Docker image the sandbox runs: the one the Run started in, every turn (ADR-0018). */
+  readonly image: string;
   /** The named branch the agent's commits land on. */
   readonly branch: string;
   /** Where `branch` starts if it doesn't exist yet, e.g. the Order's Integration Branch. Default: the clone's HEAD. */
@@ -114,6 +127,14 @@ export interface SandboxInvocation {
    */
   readonly finishCheck?: FinishCheckRequest;
   /**
+   * An Implementer's Diff check rules, which the Stop hook checks the branch
+   * against `baseBranch` with before the tests, as the runner does after the
+   * turn. None: the hook makes no checks before the tests.
+   */
+  readonly diffCheck?: DiffCheckRules;
+  /** How many acceptance criteria the Ticket has: the hook checks the evidence map covers them. None or 0: no evidence check. */
+  readonly criteriaCount?: number;
+  /**
    * The host folder where the agent keeps evidence files, e.g. a Verifier's
    * screenshots: mounted into the sandbox and named by EVIDENCE_DIR there.
    */
@@ -124,6 +145,31 @@ export interface SandboxInvocation {
    * Claude Code with `--plugin-dir`. None: the Run has no library Skills.
    */
   readonly pluginDir?: string;
+  /**
+   * A conflict pass's first turn: the branch merged into the Run's branch with
+   * `git merge --no-commit` once the worktree is made, before the agent
+   * starts, conflicts left in place. Commits only that branch brings aren't
+   * reported as the turn's.
+   */
+  readonly mergeAtStart?: string;
+  /**
+   * A Verifier's Companion repos (#203): each is started in a sandbox of its
+   * own before the turn, from its branch (its default branch when it names
+   * none), in its own image, booted with its own Run Recipe's commands, and
+   * stopped when the turn ends. The turn's sandbox shares their network, so
+   * each Companion's app is on `localhost:<port>` there. One that doesn't
+   * come up fails the turn with `CompanionDown`, before the agent starts.
+   */
+  readonly companions?: readonly CompanionApp[];
+  /**
+   * Other repos the agent may read but never change (#204): before the turn,
+   * each is checked out on the host from its clone, at its commit, else its
+   * branch, else its default branch as its host has it now, and mounted
+   * read-only at `readOnlyRepoPath(repo)`; the copy is removed when the turn
+   * ends. One that can't be checked out fails the turn with
+   * `SandboxStartFailed`, before the agent starts.
+   */
+  readonly readOnlyRepos?: readonly ReadOnlyRepo[];
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
@@ -176,4 +222,15 @@ export class SandboxGatewayDown extends Error {
  */
 export class SandboxStartFailed extends Error {
   override readonly name = "SandboxStartFailed";
+}
+
+/**
+ * A Companion repo's app didn't come up for a Verifier's turn (#203): its Boot
+ * or Seed failed, or it didn't pass its health check and listen on its port
+ * in time. The turn never started its agent. The message names the Companion
+ * repo and ends with the end of its output. The runner fails the Run with it,
+ * as a failed attempt of the Verifying round.
+ */
+export class CompanionDown extends Error {
+  override readonly name = "CompanionDown";
 }

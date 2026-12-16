@@ -230,8 +230,11 @@ test("? lists every shortcut, grouped by where it works, from any page", async (
   await expect(overlay.getByRole("region", { name: "Inbox" }).getByRole("listitem")).toHaveCount(6);
   await expect(overlay.getByRole("region", { name: "Orders" }).getByRole("listitem").filter({ hasText: "Open the selected Order" })).toHaveCount(1);
   const inAField = overlay.getByRole("region", { name: "In a field" }).getByRole("listitem");
-  await expect(inAField.filter({ hasText: "⌘↵" })).toHaveCount(1);
-  await expect(inAField.filter({ hasText: "Send a message to the Assistant" })).toHaveCount(1);
+  // One field shortcut, the Assistant chat's keys, in every text box.
+  await expect(inAField).toHaveCount(1);
+  await expect(inAField).toContainText("Send what you typed (⇧↵ or Ctrl+↵ for a new line)");
+  await expect(inAField).toContainText("↵");
+  await expect(inAField.filter({ hasText: "⌘↵" })).toHaveCount(0);
 });
 
 test("while typing in a field only ⌘K works: no other shortcut fires, Ctrl+K included", async ({ page, baseURL }) => {

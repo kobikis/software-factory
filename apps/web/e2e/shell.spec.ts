@@ -52,11 +52,18 @@ test("the sidebar keeps the factory and the Assistant apart: Inbox, the Factory 
 
   const factory = nav.getByRole("group", { name: "Factory" });
   await expect(factory.getByRole("link")).toHaveText(["Orders", "Brain", "Factory settings"]);
-  // The factory-only parts are the Factory group's: the Target Repos and the monthly ceiling's meter.
-  await expect(factory.getByTestId("cost-card").getByRole("meter", { name: "Share of the monthly ceiling spent" })).toBeVisible();
   const assistant = nav.getByRole("group", { name: "Assistant" });
   await expect(assistant.getByRole("link")).toHaveText(["Assistant", "Assistant settings"]);
+  // The Target Repos and the monthly ceiling's meter sit at the bottom, below both groups.
+  await expect(nav.getByTestId("cost-card").getByRole("meter", { name: "Share of the monthly ceiling spent" })).toBeVisible();
+  await expect(factory.getByTestId("cost-card")).toHaveCount(0);
   await expect(assistant.getByTestId("cost-card")).toHaveCount(0);
+  const below = await nav.evaluate((element) => {
+    const card = element.querySelector("[data-testid=cost-card]")!;
+    const group = [...element.querySelectorAll("[role=group]")].at(-1)!;
+    return card.getBoundingClientRect().top >= group.getBoundingClientRect().bottom;
+  });
+  expect(below).toBe(true);
   // Inbox and General settings belong to neither side.
   await expect(factory.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
   await expect(assistant.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);

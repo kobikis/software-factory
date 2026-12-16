@@ -1,7 +1,7 @@
 "use client";
 
-import type { AssistantAccessEntry, AssistantLookupTool } from "@software-factory/foreman";
-import { ASSISTANT_LOOKUP_LABELS, ASSISTANT_LOOKUP_TOOLS, assistantActivityGroups, assistantActivityLine } from "@software-factory/foreman/client";
+import type { AssistantAccessEntry } from "@software-factory/foreman";
+import { assistantActivityFilter, assistantActivityFilters, assistantActivityGroups, assistantActivityLine } from "@software-factory/foreman/client";
 import { CircleAlert, RefreshCw } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -20,16 +20,17 @@ const readActivity = () => askAssistant<{ readonly entries: readonly AssistantAc
 /**
  * What the Assistant read (README "What the Assistant read"): every lookup it
  * made in the last 30 days, grouped by the Task (or heartbeat, or digest) it
- * was for, newest first, with a filter by tool, and one by Task (`?task=`,
+ * was for, newest first, with a filter by tool or MCP connection, and one by Task (`?task=`,
  * where each Task in the chat links). Each entry is the lookup's
  * shape, never what it read; Slack's `assistant activity` lists the latest
  * ten in the same words. The log lives with the Assistant: this asks for it
  * again whenever a Task ends, a notice arrives or the log is cleared.
  */
 export function AssistantActivity({ taskId }: { readonly taskId?: string | undefined }) {
-  const { assistantTasks, assistantNotices, assistantActivityClearedAt } = useForemanOrders();
+  const { assistantTasks, assistantNotices, assistantActivityClearedAt, mcpConnections } = useForemanOrders();
   const [loaded, setLoaded] = useState<Loaded | undefined>(undefined);
-  const [tool, setTool] = useState<AssistantLookupTool | "">("");
+  /** A lookup tool, `mcp:<connection>` for one MCP connection's calls, or "" for everything. */
+  const [tool, setTool] = useState("");
   const router = useRouter();
   const pathname = usePathname();
   const reload = useCallback(() => {
@@ -41,7 +42,11 @@ export function AssistantActivity({ taskId }: { readonly taskId?: string | undef
   useEffect(reload, [reload, ended, assistantNotices.length, assistantActivityClearedAt]);
 
   const entries = loaded && "entries" in loaded ? loaded.entries : [];
-  const groups = assistantActivityGroups(entries, assistantTasks, { tool: tool === "" ? undefined : tool, taskId });
+  const filters = assistantActivityFilters(
+    entries,
+    mcpConnections.map((connection) => connection.name),
+  );
+  const groups = assistantActivityGroups(entries, assistantTasks, { ...assistantActivityFilter(tool), taskId });
   const taskTitle = taskId === undefined ? undefined : `Task: ${assistantTasks.find((task) => task.id === taskId)?.text ?? taskId}`;
 
   return (
@@ -55,16 +60,16 @@ export function AssistantActivity({ taskId }: { readonly taskId?: string | undef
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Label className="flex-row items-center gap-2 font-normal">
-            Tool
+            Tool or connection
             <select
               value={tool}
-              onChange={(event) => setTool(event.target.value as AssistantLookupTool | "")}
+              onChange={(event) => setTool(event.target.value)}
               className="h-8 rounded-lg border border-input bg-background px-2 text-sm text-foreground"
             >
-              <option value="">All tools</option>
-              {ASSISTANT_LOOKUP_TOOLS.map((name) => (
-                <option key={name} value={name}>
-                  {ASSISTANT_LOOKUP_LABELS[name]}
+              <option value="">All tools and connections</option>
+              {filters.map((filter) => (
+                <option key={filter.value} value={filter.value}>
+                  {filter.label}
                 </option>
               ))}
             </select>
@@ -99,7 +104,9 @@ export function AssistantActivity({ taskId }: { readonly taskId?: string | undef
             ? "The Assistant hasn't looked anything up in the last 30 days."
             : taskId !== undefined && tool === ""
               ? "This Task looked nothing up (or its lookups were cleared)."
-              : "No lookups with that tool."}
+              : tool.startsWith("mcp:")
+                ? "No calls to that MCP connection."
+                : "No lookups with that tool."}
         </p>
       ) : (
         <ol aria-label="Lookups by Task" className="m-0 flex list-none flex-col gap-3 p-0">

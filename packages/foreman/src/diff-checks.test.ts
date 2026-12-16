@@ -208,13 +208,27 @@ describe("the Diff check", () => {
   it(`gives up after ${MAX_ATTEMPTS} failed attempts like any other failure`, async () => {
     const { ports, ticket, finishPass, foreman } = await building();
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      await finishPass(SKIPPED);
-      await finishPass(SKIPPED);
+      // Each attempt's finding is in another file: the same one twice in a row would stop the Ticket early.
+      const failing: DiffCheckResult = { files: 1, findings: [{ ...SKIPPED.findings[0]!, path: `src/attempt-${attempt}.test.ts` }] };
+      await finishPass(failing);
+      await finishPass(failing);
       if (attempt < MAX_ATTEMPTS) await ports.clock.advance(10 * 60_000);
     }
 
     expect(ticket().state).toBe("Failed");
     expect(foreman.inbox().map((item) => item.kind)).toContain("FailedTicket");
+  });
+
+  it("stops after the second attempt when both fail on the same finding", async () => {
+    const { ports, ticket, finishPass, foreman } = await building();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await finishPass(SKIPPED);
+      await finishPass(SKIPPED);
+      if (attempt < 2) await ports.clock.advance(10 * 60_000);
+    }
+
+    expect(ticket().state).toBe("Failed");
+    expect(foreman.inbox().find((item) => item.kind === "FailedTicket")).toMatchObject({ repeated: { kind: "diffCheck" } });
   });
 });
 

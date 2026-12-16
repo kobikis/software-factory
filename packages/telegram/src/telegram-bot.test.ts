@@ -116,6 +116,16 @@ describe("the digest, urgent news and approvals come to the owner's chat", () =>
     expect(unpaired.toOwner()).toEqual([expect.stringContaining("isn't paired")]);
   });
 
+  it("sends the factory's one-off notice as the Assistant's word, neither digest nor alarm", async () => {
+    const { foreman, telegram, toOwner } = await factory();
+    telegram.message(OWNER, "/help");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+
+    await foreman.postAssistantNotice("Google may still list the old grant.");
+
+    await vi.waitFor(() => expect(toOwner().slice(1)).toEqual(["From the Assistant: Google may still list the old grant."]));
+  });
+
   it("puts each proposal in the chat with buttons, and the owner's press decides it on every Surface", async () => {
     const { ports, foreman, telegram, items } = await factory();
     telegram.message(OWNER, "Reply to Dana");
@@ -182,6 +192,29 @@ describe("the digest, urgent news and approvals come to the owner's chat", () =>
         text: `${item.title}\nDismissed. Resolved in the UI.`,
       }),
     );
+  });
+});
+
+describe("an Order suggestion on several Target Repos", () => {
+  it("names every repo, and Start Order starts one Order on all of them", async () => {
+    const { ports, foreman, telegram, items } = await factory();
+    const repos = ["kobikis/turncall-builder-api", "kobikis/turncall-builder-web"] as const;
+    telegram.message(OWNER, `suggest an Order: Add a CSV export repo:${repos[0]} repo:${repos[1]}`);
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    // The Assistant's canned runtime turns the repeated repo: into one suggestion (packages/assistant); this is what it reports.
+    await ports.assistant.suggestOrder(ports.assistant.tasks[0]!.taskId, "s1", { request: "Add a CSV export", targetRepo: repos[0], targetRepos: repos, reason: "You asked." });
+    const item = items("OrderSuggestion")[0]!;
+
+    const proposal = await vi.waitFor(() => {
+      const found = telegram.messages(OWNER.id).find((message) => message.buttons !== undefined);
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(proposal.text).toContain(`Request: Add a CSV export\nTarget Repos: ${repos.join(", ")}\nWhy: You asked.`);
+
+    telegram.press(OWNER, proposal.messageId, `approve:${item.id}`);
+
+    await vi.waitFor(() => expect(foreman.orders()).toEqual([expect.objectContaining({ request: "Add a CSV export", targetRepos: repos })]));
   });
 });
 
@@ -328,6 +361,24 @@ describe("the owner's schedules, from Telegram", () => {
     await vi.waitFor(() => expect(toOwner()).toContain("Running schedule #1: check flight prices TLV to BKK"));
     await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "From $800 round trip.");
     await vi.waitFor(() => expect(toOwner()).toContain("Assistant: From $800 round trip."));
+  });
+
+  it("answers each run of a schedule made in the UI with Send to Telegram in the chat, and keeps the rest of the UI's schedules out of it", async () => {
+    const { ports, foreman, telegram, toOwner } = await factory();
+    // The owner has talked to the bot before (`schedules`), so it may message them.
+    telegram.message(OWNER, "schedules");
+    await vi.waitFor(() => expect(toOwner()).toHaveLength(1));
+    await foreman.execute({ type: "CreateSchedule", text: "Check fares", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "telegram" });
+    await foreman.execute({ type: "CreateSchedule", text: "Calendar", rule: { kind: "daily", time: "08:00" }, from: "ui" });
+    await foreman.execute({ type: "CreateSchedule", text: "Digest", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "slack" });
+
+    await ports.clock.advance(24 * HOUR);
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(3));
+    for (const task of ports.assistant.tasks) await ports.assistant.answer(task.taskId, `Answer to ${task.text}`);
+
+    await vi.waitFor(() => expect(toOwner()).toContain("Assistant: Answer to Check fares"));
+    expect(toOwner()).toContain("Running schedule #1: Check fares");
+    expect(toOwner().join("\n")).not.toMatch(/Calendar|Digest/);
   });
 
   it("lists, pauses, resumes and deletes schedules, and takes /schedule as Telegram sends a command", async () => {

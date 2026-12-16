@@ -6,18 +6,16 @@ import { recordConnection } from "./connection-changes";
 import {
   assistantModelState,
   effectiveEnv,
-  googleState,
   resolveConnections,
   slackState,
   telegramState,
-  type GoogleStateFacts,
   type ResolvedConnections,
   type SlackStateOptions,
 } from "./connections";
 
 /** Every card's state at once, as the factory works them out at start. */
-function connectionStates(resolved: ResolvedConnections, options: SlackStateOptions & { google?: GoogleStateFacts } = {}) {
-  return [slackState(resolved, options), googleState(resolved["google-assistant"], options.google), assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings })];
+function connectionStates(resolved: ResolvedConnections, options: SlackStateOptions = {}) {
+  return [slackState(resolved, options), assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings })];
 }
 
 const SLACK_ENV = { SLACK_BOT_TOKEN: "xoxb-env-bot", SLACK_APP_TOKEN: "xapp-env-app", SLACK_FACTORY_CHANNEL: "CENV" };
@@ -28,12 +26,11 @@ describe("where each connection's values come from", () => {
 
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "not-connected" },
-      { name: "google-assistant", state: "not-connected" },
       { name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } },
     ]);
   });
 
-  it("shows today's env values as from-env, naming the variables but never their values", async () => {
+  it("shows today's env values as from-env, naming the variables but never their values, and no card for the retired Google for the Assistant's (spec #225)", async () => {
     const resolved = await resolveConnections(
       {
         ...SLACK_ENV,
@@ -52,12 +49,6 @@ describe("where each connection's values come from", () => {
         state: "from-env",
         details: { channel: "CENV" },
         envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
-      },
-      {
-        name: "google-assistant",
-        state: "from-env",
-        details: {},
-        envVariables: ["ASSISTANT_GOOGLE_CLIENT_ID", "ASSISTANT_GOOGLE_CLIENT_SECRET", "ASSISTANT_GOOGLE_REFRESH_TOKEN"],
       },
       {
         name: "assistant-model",
@@ -100,7 +91,6 @@ describe("where each connection's values come from", () => {
     });
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "connected", details: { channel: "CKEYCHAIN" } },
-      { name: "google-assistant", state: "not-connected" },
       { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } },
     ]);
   });
@@ -175,7 +165,7 @@ describe("where each connection's values come from", () => {
   it("takes the Assistant's Console API key from the env file only, and says so", async () => {
     const resolved = await resolveConnections({ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-api03-env" }, new InMemoryConnectionSecrets());
 
-    expect(connectionStates(resolved)[2]).toEqual({
+    expect(connectionStates(resolved)[1]).toEqual({
       name: "assistant-model",
       state: "from-env",
       details: { runtime: "agent-sdk", isolation: "process", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
@@ -184,7 +174,7 @@ describe("where each connection's values come from", () => {
   });
 
   it("needs attention when the Keychain holds only some of a connection's values, or can't be read", async () => {
-    const secrets = new InMemoryConnectionSecrets({ "google-assistant-refresh": "1//keychain-refresh" });
+    const secrets = new InMemoryConnectionSecrets({ "slack-bot": "xoxb-keychain-bot" });
     const locked = {
       read: async () => {
         throw new Error("Couldn't read slack-bot from the Keychain (security exit 51): User interaction is not allowed.");
@@ -195,8 +185,8 @@ describe("where each connection's values come from", () => {
 
     const [partial, unreadable] = await Promise.all([resolveConnections({}, secrets), resolveConnections({}, locked)]);
 
-    expect(connectionStates(partial)[1]).toEqual({
-      name: "google-assistant",
+    expect(connectionStates(partial)[0]).toEqual({
+      name: "slack",
       state: "needs-attention",
       problem: "The Keychain holds only some of its values. Connect it again.",
     });
@@ -207,12 +197,11 @@ describe("where each connection's values come from", () => {
     });
   });
 
-  it("shows the fake Slack and the demo connectors as set in the env file", async () => {
+  it("shows the fake Slack as set in the env file", async () => {
     const resolved = await resolveConnections({ FACTORY_FAKE_SLACK: "1", ASSISTANT_CONNECTORS: "demo", ASSISTANT_RUNTIME: "canned" }, new InMemoryConnectionSecrets());
 
     expect(connectionStates(resolved, { fakeSlackChannel: "CFACTORY" })).toEqual([
       { name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" }, envVariables: ["FACTORY_FAKE_SLACK"] },
-      { name: "google-assistant", state: "from-env", details: { demo: true }, envVariables: ["ASSISTANT_CONNECTORS"] },
       { name: "assistant-model", state: "from-env", details: { runtime: "canned", isolation: "process" }, envVariables: ["ASSISTANT_RUNTIME"] },
     ]);
   });
@@ -235,76 +224,6 @@ describe("where each connection's values come from", () => {
       name: "slack",
       state: "connected",
       details: { workspace: "Acme", bot: "factory", channel: "#factory" },
-    });
-  });
-
-  describe("Google for the Assistant", () => {
-    const CLIENT = { "google-assistant-client-id": "1234-abc.apps.googleusercontent.com", "google-assistant-client-secret": "GOCSPX-keychain" } as const;
-    const GRANT = {
-      account: "owner@example.com",
-      scopes: ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/drive.readonly"],
-      grantedAt: "2026-12-04T10:00:00.000Z",
-    };
-
-    it("is not connected yet, with its client saved, until the owner connects it", async () => {
-      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets(CLIENT));
-
-      expect(connectionStates(resolved, { google: { testing: true } })[1]).toEqual({
-        name: "google-assistant",
-        state: "not-connected",
-        details: { client: true, testing: true },
-      });
-    });
-
-    it("is connected as the account that gave the grant, with its read-only scopes and, in Testing, when the grant ends", async () => {
-      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
-
-      expect(connectionStates(resolved, { google: { grant: GRANT, testing: true, assistantConnectors: "connected" } })[1]).toEqual({
-        name: "google-assistant",
-        state: "connected",
-        details: { account: "owner@example.com", scopes: GRANT.scopes, client: true, testing: true, expiresAt: "2026-12-11T10:00:00.000Z" },
-      });
-      expect(connectionStates(resolved, { google: { grant: GRANT } })[1]).toMatchObject({ state: "connected", details: { account: "owner@example.com" } });
-      expect(connectionStates(resolved, { google: { grant: GRANT } })[1]!.details).not.toHaveProperty("expiresAt");
-    });
-
-    it("needs attention once the Assistant says Google refused its token, keeping who it was", async () => {
-      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
-
-      expect(connectionStates(resolved, { google: { grant: GRANT, assistantConnectors: "refused" } })[1]).toEqual({
-        name: "google-assistant",
-        state: "needs-attention",
-        details: { account: "owner@example.com", scopes: GRANT.scopes, client: true },
-        problem: "Google refused the Assistant's access: the grant was revoked or has expired. Reconnect to give it a new one.",
-      });
-    });
-
-    it("needs attention, saying why, when the Assistant isn't connected because its Assistant gateway is down", async () => {
-      const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLIENT, "google-assistant-refresh": "1//keychain-refresh" }));
-
-      expect(connectionStates(resolved, { google: { grant: GRANT, assistantConnectors: "not-connected", assistantConnectorsReason: "gateway-down" } })[1]).toEqual({
-        name: "google-assistant",
-        state: "needs-attention",
-        details: { account: "owner@example.com", scopes: GRANT.scopes, client: true },
-        problem:
-          "The Assistant gateway, which holds its Google token, isn't running, so the Assistant can't read Gmail, Calendar or Drive. It starts again with the Assistant's next Task; if this keeps happening, the server log says why.",
-      });
-      const env = { ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com", ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env" };
-      const fromEnv = await resolveConnections(env, new InMemoryConnectionSecrets());
-      expect(connectionStates(fromEnv, { google: { assistantConnectors: "not-connected", assistantConnectorsReason: "gateway-down" } })[1]).toMatchObject({
-        state: "from-env",
-        problem: expect.stringMatching(/^The Assistant gateway, which holds its Google token, isn't running/),
-      });
-    });
-
-    it("says when Google refuses the env file's token, which only the env file can fix", async () => {
-      const env = { ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com", ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env", ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env" };
-      const resolved = await resolveConnections(env, new InMemoryConnectionSecrets());
-
-      expect(connectionStates(resolved, { google: { assistantConnectors: "refused" } })[1]).toMatchObject({
-        state: "from-env",
-        problem: "Google refused the Assistant's token from the env file: the grant was revoked or has expired. Put a new one there.",
-      });
     });
   });
 
@@ -342,7 +261,7 @@ describe("where each connection's values come from", () => {
     expect(effective.SLACK_BOT_TOKEN).toBe("xoxb-keychain-bot");
     // Its token goes to its Assistant gateway; the Assistant's process gets the gateway's address and key, and nothing of Slack's.
     const gateway = gatewayConfigFromEnv(effective, "sf-gateway-test-key");
-    expect(gateway).toEqual({ holds: { google: false, claude: "oauth-token" }, config: { key: "sf-gateway-test-key", claude: { kind: "oauth-token", value: "sk-ant-oat01-keychain" } } });
+    expect(gateway).toEqual({ holds: { claude: "oauth-token" }, config: { key: "sf-gateway-test-key", claude: { kind: "oauth-token", value: "sk-ant-oat01-keychain" } } });
     expect(assistantProcessEnv(effective, "/data", { holds: gateway!.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" })).toEqual({
       PATH: "/usr/bin",
       ASSISTANT_MODEL: "claude-sonnet-5-5",
@@ -363,7 +282,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     const resolved = await resolveConnections({}, secrets);
 
     expect(assistantProcessEnv(effectiveEnv({}, resolved), "/data")).toMatchObject({ ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
-    expect(connectionStates(resolved)[2]).toEqual({
+    expect(connectionStates(resolved)[1]).toEqual({
       name: "assistant-model",
       state: "connected",
       details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
@@ -377,7 +296,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     const resolved = await resolveConnections(env, secrets);
 
     expect(assistantProcessEnv(effectiveEnv(env, resolved), "/data")).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
-    expect(connectionStates(resolved)[2]).toEqual({
+    expect(connectionStates(resolved)[1]).toEqual({
       name: "assistant-model",
       state: "connected",
       details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"] },
@@ -393,7 +312,7 @@ describe("the Assistant's Claude model and Task budget", () => {
     const started = assistantProcessEnv(effectiveEnv(env, resolved), "/data");
     expect(started.ASSISTANT_MODEL).toBeUndefined();
     expect(started.ASSISTANT_TASK_BUDGET_USD).toBe("3");
-    expect(connectionStates(resolved)[2]).toEqual({
+    expect(connectionStates(resolved)[1]).toEqual({
       name: "assistant-model",
       state: "from-env",
       details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 3, settingsFromEnv: ["ASSISTANT_TASK_BUDGET_USD"] },
@@ -406,7 +325,7 @@ describe("the Assistant's Claude model and Task budget", () => {
 
     const resolved = await resolveConnections(env, new InMemoryConnectionSecrets(CLAUDE));
 
-    expect(connectionStates(resolved)[2]).toEqual({
+    expect(connectionStates(resolved)[1]).toEqual({
       name: "assistant-model",
       state: "needs-attention",
       details: {
@@ -445,8 +364,8 @@ describe("the Assistant's Claude model and Task budget", () => {
       resolveConnections({}, new InMemoryConnectionSecrets({ "assistant-model-id": "claude-opus-5-5" })),
     ]);
 
-    expect(connectionStates(unset)[2]).toEqual({ name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } });
-    expect(connectionStates(set)[2]).toEqual({
+    expect(connectionStates(unset)[1]).toEqual({ name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } });
+    expect(connectionStates(set)[1]).toEqual({
       name: "assistant-model",
       state: "not-connected",
       details: { runtime: "canned", isolation: "process", model: "claude-opus-5-5", taskBudgetUsd: 1 },
@@ -504,9 +423,6 @@ describe("no secret leaves the server's connectors", () => {
     const planted = {
       env: { SLACK_BOT_TOKEN: "xoxb-PLANTED-env-bot", SLACK_APP_TOKEN: "xapp-PLANTED-env-app", SLACK_FACTORY_CHANNEL: "CPLANTED" },
       keychain: {
-        "google-assistant-client-id": "PLANTED-client-id",
-        "google-assistant-client-secret": "PLANTED-client-secret",
-        "google-assistant-refresh": "PLANTED-refresh-token",
         "assistant-runtime": "agent-sdk",
         "assistant-claude-token": "PLANTED-claude-token",
       },
@@ -526,7 +442,7 @@ describe("no secret leaves the server's connectors", () => {
     for (const state of connectionStates(resolved, { slackProblem: "Slack refused to connect. The server log says why." })) await recordConnection(foreman, state, "start");
     await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
 
-    expect(events.filter((event) => event.type === "ConnectionChanged")).toHaveLength(3);
+    expect(events.filter((event) => event.type === "ConnectionChanged")).toHaveLength(2);
     const brain = await Promise.all((await ports.brainStore.list("")).map((path) => ports.brainStore.read(path)));
     const everything = JSON.stringify({
       events,

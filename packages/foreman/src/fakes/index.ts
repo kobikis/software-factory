@@ -1,12 +1,19 @@
 import type {
   AgentRunner,
+  AssistantMcpConnection,
+  AssistantMcpRefreshTokenRenewal,
+  AssistantMcpSignInRefused,
+  AssistantMcpToolsResult,
+  HostResolver,
+  ClaudeAccountCheck,
+  ClaudeAccountCheckResult,
   AssistantHeartbeatReport,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
   AssistantGitHubWriteRequest,
+  AssistantMcpCallRequest,
   AssistantAccessEntry,
-  AssistantConnectorState,
   AssistantGitHubState,
   AssistantOrderSuggestion,
   AssistantOutboundAction,
@@ -43,15 +50,19 @@ import type {
   NewPullRequest,
   NewTicket,
   PlanLimit,
+  ClaudeAccountRefusal,
+  ClaudeAccountRefusalKind,
   NewRepo,
   ProposedBranch,
   PullRequest,
+  PullRequestChecks,
   RepoDoc,
   RepoDocs,
   Repo,
   RepoHost,
   TestRunRequest,
   TestRunResult,
+  RepoFileEntry,
   RepoPullRequest,
   ReattachedRun,
   ResumedTurn,
@@ -74,19 +85,30 @@ import type {
   SkillFetch,
   SkillFile,
   SkillSource,
+  PruneImagesRequest,
+  RepoImageBuildOptions,
+  RepoImageRequest,
+  SandboxImageBuild,
+  SandboxImages,
 } from "../ports/index.ts";
+import { ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_BUILD_TIMEOUT_MS } from "../ports/sandbox-images.ts";
+import { duration } from "../retries.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
 import { SUPERVISOR_CHECKS, type SupervisorScores } from "../supervisor-policy.ts";
 import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
+import type { AssistantMcpToolDrift, McpToolDefinition } from "../ports/assistant.ts";
+import { mcpToolDrift } from "../mcp-connections.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
+import { crossRepoTicket } from "../ticket-ids.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
+import { FakeOAuthHttp } from "./fake-oauth-server.ts";
 import {
   assertBrainChange,
   assertBrainFilePath,
@@ -170,13 +192,27 @@ export class InMemoryEventLog implements EventLog {
   }
 }
 
+export interface InMemoryTrackerOptions {
+  /**
+   * Other repos' trackers, for a blocker written `owner/name#n`. Without it
+   * this tracker stands in for every repo (as the fakes' one shared tracker
+   * does), so `n` is one of its own Tickets.
+   */
+  readonly repos?: (repo: string) => Tracker | undefined;
+}
+
 export class InMemoryTracker implements Tracker {
   readonly #tickets = new Map<string, MutableTicket>();
   readonly #comments = new Map<string, TicketComment[]>();
   readonly #pullRequests: PullRequest[] = [];
+  readonly #repos: InMemoryTrackerOptions["repos"];
+
+  constructor(options: InMemoryTrackerOptions = {}) {
+    this.#repos = options.repos;
+  }
 
   async createTicket(input: NewTicket): Promise<Ticket> {
-    for (const blockerId of input.blockedBy ?? []) this.#require(blockerId);
+    for (const blockerId of input.blockedBy ?? []) await this.#requireBlocker(blockerId);
     const ticket: MutableTicket = {
       id: String(this.#tickets.size + 1),
       title: input.title,
@@ -198,13 +234,16 @@ export class InMemoryTracker implements Tracker {
   }
   async frontier(filter: TicketFilter = {}): Promise<readonly Ticket[]> {
     const open = await this.listTickets({ ...filter, state: "open" });
-    return open.filter((ticket) =>
-      ticket.blockedBy.every((blockerId) => this.#tickets.get(blockerId)?.state === "closed"),
-    );
+    const frontier: Ticket[] = [];
+    for (const ticket of open) {
+      const states = await Promise.all(ticket.blockedBy.map(async (blockerId) => (await this.#blocker(blockerId))?.state));
+      if (states.every((state) => state === "closed")) frontier.push(ticket);
+    }
+    return frontier;
   }
   async addBlocker(id: string, blockerId: string): Promise<void> {
     const ticket = this.#require(id);
-    this.#require(blockerId);
+    await this.#requireBlocker(blockerId);
     if (!ticket.blockedBy.includes(blockerId)) ticket.blockedBy.push(blockerId);
   }
   async addLabels(id: string, labels: readonly string[]): Promise<void> {
@@ -261,6 +300,16 @@ export class InMemoryTracker implements Tracker {
     if (!ticket) throw new Error(`No Ticket ${id}`);
     return ticket;
   }
+  /** A blocker of this repo, or of another (`owner/name#n`) through its tracker. */
+  async #blocker(id: string): Promise<Pick<Ticket, "state"> | undefined> {
+    const elsewhere = crossRepoTicket(id);
+    if (elsewhere === undefined) return this.#tickets.get(id);
+    if (this.#repos === undefined) return this.#tickets.get(elsewhere.id);
+    return this.#repos(elsewhere.repo)?.getTicket(elsewhere.id);
+  }
+  async #requireBlocker(id: string): Promise<void> {
+    if ((await this.#blocker(id)) === undefined) throw new Error(`No Ticket ${id}`);
+  }
 }
 
 type MutableTicket = { -readonly [K in keyof Ticket]: Ticket[K] } & { labels: string[]; blockedBy: string[] };
@@ -307,6 +356,22 @@ export class InMemoryRepo implements Repo {
     return this.#merge(targetRepo, { from: this.defaultBranch, into, message });
   }
 
+  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome> {
+    this.#tip(targetRepo, branch);
+    return this.#merge(targetRepo, { from: onto, into: branch, message });
+  }
+
+  /**
+   * Stands in for an agent's resolved merge in a conflict pass: commits
+   * `files` (the resolution, path to whole content) on `branch` as a merge
+   * commit whose second parent is `from`'s tip. Returns the sha.
+   */
+  resolveMerge(targetRepo: string, branch: string, from: string, subject: string, files: Readonly<Record<string, string>>): string {
+    const sha = this.#add(targetRepo, subject, [this.#tip(targetRepo, branch), this.#tip(targetRepo, from)], files);
+    this.#repo(targetRepo).branches.set(branch, sha);
+    return sha;
+  }
+
   /**
    * Lands `branch` on the default branch, as the host does when a pull request
    * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
@@ -339,11 +404,11 @@ export class InMemoryRepo implements Repo {
     return { merged: true, commit: merge, commits: commits.map(({ sha, subject }) => ({ sha, subject })) };
   }
 
-  async log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]> {
-    const { branches } = this.#repo(targetRepo);
-    const tip = branches.get(branch);
+  async log(targetRepo: string, branch: string, base: string = this.defaultBranch): Promise<readonly CommitSummary[]> {
+    const from = this.#tip(targetRepo, base);
+    const tip = this.#repo(targetRepo).branches.get(branch);
     if (tip === undefined) return [];
-    return this.#only(targetRepo, tip, branches.get(this.defaultBranch)!)
+    return this.#only(targetRepo, tip, from)
       .filter((commit) => commit.parents.length < 2)
       .map(({ sha, subject }) => ({ sha, subject }));
   }
@@ -353,6 +418,10 @@ export class InMemoryRepo implements Repo {
     await this.createBranch(targetRepo, change.branch);
     const sha = await this.commit(targetRepo, change.branch, change.message, change.files);
     return { sha, subject: change.message.split("\n")[0]! };
+  }
+
+  async tip(targetRepo: string, branch: string): Promise<string | undefined> {
+    return this.tipOf(targetRepo, branch);
   }
 
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
@@ -371,6 +440,11 @@ export class InMemoryRepo implements Repo {
     const deleted = [...branches.keys()].filter((branch) => branch.startsWith(`${prefix}/`));
     for (const branch of deleted) branches.delete(branch);
     return { deleted, failed: [] };
+  }
+
+  /** The branch's tip sha, or undefined if there's no such branch. */
+  tipOf(targetRepo: string, branch: string): string | undefined {
+    return this.#repo(targetRepo).branches.get(branch);
   }
 
   /** Every branch the Target Repo has, sorted, for tests to look at. */
@@ -586,6 +660,10 @@ export class InMemoryRepoHost implements RepoHost {
   readonly #unmergeable = new Map<string, string>();
   readonly #checks = new Map<string, readonly Check[]>();
   readonly #ci = new Map<string, readonly Check[]>();
+  /** Repos whose host says which commit it read the Checks on, as GitHub does. */
+  readonly #reportsHeads = new Set<string>();
+  /** The commit each pull request's Checks are read on, by `repo#number`, where its host says. */
+  readonly #heads = new Map<string, string>();
   readonly #repo: InMemoryRepo | undefined;
   readonly pullRequests: FakePullRequest[] = [];
   /** Repos that don't exist on the host until created, by name or by `prefix*`. Every other repo exists. */
@@ -723,6 +801,11 @@ export class InMemoryRepoHost implements RepoHost {
     // An onboarded repo's Run Recipe says how to boot its app, as Onboarding asks.
     return path === ONBOARDING_FILES.runRecipe ? cannedRunRecipe(targetRepo) : "";
   }
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    const files = [...(this.#files.get(targetRepo) ?? new Set(Object.values(ONBOARDING_FILES)))];
+    const listed = files.filter((file) => paths.some((path) => file === path || file.startsWith(`${path.replace(/\/+$/, "")}/`))).sort();
+    return Promise.all(listed.map(async (path) => ({ path, blob: fakeHash((await this.readFile(targetRepo, path)) ?? "") })));
+  }
   /** Makes merging the pull request fail with `reason`, as a conflict or branch protection would. */
   refuseMerge(number: string, reason: string): void {
     this.#unmergeable.set(number, reason);
@@ -734,14 +817,62 @@ export class InMemoryRepoHost implements RepoHost {
   setCi(targetRepo: string, checks: readonly Check[]): void {
     this.#ci.set(targetRepo, checks);
   }
-  /** Sets the Checks the host reports on the pull request's latest push, e.g. once CI has finished. */
-  setChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
-    this.#require(targetRepo, number);
-    this.#checks.set(`${targetRepo}#${number}`, checks);
+  /**
+   * Makes the repo's host say which commit it read a pull request's Checks
+   * on, as GitHub does: the branch's tip at the latest push, unless
+   * `setChecks` says otherwise. The merge Gate then gives each push a settle
+   * window, since such a host registers CI late.
+   */
+  reportHeads(targetRepo: string): void {
+    this.#reportsHeads.add(targetRepo);
   }
-  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+  /**
+   * Sets the Checks the host reports on the pull request's latest push, e.g.
+   * once CI has finished; with `head`, as read on that commit instead (say,
+   * the one before the push, when the host hasn't caught up with it yet).
+   */
+  setChecks(targetRepo: string, number: string, checks: readonly Check[], head?: string): void {
+    const pr = this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}`, checks);
+    this.#setHead(targetRepo, number, head ?? this.#tipOf(targetRepo, pr.branch));
+  }
+  async checks(targetRepo: string, number: string): Promise<PullRequestChecks> {
     this.#require(targetRepo, number);
-    return this.#checks.get(`${targetRepo}#${number}`) ?? [];
+    const head = this.#heads.get(`${targetRepo}#${number}`);
+    return { checks: this.#checks.get(`${targetRepo}#${number}`) ?? [], ...(head !== undefined && { head }) };
+  }
+  /**
+   * Gives the repo CI on its default branch: every merged pull request's
+   * merge commit starts its Checks there as `checks` (typically pending),
+   * such as an image publish. Without it a merge has none.
+   */
+  setPostMergeCi(targetRepo: string, checks: readonly Check[]): void {
+    this.#ci.set(`${targetRepo}@main`, checks);
+  }
+  /** Sets the Checks the host reports on main after the pull request merged, e.g. once its publish finished. */
+  setPostMergeChecks(targetRepo: string, number: string, checks: readonly Check[]): void {
+    this.#require(targetRepo, number);
+    this.#checks.set(`${targetRepo}#${number}@main`, checks);
+  }
+  async postMergeChecks(targetRepo: string, number: string): Promise<PullRequestChecks> {
+    const pr = this.#require(targetRepo, number);
+    if (pr.state !== "merged" || pr.delivered) return { checks: [] };
+    const head = this.#heads.get(`${targetRepo}#${number}@main`);
+    return { checks: this.#checks.get(`${targetRepo}#${number}@main`) ?? [], ...(head !== undefined && { head }) };
+  }
+  /** A merge starts the repo's CI on main, on the merge commit (which a host that says reports as its head). */
+  #merged(targetRepo: string, number: string): void {
+    this.#checks.set(`${targetRepo}#${number}@main`, this.#ci.get(`${targetRepo}@main`) ?? []);
+    const commit = this.#tipOf(targetRepo, "main");
+    if (this.#reportsHeads.has(targetRepo) && commit !== undefined) this.#heads.set(`${targetRepo}#${number}@main`, commit);
+  }
+  #tipOf(targetRepo: string, branch: string): string | undefined {
+    return this.#repo?.tipOf(targetRepo, branch);
+  }
+  #setHead(targetRepo: string, number: string, head: string | undefined): void {
+    const key = `${targetRepo}#${number}`;
+    if (this.#reportsHeads.has(targetRepo) && head !== undefined) this.#heads.set(key, head);
+    else this.#heads.delete(key);
   }
   /**
    * A pull request's size, as GitHub counts it: what its branch changed since
@@ -770,12 +901,14 @@ export class InMemoryRepoHost implements RepoHost {
       open.pushes += 1;
       open.body = input.body;
       this.#checks.set(`${input.targetRepo}#${open.number}`, ci);
+      this.#setHead(input.targetRepo, open.number, this.#tipOf(input.targetRepo, input.branch));
       return { number: open.number, url: open.url };
     }
     const number = String(this.pullRequests.length + 1);
     const url = `memory://${input.targetRepo}/pull/${number}`;
     this.pullRequests.push({ ...input, number, url, state: "open", pushes: 1 });
     this.#checks.set(`${input.targetRepo}#${number}`, ci);
+    this.#setHead(input.targetRepo, number, this.#tipOf(input.targetRepo, input.branch));
     return { number, url };
   }
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {
@@ -787,6 +920,7 @@ export class InMemoryRepoHost implements RepoHost {
     if (refusal !== undefined) throw new Error(refusal);
     pr.state = "merged";
     this.#repo?.landOnDefault(targetRepo, pr.branch);
+    this.#merged(targetRepo, number);
   }
   async isMerged(targetRepo: string, number: string): Promise<boolean> {
     return this.#require(targetRepo, number).state === "merged";
@@ -1080,6 +1214,14 @@ export class ScriptedAgentRunner implements AgentRunner {
     this.replies.push({ runId, reply });
     if (turn.secrets !== undefined) this.turnSecrets.push({ runId, secrets: { ...turn.secrets } });
   }
+  /** Every finished Run the Foreman continued, in order, with the prompt it continued with. */
+  readonly continued: { readonly runId: string; readonly prompt: string }[] = [];
+  async continueRun(runId: string, prompt: string): Promise<void> {
+    const run = this.#require(runId);
+    if (run.state !== "Finished") throw new Error(`Run ${runId} is ${run.state}, not finished`);
+    run.state = "Running";
+    this.continued.push({ runId, prompt });
+  }
   async stopRun(runId: string): Promise<void> {
     const run = this.#require(runId);
     if (run.state === "Running" || run.state === "WaitingOnOwner") run.state = "Stopped";
@@ -1129,6 +1271,14 @@ export class ScriptedAgentRunner implements AgentRunner {
    */
   restart(): void {
     for (const run of this.#runs.values()) if (run.state === "Running") run.state = "Lost";
+  }
+  /** What stopping the leftover sandboxes does, as a test sets it: by default, nothing to stop. */
+  leftoverSandboxes: () => Promise<void> = async () => {};
+  /** How many times the Foreman stopped the leftover sandboxes. */
+  leftoverStops = 0;
+  async stopLeftoverSandboxes(): Promise<void> {
+    this.leftoverStops += 1;
+    await this.leftoverSandboxes();
   }
   /** Every test run asked for, in order; each stays running until a test ends it with `finishTests`. */
   readonly testRuns: { readonly request: TestRunRequest; ended: boolean; readonly onResult: (result: TestRunResult) => Promise<void> }[] = [];
@@ -1191,6 +1341,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   }
   fail(runId: string, reason: string, planLimit?: PlanLimit): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, ...(planLimit && { planLimit }) }, "Failed");
+  }
+  /** Claude's account refuses the Run's work (credit ran out, or the credential was refused): it fails with `account`. */
+  refuse(runId: string, account: ClaudeAccountRefusal): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, reason: account.message, account }, "Failed");
   }
   /** The runner fails the Run for a reason a retry can't fix (`retry: false`). */
   failWithoutRetry(runId: string, reason: string): Promise<void> {
@@ -1369,7 +1523,22 @@ export const CANNED_SPEC = [
   "- [ ] An end-to-end test covers the main path",
 ].join("\n");
 
-/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out. */
+/** The canned spec for an Order on `repos`: for several, with the merge order its spec Gate shows (the first repo first). */
+export function cannedSpec(repos: readonly string[]): string {
+  if (repos.length < 2) return CANNED_SPEC;
+  return [
+    CANNED_SPEC,
+    "",
+    "## Merge order",
+    ...repos.map((repo, index) =>
+      index === 0
+        ? `${index + 1}. ${repo}: its change is backward compatible, so it is safe on its own.`
+        : `${index + 1}. ${repo}: uses ${repos[0]}'s change, which is on main by then.`,
+    ),
+  ].join("\n");
+}
+
+/** The Tickets the canned PM cuts from any spec: a small diamond, so the Ticket graph has depth and fan-out; one of its edges comes from touches. */
 export const CANNED_TICKETS = [
   {
     key: "T1",
@@ -1378,6 +1547,7 @@ export const CANNED_TICKETS = [
     roles: ["backend"],
     risk: "low",
     areas: ["api"],
+    touches: ["src/server/**"],
     blockedBy: [],
   },
   {
@@ -1387,6 +1557,7 @@ export const CANNED_TICKETS = [
     roles: ["frontend"],
     risk: "low",
     areas: ["ui"],
+    touches: ["src/screens/main/**"],
     blockedBy: ["T1"],
   },
   {
@@ -1396,6 +1567,7 @@ export const CANNED_TICKETS = [
     roles: ["backend", "data"],
     risk: "low",
     areas: ["data"],
+    touches: ["src/settings/**", "CLAUDE.md"],
     blockedBy: ["T1"],
   },
   {
@@ -1405,7 +1577,9 @@ export const CANNED_TICKETS = [
     roles: ["frontend"],
     risk: "low",
     areas: ["ui"],
-    blockedBy: ["T2", "T3"],
+    // It waits for "Saved settings" because both touch CLAUDE.md, an edge the Foreman adds.
+    touches: ["e2e/**", "CLAUDE.md"],
+    blockedBy: ["T2"],
   },
 ] as const;
 
@@ -1432,6 +1606,17 @@ export const CANNED_TICKET_QUESTIONS: Readonly<Record<string, CannedRound>> = {
 
 /** What the canned PM's Ticketing Run ends with. */
 export const CANNED_TICKETS_MESSAGE = ["Here are the Tickets.", "", "```json", JSON.stringify(CANNED_TICKETS, null, 2), "```"].join("\n");
+
+/**
+ * The canned Tickets for an Order on `repos`: as they are for one repo; for
+ * several, the first Ticket (the walking skeleton) in the first repo and the
+ * rest in the second, so they wait on a blocker in another repo.
+ */
+export function cannedTicketsMessage(repos: readonly string[]): string {
+  if (repos.length < 2) return CANNED_TICKETS_MESSAGE;
+  const tickets = CANNED_TICKETS.map((ticket, index) => ({ ...ticket, repo: repos[index === 0 ? 0 : 1] }));
+  return ["Here are the Tickets.", "", "```json", JSON.stringify(tickets, null, 2), "```"].join("\n");
+}
 
 /** The Run Recipe every onboarded repo in InMemoryRepoHost has, unless a test writes another. */
 export const CANNED_RUN_RECIPE = [
@@ -1490,6 +1675,23 @@ export function cannedRunRecipe(targetRepo: string): string {
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
 
+/**
+ * Words in an Order's request that make its first canned grilling Run fail,
+ * after one bit of activity, so a Run failed item can be seen end to end. Its
+ * Retry grills as any Order does.
+ */
+export const CANNED_FAILING_PM = "(the canned PM fails once)";
+
+/**
+ * A request naming `propose-repo:owner/name` has the canned PM propose adding
+ * that repo in its first grilling round, so accepting and declining a
+ * proposed Target Repo can be seen end to end.
+ */
+export const CANNED_PROPOSE_REPO = /\bpropose-repo:(\S+)/;
+
+/** Why that canned grilling Run fails. */
+export const CANNED_PM_FAILURE = "claude-code exited with code 1: the canned PM failed on purpose";
+
 /** What the canned Onboarding Run says it did. */
 export const CANNED_ONBOARDING_SUMMARY =
   "Configured Matt Pocock's skills (GitHub Issues, default triage labels, single-context docs), added .sandcastle/Dockerfile, an agent map and a draft Run Recipe.";
@@ -1531,14 +1733,26 @@ export interface CannedAgentRunnerOptions {
   readonly evidenceStore?: InMemoryEvidenceStore;
   /** Names Runs `<runIdPrefix>-1`, … (default "run"), so Runs started after a restart don't take an earlier Run's name. */
   readonly runIdPrefix?: string;
+  /**
+   * Claude's account refuses the first Runs started, one per entry, in
+   * order: each fails at once with CANNED_REFUSALS' words for that kind. The
+   * Runs after them work as usual. None by default.
+   */
+  readonly refusals?: readonly ClaudeAccountRefusalKind[];
 }
+
+/** What a canned agent reports when Claude's account refuses it, by kind, as Claude Code words it. */
+export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>> = {
+  credit: "claude-code exited with code 1: Credit balance is too low",
+  credential: 'claude-code exited with code 1: API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"Invalid bearer token"}}',
+};
 
 /**
  * A fake PM and fake Implementers, for running the UI without a real agent:
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets. Grilling ends with canned Holdout Scenarios. Every
+ * canned Tickets (for a multi-repo Order, with a merge order and spread over its repos). Grilling ends with canned Holdout Scenarios. Every
  * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
  * a canned Question then asks it; an Onboarding Run finishes with one commit
  * on its own branch; every Implementer Run commits one change on its own
@@ -1552,6 +1766,7 @@ export interface CannedAgentRunnerOptions {
  * real agent, each Run reports its Cost before it speaks: every PM turn adds
  * CANNED_PM_TURN_USD, an Implementer Run spends CANNED_TICKET_RUN_USD as it
  * starts, a Reviewer CANNED_REVIEW_RUN_USD, and a Verifier Run CANNED_VERIFIER_RUN_USD.
+ * Scripted `refusals` fail the first Runs as Claude's account refusing them would.
  */
 export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #rounds: readonly CannedRound[];
@@ -1563,9 +1778,15 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #evidenceStore: InMemoryEvidenceStore | undefined;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
+  /** The repo each grilling Run proposes in its first round (CANNED_PROPOSE_REPO). */
+  readonly #proposing = new Map<string, string>();
   readonly #pmTurns = new Map<string, number>();
+  /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
+  readonly #failedPms = new Set<string>();
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
+  /** The refusals still to come, one per Run started. */
+  readonly #refusals: ClaudeAccountRefusalKind[];
 
   constructor({
     rounds = CANNED_GRILLING,
@@ -1577,8 +1798,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     repo,
     evidenceStore,
     runIdPrefix,
+    refusals = [],
   }: CannedAgentRunnerOptions = {}) {
     super(runIdPrefix === undefined ? {} : { runIdPrefix });
+    this.#refusals = [...refusals];
     this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
@@ -1591,6 +1814,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
     const { runId } = handle;
+    const refusal = this.#refusals.shift();
+    if (refusal !== undefined) {
+      this.#later(runId, () => this.refuse(runId, { kind: refusal, message: CANNED_REFUSALS[refusal] }));
+      return handle;
+    }
     // The canned agent loads every library Skill it was given, first thing, so a Run's Skills used can be seen end to end.
     for (const skill of request.skills ?? []) this.#later(runId, () => this.progress(runId, { kind: "skillLoaded", name: skill.name }));
     if (request.prompt.startsWith("/mattpocock-skills:retro")) {
@@ -1612,7 +1840,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         const diffCheck = request.diffCheck === undefined ? undefined : await checkDiff(this.#cannedDiff(request, ticketId), request.diffCheck);
         await this.finish(runId, cannedTicketSummary(ticketId, work), { ...work, ...(diffCheck !== undefined && { diffCheck }) });
       };
-      this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket #${ticketId}.` }));
+      // In Markdown, as a real agent writes: the Runs tab renders it.
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket **#${ticketId}**.` }));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
       if (title === undefined) {
         this.#later(runId, finish, this.#ticketRunMs);
@@ -1645,10 +1874,19 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else if (request.role !== "pm") {
       return handle;
     } else if (request.prompt.startsWith("/mattpocock-skills:to-spec")) {
-      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_SPEC));
+      const repos = [request.targetRepo, ...(request.readOnlyRepos ?? []).map((other) => other.repo)].filter((repo) => repo !== undefined);
+      this.#laterPmTurn(runId, () => this.finish(runId, cannedSpec(repos)));
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
-      this.#laterPmTurn(runId, () => this.finish(runId, CANNED_TICKETS_MESSAGE));
+      // A multi-repo Order's PM Runs see its other repos read-only.
+      const repos = [request.targetRepo, ...(request.readOnlyRepos ?? []).map((other) => other.repo)].filter((repo) => repo !== undefined);
+      this.#laterPmTurn(runId, () => this.finish(runId, cannedTicketsMessage(repos)));
+    } else if (request.prompt.includes(CANNED_FAILING_PM) && !this.#failedPms.has(request.orderId)) {
+      this.#failedPms.add(request.orderId);
+      this.#later(runId, () => this.progress(runId, { kind: "text", text: "Reading the repo before the first round." }));
+      this.#later(runId, () => this.fail(runId, CANNED_PM_FAILURE));
     } else {
+      const proposing = CANNED_PROPOSE_REPO.exec(request.prompt)?.[1];
+      if (proposing !== undefined) this.#proposing.set(runId, proposing);
       this.#next(runId);
     }
     return handle;
@@ -1694,6 +1932,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
     const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
     if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    // A conflict pass concludes the merge it started with, its work in the merge commit.
+    if (request.mergeAtStart !== undefined) {
+      const merged = this.#repo.resolveMerge(request.targetRepo, branch, request.mergeAtStart, `Merge ${request.mergeAtStart}`, files);
+      return { branch, commits: [merged] };
+    }
     const sha = await this.#repo.commit(request.targetRepo, branch, `Canned work on Ticket #${ticketId}`, files, request.baseBranch);
     return { branch, commits: [sha] };
   }
@@ -1702,9 +1945,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     const asked = this.#asked.get(runId) ?? 0;
     this.#asked.set(runId, asked + 1);
     const round = this.#rounds[asked];
+    const proposing = asked === 0 ? this.#proposing.get(runId) : undefined;
+    const preamble = proposing === undefined ? round?.preamble : `${round?.preamble ?? ""}\n<proposed-repo>${proposing}: the change needs it too.</proposed-repo>`;
     this.#laterPmTurn(runId, () =>
       round
-        ? this.ask(runId, round.questions, round.preamble)
+        ? this.ask(runId, round.questions, preamble)
         : this.finish(runId, CANNED_GRILLING_END),
     );
   }
@@ -1897,7 +2142,17 @@ export interface FakePorts extends ForemanPorts {
   readonly evidenceStore: InMemoryEvidenceStore;
   readonly supervisor: ScriptedSupervisor;
   readonly skillSource: FakeSkillSource;
+  readonly hostResolver: FakeHostResolver;
+  readonly connectionSecrets: InMemoryConnectionSecrets;
+  readonly oauthHttp: FakeOAuthHttp;
+  readonly claudeAccountCheck: FakeClaudeAccountCheck;
+  readonly sandboxImages: FakeSandboxImages;
 }
+
+/** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
+export type ScriptedMcpListing =
+  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift?: AssistantMcpToolDrift }
+  | Extract<AssistantMcpToolsResult, { ok: false }>;
 
 /**
  * The Assistant as a script: each Task waits until the test answers it,
@@ -1977,6 +2232,21 @@ export class ScriptedAssistant implements AssistantPort {
     this.githubWrites.push(request);
     return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
   }
+  /** The approved MCP calls handed to the gateway, in order. */
+  readonly mcpCalls: AssistantMcpCallRequest[] = [];
+  readonly #mcpCallSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
+  /** An approved MCP call waits until the test says what the gateway made of it. */
+  async callMcpTool(request: AssistantMcpCallRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
+    this.mcpCalls.push(request);
+    return new Promise((resolve) => this.#mcpCallSettlers.set(request.callId, resolve));
+  }
+  /** Says what the gateway made of an approved MCP call. */
+  async settleMcpCall(callId: string, outcome: AssistantActionOutcome): Promise<void> {
+    const settle = this.#mcpCallSettlers.get(callId);
+    if (!settle) throw new Error(`No approved MCP call ${callId}`);
+    this.#mcpCallSettlers.delete(callId);
+    settle(outcome);
+  }
   /** Says what the gateway made of an approved GitHub write. */
   async settleGitHubWrite(writeId: string, outcome: AssistantActionOutcome): Promise<void> {
     const settle = this.#githubSettlers.get(writeId);
@@ -1993,34 +2263,14 @@ export class ScriptedAssistant implements AssistantPort {
     settle(outcome);
   }
 
-  #sayConnectors: { resolve(state: AssistantConnectorState): void; reject(error: Error): void } | undefined;
-  #connectors = new Promise<AssistantConnectorState>((resolve, reject) => (this.#sayConnectors = { resolve, reject }));
-  readonly #connectorListeners: ((state: AssistantConnectorState) => void)[] = [];
-  /** Whether the Assistant reads the owner's Gmail, Calendar and Drive: it says once the test reports it. */
-  connectors(): Promise<AssistantConnectorState> {
-    return this.#connectors;
+  #orderStatus: ((orderId: string | undefined) => string) | undefined;
+  onOrderStatusAsked(answer: (orderId: string | undefined) => string): void {
+    this.#orderStatus = answer;
   }
-  onConnectorsChanged(listener: (state: AssistantConnectorState) => void): void {
-    this.#connectorListeners.push(listener);
-  }
-  /** The Assistant says whether it reads the owner's Gmail, Calendar and Drive. */
-  reportConnectors(state: AssistantConnectorState): void {
-    this.#sayConnectors!.resolve(state);
-  }
-  /** The Assistant can't say, e.g. its process didn't start. Asking again fails the same way. */
-  failConnectors(error: Error): void {
-    this.#sayConnectors!.reject(error);
-    this.#connectors = Promise.reject(error);
-    this.#connectors.catch(() => {});
-  }
-  /** The running Assistant says its connector state changed (Google refused its token, say). */
-  changeConnectors(state: AssistantConnectorState): void {
-    this.#connectors = Promise.resolve(state);
-    for (const listener of this.#connectorListeners) listener(state);
-  }
-  /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
-  restartWithConnectors(state: AssistantConnectorState): void {
-    this.#connectors = Promise.resolve(state);
+  /** A Task's model calls `order_status`: what the factory answers, as text. */
+  askOrderStatus(orderId?: string): string {
+    if (this.#orderStatus === undefined) throw new Error("Nothing answers order_status.");
+    return this.#orderStatus(orderId);
   }
 
   #sayGitHub: ((state: AssistantGitHubState) => void) | undefined;
@@ -2107,11 +2357,279 @@ export class ScriptedAssistant implements AssistantPort {
     return { forgotten: before - this.memory.length, paused: this.memoryPaused };
   }
 
+  /** Every MCP connection set the factory handed the gateway, oldest first. */
+  readonly mcpSets: (readonly AssistantMcpConnection[])[] = [];
+  setMcpConnections(connections: readonly AssistantMcpConnection[]): void {
+    this.mcpSets.push(connections);
+  }
+  /** The MCP connection set the gateway holds now: the last one sent. */
+  get mcpConnections(): readonly AssistantMcpConnection[] {
+    return this.mcpSets.at(-1) ?? [];
+  }
+  /** The connections whose tools the factory asked the gateway to list, in order. */
+  readonly mcpListings: string[] = [];
+  /**
+   * What the server lists, or why the gateway can't say, by connection: a
+   * test sets it (a function to wait or vary). Unset names hold no
+   * connection. The gateway's report of what drifted is worked out against
+   * the set it holds, as the real gateway does.
+   */
+  mcpTools: Record<string, ScriptedMcpListing | (() => Promise<ScriptedMcpListing>)> = {};
+  readonly #renewalListeners: ((renewal: AssistantMcpRefreshTokenRenewal) => void)[] = [];
+  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void {
+    this.#renewalListeners.push(listener);
+  }
+  /** The gateway was handed a new refresh token for an OAuth connection, in place of `replaces`. */
+  renewMcpRefreshToken(renewal: AssistantMcpRefreshTokenRenewal): void {
+    for (const listener of this.#renewalListeners) listener(renewal);
+  }
+  readonly #signInRefusedListeners: ((refused: AssistantMcpSignInRefused) => void)[] = [];
+  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void {
+    this.#signInRefusedListeners.push(listener);
+  }
+  /** A call to one of the connection's tools found its credential refused, or its sign-in expired. */
+  refuseMcpSignIn(refused: AssistantMcpSignInRefused): void {
+    for (const listener of this.#signInRefusedListeners) listener(refused);
+  }
+  async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
+    this.mcpListings.push(name);
+    const answer = this.mcpTools[name];
+    if (answer === undefined) return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${name}.` };
+    const listing = typeof answer === "function" ? await answer() : answer;
+    if (!listing.ok) return listing;
+    const held = this.mcpConnections.find((connection) => connection.name === name)?.tools ?? [];
+    return { ok: true, tools: listing.tools, drift: listing.drift ?? mcpToolDrift(held, listing.tools) };
+  }
+
   #report(report: AssistantReport): Promise<void> {
     const onReport = this.#reporters.get(report.taskId);
     if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
     return onReport(report);
   }
+}
+
+/** DNS as a table: a name not in it doesn't resolve. */
+export class FakeHostResolver implements HostResolver {
+  readonly names: Record<string, string[]> = {};
+  /** Every name asked, in order. */
+  readonly asked: string[] = [];
+  async resolve(hostname: string): Promise<readonly string[]> {
+    this.asked.push(hostname);
+    const addresses = this.names[hostname];
+    if (addresses === undefined || addresses.length === 0) throw new Error(`getaddrinfo ENOTFOUND ${hostname}`);
+    return addresses;
+  }
+}
+
+/**
+ * The check of the factory's Claude credential, as a test scripts it: Claude
+ * takes the credential unless `answer` says otherwise, or answers when the
+ * test's own promise does.
+ */
+export class FakeClaudeAccountCheck implements ClaudeAccountCheck {
+  answer: ClaudeAccountCheckResult | (() => Promise<ClaudeAccountCheckResult>) = { ok: true };
+  /** How many times the check was asked. */
+  checks = 0;
+  async check(): Promise<ClaudeAccountCheckResult> {
+    this.checks += 1;
+    return typeof this.answer === "function" ? this.answer() : this.answer;
+  }
+}
+
+/** The fake Base image's tag: built from the start unless a test says otherwise. */
+export const FAKE_BASE_IMAGE = "software-factory-sandbox:fake0base0";
+
+/** The log a canned failed build ends with, as `FakeSandboxImages.failNext` and the e2e's failing build give it. */
+export const CANNED_BUILD_LOG = [
+  "#5 [ 2/14] RUN apt-get update && apt-get install -y --no-install-recommends git gh",
+  "#5 12.31 E: Unable to locate package gh",
+  "#5 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends git gh\" did not complete successfully: exit code: 100",
+].join("\n");
+
+/**
+ * Sandbox images as a test scripts them: the Base image is built from the
+ * start, unless `built` is false; then each build goes as the next entry in
+ * `outcomes` says (a function answers when its own promise does), and
+ * succeeds when there is none left. Nothing runs Docker.
+ */
+export class FakeSandboxImages implements SandboxImages {
+  /** The Base image's tag for the factory's current definition. */
+  baseImage = FAKE_BASE_IMAGE;
+  /** Whether an image with that tag exists. */
+  built = true;
+  /** How each next build goes, oldest first. */
+  readonly outcomes: (SandboxImageBuild | (() => Promise<SandboxImageBuild>))[] = [];
+  /** How many times the Base image was asked to be ensured, and how many of those built it. */
+  ensured = 0;
+  builds = 0;
+
+  async builtBase(): Promise<string | undefined> {
+    return this.built ? this.baseImage : undefined;
+  }
+
+  async ensureBase(): Promise<SandboxImageBuild> {
+    this.ensured += 1;
+    if (this.built) return { ok: true, image: this.baseImage };
+    this.builds += 1;
+    const next = this.outcomes.shift();
+    const result = next === undefined ? { ok: true as const, image: this.baseImage } : typeof next === "function" ? await next() : next;
+    if (result.ok) this.built = true;
+    this.#logs.set("", result.ok ? cannedBuiltLog(result.image) : result.logTail);
+    return result;
+  }
+
+  /** The next build fails, with `log` as its log's end, after `afterMs` when given (a real build takes a while). */
+  failNext(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number } = {}): void {
+    const failed: SandboxImageBuild = {
+      ok: false,
+      image: this.baseImage,
+      error: options.timedOut ? `The build ran past its time limit (${duration(SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.` : "docker build exited with code 1.",
+      logTail: options.log ?? CANNED_BUILD_LOG,
+      ...(options.timedOut && { timedOut: true }),
+    };
+    const { afterMs } = options;
+    this.outcomes.push(afterMs === undefined ? failed : () => new Promise((resolve) => setTimeout(() => resolve(failed), afterMs)));
+  }
+
+  /** The next build waits until the test calls `finish`, which it does with success unless told otherwise. */
+  holdNext(): { finish(result?: SandboxImageBuild): void } {
+    let finish!: (result: SandboxImageBuild) => void;
+    const done = new Promise<SandboxImageBuild>((resolve) => (finish = resolve));
+    this.outcomes.push(() => done);
+    return { finish: (result) => finish(result ?? { ok: true, image: this.baseImage }) };
+  }
+
+  /** The Repo images that exist, by tag. */
+  readonly repoImages = new Set<string>();
+  /** Every Repo image build, oldest first: what it was asked to build. */
+  readonly repoBuilds: (RepoImageRequest & { readonly image: string; readonly rebuild?: true; readonly onboarding?: true })[] = [];
+  /** Every image removed (Onboarding's proofs), oldest first. */
+  readonly removed: string[] = [];
+  /** How each next Repo image build goes, oldest first; it succeeds when there is none left. */
+  readonly repoOutcomes: ((image: string) => SandboxImageBuild | Promise<SandboxImageBuild>)[] = [];
+
+  /** The Repo image's tag: `sandcastle:<owner>-<name>-<hash of the Dockerfile, the Base image and a Rebuild's revision>`, as the real one makes it. */
+  repoImage(request: RepoImageRequest, options: RepoImageBuildOptions = {}): string {
+    const revision = request.revision === undefined ? "" : `\n${request.revision}`;
+    // A Warm step's script and inputs too, as the real one hashes them; none leaves the tag as it was.
+    const warm = request.warm === undefined ? "" : `\n${JSON.stringify(request.warm)}`;
+    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${fakeHash(`${request.dockerfile}\n${request.baseImage}${revision}${warm}`)}`;
+  }
+
+  async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
+    const image = this.repoImage(request);
+    return this.repoImages.has(image) ? image : undefined;
+  }
+
+  async ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
+    const image = this.repoImage(request, options);
+    if (this.repoImages.has(image) && !options.rebuild) return { ok: true, image };
+    this.repoBuilds.push({ ...request, image, ...(options.rebuild && { rebuild: true }), ...(options.onboarding && { onboarding: true }) });
+    const next = this.repoOutcomes.shift();
+    const result =
+      next !== undefined
+        ? await next(image)
+        : this.repoBuildMs > 0
+          ? await new Promise<SandboxImageBuild>((resolve) => setTimeout(() => resolve({ ok: true, image }), this.repoBuildMs))
+          : { ok: true as const, image };
+    if (result.ok) this.repoImages.add(image);
+    this.#logs.set(options.onboarding ? `onboarding ${request.targetRepo}` : request.targetRepo, result.ok ? cannedBuiltLog(result.image) : result.logTail);
+    return result;
+  }
+
+  async removeImage(image: string): Promise<void> {
+    this.removed.push(image);
+    this.repoImages.delete(image);
+  }
+
+  /** How long a Repo image build with no outcome set takes (0: at once), as a real build takes a while. */
+  repoBuildMs = 0;
+  /** Every clean-up asked, oldest first. */
+  readonly prunes: PruneImagesRequest[] = [];
+  /** Each image's last build log, by repo ("" for the Base image's). */
+  readonly #logs = new Map<string, string>([["", cannedBuiltLog(FAKE_BASE_IMAGE)]]);
+
+  async pruneImages(request: PruneImagesRequest): Promise<void> {
+    this.prunes.push(request);
+    if (request.targetRepo === undefined) return;
+    const prefix = `${REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-`;
+    for (const image of [...this.repoImages]) {
+      const kept = request.keep.includes(image) || request.inUse?.includes(image);
+      if (image.startsWith(prefix) && /^[0-9a-f]+$/.test(image.slice(prefix.length)) && !kept) this.repoImages.delete(image);
+    }
+  }
+
+  async buildLog(targetRepo?: string): Promise<string | undefined> {
+    return this.#logs.get(targetRepo ?? "");
+  }
+
+  /** The next Repo image build fails, with `log` as its log's end, after `afterMs` when given; `notStarted`: it never ran (Docker down). */
+  failNextRepo(options: { readonly log?: string; readonly timedOut?: boolean; readonly afterMs?: number; readonly notStarted?: true } = {}): void {
+    const failed = (image: string): SandboxImageBuild =>
+      options.notStarted
+        ? { ok: false, image, error: "The build couldn't start: Cannot connect to the Docker daemon.", logTail: "", notStarted: true }
+        : {
+            ok: false,
+            image,
+            error: options.timedOut ? `The build ran past its time limit (${duration(SANDBOX_BUILD_TIMEOUT_MS)}) and was stopped.` : "docker build exited with code 1.",
+            logTail: options.log ?? CANNED_REPO_BUILD_LOG,
+            ...(options.timedOut && { timedOut: true }),
+          };
+    const { afterMs } = options;
+    this.repoOutcomes.push((image) => (afterMs === undefined ? failed(image) : new Promise((resolve) => setTimeout(() => resolve(failed(image)), afterMs))));
+  }
+
+  /** The next Repo image build waits until the test calls `finish`, which it does with success unless told otherwise. */
+  holdNextRepo(): { finish(result?: SandboxImageBuild): void } {
+    let finish!: (result: SandboxImageBuild | undefined) => void;
+    const done = new Promise<SandboxImageBuild | undefined>((resolve) => (finish = resolve));
+    this.repoOutcomes.push(async (image) => (await done) ?? { ok: true, image });
+    return { finish: (result) => finish(result) };
+  }
+}
+
+/** A Target Repo's short `.sandcastle/Dockerfile`, its toolchain on the Base image, as the fake world gives one. */
+export const CANNED_REPO_DOCKERFILE = [
+  "ARG FACTORY_BASE_IMAGE",
+  "FROM ${FACTORY_BASE_IMAGE}",
+  "USER root",
+  "RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector redis-server",
+  "USER agent",
+  "",
+].join("\n");
+
+/** A Target Repo's `.sandcastle/Dockerfile` still in the old full-template form (its own `FROM node:22-bookworm`), which the factory refuses. */
+export const CANNED_OLD_FORM_DOCKERFILE = [
+  "# syntax=docker/dockerfile:1",
+  "FROM node:22-bookworm",
+  "RUN apt-get update && apt-get install -y git curl jq && rm -rf /var/lib/apt/lists/*",
+  "ARG AGENT_UID=1000",
+  "ARG AGENT_GID=1000",
+  "RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node",
+  "USER ${AGENT_UID}:${AGENT_GID}",
+  "",
+].join("\n");
+
+/** The log a canned failed Repo image build ends with, as `FakeSandboxImages.failNextRepo` and the e2e's failing build give it. */
+export const CANNED_REPO_BUILD_LOG = [
+  "#6 [stage-0 2/3] RUN apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector",
+  "#6 9.87 E: Unable to locate package postgresql-15-pgvector",
+  "#6 ERROR: process \"/bin/sh -c apt-get update && apt-get install -y --no-install-recommends postgresql-15-pgvector\" did not complete successfully: exit code: 100",
+].join("\n");
+
+/** The log of a fake build that went well. */
+function cannedBuiltLog(image: string): string {
+  return [`#1 [internal] load build definition from Dockerfile`, `#9 naming to docker.io/library/${image} done`, "#9 DONE 0.1s"].join("\n");
+}
+
+/** A short, steady hex hash for the fake's tags (FNV-1a), so the fake needs no crypto. */
+function fakeHash(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
 }
 
 /** A fake that can be saved as plain JSON and put back. */
@@ -2175,5 +2693,10 @@ export function createFakePorts(
     stateStore: new InMemoryStateStore(),
     supervisor: options.supervisor ?? new ScriptedSupervisor(),
     skillSource: new FakeSkillSource(),
+    hostResolver: new FakeHostResolver(),
+    connectionSecrets: new InMemoryConnectionSecrets(),
+    oauthHttp: new FakeOAuthHttp(),
+    claudeAccountCheck: new FakeClaudeAccountCheck(),
+    sandboxImages: new FakeSandboxImages(),
   };
 }

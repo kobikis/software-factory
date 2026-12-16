@@ -5,12 +5,12 @@
  * over the channel: the factory writes them read-only on disk). The
  * Assistant answers with its result, a failure or the Task's Cost. The
  * factory's clock also sends heartbeats, which the Assistant answers with the
- * digest or urgent news it read through its own connectors. Anything it
+ * digest or urgent news it read through the owner's MCP connections. Anything it
  * would send, create or change outside itself, and any Order it would start,
  * crosses only as a proposal that waits in the owner's Inbox; the factory
  * hands back the owner's decision on an action. When its process starts it
- * says, in one word each, whether it reads the owner's Gmail, Calendar and
- * Drive, and which runtime answers the owner. Before a scheduled run, the
+ * says, in one word each, whether it reads the owner's GitHub, and which
+ * runtime answers the owner. Before a scheduled run, the
  * factory may ask it to count the owner's unread mail from a sender or
  * matching some words (a free skip check), and only the number comes back.
  * The owner can review its memory: the factory asks for the entries the
@@ -19,14 +19,18 @@
  * that ask, and the factory keeps none of them.
  * On request it hands over its access log: the shape of each lookup it
  * made, never what the lookup read.
- * Nothing else crosses: no Orders, no Brain, no Target Repo, no credentials.
+ * While it works on a Task, it may ask for an Order's status (its
+ * `order_status` lookup, spec #175): it names an Order or none, and the
+ * factory answers with the status as text only. Nothing it sends can
+ * decide or change anything in the factory.
+ * Nothing else crosses: no Order views, no Brain, no Target Repo, no credentials.
  * The Assistant's own tokens never reach it either: its Assistant gateway
  * holds them (gateway-protocol.ts).
  *
  * This file imports nothing but gateway-protocol.ts (which imports nothing),
  * so both sides can share it without either reaching into the other.
  */
-import type { GitHubWrite } from "./gateway-protocol.ts";
+import { checkMcpProposedCall, checkMcpToolDefinition, isMcpConnectionName, type GitHubWrite, type McpProposedCall, type McpToolDefinition } from "./gateway-protocol.ts";
 
 /** From the factory to the Assistant. */
 export interface StartTaskMessage {
@@ -36,7 +40,53 @@ export interface StartTaskMessage {
   readonly text: string;
   /** The Skills it may load for this Task, when the owner turned any on for it. */
   readonly skills?: TaskSkills;
+  /** The owner's MCP connections it may use for this Task, with their pinned tools, when any connection has one On or Ask. */
+  readonly mcp?: readonly TaskMcpConnection[];
 }
+
+/**
+ * One of the owner's MCP connections as a Task gets it (ADR-0017): its name
+ * and the tools the owner set On or Ask, each as the definition pinned when
+ * they did. The Assistant offers the model exactly these, built from the pins
+ * (never from what a server says now), and the gateway checks each call
+ * again. No URL or credential: the gateway holds those.
+ */
+export interface TaskMcpConnection {
+  readonly name: string;
+  /**
+   * The owner said it may receive what the Assistant has read: its On tools
+   * stay open after a private read. Missing: they close for the rest of the
+   * Task once it has read anything private (zone/private-reads.ts).
+   */
+  readonly mayReceiveReads?: true;
+  readonly tools: readonly TaskMcpTool[];
+}
+
+/** A tool a Task may use, as pinned, with its switch: On, which the Assistant calls as it works, or Ask, whose calls it only proposes. */
+export interface TaskMcpTool extends McpToolDefinition {
+  readonly switch: TaskMcpSwitch;
+}
+
+/**
+ * The switches a Task's tool crosses with: On, which the Assistant calls
+ * through the gateway as it works, or Ask, whose every call becomes a
+ * proposal for the owner and is never made by the Assistant (ADR-0017).
+ */
+export type TaskMcpSwitch = "on" | "ask";
+
+/** The longest tool name the model takes (Anthropic's tool names: letters, digits, _ and -, 1 to 64). Twin: MODEL_TOOL_NAME_LIMIT in the foreman package's mcp-connections.ts. */
+export const MODEL_TOOL_NAME_LIMIT = 64;
+
+/** The name the model sees a connection's tool by, on the Assistant's own in-process server: `mcp__assistant__<connection>__<tool>`. */
+export function mcpModelToolName(connection: string, tool: string): string {
+  return `mcp__assistant__${mcpServerToolName(connection, tool)}`;
+}
+
+/** The name a connection's tool has on the Assistant's own in-process server. */
+export function mcpServerToolName(connection: string, tool: string): string {
+  return `${connection}__${tool}`;
+}
+
 
 /**
  * The Skills a Task may load (the Skill Library, ADR-0004): a local plugin
@@ -72,7 +122,7 @@ export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * From the factory's clock: time for the Assistant to check the owner's
- * connectors. With `digest`, it puts together the morning digest; either way
+ * mail and calendar (through their MCP connections) and GitHub. With `digest`, it puts together the morning digest; either way
  * it reports anything urgent it hasn't reported before.
  */
 export interface HeartbeatMessage {
@@ -93,6 +143,19 @@ export interface DecideActionMessage {
 }
 
 /**
+ * The Assistant gateway made (or tried) a call to an Ask tool the owner
+ * approved for a Task (ADR-0017): the Assistant writes it in its access log,
+ * like its own calls, with the arguments and whether it worked, never the
+ * result. The Assistant made no call and is asked to make none.
+ */
+export interface RecordApprovedMcpCallMessage {
+  readonly type: "RecordApprovedMcpCall";
+  readonly taskId: string;
+  readonly call: McpProposedCall;
+  readonly outcome: "succeeded" | "failed";
+}
+
+/**
  * The factory asks to read the Assistant's access log (what it looked up,
  * never what it read), or to clear it. The answer carries the same `requestId`.
  */
@@ -109,15 +172,13 @@ export type AccessLogRequestMessage =
  * - `private`: it reads the owner's own data, so on a local model the web
  *   closes for the rest of the Task after one;
  * - `runtime`: the runtime runs it itself (Claude Code's WebSearch), not one
- *   of the Assistant's own tools (zone/tools.ts).
+ *   of the Assistant's own tools (zone/tools.ts);
+ * - `mcp`: a call to one of the owner's MCP connections' tools, which the
+ *   model knows by each connection's and tool's name, not by this one.
  * A public page is external and not private; its own memory is private, and
  * external only when a memory it recalls was (zone/assistant.ts).
  */
 export const LOOKUP_TOOLS = {
-  gmail_search: { external: true, private: true },
-  calendar_events: { external: true, private: true },
-  drive_search: { external: true, private: true },
-  drive_read: { external: true, private: true },
   // The owner's repos may be private, and anyone can write an issue.
   github_search: { external: true, private: true },
   github_read: { external: true, private: true },
@@ -128,13 +189,20 @@ export const LOOKUP_TOOLS = {
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
-} as const satisfies Record<string, { readonly external: boolean; readonly private: boolean; readonly runtime?: true }>;
+  // An Order's status, as the factory tells it (spec #175): the factory's own words about the owner's work, which may be on a private repo.
+  order_status: { external: false, private: true },
+  // A call to one of the owner's MCP connections' On tools (ADR-0017): its answer comes from a third party's server.
+  // Private as far as a local model goes (it never gets one); which connections close after which reads is per connection.
+  mcp_call: { external: true, private: true, mcp: true },
+} as const satisfies Record<string, { readonly external: boolean; readonly private: boolean; readonly runtime?: true; readonly mcp?: true }>;
 export type AccessTool = keyof typeof LOOKUP_TOOLS;
 /** The lookups the access log records: one entry per call. */
 export const ACCESS_TOOLS = Object.keys(LOOKUP_TOOLS) as readonly AccessTool[];
 
 /** The lookups whose classification passes `test`, in the table's order. */
-export function lookupsWhere(test: (kind: { readonly external: boolean; readonly private: boolean; readonly runtime?: true }) => boolean): readonly AccessTool[] {
+export function lookupsWhere(
+  test: (kind: { readonly external: boolean; readonly private: boolean; readonly runtime?: true; readonly mcp?: true }) => boolean,
+): readonly AccessTool[] {
   return ACCESS_TOOLS.filter((tool) => test(LOOKUP_TOOLS[tool]));
 }
 /** What a lookup was for: an owner's Task, a heartbeat's check for urgent news, the morning digest, or a schedule's skip check. */
@@ -163,6 +231,20 @@ export interface AccessEntry {
   readonly query: string;
   readonly results: number;
   readonly outcome?: AccessOutcome;
+  /** For an MCP call (`mcp_call`): the connection and the tool, by name. Its arguments are the query; its result is never kept. */
+  readonly mcp?: AccessMcpCall;
+}
+
+/**
+ * Which MCP connection's tool a call reached; `approved` when it was an Ask
+ * tool's call the owner approved, made by the gateway. No connection when
+ * the Assistant gateway never answered which it would use (it wasn't
+ * running, or it refused the read).
+ */
+export interface AccessMcpCall {
+  readonly connection?: string;
+  readonly tool: string;
+  readonly approved?: true;
 }
 
 const oneOf = <T extends string>(known: readonly T[], value: unknown): T | undefined => known.find((candidate) => candidate === value);
@@ -173,7 +255,7 @@ const oneOf = <T extends string>(known: readonly T[], value: unknown): T | undef
  */
 export function parseAccessEntry(value: unknown): AccessEntry | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { at, source, sourceId, tool, query, results, outcome } = value as Record<string, unknown>;
+  const { at, source, sourceId, tool, query, results, outcome, mcp } = value as Record<string, unknown>;
   const knownSource = oneOf(ACCESS_SOURCES, source);
   const knownTool = oneOf(ACCESS_TOOLS, tool);
   const knownOutcome = oneOf(ACCESS_OUTCOMES, outcome);
@@ -181,6 +263,8 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
   if (typeof sourceId !== "string" || sourceId === "" || sourceId.length > 200 || typeof query !== "string") return undefined;
   if (typeof results !== "number" || !Number.isInteger(results) || results < 0) return undefined;
   if (outcome !== undefined && knownOutcome === undefined) return undefined;
+  const call = knownTool === "mcp_call" ? parseAccessMcpCall(mcp) : undefined;
+  if (knownTool === "mcp_call" && call === undefined) return undefined;
   return {
     at: new Date(at).toISOString(),
     source: knownSource,
@@ -189,13 +273,22 @@ export function parseAccessEntry(value: unknown): AccessEntry | undefined {
     query: query.slice(0, ACCESS_QUERY_MAX),
     results,
     ...(knownOutcome !== undefined && { outcome: knownOutcome }),
+    ...(call !== undefined && { mcp: call }),
   };
+}
+
+/** An MCP call's connection (when it reached one) and tool, by names a Task could have been given. */
+function parseAccessMcpCall(value: unknown): AccessMcpCall | undefined {
+  const { connection, tool, approved } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  if (connection !== undefined && !isMcpConnectionName(connection)) return undefined;
+  if (typeof tool !== "string" || tool.length > MODEL_TOOL_NAME_LIMIT || !/^[A-Za-z0-9_-]+$/.test(tool)) return undefined;
+  return { ...(connection !== undefined && { connection }), tool, ...(approved === true && { approved: true as const }) };
 }
 
 /**
  * Before a scheduled run: how many unread messages are from `from` (part of
- * the sender) and/or contain `matching`. Counted through the connectors,
- * without the model, so it costs nothing.
+ * the sender) and/or contain `matching`. Counted through the owner's
+ * Gmail MCP connection (`search_threads` On), without the model, so it costs nothing.
  */
 export interface CountUnreadMailMessage {
   readonly type: "CountUnreadMail";
@@ -204,10 +297,22 @@ export interface CountUnreadMailMessage {
   readonly matching?: string;
 }
 
+/**
+ * The factory's answer to an `OrderStatusAsked`: the status as text
+ * (Now, Waiting on you, Next), or why there is none. Text only.
+ */
+export interface OrderStatusAnsweredMessage {
+  readonly type: "OrderStatusAnswered";
+  readonly requestId: string;
+  readonly text: string;
+}
+
 export type ToAssistant =
   | StartTaskMessage
+  | OrderStatusAnsweredMessage
   | HeartbeatMessage
   | DecideActionMessage
+  | RecordApprovedMcpCallMessage
   | CountUnreadMailMessage
   | AccessLogRequestMessage
   | MemoryRequestMessage;
@@ -230,7 +335,7 @@ export type MemoryRequestMessage =
  * One thing the Assistant remembers, as the owner reviews it: a Task (the
  * owner's request and the answer or failure), or a digest it wrote on a
  * heartbeat. `external` says it was made while reading untrusted content
- * (mail, the calendar, Drive or the web), which could have steered it.
+ * (mail, GitHub, an MCP tool's answer or the web), which could have steered it.
  */
 export interface MemoryEntry {
   /** `task:<taskId>` or `digest:<heartbeatId>`: what ForgetMemory names. */
@@ -276,32 +381,33 @@ export interface OutboundAction {
    * Assistant gateway, which writes it once.
    */
   readonly github?: GitHubWrite;
+  /**
+   * A call to one of the owner's MCP connections' Ask tools, with its exact
+   * arguments (ADR-0017). The Assistant never makes it: on approval the
+   * factory hands exactly this to the Assistant gateway, which makes it once.
+   */
+  readonly mcp?: McpProposedCall;
 }
 
 /** An Order the Assistant suggests. Only the owner's approval or rewrite makes it an Order. */
 export interface OrderSuggestion {
   /** The request the Order would start with. */
   readonly request: string;
-  /** The Target Repo, as `owner/name` or a local folder path, when the Assistant can tell. The Foreman resolves a path on approval. */
+  /** The Target Repo, as `owner/name` or a local folder path, when the Assistant can tell. The Foreman resolves a path on approval. With several, the first. */
   readonly targetRepo?: string;
+  /** Every Target Repo, first first, only when the suggestion names more than one (a multi-repo Order). */
+  readonly targetRepos?: readonly string[];
   /** Why the Assistant suggests it, such as the email it read. */
   readonly reason: string;
 }
 
 /**
- * Whether the Assistant reads the owner's Gmail, Calendar and Drive: through
- * its own Google access, from made-up demo data, or not at all; or Google
- * refused its token (the grant was revoked or has expired). Only this word
- * crosses, never a credential.
+ * Whether the Assistant reads one of the owner's sources it holds a token for
+ * (GitHub, its notifications): through its own token, from made-up demo data
+ * (ASSISTANT_CONNECTORS=demo), or not at all; or the source refused its token
+ * (revoked or expired). Only this word crosses, never a credential.
  */
 export type AssistantConnectorState = "connected" | "demo" | "not-connected" | "refused";
-
-/**
- * Why the Assistant isn't connected although it has Google access, in one
- * word: its Assistant gateway (which holds its token) isn't running or
- * isn't answering. Nothing falls back to handing the Assistant the token.
- */
-export type AssistantConnectorReason = "gateway-down";
 
 /**
  * What answers the owner: canned answers, Claude on the Agent SDK, or a local
@@ -313,16 +419,13 @@ export type AssistantRuntimeName = "canned" | "agent-sdk" | "ollama";
 /** From the Assistant to the factory. */
 export type FromAssistant =
   /**
-   * The Assistant's process is up. `pid` and `cwd` are its own; `connectors` says whether it reads the owner's Google account
-   * (with `connectorsReason` when it can't although it has access), and `runtime` what answers the owner. On Claude, `model`
+   * The Assistant's process is up. `pid` and `cwd` are its own, and `runtime` says what answers the owner. On Claude, `model`
    * and `taskBudgetUsd` say which model it runs on and where each Task stops; on a local model, `model` is its name as Ollama lists it.
    */
   | {
       readonly type: "Ready";
       readonly pid: number;
       readonly cwd: string;
-      readonly connectors: AssistantConnectorState;
-      readonly connectorsReason?: AssistantConnectorReason;
       /** Whether it reads the owner's GitHub, and its notifications, as connector states. */
       readonly github?: AssistantConnectorState;
       readonly githubNotifications?: AssistantConnectorState;
@@ -330,8 +433,6 @@ export type FromAssistant =
       readonly model?: string;
       readonly taskBudgetUsd?: number;
     }
-  /** Its connector state changed while it ran: Google refused its token, or its Assistant gateway stopped answering (or answers again). */
-  | { readonly type: "ConnectorsReported"; readonly connectors: AssistantConnectorState; readonly reason?: AssistantConnectorReason }
   /** Its GitHub state changed while it ran: GitHub refused its token, or its notifications token. */
   | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
@@ -361,7 +462,12 @@ export type FromAssistant =
   | { readonly type: "MemoryListed"; readonly requestId: string; readonly entries: readonly MemoryEntry[]; readonly total: number; readonly paused: boolean }
   /** A forget or pause is done: how many entries were forgotten, and whether memory is paused now. */
   | { readonly type: "MemoryChanged"; readonly requestId: string; readonly forgotten: number; readonly paused: boolean }
-  | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string };
+  | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string }
+  /**
+   * The Task's model asked for an Order's status (`order_status`): the Order's id, or its first characters,
+   * or none for the latest open Order. The factory answers with OrderStatusAnswered; it only reads.
+   */
+  | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
@@ -371,19 +477,58 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   const memoryRequest = parseMemoryRequest(message as Record<string, unknown>);
   if (memoryRequest) return memoryRequest;
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
+  if (type === "OrderStatusAnswered") {
+    if (typeof requestId !== "string" || requestId === "" || typeof text !== "string") return undefined;
+    return { type, requestId, text };
+  }
   if (type === "ReadAccessLog" || type === "ClearAccessLog") {
     if (typeof requestId !== "string" || requestId === "") return undefined;
     return type === "ReadAccessLog" ? { type, requestId } : { type, requestId };
   }
+  if (type === "RecordApprovedMcpCall") return parseRecordApprovedMcpCall(message as Record<string, unknown>);
   if (type === "DecideAction") {
     if (typeof actionId !== "string" || actionId === "" || typeof approved !== "boolean") return undefined;
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills } = message as Record<string, unknown>;
-  if (skills === undefined) return { type, taskId, text };
+  const { skills, mcp } = message as Record<string, unknown>;
+  const connections = parseTaskMcp(mcp);
+  const withMcp = connections.length > 0 ? { mcp: connections } : {};
+  if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
-  return parsed === undefined ? undefined : { type, taskId, text, skills: parsed };
+  return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
+}
+
+function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, unknown>): RecordApprovedMcpCallMessage | undefined {
+  if (typeof taskId !== "string" || taskId === "" || taskId.length > 200 || (outcome !== "succeeded" && outcome !== "failed")) return undefined;
+  const checked = checkMcpProposedCall(call);
+  return checked === undefined ? undefined : { type: "RecordApprovedMcpCall", taskId, call: checked, outcome };
+}
+
+/**
+ * A Task's MCP connections, field by field: a connection the factory could
+ * have named, each tool a definition whose combined name the model takes,
+ * with a switch a Task knows. Anything else is dropped, never offered.
+ */
+function parseTaskMcp(value: unknown): TaskMcpConnection[] {
+  if (!Array.isArray(value)) return [];
+  const taken: TaskMcpConnection[] = [];
+  for (const entry of value as unknown[]) {
+    const { name, tools } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (!isMcpConnectionName(name) || taken.some((known) => known.name === name)) continue;
+    const given: TaskMcpTool[] = [];
+    for (const tool of Array.isArray(tools) ? (tools as unknown[]) : []) {
+      const definition = checkMcpToolDefinition(tool);
+      const setting = (tool as { switch?: unknown }).switch;
+      if (definition === undefined || (setting !== "on" && setting !== "ask")) continue;
+      if (!/^[A-Za-z0-9_-]+$/.test(definition.name) || mcpModelToolName(name, definition.name).length > MODEL_TOOL_NAME_LIMIT) continue;
+      if (given.some((known) => known.name === definition.name)) continue;
+      given.push({ ...definition, switch: setting });
+    }
+    const mayReceiveReads = (entry as { mayReceiveReads?: unknown }).mayReceiveReads === true;
+    if (given.length > 0) taken.push({ name, ...(mayReceiveReads && { mayReceiveReads: true as const }), tools: given });
+  }
+  return taken;
 }
 
 function parseTaskSkills(value: unknown): TaskSkills | undefined {

@@ -1,6 +1,6 @@
 import {
-  DEFAULT_SANDBOX_IMAGE,
   latestOwnerSettings,
+  sandboxImageOverrideText,
   sandboxImageProblem,
   type AgentMode,
   type AgentModeSource,
@@ -12,8 +12,8 @@ import { join } from "node:path";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** The Settings the agent mode is made of. */
-export const AGENT_SETTINGS = ["agentMode", "sandboxImage"] as const;
+/** The Settings the agent mode is made of. The sandbox image is none: the factory picks it per Run (ADR-0018). */
+export const AGENT_SETTINGS = ["agentMode"] as const;
 
 /** How the factory runs its agents from this start on, and why. */
 export interface AgentModeAtStart extends RunningAgentMode {
@@ -25,17 +25,17 @@ export interface AgentModeAtStart extends RunningAgentMode {
 
 /**
  * The agent mode the factory starts in (README "Agents"): the env file's
- * FACTORY_AGENT_RUNNER and FACTORY_SANDBOX_IMAGE win, each on its own; else
- * the saved Settings; else pretend agents on software-factory-sandbox. Under
- * `next dev` the saved mode is never taken, so a saved "real" can't make a
- * dev run spend money.
+ * FACTORY_AGENT_RUNNER wins; else the saved Settings; else pretend agents.
+ * Under `next dev` the saved mode is never taken, so a saved "real" can't
+ * make a dev run spend money. FACTORY_SANDBOX_IMAGE, set in the env file
+ * only, is the image every Run then uses instead of the ones the factory
+ * builds; a name Docker wouldn't take is ignored.
  */
 export function agentModeAtStart({ env, saved }: { env: Env; saved: CarriedSettings }): AgentModeAtStart {
   const devRun = env.NODE_ENV === "development";
   const envRunner = env.FACTORY_AGENT_RUNNER?.trim();
   const envImage = env.FACTORY_SANDBOX_IMAGE?.trim();
   const savedMode = saved.change.agentMode === "real" || saved.change.agentMode === "pretend" ? saved.change.agentMode : undefined;
-  const savedImage = sandboxImageProblem(saved.change.sandboxImage) === undefined ? saved.change.sandboxImage!.trim() : undefined;
 
   const [mode, modeSource]: [AgentMode, AgentModeSource] = envRunner
     ? [envRunner === "sandcastle" ? "real" : "pretend", "env"]
@@ -44,21 +44,14 @@ export function agentModeAtStart({ env, saved }: { env: Env; saved: CarriedSetti
       : savedMode !== undefined
         ? [savedMode, "settings"]
         : ["pretend", "default"];
-  const [sandboxImage, imageSource]: [string, AgentModeAtStart["sources"]["sandboxImage"]] = envImage
-    ? [envImage, "env"]
-    : savedImage !== undefined
-      ? [savedImage, "settings"]
-      : [DEFAULT_SANDBOX_IMAGE, "default"];
+  const imageOverride = envImage && sandboxImageProblem(envImage) === undefined ? envImage : undefined;
 
   return {
     mode,
-    sandboxImage,
-    sources: { mode: modeSource, sandboxImage: imageSource },
+    sources: { mode: modeSource },
+    ...(imageOverride !== undefined && { imageOverride }),
     devRun,
-    env: {
-      ...(modeSource !== "env" && mode === "real" && { FACTORY_AGENT_RUNNER: "sandcastle" }),
-      ...(imageSource !== "env" && { FACTORY_SANDBOX_IMAGE: sandboxImage }),
-    },
+    env: modeSource !== "env" && mode === "real" ? { FACTORY_AGENT_RUNNER: "sandcastle" } : {},
   };
 }
 
@@ -70,19 +63,25 @@ const SOURCE_WORDS: Record<AgentModeSource, string> = { env: "the env file", set
 
 /**
  * Settles the agent mode once, before anything reads the env: the saved
- * Settings from the data folder's checkpoints, under the env file's values.
- * Sets FACTORY_AGENT_RUNNER and FACTORY_SANDBOX_IMAGE in `env` (the
- * process's) to match, so every part of the server that reads them follows.
+ * Settings from the data folder's checkpoints, under the env file's value.
+ * Sets FACTORY_AGENT_RUNNER in `env` (the process's) to match, so every part
+ * of the server that reads it follows.
  */
 export async function startAgentMode(env: Record<string, string | undefined>, dataDir: string): Promise<AgentModeAtStart> {
   const saved = await readSavedAgentSettings(dataDir);
   const atStart = agentModeAtStart({ env, saved });
   Object.assign(env, atStart.env);
   holder.__softwareFactoryAgentMode = { atStart, saved };
-  console.log(
-    `software-factory: ${MODE_WORDS[atStart.mode]} (from ${SOURCE_WORDS[atStart.sources.mode]}), sandbox image ${atStart.sandboxImage} (from ${SOURCE_WORDS[atStart.sources.sandboxImage]}).`,
-  );
+  console.log(`software-factory: ${MODE_WORDS[atStart.mode]} (from ${SOURCE_WORDS[atStart.sources.mode]}), ${startImageWords(atStart, env)}`);
   return atStart;
+}
+
+/** What the start-up line says of the sandbox image: the one FACTORY_SANDBOX_IMAGE forces, or that the factory builds its own. */
+function startImageWords(atStart: AgentModeAtStart, env: Env): string {
+  if (atStart.imageOverride !== undefined) return sandboxImageOverrideText(atStart.imageOverride);
+  const ignored = env.FACTORY_SANDBOX_IMAGE?.trim();
+  const note = ignored ? ` FACTORY_SANDBOX_IMAGE=${JSON.stringify(ignored)} is ignored: it isn't a Docker image name.` : "";
+  return `${atStart.mode === "real" ? "in sandbox images the factory builds itself (its base image for every repo)." : "with no sandbox images."}${note}`;
 }
 
 /** The agent mode this process started with; from the env alone if the agent mode wasn't settled at start. */
@@ -96,7 +95,7 @@ export function carriedAgentSettings(): CarriedSettings | undefined {
 }
 
 /**
- * The owner's latest agent mode and sandbox image across canned and real
+ * The owner's latest agent mode across canned and real
  * agents' checkpoints (`canned-foreman.json`, `foreman.json`) in the data
  * folder, which each keep their own Settings. Read only: a checkpoint that
  * can't be read is left for the Foreman to set aside.

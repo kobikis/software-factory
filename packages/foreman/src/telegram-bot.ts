@@ -20,9 +20,6 @@ export const TELEGRAM_PAIRING_MINUTES = 10;
  */
 const BOT_TOKEN = /^\d{5,20}:[A-Za-z0-9_-]{30,80}$/;
 
-/** A Telegram bot token's shape anywhere in a text, for scans that keep tokens out of what Surfaces show. */
-export const TELEGRAM_TOKEN_PATTERN = /\b\d{5,20}:[A-Za-z0-9_-]{30,80}/;
-
 export function isTelegramBotToken(value: unknown): value is string {
   return typeof value === "string" && BOT_TOKEN.test(value);
 }

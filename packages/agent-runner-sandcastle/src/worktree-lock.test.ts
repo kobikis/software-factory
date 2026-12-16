@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RunOptions, RunResult, SandboxProvider } from "@ai-hero/sandcastle";
@@ -15,7 +15,10 @@ const git = async (cwd: string, args: readonly string[]) =>
 
 const folders: string[] = [];
 afterEach(async () => {
-  for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true });
+  for (const folder of folders.splice(0)) {
+    await chmod(join(folder, ".git", "worktrees"), 0o755).catch(() => {});
+    await rm(folder, { recursive: true, force: true });
+  }
 });
 
 /** A real git repo with one commit, in a temp folder: a Target Repo's host clone. */
@@ -123,9 +126,9 @@ function fakeSandcastle(
     steps.push({ branch, step: "agent" });
     await delay(5);
 
-    // 5. the sandbox closes and the worktree goes.
+    // 5. the sandbox closes and the worktree goes, unless the runner removed it already (Sandcastle then finds none to check).
     await handle.close();
-    await git(cwd, ["worktree", "remove", "--force", path]);
+    if (existsSync(path)) await git(cwd, ["worktree", "remove", "--force", path]);
     steps.push({ branch, step: "removed" });
     return { iterations: [], stdout: "", commits: [], branch };
   };
@@ -135,6 +138,7 @@ function fakeSandcastle(
 function invocation(branch: string, targetRepo = "kobikis/demo-factory"): SandboxInvocation {
   return {
     targetRepo,
+    image: "software-factory-sandbox",
     branch,
     model: "claude-sonnet-5-5",
     prompt: "/mattpocock-skills:code-review the work",
@@ -161,7 +165,7 @@ describe("one worktree setup at a time per clone", () => {
   it("lets a Run's prune delete another Run's half-made worktree when nothing serialises them (the fake reproduces the bug)", async () => {
     const dir = await clone();
     const sandcastle = fakeSandcastle({ halfMadeMs: 500 });
-    const noLock: CloneLocks = { acquire: async () => () => {} };
+    const noLock: CloneLocks = { ...cloneLocks(), acquire: async () => () => {} };
     const sandbox = sandcastleSandbox({
       docker: fakeDocker,
       repoDir: async () => dir,
@@ -294,5 +298,97 @@ describe("a sandbox start failure", () => {
 
     expect(failure).not.toBeInstanceOf(SandboxStartFailed);
     expect((failure as Error).message).toBe("Agent idle for 1200 seconds");
+  });
+});
+
+/**
+ * Sandcastle's Docker provider on Docker Desktop, without Docker. Sandcastle
+ * 0.18.0 mounts every registered worktree's git folder (`.git/worktrees/<id>`,
+ * as anchors for its read-only control files) into each sandbox it starts, and
+ * the host can't delete a folder a running container mounts: git's rmdir gets
+ * "Permission denied". Here a sandbox that starts while other worktrees exist
+ * makes `.git/worktrees` unwritable until it closes, which fails the same rmdir
+ * with the same error and leaves the same empty folder.
+ */
+function pinningDocker(clone: string) {
+  const adminDirs = join(clone, ".git", "worktrees");
+  let pinning = 0;
+  return (): SandboxProvider =>
+    ({
+      tag: "bind-mount",
+      name: "docker",
+      env: {},
+      sandboxHomedir: "/home/agent",
+      create: async (options: { readonly worktreePath: string }) => {
+        const others = (await readdir(adminDirs)).filter((id) => id !== basename(options.worktreePath));
+        if (others.length > 0 && pinning++ === 0) await chmod(adminDirs, 0o555);
+        return {
+          worktreePath: "/home/agent/workspace",
+          close: async () => {
+            if (others.length > 0 && --pinning === 0) await chmod(adminDirs, 0o755);
+          },
+        };
+      },
+    }) as unknown as SandboxProvider;
+}
+
+/**
+ * Sandcastle 0.18.0's `run()` with real git, whose agents work until the test
+ * lets each one finish. After the sandbox closes it tidies up as Sandcastle's
+ * `cleanupWorktree` does: it keeps a worktree it can't check or that has
+ * uncommitted changes, removes a clean one, and fails the whole run when git
+ * can't, so the Run's result is lost.
+ */
+function sandcastleWithAgentsAtWork() {
+  const working = new Set<string>();
+  const finishers = new Map<string, () => void>();
+  const run = async (runOptions: RunOptions): Promise<RunResult> => {
+    const cwd = runOptions.cwd!;
+    const { branch, baseBranch } = runOptions.branchStrategy as { branch: string; baseBranch?: string };
+    const path = join(cwd, ".sandcastle", "worktrees", branch.replaceAll("/", "-"));
+    await git(cwd, ["worktree", "add", "--quiet", "-b", branch, path, baseBranch ?? "HEAD"]);
+    const provider = runOptions.sandbox as unknown as { create(options: object): Promise<{ close(): Promise<void> }> };
+    const handle = await provider.create({ worktreePath: path, hostRepoPath: cwd, mounts: [], env: {} });
+    runOptions.agent.buildPrintCommand({ prompt: runOptions.prompt ?? "", dangerouslySkipPermissions: true });
+    working.add(branch);
+    await new Promise<void>((finish) => finishers.set(branch, finish));
+    working.delete(branch);
+    await handle.close();
+    const result = { iterations: [{ sessionId: `session-${branch}` }], stdout: "<verdict>pass</verdict>", commits: [], branch } as unknown as RunResult;
+    let status: string;
+    try {
+      status = await git(path, ["status", "--porcelain"]);
+    } catch {
+      return result;
+    }
+    if (status.trim() !== "") return result;
+    await git(cwd, ["worktree", "remove", "--force", path]);
+    return result;
+  };
+  return { run, working, finish: (branch: string) => finishers.get(branch)!() };
+}
+
+describe("a Run whose agent finished while a sibling's sandbox still runs on the clone", () => {
+  it("succeeds with its result, its worktree gone, though git can't delete its git folder yet; a later prune does", async () => {
+    const dir = await clone();
+    const sandcastle = sandcastleWithAgentsAtWork();
+    const sandbox = sandcastleSandbox({ docker: pinningDocker(dir), repoDir: async () => dir, run: sandcastle.run, locks: cloneLocks() });
+    const [backend, devops] = [reviewers[0]!, reviewers[2]!];
+
+    const backendRun = sandbox.invoke(invocation(backend));
+    await vi.waitFor(() => expect(sandcastle.working).toContain(backend));
+    // Started after the backend Reviewer's worktree was made, so its sandbox mounts that worktree's git folder.
+    const devopsRun = sandbox.invoke(invocation(devops));
+    await vi.waitFor(() => expect(sandcastle.working).toContain(devops));
+    sandcastle.finish(backend);
+
+    await expect(backendRun).resolves.toMatchObject({ branch: backend, sessionId: `session-${backend}` });
+    expect(existsSync(join(dir, ".sandcastle", "worktrees", backend.replaceAll("/", "-")))).toBe(false);
+    expect(await git(dir, ["worktree", "list"])).not.toContain(backend.replaceAll("/", "-"));
+
+    sandcastle.finish(devops);
+    await devopsRun;
+    await git(dir, ["worktree", "prune"]);
+    expect(await readdir(join(dir, ".git", "worktrees")).catch(() => [])).toEqual([]);
   });
 });

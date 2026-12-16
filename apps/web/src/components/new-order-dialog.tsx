@@ -1,56 +1,25 @@
 "use client";
 
-import type { CommandResult, StartOrder, TargetRepoChoice } from "@software-factory/foreman";
+import type { CommandResult, StartOrder } from "@software-factory/foreman";
 import { usd } from "@software-factory/foreman/client";
-import { CircleAlert, Check } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { sendCommand } from "@/app/send-command";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SendKeysHint } from "@/components/send-keys-hint";
+import { TargetRepoFields } from "@/components/target-repo-fields";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
-import { submitOnModEnter } from "@/lib/field-submit";
-import { onNewOrderRequested, parseCostCap } from "@/lib/new-order";
+import { submitOnEnter } from "@/lib/field-submit";
+import { onNewOrderRequested, parseCostCap, typedTargetRepos } from "@/lib/new-order";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
-import { cn } from "@/lib/utils";
-
-/** How long the dialog waits after the owner stops typing before it asks what the Target Repo resolves to. */
-const PREVIEW_DELAY_MS = 300;
 
 /** How long the dialog waits for the new Order to arrive on the event stream before going to its page anyway. */
 const ARRIVAL_TIMEOUT_MS = 3000;
-
-/**
- * What the typed Target Repo resolves to, asked of the Foreman
- * (`GET /api/target-repo`) once the owner pauses typing: undefined while
- * there is nothing to show.
- */
-function useTargetRepoPreview(input: string): TargetRepoChoice | undefined {
-  const [preview, setPreview] = useState<{ input: string; choice: TargetRepoChoice } | undefined>(undefined);
-  useEffect(() => {
-    const typed = input.trim();
-    if (typed === "") return;
-    let current = true;
-    const timer = setTimeout(async () => {
-      try {
-        const response = await fetch(`/api/target-repo?${new URLSearchParams({ input: typed })}`);
-        const choice = (await response.json()) as TargetRepoChoice;
-        if (current) setPreview({ input: typed, choice });
-      } catch {
-        // No preview: starting the Order still says what's wrong.
-      }
-    }, PREVIEW_DELAY_MS);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [input]);
-  return preview !== undefined && preview.input === input.trim() ? preview.choice : undefined;
-}
 
 /**
  * The New Order dialog, on every page of the shell. It opens from the Orders
@@ -76,12 +45,11 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
   const router = useRouter();
   const { orders, settings } = useForemanOrders();
   const [request, setRequest] = useState("");
-  const [targetRepo, setTargetRepo] = useState("");
+  const [targetRepos, setTargetRepos] = useState<string[]>([""]);
   const [costCap, setCostCap] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [started, setStarted] = useState<{ orderId: string; capUsd?: number } | undefined>(undefined);
-  const preview = useTargetRepoPreview(targetRepo);
   const form = useRef<HTMLFormElement>(null);
 
   // Go to the new Order once the event stream has it (with its cap), so its page never says there's no such Order.
@@ -107,7 +75,7 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
       return;
     }
     setSending(true);
-    const result = (await sendCommand({ type: "StartOrder", request, targetRepo })) as CommandResult<StartOrder>;
+    const result = (await sendCommand({ type: "StartOrder", request, ...typedTargetRepos(targetRepos) })) as CommandResult<StartOrder>;
     if (!result.ok) {
       setError(result.error);
       setSending(false);
@@ -120,8 +88,8 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
 
   return (
     <DialogContent className="top-[120px] translate-y-0 gap-0 overflow-hidden rounded-[14px] border-border bg-popover p-0 sm:max-w-[560px]">
-      {/* ⌘↵ or Ctrl+↵ starts the Order from any field. */}
-      <form ref={form} onSubmit={submit} onKeyDown={submitOnModEnter} noValidate>
+      {/* ↵ starts the Order from any field; in the request, ⇧↵ or Ctrl+↵ starts a new line. */}
+      <form ref={form} onSubmit={submit} noValidate>
         <DialogHeader className="border-b border-border-subtle px-[18px] py-4">
           <DialogTitle className="text-base font-semibold">New Order</DialogTitle>
           <DialogDescription className="sr-only">Say what to build and where; the PM grills you on it before anything is built.</DialogDescription>
@@ -129,29 +97,18 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
         <div className="flex flex-col gap-3.5 p-[18px]">
           <Label className="text-xs">
             What should the factory build?
-            <Textarea rows={4} value={request} onChange={(e) => setRequest(e.target.value)} className="resize-y" autoFocus />
-          </Label>
-          <Label className="text-xs">
-            Target Repo
-            <Input
-              value={targetRepo}
-              onChange={(e) => setTargetRepo(e.target.value)}
-              placeholder="owner/name or ~/path/to/repo"
-              autoComplete="off"
-              spellCheck={false}
-              aria-describedby="target-repo-preview"
-              className="h-9 font-mono"
+            <Textarea
+              rows={4}
+              value={request}
+              onChange={(e) => setRequest(e.target.value)}
+              onKeyDown={submitOnEnter}
+              aria-describedby="new-order-request-hint"
+              className="resize-y"
+              autoFocus
             />
           </Label>
-          <p
-            id="target-repo-preview"
-            data-testid="target-repo-preview"
-            aria-live="polite"
-            className={cn("m-0 flex min-h-5 items-center gap-2 text-xs", preview?.ok ? "text-done" : "text-failed")}
-          >
-            {preview !== undefined && (preview.ok ? <Check aria-hidden className="size-3.5" /> : <CircleAlert aria-hidden className="size-3.5" />)}
-            {preview === undefined ? "" : preview.ok ? `→ ${preview.targetRepo}` : preview.error}
-          </p>
+          <SendKeysHint id="new-order-request-hint" className="-mt-1.5" />
+          <TargetRepoFields repos={targetRepos} onChange={setTargetRepos} preview labelClassName="text-xs" inputClassName="h-9" />
           <Label className="flex-row items-center justify-between gap-3 text-xs">
             Cost cap for this Order
             <Input
@@ -171,10 +128,10 @@ function NewOrderForm({ onDone }: { onDone: () => void }) {
         </div>
         <DialogFooter className="flex-row items-center justify-between border-t border-border-subtle px-[18px] py-3.5 sm:justify-between">
           <span className="text-xs text-muted-foreground">Grilling starts now. Empty cap: the default from Settings.</span>
-          <Button type="submit" disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.fieldSubmit.keys)}>
+          <Button type="submit" disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.chatSend.keys)}>
             Start Order
             <kbd aria-hidden className="font-mono text-2xs opacity-70">
-              {keyHints(SHORTCUTS.fieldSubmit.keys)}
+              {keyHints(SHORTCUTS.chatSend.keys)}
             </kbd>
           </Button>
         </DialogFooter>

@@ -1,3 +1,6 @@
+import { againstSpecOrder, repoCycle, repoDependencies } from "./merge-order.ts";
+import { touchProblem } from "./touches.ts";
+
 /** The Roles a Ticket can carry. The PM Role cuts Tickets; it never works one (ADR-0002). */
 export const TICKET_ROLES = ["backend", "frontend", "data", "devops"] as const;
 
@@ -30,6 +33,8 @@ export function roleLabel(role: string): string {
 export interface ProposedTicket {
   /** The Run's own name for the Ticket, used only to declare blockers. */
   readonly key: string;
+  /** The one Target Repo of the Order the Ticket changes: as the PM named it, or the Order's only repo. */
+  readonly repo: string;
   readonly title: string;
   /** Markdown. */
   readonly body: string;
@@ -38,16 +43,29 @@ export interface ProposedTicket {
   readonly risk: TicketRisk;
   /** What the PM expects it to touch; none if it didn't say. */
   readonly areas: readonly TicketArea[];
-  /** Keys of Tickets earlier in the list. */
+  /** Repo-relative paths or globs the PM expects it to touch; none if it didn't say. */
+  readonly touches: readonly string[];
+  /** Keys of Tickets earlier in the list, in any of the Order's repos. */
   readonly blockedBy: readonly string[];
+}
+
+/** What a Ticketing Run's Tickets are checked against. */
+export interface TicketPlanRules {
+  /** The Order's Target Repos, first one first. With more than one, every Ticket must name one. */
+  readonly targetRepos: readonly string[];
+  /** The repos in the order the approved spec merges them, if it says; cross-repo blockers must keep to it. */
+  readonly mergeOrder?: readonly string[];
 }
 
 /**
  * Reads the Tickets a Ticketing Run ended with: a JSON array, in a ```json
  * block or on its own, blockers first. Blockers may only name earlier Tickets,
- * which also rules out cycles.
+ * which also rules out cycles between Tickets. Each Ticket names one of the
+ * Order's repos (`rules.targetRepos`; the only one by default), and the
+ * blockers between repos must neither make two repos wait on each other nor
+ * go against the spec's merge order.
  */
-export function parseProposedTickets(text: string): { tickets: ProposedTicket[] } | { error: string } {
+export function parseProposedTickets(text: string, rules: TicketPlanRules): { tickets: ProposedTicket[] } | { error: string } {
   const blocks = [...text.matchAll(/```json\s*\n([\s\S]*?)```/g)].map((match) => match[1]!);
   const source = blocks.at(-1) ?? text;
   let parsed: unknown;
@@ -62,8 +80,13 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
   for (const [index, candidate] of parsed.entries()) {
     const position = `Ticket ${index + 1}`;
     if (typeof candidate !== "object" || candidate === null) return { error: `${position} isn't an object.` };
-    const { key, title, body, roles, risk = DEFAULT_TICKET_RISK, areas = [], blockedBy = [] } = candidate as Record<string, unknown>;
+    const { key, repo, title, body, roles, risk = DEFAULT_TICKET_RISK, areas = [], touches = [], blockedBy = [] } = candidate as Record<string, unknown>;
     if (typeof key !== "string" || key.trim() === "") return { error: `${position} has no key.` };
+    const repos = rules.targetRepos.join(", ");
+    if (repo === undefined && rules.targetRepos.length > 1) return { error: `${position} names no repo: each Ticket changes one of the Order's repos, ${repos}.` };
+    if (repo !== undefined && (typeof repo !== "string" || !rules.targetRepos.includes(repo))) {
+      return { error: `${position} names the repo ${JSON.stringify(repo)}, which isn't one of the Order's: ${repos}.` };
+    }
     if (tickets.some((ticket) => ticket.key === key)) return { error: `${position} repeats the key ${key}.` };
     if (typeof title !== "string" || title.trim() === "") return { error: `${position} has no title.` };
     if (typeof body !== "string") return { error: `${position} has no body.` };
@@ -74,19 +97,35 @@ export function parseProposedTickets(text: string): { tickets: ProposedTicket[] 
     if (!Array.isArray(areas) || !areas.every(isTicketArea)) {
       return { error: `${position} may only name areas from ${TICKET_AREAS.join(", ")}.` };
     }
+    if (!Array.isArray(touches) || !touches.every((touch) => typeof touch === "string")) {
+      return { error: `${position} needs its touches as a list of repo-relative paths or globs.` };
+    }
+    for (const touch of touches as string[]) {
+      const problem = touchProblem(touch);
+      if (problem !== undefined) return { error: `${position} touches ${JSON.stringify(touch)}, which ${problem}.` };
+    }
     if (!Array.isArray(blockedBy) || !blockedBy.every((blocker) => tickets.some((ticket) => ticket.key === blocker))) {
       return { error: `${position} is blocked by a Ticket that doesn't come before it.` };
     }
     tickets.push({
       key,
+      repo: (repo as string | undefined) ?? rules.targetRepos[0]!,
       title: title.trim(),
       body,
       roles: [...new Set(roles)],
       risk,
       areas: [...new Set(areas)],
+      touches: [...new Set((touches as string[]).map((touch) => touch.trim()))],
       blockedBy: [...new Set(blockedBy as string[])],
     });
   }
+  const after = repoDependencies(tickets);
+  const cycle = repoCycle(after);
+  if (cycle !== undefined) {
+    return { error: `the blockers between repos make them wait on each other (${cycle.join(" waits for ")}), so no repo could merge first.` };
+  }
+  const against = rules.mergeOrder === undefined ? undefined : againstSpecOrder(after, rules.mergeOrder);
+  if (against !== undefined) return { error: against };
   return { tickets };
 }
 

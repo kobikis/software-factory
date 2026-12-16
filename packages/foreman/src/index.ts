@@ -6,6 +6,8 @@ export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,
   SLACK_ACTIVITY_COUNT,
+  assistantActivityFilter,
+  assistantActivityFilters,
   assistantActivityGroups,
   assistantActivityLine,
   assistantActivityTitle,
@@ -17,6 +19,7 @@ export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-he
 export type * from "./assistant-approvals.ts";
 export { isSettledApproval, RESTARTED_WHILE_WRITING, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
 export { checkGitHubWrite, githubActionOf, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, isGitHubLink, isGitHubRepo } from "./github-actions.ts";
+export { checkMcpCall, MCP_ARGUMENTS_LIMIT, mcpActionOf, mcpArgumentsText } from "./mcp-actions.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export type * from "./schedules.ts";
@@ -72,20 +75,10 @@ export {
   connectionDetailRows,
   connectionSummary,
   factoryClaudeNotice,
-  googleTestingWarning,
   PERSONAL_USE_ONLY,
   slackReinstallHint,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
-export {
-  GOOGLE_ASSISTANT_PERMISSIONS,
-  GOOGLE_CONNECT_OUTCOMES,
-  GOOGLE_PERMISSIONS_PAGE,
-  GOOGLE_SETUP_LINKS,
-  googleConnectMessage,
-  isGoogleConnectOutcome,
-} from "./google-connection.ts";
-export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
   GITHUB_ASSISTANT_PERMISSIONS,
   GITHUB_CHECKED_PERMISSIONS,
@@ -111,23 +104,52 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export type * from "./costs.ts";
-export { AGENT_MODES, DEFAULT_SANDBOX_IMAGE, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
+export { AGENT_MODES, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
 export type * from "./settings.ts";
 export { latestOwnerSettings, type CarriedSettings, type OwnerSettingsTimes } from "./owner-settings.ts";
-export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, type AgentModeNotice, type AgentModeSummary, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
+export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText, type AgentModeNotice, type AgentModeSummary, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
+export {
+  canonicalJson,
+  MCP_CONNECTION_NAME_LIMIT,
+  mcpConnectionNameProblem,
+  mcpHeaderNameProblem,
+  mcpModelToolName,
+  mcpToolDrift,
+  mcpToolNameProblem,
+  mcpUrlProblem,
+  MODEL_TOOL_NAME_LIMIT,
+} from "./mcp-connections.ts";
+export { isMcpConnectionName } from "./mcp-connection-name.ts";
+export { clientProof } from "./mcp-oauth.ts";
+export type {
+  McpConnectionStatus,
+  McpConnectionView,
+  McpConnectionsState,
+  McpOAuthView,
+  McpSignInFinish,
+  McpSignInOutcome,
+  McpSignInStart,
+  McpToolDriftKind,
+  McpToolView,
+} from "./mcp-connections.ts";
+export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 export type * from "./inbox.ts";
 export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
+  claudeAccountText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
+  offersConflictResolution,
+  RESOLVE_CONFLICT_LABEL,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_KIND_LABELS,
@@ -142,9 +164,23 @@ export {
   rejectionConfirmation,
   rejectionNeedsComment,
   rejectionPrompt,
+  runActivityLine,
+  runFailedRetryText,
+  isBaseImageBuildItem,
+  offersReject,
+  rejectIsAWayOn,
+  sandboxBuildFailedText,
+  sandboxDockerfileOldFormText,
+  SANDBOX_IMAGES_DOCS_URL,
+  SHORT_FORM_DOCKERFILE_EXAMPLE,
+  RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
-export { ORDER_PHASES, ORIGIN_NAMES } from "./orders.ts";
+export { ORDER_PHASES, ORIGIN_NAMES, ticketRepo } from "./orders.ts";
+export { proposedRepoOf } from "./proposed-repo.ts";
+export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
+export { gateWaitsFor, hasRepoGates, mergeGateIn, orderRepoGates, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
+export type { RepoGateRow } from "./repo-gates.ts";
 export { acceptanceCriteria, checkEvidenceMap, describeEvidenceMap, EVIDENCE_MAP_FENCE } from "./evidence-map.ts";
 export type { AttemptWork, EvidenceCheck, EvidenceCriterion, EvidenceMap, EvidenceProof } from "./evidence-map.ts";
 export { BLOCKING_MARK, NON_BLOCKING_MARK, verdictContradiction } from "./verdict-consistency.ts";
@@ -222,15 +258,21 @@ export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failur
 export type { TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
-export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
+export { clockTime, errorText, listed, plural, timeLimitWords, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
+export { BASE_IMAGE_REPOSITORY, isShortFormDockerfile, ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_DOCKERFILE_PATH, SANDBOX_BUILD_LOG_LINES, SANDBOX_BUILD_TIMEOUT_MS, shortFormProblem } from "./ports/sandbox-images.ts";
 export {
   assertConnectionSecretName,
   assertConnectionSecretValue,
   CONNECTION_SECRET_NAMES,
   connectionSecretValueProblem,
+  forgetRetiredConnectionSecrets,
+  retiredGoogleGrantNotice,
   isConnectionSecretName,
+  MCP_CONNECTION_SECRET_KINDS,
+  mcpConnectionSecretName,
+  RETIRED_CONNECTION_SECRET_NAMES,
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,
@@ -247,12 +289,21 @@ export {
   isSkillFilePath,
   isInBrainFolder,
 } from "./brain.ts";
-export { dossierPath, repoPagePath } from "./dossier.ts";
+export { dossierPath, repoPagePath, targetRepoOfPage } from "./dossier.ts";
+export { SANDBOX_IMAGE_SUMMARIES } from "./sandbox-images.ts";
+export type { RepoImageState, SandboxImageView } from "./sandbox-images.ts";
 export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
+export { READ_ONLY_REPOS_DIR, readOnlyRepoPath } from "./read-only-repos.ts";
 export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
+export { warmInputPath, warmStep } from "./run-recipe.ts";
+export type { WarmStep } from "./run-recipe.ts";
+export { docsSection, finishCheckCommand } from "./run-recipe-docs.ts";
+export type { DocsSection, DocsSectionRead } from "./run-recipe-docs.ts";
+export { companionBoot, companionsSection } from "./run-recipe-companions.ts";
+export type { CompanionDeclaration, CompanionsSectionRead } from "./run-recipe-companions.ts";
 export { checkDiffWith, DEFAULT_DIFF_CHECK_RULES, diffCheckFailed, diffCheckFindingText, diffCheckText, MAX_SCANNED_LINE, testsToRemove } from "./diff-check.ts";
 export { checkDiff, PATTERN_SCAN_TIMEOUT_MS, scanPatternsOffThread } from "./diff-check-patterns.ts";
 export type * from "./diff-check.ts";
@@ -265,11 +316,17 @@ export {
   type DiffCheckSettingsView,
 } from "./diff-check-settings.ts";
 export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
-export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+export { CREDENTIAL_SHAPES, TELEGRAM_TOKEN_PATTERN } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
+  FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
-  FINISH_CHECK_HOOK,
+  FINISH_CHECK_CRITERIA_VAR,
+  FINISH_CHECK_DIFF_RULES_VAR,
+  FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_PASSED_AT_VAR,
+  FINISH_CHECK_PASSED_COMMAND_VAR,
+  FINISH_CHECK_PASSED_TREE_VAR,
   FINISH_CHECK_HOOK_PATH,
   FINISH_CHECK_SETTINGS,
   FINISH_CHECK_SETTINGS_PATH,
@@ -277,6 +334,7 @@ export {
   MAX_FINISH_CHECK_CONTINUATIONS,
   parseFinishCheckReport,
 } from "./finish-check-hook.ts";
+export { passDiffArgs, passHistoryArgs, type PassBranches } from "./pass-diff.ts";
 export type { BootSteps } from "./run-recipe.ts";
 export {
   evidenceByScenario,
@@ -303,13 +361,13 @@ export {
 } from "./lesson-tags.ts";
 export type { LessonArea, LessonAudience, LessonTags } from "./lesson-tags.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
+export { pathMatchesAny } from "./path-globs.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";
 export {
   IMPLEMENTER_SKILL,
   implementerPermissions,
   INFRA_PATHS,
   mayChange,
-  pathMatchesAny,
   REVIEWER_PERMISSIONS,
   REVIEWER_SKILL,
   LENS_PACKS,
@@ -331,6 +389,8 @@ export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
 export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export type { MonthCost, NewRunsStatus, NewRunsToggle, TargetRepoSummary } from "./factory-summary.ts";
+export { DRAIN_TASK_REFUSAL, DRAIN_UNAVAILABLE, DRAIN_WAIT, drainText } from "./drain.ts";
+export type { DrainView } from "./drain.ts";
 export {
   brainChangeDestination,
   changeSize,
@@ -356,8 +416,11 @@ export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.
 export { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
+export * from "./order-status.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export { isTelegramDecidable, TELEGRAM_ASSISTANT_ONLY } from "./telegram-scope.ts";
+export { ORDER_BLOCKED_DELAY_MS, orderBlockedNotice } from "./order-blocked.ts";
+export type { OrderBlockedNotice } from "./order-blocked.ts";
 export {
   isTelegramBotToken,
   isTelegramUserId,
@@ -366,7 +429,23 @@ export {
   TELEGRAM_BOTFATHER_URL,
   TELEGRAM_PAIRING_MINUTES,
   TELEGRAM_PRIVACY_NOTE,
-  TELEGRAM_TOKEN_PATTERN,
   telegramPairCommand,
 } from "./telegram-bot.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";
+export {
+  assistantRunsOnLocalModel,
+  MCP_CONNECTION_STATUS_LABELS,
+  MCP_LOCAL_MODEL_NOTE,
+  MCP_SIGN_IN_LABELS,
+  MCP_SIGN_IN_OUTCOME_MESSAGES,
+  MCP_TOOL_DRIFT_LABELS,
+  MCP_TOOL_SWITCH_LABELS,
+  mcpOAuthText,
+  mcpTokenHeaderText,
+  mcpToolInputs,
+  type McpToolInput,
+} from "./mcp-connection-words.ts";
+export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, orderCapEstimate, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
+export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
+export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
+export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
 const TICKETS = [{ key: "T1", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: [] }];
@@ -66,7 +66,7 @@ describe("a Ticket that failed every attempt, in the Order's Slack thread", () =
       ...THREAD,
       text: expect.stringMatching(/^\*Inbox:\* Retry or take over Ticket #\d+: Header toggle \(failed 3 times\)/),
     });
-    const detail = JSON.stringify(failedMessage()!.blocks);
+    const detail = blocksText(failedMessage()!.blocks);
     expect(detail).toContain("*Attempt 1:* Broke the &lt;build&gt;.");
     expect(detail).toContain("*Attempt 2:* Tests would not pass.");
     expect(detail).toContain("*Attempt 3:* Ran out of ideas.");
@@ -114,5 +114,76 @@ describe("a Ticket that failed every attempt, in the Order's Slack thread", () =
     expect(commands.at(-1)).toMatchObject({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", from: "slack" });
     expect(ports.agentRunner.runs).toHaveLength(6);
     await vi.waitFor(() => expect(failedMessage()?.text).toContain("*Taken over* via Slack."));
+  });
+});
+
+/** An Order started from Slack whose one Ticket stopped because its conflict pass left the same conflict. */
+async function ticketStoppedOnAConflict() {
+  const ports = createFakePorts({ now: new Date("2026-12-12T10:00:00Z") });
+  const real = createForeman(ports);
+  const commands: ForemanCommand[] = [];
+  const foreman: Foreman = { ...real, execute: (command) => (commands.push(command), real.execute(command)) };
+  const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
+  await slack.receive({
+    type: "event_callback",
+    team_id: "T1",
+    api_app_id: "A1",
+    event_id: "Ev1",
+    event_time: 1_700_000_000,
+    event: {
+      type: "app_mention",
+      user: "UOWNER",
+      text: `<@${slack.botUserId}> Add a dark mode toggle repo:kobikis/example-app`,
+      ts: THREAD.threadTs,
+      event_ts: THREAD.threadTs,
+      channel: THREAD.channel,
+    },
+  });
+  await ports.agentRunner.finish("run-1");
+  await ports.agentRunner.finish("run-2", "# Dark mode toggle\n\nA toggle.");
+  await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+  await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TICKETS) + "\n```");
+  const order = foreman.orders()[0]!;
+  const ticketId = order.tickets[0]!.id;
+  const integration = order.integrationBranch!;
+  const branch = `factory/order-${order.id.slice(0, 8)}/ticket-${ticketId}`;
+  const sha = await ports.repo.commit("kobikis/example-app", branch, "Header toggle", { "src/header.tsx": "toggle\n" }, integration);
+  // Meanwhile something else landed on the same file.
+  await ports.repo.commit("kobikis/example-app", integration, "Other work", { "src/header.tsx": "other\n" });
+  await ports.agentRunner.finish("run-4", "Added the toggle.", { branch, commits: [sha] });
+  const passId = foreman.orders()[0]!.tickets[0]!.runId!;
+  await ports.agentRunner.finish(passId, "Gave up.", { branch, commits: [] });
+  const item = foreman.inbox().find((candidate) => candidate.kind === "FailedTicket")!;
+  const stoppedMessage = () => slack.messages().find((message) => message.text.includes(`Ticket #${ticketId} stopped`));
+  await vi.waitFor(() => expect(stoppedMessage()).toBeDefined());
+  return { ports, foreman, commands, slack, item, stoppedMessage };
+}
+
+describe("a Ticket stopped on the same conflict twice in a row, in the Order's Slack thread", () => {
+  it("says why a Retry wouldn't help, with Retry anyway, Resolve the conflict and Take over buttons", async () => {
+    const { item, stoppedMessage } = await ticketStoppedOnAConflict();
+
+    const detail = blocksText(stoppedMessage()!.blocks);
+    expect(detail).toContain("Two conflict passes in a row left the branch conflicting with the Integration Branch in the same files: src/header.tsx.");
+    expect(stoppedMessage()!.blocks!.find((block) => block.type === "actions")).toMatchObject({
+      block_id: `inbox:${item.id}`,
+      elements: [
+        { action_id: "inbox_approve", value: item.id, text: { text: "Retry anyway" }, style: "primary" },
+        { action_id: "inbox_resolve_conflict", value: item.id, text: { text: "Resolve the conflict" } },
+        { action_id: "inbox_reject", value: item.id, text: { text: "Take over" }, style: "danger" },
+      ],
+    });
+  });
+
+  it("starts one more conflict pass when the owner clicks Resolve the conflict", async () => {
+    const { slack, commands, ports, item, stoppedMessage } = await ticketStoppedOnAConflict();
+    const runs = ports.agentRunner.runs.length;
+
+    await slack.receive(click("inbox_resolve_conflict", item.id, stoppedMessage()!.ts));
+
+    expect(commands.at(-1)).toEqual({ type: "ResolveConflict", itemId: item.id, from: "slack" });
+    expect(ports.agentRunner.runs).toHaveLength(runs + 1);
+    expect(ports.agentRunner.runs.at(-1)!.request.mergeAtStart).toBeDefined();
+    await vi.waitFor(() => expect(stoppedMessage()?.text).toContain("via Slack"));
   });
 });

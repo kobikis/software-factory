@@ -67,11 +67,11 @@ export function connectionSecretsContract(
 
     it("forgets a deleted secret, and deleting one never stored is fine", { timeout }, () =>
       withSubject(async (secrets) => {
-        await secrets.write("google-assistant-refresh", "1//refresh");
-        await secrets.delete("google-assistant-refresh");
-        await secrets.delete("google-assistant-refresh");
+        await secrets.write("telegram-bot", "123:telegram");
+        await secrets.delete("telegram-bot");
+        await secrets.delete("telegram-bot");
 
-        expect(await secrets.read("google-assistant-refresh")).toBeUndefined();
+        expect(await secrets.read("telegram-bot")).toBeUndefined();
       }));
 
     it("refuses a value that isn't one line of printable text, and keeps the old one", { timeout }, () =>
@@ -82,6 +82,24 @@ export function connectionSecretsContract(
         await expect(secrets.write("slack-bot", "two\nlines")).rejects.toThrow(/one line/);
         await expect(secrets.write("slack-bot", "café")).rejects.toThrow(/printable/);
         expect(await secrets.read("slack-bot")).toBe("kept");
+      }));
+
+    it("keeps each MCP connection's secrets under its own names, and refuses one no connection could have", { timeout }, () =>
+      withSubject(async (secrets) => {
+        await secrets.write("mcp-notes-header-token", "notes-token");
+        await secrets.write("mcp-team-tasks-oauth-refresh", "tasks-refresh");
+        await secrets.write("mcp-team-tasks-oauth-client", '{"client_id":"abc"}');
+
+        expect(await secrets.read("mcp-notes-header-token")).toBe("notes-token");
+        expect(await secrets.read("mcp-team-tasks-oauth-refresh")).toBe("tasks-refresh");
+        expect(await secrets.read("mcp-team-tasks-oauth-client")).toBe('{"client_id":"abc"}');
+        await secrets.delete("mcp-notes-header-token");
+        expect(await secrets.read("mcp-notes-header-token")).toBeUndefined();
+        for (const name of ["mcp-notes-token", "mcp-Notes-header-token", "mcp--header-token", "mcp-a-very-long-notes-name-header-token", "mcp-notes-header-token -w"]) {
+          await expect(secrets.read(name as Parameters<ConnectionSecrets["read"]>[0]), name).rejects.toThrow(/not a connection secret/);
+        }
+        await secrets.delete("mcp-team-tasks-oauth-refresh");
+        await secrets.delete("mcp-team-tasks-oauth-client");
       }));
 
     it("refuses a name it doesn't know", { timeout }, () =>

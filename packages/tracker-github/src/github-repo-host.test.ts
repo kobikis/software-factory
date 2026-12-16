@@ -35,6 +35,30 @@ describe("GitHubRepoHost", () => {
     expect(await host.readFile(REPO, "docs/agents/missing.md")).toBeUndefined();
   });
 
+  it("reads a file over GitHub's 1 MB contents limit as raw text", async () => {
+    const { github, host } = setup();
+    const lockfile = `${"a".repeat(1_100_000)}\n`;
+    github.addFile("package-lock.json", lockfile);
+
+    expect(await host.readFile(REPO, "package-lock.json")).toBe(lockfile);
+  });
+
+  it("lists the files at or under each path on the default branch, with git's blob ids, from one tree", async () => {
+    const { github, host } = setup();
+    github.addFile("uv.lock", "version = 1\n");
+    github.addFile("migrations/0002_more.py", "ALTER TABLE calls;\n");
+    github.addFile("migrations/0001_init.py", "CREATE TABLE calls ();\n");
+    github.addFile("migrations-old/0000.py", "");
+    github.addFile("app/main.py", "print('hi')\n");
+
+    expect(await host.listFiles(REPO, ["uv.lock", "migrations/", "missing.txt"])).toEqual([
+      // git hash-object of each file's content
+      { path: "migrations/0001_init.py", blob: "0463671b1190817e581d12f72f0e3bcd61a8d6d8" },
+      { path: "migrations/0002_more.py", blob: expect.stringMatching(/^[0-9a-f]{40}$/) },
+      { path: "uv.lock", blob: expect.stringMatching(/^[0-9a-f]{40}$/) },
+    ]);
+  });
+
   it("reports a GitHub failure rather than calling a file missing", async () => {
     const host = new GitHubRepoHost({
       gh: async () => ({ code: 4, stdout: "", stderr: "gh: To get started with GitHub CLI, please run:  gh auth login" }),
@@ -114,7 +138,7 @@ describe("GitHubRepoHost", () => {
       { __typename: "StatusContext", context: "security", state: "ERROR", targetUrl: "" },
     ]);
 
-    expect(await host.checks(REPO, "1")).toEqual([
+    expect((await host.checks(REPO, "1")).checks).toEqual([
       { name: "test", state: "passed", url: "https://ci/test" },
       { name: "lint", state: "passed" },
       { name: "e2e", state: "pending", url: "https://ci/e2e" },
@@ -125,6 +149,16 @@ describe("GitHubRepoHost", () => {
     ]);
   });
 
+  it("says which commit it read a PR's Checks on: the PR's head", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    const head = "9f".repeat(20);
+    github.setHead(1, head);
+    github.setStatusCheckRollup(1, [{ __typename: "StatusContext", context: "Mintlify Deployment", state: "SUCCESS", targetUrl: "" }]);
+
+    expect(await host.checks(REPO, "1")).toEqual({ head, checks: [{ name: "Mintlify Deployment", state: "passed" }] });
+  });
+
   it("reads a PR's change size from GitHub: files changed, lines added and removed", async () => {
     const { github, host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
@@ -133,11 +167,54 @@ describe("GitHubRepoHost", () => {
     expect(await host.changeSize(REPO, "1")).toEqual({ files: 6, insertions: 120, deletions: 14 });
   });
 
+  it("reads the Checks on main after a merge: the merge commit's check runs and commit statuses", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    await host.mergePullRequest(REPO, "1");
+    const commit = github.pull(1)!.mergeCommit!;
+    github.setCommitChecks(commit, {
+      checkRuns: [
+        { name: "publish image", status: "completed", conclusion: "success", html_url: "https://ci/publish" },
+        { name: "deploy docs", status: "in_progress", conclusion: null, html_url: "https://ci/docs" },
+        { name: "smoke", status: "completed", conclusion: "timed_out", html_url: "https://ci/smoke" },
+        { name: "lint", status: "completed", conclusion: "skipped", html_url: "" },
+      ],
+      statuses: [
+        { context: "license", state: "success", target_url: "" },
+        { context: "preview", state: "pending", target_url: "https://preview" },
+        { context: "security", state: "error", target_url: null },
+      ],
+    });
+
+    expect(await host.postMergeChecks(REPO, "1")).toEqual({
+      head: commit,
+      checks: [
+        { name: "publish image", state: "passed", url: "https://ci/publish" },
+        { name: "deploy docs", state: "pending", url: "https://ci/docs" },
+        { name: "smoke", state: "failed", url: "https://ci/smoke" },
+        { name: "lint", state: "passed" },
+        { name: "license", state: "passed" },
+        { name: "preview", state: "pending", url: "https://preview" },
+        { name: "security", state: "failed" },
+      ],
+    });
+  });
+
+  it("reads no Checks on main for a repo without CI there, and refuses for a PR not merged yet", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    await expect(host.postMergeChecks(REPO, "1")).rejects.toThrow(/isn't merged/);
+
+    await host.mergePullRequest(REPO, "1");
+
+    expect(await host.postMergeChecks(REPO, "1")).toEqual({ head: github.pull(1)!.mergeCommit, checks: [] });
+  });
+
   it("reads no Checks for a repo without CI", async () => {
     const { host } = setup();
     await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
 
-    expect(await host.checks(REPO, "1")).toEqual([]);
+    expect((await host.checks(REPO, "1")).checks).toEqual([]);
   });
 
   it("closes a PR with a comment saying why", async () => {

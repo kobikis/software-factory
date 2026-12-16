@@ -2,13 +2,16 @@ import { agentModeNotice, AGENT_MODES, sandboxImageProblem, type AgentMode, type
 import { execFile } from "node:child_process";
 
 /**
- * Factory settings → Agents' server side (README "Agents"): the agent mode and the
- * sandbox image are saved as Settings (UpdateSettings, SettingsChanged, the
- * checkpoint) and take effect at the next start. Switching to real agents
- * first checks what it can (Docker, the sandbox image, a Claude credential)
- * and saves only when all pass, or when the owner saves anyway. Values the
- * env file sets can't be changed here. Restart now works only under the
- * always-on service, where launchd starts the factory again after it exits.
+ * Factory settings → Agents' server side (README "Agents"): the agent mode is
+ * saved as a Setting (UpdateSettings, SettingsChanged, the checkpoint) and
+ * takes effect at the next start. Switching to real agents first checks what
+ * it can (Docker, the sandbox base image, a Claude credential) and saves only
+ * when all pass, or when the owner saves anyway. The sandbox image is no
+ * Setting (ADR-0018): the factory builds its base image itself when real
+ * agents start, so a base image not built yet is no reason to wait; only
+ * FACTORY_SANDBOX_IMAGE, which the env file sets, must be on this Mac. A
+ * mode the env file sets can't be changed here. Restart now works only under
+ * the always-on service, where launchd starts the factory again after it exits.
  */
 
 /** What the factory asks Docker. The real one runs the docker CLI; tests and e2e use FakeDocker. */
@@ -47,35 +50,48 @@ export interface AgentModeChangesOptions {
   readonly service: ServiceController;
   /** What the factory settled at start. */
   readonly running: () => RunningAgentMode;
+  /** The sandbox base image's tag for the factory's definition as it is now (`software-factory-sandbox:<hash>`). */
+  readonly baseImage: () => Promise<string>;
   /** Whether the coding agents have a Claude credential now: the env file's, else the Claude for the factory card's. */
   readonly hasClaudeCredential: () => boolean;
 }
 
 export function createAgentModeChanges(options: AgentModeChangesOptions) {
-  const { foreman, docker, service, running, hasClaudeCredential } = options;
+  const { foreman, docker, service, running, baseImage, hasClaudeCredential } = options;
 
-  /** The image real agents would run: the env file's when it sets one, else `wanted`, else the saved one. */
-  function imageToCheck(wanted: unknown): string {
-    const now = running();
-    if (now.sources.sandboxImage === "env") return now.sandboxImage;
-    return typeof wanted === "string" ? wanted.trim() : foreman.settings().sandboxImage;
+  /** Whether the sandbox image real agents would use is there: FACTORY_SANDBOX_IMAGE must be; the base image the factory builds. */
+  async function imagePrerequisite(dockerRuns: boolean): Promise<Prerequisite> {
+    const override = running().imageOverride;
+    if (override !== undefined) {
+      const there = dockerRuns && (await docker.hasImage(override).catch(() => false));
+      return {
+        id: "image",
+        ok: there,
+        message: !dockerRuns
+          ? `Can't look for the sandbox image ${override} (FACTORY_SANDBOX_IMAGE) until Docker is running.`
+          : there
+            ? `The sandbox image ${override} (FACTORY_SANDBOX_IMAGE) is on this Mac.`
+            : `The sandbox image ${override} (FACTORY_SANDBOX_IMAGE) isn't on this Mac. Build or pull it, or remove FACTORY_SANDBOX_IMAGE.`,
+      };
+    }
+    if (!dockerRuns) return { id: "image", ok: false, message: "The factory builds its sandbox base image once Docker is running." };
+    const base = await baseImage();
+    const built = await docker.hasImage(base).catch(() => false);
+    return {
+      id: "image",
+      ok: true,
+      message: built
+        ? `The sandbox base image ${base} is built.`
+        : `The factory builds its sandbox base image ${base} when real agents start; Runs wait for it (a few minutes the first time).`,
+    };
   }
 
-  async function prerequisites(image: string): Promise<readonly Prerequisite[]> {
+  async function prerequisites(): Promise<readonly Prerequisite[]> {
     const dockerRuns = await docker.reachable().catch(() => false);
-    const built = dockerRuns && (await docker.hasImage(image).catch(() => false));
     const credential = hasClaudeCredential();
     return [
       { id: "docker", ok: dockerRuns, message: dockerRuns ? "Docker is running." : "Docker isn't running. Start Docker Desktop." },
-      {
-        id: "image",
-        ok: built,
-        message: !dockerRuns
-          ? `Can't look for the sandbox image ${image} until Docker is running.`
-          : built
-            ? `The sandbox image ${image} is built.`
-            : `The sandbox image ${image} isn't built. Run make image.`,
-      },
+      await imagePrerequisite(dockerRuns),
       {
         id: "claude",
         ok: credential,
@@ -87,41 +103,30 @@ export function createAgentModeChanges(options: AgentModeChangesOptions) {
   }
 
   return {
-    /** What real agents need, checked now, for the image `sandboxImage` (or the one that would run). */
-    async check({ sandboxImage }: { sandboxImage?: unknown }): Promise<AgentModeCheck> {
-      const image = imageToCheck(sandboxImage);
-      const problem = sandboxImageProblem(image);
-      if (problem !== undefined) return { ok: false, status: 400, error: problem };
-      const checked = await prerequisites(image);
+    /** What real agents need, checked now. */
+    async check(): Promise<AgentModeCheck> {
+      const checked = await prerequisites();
       return { ok: true, ready: checked.every((prerequisite) => prerequisite.ok), prerequisites: checked };
     },
 
-    /** Saves the agent mode and/or the sandbox image, from the next start. Switching to real agents checks first unless `override`. */
-    async save({ agentMode, sandboxImage, override }: { agentMode?: unknown; sandboxImage?: unknown; override?: unknown }): Promise<AgentModeResult> {
-      if (agentMode === undefined && sandboxImage === undefined) return { ok: false, status: 400, error: "Say which agent mode or sandbox image to save." };
-      if (agentMode !== undefined && !(AGENT_MODES as readonly unknown[]).includes(agentMode)) {
+    /** Saves the agent mode, from the next start. Switching to real agents checks first unless `override`. */
+    async save({ agentMode, override }: { agentMode?: unknown; override?: unknown }): Promise<AgentModeResult> {
+      if (agentMode === undefined) return { ok: false, status: 400, error: "Say which agent mode to save." };
+      if (!(AGENT_MODES as readonly unknown[]).includes(agentMode)) {
         return { ok: false, status: 400, error: "The agent mode is either pretend or real." };
       }
-      if (sandboxImage !== undefined) {
-        const problem = sandboxImageProblem(sandboxImage);
-        if (problem !== undefined) return { ok: false, status: 400, error: problem };
-      }
       const now = running();
-      if (agentMode !== undefined && now.sources.mode === "env") {
+      if (now.sources.mode === "env") {
         return { ok: false, status: 409, error: "The agent mode is set in the env file (FACTORY_AGENT_RUNNER). Change it there." };
       }
-      if (sandboxImage !== undefined && now.sources.sandboxImage === "env") {
-        return { ok: false, status: 409, error: "The sandbox image is set in the env file (FACTORY_SANDBOX_IMAGE). Change it there." };
-      }
       if (agentMode === "real" && foreman.settings().agentMode !== "real" && override !== true) {
-        const checked = await prerequisites(imageToCheck(sandboxImage));
+        const checked = await prerequisites();
         const missing = checked.filter((prerequisite) => !prerequisite.ok);
         if (missing.length > 0) {
           return { ok: false, status: 409, error: `Real agents aren't ready: ${missing.map((prerequisite) => prerequisite.message).join(" ")}`, prerequisites: checked };
         }
       }
-      const change = { ...(agentMode !== undefined && { agentMode: agentMode as AgentMode }), ...(sandboxImage !== undefined && { sandboxImage: sandboxImage as string }) };
-      const result = await foreman.execute({ type: "UpdateSettings", settings: change, from: "ui" });
+      const result = await foreman.execute({ type: "UpdateSettings", settings: { agentMode: agentMode as AgentMode }, from: "ui" });
       if (!result.ok) return { ok: false, status: 400, error: result.error };
       const notice = agentModeNotice({ running: now, saved: foreman.settings(), underService: service.underService });
       return { ok: true, message: notice?.kind === "restart" ? `Saved. ${notice.title}.` : "Saved." };
@@ -251,4 +256,35 @@ export class LaunchdServiceController implements ServiceController {
     console.log("software-factory: restarting at the owner's request (Factory settings → Agents); launchd starts it again.");
     setTimeout(() => process.kill(process.pid, "SIGTERM"), 500).unref();
   }
+}
+
+/**
+ * The code the factory exits with to restart once a drain finds nothing at
+ * work (Factory settings → Restart when idle, `npm run restart:drain`).
+ * The LaunchAgent's `KeepAlive` is `true`, so launchd starts the factory
+ * again whatever the code; a non-zero one (EX_TEMPFAIL) would also restart
+ * under `KeepAlive: { SuccessfulExit: false }`, and says in the log that the
+ * exit was meant.
+ */
+export const RESTART_EXIT_CODE = 75;
+
+/**
+ * The exit the Foreman calls once a drain finds nothing at work: under the
+ * service, `exit(RESTART_EXIT_CODE)` a moment later, so the reply that set it
+ * off is sent first. Undefined outside the service, where nothing would start
+ * the factory again, so the Foreman refuses a drain. With
+ * FACTORY_FAKE_SERVICE=1 (e2e) it only says so in the log.
+ */
+export function drainExitFromEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  exit: (code: number) => void = (code) => process.exit(code),
+): (() => void) | undefined {
+  if (env.FACTORY_FAKE_SERVICE === "1") {
+    return () => console.log("software-factory: the drain is done; FACTORY_FAKE_SERVICE is set, so nothing exits.");
+  }
+  if (!isUnderService(env)) return undefined;
+  return () => {
+    console.log(`software-factory: restarting when idle: nothing is at work, so it exits (${RESTART_EXIT_CODE}) and launchd starts it again.`);
+    setTimeout(() => exit(RESTART_EXIT_CODE), 500).unref();
+  };
 }

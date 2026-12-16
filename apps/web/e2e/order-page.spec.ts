@@ -5,7 +5,7 @@ import { expectAccessibleInBothThemes } from "./axe";
 // The Order page: header, phase stepper, tabs (the selected one in `?tab=`),
 // the "Waiting on" rail and the Runs tab's live log. The server's agents are
 // canned: the PM grills two rounds then writes the canned spec, which cuts
-// four canned Tickets; each Implementer says "Working on Ticket #<n>." at
+// four canned Tickets; each Implementer says "Working on Ticket **#<n>**." at
 // once and passes its finish check a second later.
 
 async function openNewOrder(page: Page, request: string): Promise<string> {
@@ -72,7 +72,36 @@ test("the header, stepper and rail follow the Order, and the reply box answers t
   await expect(page.getByRole("region", { name: "Progress" })).toContainText(/of 4 done/);
 });
 
-test("the selected tab lives in the URL and survives a reload, and the Runs tab streams the selected Run's log live", async ({ page }) => {
+test("the status at the top says what works now, what waits on you and what is next, each waiting item linked", async ({ page }) => {
+  const request = `Add a status bar ${randomUUID()}`;
+  await openNewOrder(page, request);
+  const status = page.getByRole("region", { name: "Status" });
+
+  // Grilling: the round waits on the owner, and its link goes to the reply box.
+  const waiting = status.getByRole("list", { name: "Waiting on you" });
+  await expect(waiting).toContainText("Grilling: Answer the PM's grilling round 1");
+  await expect(waiting.getByRole("link")).toHaveAttribute("href", /\?tab=overview#reply$/);
+  await expect(waiting).toContainText(/waiting \d+s/);
+  await page.getByLabel("Your answer").fill("1 yes, 2 yes");
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await expect(waiting).toContainText("Answer the PM's grilling round 2");
+  await page.getByLabel("Your answer").fill("1 an e2e test");
+  await page.getByRole("button", { name: "Send answer" }).click();
+
+  // The spec Gate waits on the owner, linked to its Inbox item.
+  await expect(waiting).toContainText("Spec Gate: Approve the spec: Canned spec");
+  await expect(waiting.getByRole("link", { name: /^Spec Gate/ })).toHaveAttribute("href", /^\/inbox\?item=/);
+  await waitingOn(page).getByRole("button", { name: "Approve" }).click();
+
+  // Building: a Ticket Run works now, the Tickets after it wait for their blockers, and a Ticket's Question waits on the owner.
+  await expect(status.getByRole("list", { name: "Now" })).toContainText(/Ticket #\d+ · \w+/);
+  await expect(status.getByRole("list", { name: "Next" })).toContainText(/#\d+ .+ · Waits for #\d+ \(/);
+  // "Saved settings" asks once its blockers have landed, a few canned Runs later.
+  await expect(waiting.getByRole("link", { name: /^Question: / })).toHaveAttribute("href", /^\/inbox\?item=/, { timeout: 30_000 });
+  await expectAccessibleInBothThemes(page);
+});
+
+test("the selected tab lives in the URL and survives a reload, and the Runs tab streams the selected Run's log live, its agent's words as Markdown", async ({ page }) => {
   const request = `Add a footer ${randomUUID()}`;
   await openNewOrder(page, request);
 
@@ -107,6 +136,13 @@ test("the selected tab lives in the URL and survives a reload, and the Runs tab 
   await expect(log).toContainText(/Working on Ticket #\d+\./);
   await expect(log).toContainText("Finish check passed: the tests pass (npm ci && npm test).");
   await expect(log.getByRole("listitem").first().locator("time")).toHaveText(/^\d\d:\d\d:\d\d$/);
+  // The agent's words are Markdown, and the log renders them: its bold is bold, with no asterisks left.
+  const says = log.getByRole("listitem").filter({ hasText: /Working on Ticket/ });
+  await expect(says.locator("strong")).toHaveText(/^#\d+$/);
+  await expect(says).not.toContainText("**");
+  // The finish check's line is the factory's, and stays plain.
+  await expect(log.getByRole("listitem").filter({ hasText: "Finish check passed" }).locator("strong")).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
 
   // The selected Run survives a reload too.
   const selected = page.url();

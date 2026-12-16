@@ -4,7 +4,6 @@ import { startGateway } from "../gateway/gateway.ts";
 import type { FromAssistant } from "../protocol.ts";
 import { InMemoryAccessLog } from "./access-log.ts";
 import { createAssistant } from "./assistant.ts";
-import { NO_CONNECTORS } from "./connectors.ts";
 import { githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 import {
   GatewayGitHubNotifications,
@@ -52,7 +51,6 @@ function setup(githubNotifications: GitHubNotificationsConnector | undefined) {
         throw new Error("A heartbeat never calls the model.");
       },
     },
-    connectors: NO_CONNECTORS,
     ...(githubNotifications !== undefined && { githubNotifications }),
     memory,
     accessLog,
@@ -70,11 +68,11 @@ function setup(githubNotifications: GitHubNotificationsConnector | undefined) {
   return { heartbeat, memory, accessLog };
 }
 
+/** Without Gmail and Calendar MCP connections it may read through (spec #225). */
 const GOOGLE_NOT_CONNECTED = [
   "• Calendar: not connected.",
   "• Mail: not connected.",
-  "• Drive: not connected.",
-  "Connect Google for the Assistant on the Assistant settings page to see them here.",
+  "Set search_threads On on a Gmail MCP connection, and list_events On on a Google Calendar one, in Assistant settings to see them here.",
 ];
 
 describe("the heartbeat, with GitHub notifications", () => {

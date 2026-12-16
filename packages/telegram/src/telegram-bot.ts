@@ -5,6 +5,7 @@ import {
   scheduleWords,
   SKILL_CHANGE_VERBS,
   type AssistantActionItem,
+  type AssistantTaskView,
   type ForemanEvent,
   type InboxItem,
   type OrderSuggestionItem,
@@ -21,6 +22,7 @@ import {
   renderAssistantRefusal,
   renderDecidedProposal,
   renderNotice,
+  renderOrderBlocked,
   renderProposal,
   renderScheduleChanged,
   renderScheduleChangeRefusal,
@@ -61,6 +63,8 @@ export interface TelegramBotOptions {
   readonly pollWait?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** How long to wait before sending a message again when Telegram couldn't be reached; tests pass 0. */
   readonly retryDelayMs?: number;
+  /** The factory UI's address, e.g. `https://factory.tail1234.ts.net`, for the link in an Order-blocked notice. */
+  readonly uiUrl?: string;
 }
 
 /** How long the bot waits before trying a message again. */
@@ -92,7 +96,8 @@ const SKILL_CHANGE = new RegExp(String.raw`^\s*\/?skills?(?:@\w+)?\s+(?:${SKILL_
  * The factory's Telegram bot (README "Telegram"): an Assistant-only Surface
  * (ADR-0005) on long polling. In the paired owner's private chat, plain
  * messages are Assistant Tasks, and the Assistant's answers, digest, urgent
- * news and proposals (with Approve and Reject buttons) come back there.
+ * news and proposals (with Approve and Reject buttons) come back there, as
+ * does a notice of each Inbox item that stops an Order (decided elsewhere).
  * Anyone else, and any group, gets a neutral refusal, starts nothing, and the
  * owner hears who (an UnknownSender Inbox item; never what they said). It
  * holds no rules of its own beyond who may talk to it.
@@ -266,11 +271,15 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const ownerId = owner();
     if (ownerId === undefined) return;
     switch (event.type) {
+      case "OrderBlocked":
+        // The Foreman decides when an item has blocked its Order long enough; the phone only hears of it.
+        await send(ownerId, renderOrderBlocked(event.notice, options.uiUrl), "an Order-blocked notice");
+        return;
       case "AssistantTaskStarted":
       case "AssistantTaskFinished":
       case "AssistantTaskFailed": {
-        // Only Tasks asked on Telegram are answered there; the UI's Assistant page shows them all.
-        if (event.task.from !== "telegram") return;
+        // Only Tasks asked on Telegram, and runs of schedules sent to it, are answered there; the UI's Assistant page shows them all.
+        if (!toTelegram(event.task)) return;
         const scheduled = event.task.scheduleId === undefined ? undefined : foreman.schedules().find((schedule) => schedule.id === event.task.scheduleId);
         await send(
           ownerId,
@@ -284,7 +293,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         return;
       }
       case "AssistantNoticePosted":
-        await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest or urgent news)");
+        await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest, urgent news or a one-off notice)");
         return;
       case "InboxItemOpened": {
         if (!isProposal(event.item)) return;
@@ -303,7 +312,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       }
       case "AssistantApprovalChanged": {
         const approval = event.task.approvals?.find((candidate) => candidate.itemId === event.itemId);
-        if (event.task.from !== "telegram" || approval === undefined || !isSettledApproval(approval.status)) return;
+        if (!toTelegram(event.task) || approval === undefined || !isSettledApproval(approval.status)) return;
         await send(ownerId, renderApprovalSettled({ ...approval, status: approval.status }), "how an approved action went");
         return;
       }
@@ -313,13 +322,21 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     }
   }
 
+  /** A Task asked on Telegram, or a run of a schedule made on the Assistant page with Send to Telegram. */
+  function toTelegram(task: AssistantTaskView): boolean {
+    return task.from === "telegram" || task.sendTo === "telegram";
+  }
+
   // Events render one at a time, in the order the Foreman emitted them, so the chat reads in order.
   let rendering: Promise<void> = Promise.resolve();
-  const unsubscribe = foreman.subscribe((event) => {
+  function queue(task: () => Promise<void>): void {
     rendering = rendering
-      .then(() => render(event))
+      .then(task)
       // The Foreman doesn't wait for Surfaces; a failed message must not reach it.
       .catch((error: unknown) => log(`The Telegram bot couldn't send an update: ${withoutTokens(error instanceof Error ? error.message : String(error))}`));
+  }
+  const unsubscribe = foreman.subscribe((event) => {
+    queue(() => render(event));
   });
 
   const polling = startTelegramPolling({

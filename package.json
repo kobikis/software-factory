@@ -1,6 +1,7 @@
 {
   "name": "software-factory",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/*",
@@ -18,7 +19,8 @@
     "dev": "npm run dev --workspace @software-factory/web",
     "allowed-install-scripts": "node scripts/allowed-install-scripts.ts",
     "service:install": "packages/service/bin/install.sh",
-    "service:uninstall": "packages/service/bin/uninstall.sh"
+    "service:uninstall": "packages/service/bin/uninstall.sh",
+    "restart:drain": "node packages/service/src/cli.ts restart-drain"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

@@ -112,6 +112,42 @@ describe("re-routing from the changed paths", () => {
   });
 });
 
+describe("the docs Lens, for a repo whose Run Recipe names its docs", () => {
+  const docs = { docs: ["docs/**/*.mdx", "README.md"], surface: ["src/turncall/api/**", "src/turncall/domain/models.py"] };
+  const routeDocs = (areas: readonly TicketArea[], changedPaths: readonly string[], given: typeof docs | null = docs) =>
+    routeLenses({ risk: "low", areas, changedPaths, areaGlobs: { ...DEFAULT_AREA_GLOBS, api: [], ui: [] }, ...(given !== null && { docs: given }) }).filter(
+      (routed) => routed.lens === "docs",
+    );
+
+  it("comes with the PM's api or ui areas", () => {
+    expect(routeDocs(["ui"], [])).toEqual([{ lens: "docs", reason: "areas: ui" }]);
+    expect(routeDocs(["api", "ui"], [])).toEqual([{ lens: "docs", reason: "areas: api, ui" }]);
+  });
+
+  it("is added when the changed files touch the repo's surface, saying which", () => {
+    expect(routeDocs([], ["src/turncall/api/v1/schemas/agents.py", "tests/test_agents.py"])).toEqual([
+      { lens: "docs", reason: "src/turncall/api/v1/schemas/agents.py changed (surface)", fromChanges: true },
+    ]);
+  });
+
+  it("isn't added for changes off the surface", () => {
+    expect(routeDocs([], ["src/turncall/internal/cache.py"])).toEqual([]);
+  });
+
+  it("never comes without a Docs section that names docs paths, whatever the areas or changes", () => {
+    expect(routeDocs(["api", "ui"], ["src/turncall/api/v1/schemas/agents.py"], null)).toEqual([]);
+    expect(routeDocs(["api"], ["src/turncall/api/v1/schemas/agents.py"], { docs: [], surface: docs.surface })).toEqual([]);
+  });
+
+  it("comes last, after the other Lenses", () => {
+    expect(routeLenses({ risk: "high", areas: ["api"], changedPaths: [], areaGlobs: DEFAULT_AREA_GLOBS, docs }).map((lens) => lens.lens)).toEqual([
+      "security",
+      "doubt",
+      "docs",
+    ]);
+  });
+});
+
 describe("the area globs, from the Run Recipe's Diff check section", () => {
   const recipe = (diffCheck: string) => ["# Run Recipe", "", "## Test", "", "`npm test`", "", "## Diff check", "", diffCheck, "", "## Seed", "", "- area data: ignored/**"].join("\n");
 
@@ -147,6 +183,7 @@ describe("the area globs, from the Run Recipe's Diff check section", () => {
 describe("a Ticket's Lenses, as its card shows them", () => {
   const ticket = (lenses?: readonly RoutedLens[]): TicketView => ({
     id: "7",
+    targetRepo: "kobikis/example-app",
     title: "Sign-in form",
     roles: ["backend"],
     blockedBy: [],

@@ -19,9 +19,6 @@ export const AGENT_MODES = ["pretend", "real"] as const;
 
 export type AgentMode = (typeof AGENT_MODES)[number];
 
-/** The sandbox image real agents run in when nothing else names one: what `make image` builds. */
-export const DEFAULT_SANDBOX_IMAGE = "software-factory-sandbox";
-
 /** What the owner tunes on the Settings screen. Plain JSON, so it can cross the wire. */
 export interface Settings {
   /** A Run stops when its estimated Cost reaches this many dollars. */
@@ -54,10 +51,13 @@ export interface Settings {
    * Target Repo's Run Recipe instead of another repeat.
    */
   readonly promoteAfter: number;
-  /** Pretend or real agents, from the next start of the factory (the env file's FACTORY_AGENT_RUNNER wins). */
+  /**
+   * Pretend or real agents, from the next start of the factory (the env file's FACTORY_AGENT_RUNNER wins).
+   * The sandbox image is no Setting: the factory builds and picks it per Run (ADR-0018).
+   */
   readonly agentMode: AgentMode;
-  /** The Docker image real agents' sandboxes run, from the next start (the env file's FACTORY_SANDBOX_IMAGE wins). */
-  readonly sandboxImage: string;
+  /** Whether the Assistant sends its morning digest on weekdays. Off, the heartbeat still checks in and still reports urgent news. */
+  readonly morningDigest: boolean;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -81,7 +81,7 @@ export const DEFAULT_SETTINGS: Settings = {
   supervisor: DEFAULT_SUPERVISOR_SETTINGS,
   promoteAfter: 3,
   agentMode: "pretend",
-  sandboxImage: DEFAULT_SANDBOX_IMAGE,
+  morningDigest: true,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
@@ -118,8 +118,11 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     supervisor,
     promoteAfter,
     agentMode,
-    sandboxImage,
+    morningDigest,
   } = change as Record<string, unknown>;
+  if ("sandboxImage" in change) {
+    return { error: "The sandbox image is no longer a Setting: the factory builds and picks it for each Run. To force one, set FACTORY_SANDBOX_IMAGE in the env file." };
+  }
   for (const [name, value] of [
     ["The per-Run budget", runBudgetUsd],
     ["The default Order cap", orderCapUsd],
@@ -137,11 +140,8 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     return { error: "The recurrences that make a lesson a Diff check rule must be a whole number of at least 1." };
   }
   if (newRunsPaused !== undefined && typeof newRunsPaused !== "boolean") return { error: "New Runs are either paused or not." };
+  if (morningDigest !== undefined && typeof morningDigest !== "boolean") return { error: "The morning digest is either on or off." };
   if (agentMode !== undefined && !(AGENT_MODES as readonly unknown[]).includes(agentMode)) return { error: "The agent mode is either pretend or real." };
-  if (sandboxImage !== undefined) {
-    const problem = sandboxImageProblem(sandboxImage);
-    if (problem !== undefined) return { error: problem };
-  }
   const nextModels: Record<ModelRole, string> = { ...current.models };
   if (models !== undefined) {
     if (typeof models !== "object" || models === null) return { error: "Models must map Roles to model ids." };
@@ -174,7 +174,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       supervisor: nextSupervisor.supervisor,
       promoteAfter: (promoteAfter as number | undefined) ?? current.promoteAfter,
       agentMode: (agentMode as AgentMode | undefined) ?? current.agentMode,
-      sandboxImage: (sandboxImage as string | undefined)?.trim() ?? current.sandboxImage,
+      morningDigest: (morningDigest as boolean | undefined) ?? current.morningDigest,
     },
   };
 }
@@ -210,6 +210,16 @@ function applySupervisorSettings(current: SupervisorSettings, change: unknown): 
   };
 }
 
+/**
+ * A saved change without the Settings that are gone (the sandbox image,
+ * ADR-0018), so a checkpoint that saved one keeps the owner's other Settings.
+ */
+export function withoutRetiredSettings<T extends object>(change: T): T {
+  if (!("sandboxImage" in change)) return change;
+  const { sandboxImage: _retired, ...rest } = change as T & { sandboxImage?: unknown };
+  return rest as T;
+}
+
 /** One Settings change after another, as a single change: later fields win, models and Coding Hours merge field by field. */
 export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsChange): SettingsChange {
   const models = { ...earlier.models, ...later.models };
@@ -230,7 +240,7 @@ export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsCha
 }
 
 /**
- * Why `value` can't name a Docker image, if it can't: a name such as
+ * Why `value` can't name a Docker image, if it can't (FACTORY_SANDBOX_IMAGE, or a tag before it is looked up): a name such as
  * `software-factory-sandbox`, `registry.example.com/team/sandbox:2` or one
  * with an `@sha256:` digest. Anything with spaces, or starting with a dash,
  * is refused, so it can never pass for an option.

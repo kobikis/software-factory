@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { trackerContract } from "@software-factory/foreman/testing";
 import { GitHubTracker } from "./index.ts";
-import { FakeGitHub } from "./fake-github.ts";
+import { FakeGitHub, type FakeGitHubOptions } from "./fake-github.ts";
 
 const REPO = "octo/target-app";
 
@@ -19,6 +19,96 @@ trackerContract("GitHubTracker on a GitHub without issue dependencies", () => {
     tracker: new GitHubTracker({ repo: REPO, gh: github.gh }),
     prepareBranch: async (name) => ({ head: name, base: "main" }),
   };
+});
+
+const OTHER = "octo/other-app";
+
+/** A FakeGitHub per repo that know each other, as one GitHub does: an issue in one can be blocked by an issue in the other. */
+function twoRepos(options: FakeGitHubOptions = {}) {
+  const fakes = new Map<string, FakeGitHub>();
+  const others = (repo: string) => fakes.get(repo);
+  fakes.set(REPO, new FakeGitHub(REPO, { ...options, others }));
+  fakes.set(OTHER, new FakeGitHub(OTHER, { ...options, others }));
+  const github = fakes.get(REPO)!;
+  const other = fakes.get(OTHER)!;
+  return {
+    github,
+    other,
+    tracker: new GitHubTracker({ repo: REPO, gh: github.gh }),
+    otherTracker: new GitHubTracker({ repo: OTHER, gh: other.gh }),
+  };
+}
+
+trackerContract("GitHubTracker beside another repo, with native issue dependencies", () => {
+  const { tracker, otherTracker } = twoRepos();
+  return { tracker, prepareBranch: async (name) => ({ head: name, base: "main" }), otherRepo: { repo: OTHER, tracker: otherTracker } };
+});
+
+trackerContract("GitHubTracker beside another repo, without issue dependencies", () => {
+  const { tracker, otherTracker } = twoRepos({ dependencies: "unavailable" });
+  return { tracker, prepareBranch: async (name) => ({ head: name, base: "main" }), otherRepo: { repo: OTHER, tracker: otherTracker } };
+});
+
+describe("GitHubTracker on a repo named with other casing than GitHub's", () => {
+  it("reads a native blocker in its own repo as a bare number, however GitHub cases the repo in its URL", async () => {
+    const github = new FakeGitHub(REPO);
+    const tracker = new GitHubTracker({ repo: "Octo/Target-App", gh: github.gh });
+    const schema = await tracker.createTicket({ title: "Schema", body: "s" });
+
+    const table = await tracker.createTicket({ title: "Table", body: "t", blockedBy: [schema.id] });
+
+    expect((await tracker.getTicket(table.id))?.blockedBy).toEqual([schema.id]);
+    expect(await tracker.frontier()).toEqual([expect.objectContaining({ id: schema.id })]);
+  });
+});
+
+describe("GitHubTracker's blockers in another repo", () => {
+  it("are native issue dependencies where GitHub takes them, read back as owner/name#n", async () => {
+    const { github, tracker, otherTracker } = twoRepos();
+    const endpoint = await otherTracker.createTicket({ title: "Export endpoint", body: "e" });
+
+    const button = await tracker.createTicket({ title: "Export button", body: "b", blockedBy: [`${OTHER}#${endpoint.id}`] });
+
+    expect(github.issue(Number(button.id))).toMatchObject({ body: "b", crossRepoBlockedBy: [`${OTHER}#${endpoint.id}`] });
+    expect(button.blockedBy).toEqual([`${OTHER}#${endpoint.id}`]);
+  });
+
+  it("fall back to owner/name#n in the Blocked by line when dependencies are unavailable", async () => {
+    const { github, tracker, otherTracker } = twoRepos({ dependencies: "unavailable" });
+    const schema = await tracker.createTicket({ title: "Schema", body: "s" });
+    const endpoint = await otherTracker.createTicket({ title: "Export endpoint", body: "e" });
+
+    const button = await tracker.createTicket({ title: "Export button", body: "Add the button.", blockedBy: [schema.id, `${OTHER}#${endpoint.id}`] });
+
+    expect(github.issue(Number(button.id))?.body).toBe(`Blocked by: #${schema.id}, ${OTHER}#${endpoint.id}\n\nAdd the button.`);
+    expect((await tracker.getTicket(button.id))?.blockedBy).toEqual([schema.id, `${OTHER}#${endpoint.id}`]);
+  });
+
+  it("are read from a body written by hand, and gate the Frontier on the other repo's issue", async () => {
+    const { tracker, otherTracker } = twoRepos();
+    const schema = await tracker.createTicket({ title: "Schema", body: "s" });
+    const endpoint = await otherTracker.createTicket({ title: "Export endpoint", body: "e" });
+    const button = await tracker.createTicket({
+      title: "Export button",
+      body: `## Blocked by\n\n- ${OTHER}#${endpoint.id}\n- ${REPO}#${schema.id} (this repo's, written in full)\n`,
+    });
+    await tracker.closeTicket(schema.id);
+
+    expect((await tracker.getTicket(button.id))?.blockedBy).toEqual([`${OTHER}#${endpoint.id}`, schema.id]);
+    expect(await tracker.frontier()).toEqual([]);
+    await otherTracker.closeTicket(endpoint.id);
+    expect((await tracker.frontier()).map((ticket) => ticket.id)).toEqual([button.id]);
+  });
+
+  it("put a Ticket on the Frontier once the other repo's body-line blocker is closed", async () => {
+    const { tracker, otherTracker } = twoRepos({ dependencies: "unavailable" });
+    const endpoint = await otherTracker.createTicket({ title: "Export endpoint", body: "e" });
+    const button = await tracker.createTicket({ title: "Export button", body: "b", blockedBy: [`${OTHER}#${endpoint.id}`] });
+
+    expect(await tracker.frontier()).toEqual([]);
+    await otherTracker.closeTicket(endpoint.id);
+    expect((await tracker.frontier()).map((ticket) => ticket.id)).toEqual([button.id]);
+  });
 });
 
 describe("GitHubTracker", () => {

@@ -13,3 +13,13 @@ playwright-report/
 next-env.d.ts
 .claude/worktrees/
 .idea/
+
+# Secrets never belong in the repo. The real env file lives at ~/.config/software-factory/env
+# (see the Makefile); these catch stray copies and mis-pasted tokens in the checkout.
+/env
+*.pem
+*.key
+sk-ant-*
+ghp_*
+github_pat_*
+xox[abprs]-*

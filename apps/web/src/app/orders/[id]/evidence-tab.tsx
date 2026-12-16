@@ -1,7 +1,7 @@
 "use client";
 
 import type { EvidenceFile, HoldoutView, OrderView, VerifyingRound } from "@software-factory/foreman";
-import { isImageEvidence, plural, verifyingRoundSummary } from "@software-factory/foreman/client";
+import { isImageEvidence, plural, ticketName, verifyingRoundSummary } from "@software-factory/foreman/client";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { evidenceUrl } from "../../evidence-files";
@@ -36,7 +36,7 @@ export function EvidenceTab({ order }: { order: OrderView }) {
           {plural(holdout.scenarioCount, "Holdout Scenario")}; screenshots, logs and scripts appear here.
         </Card>
       )}
-      {latest && <RoundResults round={latest} />}
+      {latest && <RoundResults order={order} round={latest} />}
       {judged
         .slice(0, -1)
         .reverse()
@@ -46,7 +46,7 @@ export function EvidenceTab({ order }: { order: OrderView }) {
               Round {round.number}: {verifyingRoundSummary(round)!.text}
             </summary>
             <div className="mt-3">
-              <RoundResults round={round} />
+              <RoundResults order={order} round={round} />
             </div>
           </details>
         ))}
@@ -75,7 +75,7 @@ function PassRate({ holdout, latest }: { holdout: HoldoutView; latest: Verifying
   );
 }
 
-function RoundResults({ round }: { round: VerifyingRound }) {
+function RoundResults({ order, round }: { order: OrderView; round: VerifyingRound }) {
   return (
     <div className="flex flex-col gap-3">
       {round.boot ? (
@@ -83,7 +83,7 @@ function RoundResults({ round }: { round: VerifyingRound }) {
           <p data-testid="holdout-boot" className="m-0">
             <strong className={round.boot.passed ? "text-done" : "text-failed"}>{round.boot.passed ? "Booted" : "Didn't boot"}</strong> from the Run
             Recipe: {round.boot.evidence}
-            {round.boot.fixTicketId !== undefined && <span className="text-muted-foreground"> · fix Ticket #{round.boot.fixTicketId}</span>}
+            {round.boot.fixTicketId !== undefined && <span className="text-muted-foreground"> · fix Ticket {ticketName(order, round.boot.fixTicketId)}</span>}
           </p>
           <Files runId={round.runId} files={round.files} />
         </Card>
@@ -102,7 +102,7 @@ function RoundResults({ round }: { round: VerifyingRound }) {
                 {result.passed ? "Pass" : "Fail"}
               </span>
             </span>
-            {result.fixTicketId !== undefined && <span className="text-xs text-muted-foreground">Fix Ticket #{result.fixTicketId}</span>}
+            {result.fixTicketId !== undefined && <span className="text-xs text-muted-foreground">Fix Ticket {ticketName(order, result.fixTicketId)}</span>}
             <p data-testid="holdout-evidence" className="m-0 text-xs leading-normal text-foreground/85">
               {result.evidence}
             </p>

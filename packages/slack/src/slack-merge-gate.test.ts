@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
-import { cannedCost, cannedVerdict, createFakePorts } from "@software-factory/foreman/fakes";
+import { cannedCost, cannedVerdict, createFakePorts, InMemoryTracker } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
 const SCENARIOS = [
@@ -92,7 +92,7 @@ describe("The merge Gate in the Order's Slack thread", () => {
     const { slack, item, gateMessage } = await atMergeGate();
 
     expect(gateMessage()).toMatchObject({ ...THREAD, text: expect.stringMatching(/^\*Inbox:\* Merge Dark mode toggle into main/) });
-    const detail = JSON.stringify(gateMessage()!.blocks);
+    const detail = blocksText(gateMessage()!.blocks);
     expect(detail).toContain("<memory://kobikis/example-app/pull/1|PR #1>");
     // This Order's Tickets committed nothing, so the PR changes nothing, as the host reports.
     expect(detail).toContain("*Change:* +0 −0 · 0 files");
@@ -146,5 +146,64 @@ describe("The merge Gate in the Order's Slack thread", () => {
     await vi.waitFor(() =>
       expect(gateMessage()?.text).toContain("*Rejected, back to Grilling,* via Slack: The spec missed per-page themes."),
     );
+  });
+});
+
+describe("A multi-repo Order's merge Gates in its Slack thread", () => {
+  const API = "kobikis/turncall-builder-api";
+  const WEB = "kobikis/turncall-builder-web";
+  const EXPORT_TICKETS = [
+    { key: "A1", repo: API, title: "Export endpoint", body: "GET /export returns CSV.", roles: ["frontend"], blockedBy: [] },
+    { key: "W1", repo: WEB, title: "Export button", body: "A button that calls /export.", roles: ["frontend"], blockedBy: ["A1"] },
+  ];
+
+  it("name the repo each Gate merges into, and the thread says what the later repo's Gate waits for", async () => {
+    const ports = createFakePorts({ now: new Date("2026-12-13T10:00:00Z") });
+    const trackers = new Map<string, InMemoryTracker>();
+    const trackerFor = (repo: string): InMemoryTracker => {
+      if (!trackers.has(repo)) trackers.set(repo, new InMemoryTracker({ repos: (other) => trackerFor(other) }));
+      return trackers.get(repo)!;
+    };
+    const foreman = createForeman({ ...ports, trackerFor });
+    const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
+    await slack.receive({
+      type: "event_callback",
+      team_id: "T1",
+      api_app_id: "A1",
+      event_id: "Ev1",
+      event_time: 1_700_000_000,
+      event: {
+        type: "app_mention",
+        user: "UOWNER",
+        text: `<@${slack.botUserId}> Export orders as CSV repo:${API} repo:${WEB}`,
+        ts: THREAD.threadTs,
+        event_ts: THREAD.threadTs,
+        channel: THREAD.channel,
+      },
+    });
+    const order = () => foreman.orders()[0]!;
+    const latestRun = () => ports.agentRunner.runs.at(-1)!;
+    await ports.agentRunner.finish(latestRun().runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+    await ports.agentRunner.finish(latestRun().runId, "# Export orders as CSV\n\nAn endpoint and a button.");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish(latestRun().runId, "```json\n" + JSON.stringify(EXPORT_TICKETS) + "\n```");
+    for (;;) {
+      const running = order().tickets.filter((ticket) => ticket.state === "Running");
+      if (running.length === 0) break;
+      for (const ticket of running) {
+        // Each Ticket lands a commit in its repo: a repo whose Tickets landed nothing gets no Gate.
+        const branch = `factory/work-${ticket.title.replaceAll(" ", "-")}`;
+        const sha = await ports.repo.commit(ticket.targetRepo, branch, ticket.title, { [`src/${ticket.title.replaceAll(" ", "-")}.ts`]: "done\n" }, order().integrationBranch);
+        await ports.agentRunner.finishReviewed(ticket.runId!, "Built it.", { branch, commits: [sha] });
+      }
+    }
+    const verifier = latestRun();
+    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+
+    const gateMessage = () => slack.messages().find((message) => message.text.startsWith("*Inbox:* Merge"));
+    await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+    expect(gateMessage()).toMatchObject({ ...THREAD, text: expect.stringMatching(new RegExp(`^\\*Inbox:\\* Merge Export orders as CSV into ${API}`)) });
+    expect(blocksText(gateMessage()!.blocks)).toContain(`<memory://${API}/pull/1|PR #1> from the Integration Branch to \`${API}\`'s main.`);
+    await vi.waitFor(() => expect(slack.messages().some((message) => message.text.includes(`${WEB}'s merge Gate waits for ${API}'s merge and its Checks.`))).toBe(true));
   });
 });

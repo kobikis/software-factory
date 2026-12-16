@@ -1,25 +1,42 @@
 "use client";
 
-import type { Check, ConversationMessage, OrderView, SeamCheckItem } from "@software-factory/foreman";
-import { deliveredBranchText, isOpenOrder, mergeGateDeliveredText, ORIGIN_NAMES, orderWaitingOn, pullRequestName, specSummary } from "@software-factory/foreman/client";
-import { useState, type FormEvent } from "react";
-import { Markdown, type LinkRenderer } from "@/components/markdown";
+import type { Check, ConversationMessage, OrderView, ProposedRepo, ProposedRepoDecision, RepoGateRow, SeamCheckItem } from "@software-factory/foreman";
+import {
+  deliveredBranchText,
+  isOpenOrder,
+  mergeGateDeliveredText,
+  ORIGIN_NAMES,
+  orderRepoGates,
+  orderWaitingOn,
+  proposedRepoOf,
+  pullRequestName,
+  specSummary,
+} from "@software-factory/foreman/client";
+import { useId, useState, type FormEvent } from "react";
+import { Markdown, webLink } from "@/components/markdown";
+import { SendKeysHint } from "@/components/send-keys-hint";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
-import { submitOnModEnter } from "@/lib/field-submit";
-import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
+import { submitOnEnter } from "@/lib/field-submit";
+import { GLANCE_TONES, TONE_CLASSES, type Tone } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../../inbox-words";
 import { sendCommand } from "../../send-command";
 import { Card, useNow, whenText } from "./parts";
 
-/** The spec, the merge Gate's PR once there is one, and the conversation with the PM and its reply box. */
+/**
+ * The spec, the merge Gate's PR once there is one (a multi-repo Order's
+ * Gates side by side, one per Target Repo, once Building starts), and the
+ * conversation with the PM and its reply box.
+ */
 export function OverviewTab({ order }: { order: OrderView }) {
+  const repoGates = orderRepoGates(order);
   return (
     <div className="flex flex-col gap-4">
       {order.spec ? <SpecCard order={order} spec={order.spec} /> : null}
       {order.mergeGate && <MergeGateCard order={order} mergeGate={order.mergeGate} />}
+      {repoGates.length > 0 && (order.integrationBranch !== undefined || order.mergeGates !== undefined) && <RepoGatesCard gates={repoGates} />}
       <Conversation order={order} />
     </div>
   );
@@ -34,27 +51,20 @@ function SpecCard({ order, spec }: { order: OrderView; spec: NonNullable<OrderVi
           Spec
         </h2>
         <p className="m-0 font-medium">{spec.title}</p>
-        {summary !== "" && <p className="m-0 leading-relaxed text-foreground/85">{summary}</p>}
+        {summary !== "" && <Markdown source={summary} renderLink={webLink} compact className="leading-relaxed text-foreground/85" />}
         <a href={spec.url} target="_blank" rel="noreferrer" className="w-fit text-xs text-link">
           Spec #{spec.ticketId} on the tracker
         </a>
         <details open={order.phase === "SpecGate"} className="text-xs">
           <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">The full spec</summary>
           <div data-testid="spec-body" className="mt-2 max-h-[560px] overflow-auto rounded-lg border border-border-subtle bg-background p-4">
-            <Markdown source={spec.body} renderLink={externalLink} className="text-sm" />
+            <Markdown source={spec.body} renderLink={webLink} className="text-sm" />
           </div>
         </details>
       </section>
     </Card>
   );
 }
-
-/** The spec's links open where they point, in a new tab. */
-const externalLink: LinkRenderer = (href, content) => (
-  <a href={href} target="_blank" rel="noreferrer" className="text-link">
-    {content}
-  </a>
-);
 
 function MergeGateCard({ order, mergeGate }: { order: OrderView; mergeGate: NonNullable<OrderView["mergeGate"]> }) {
   // Set when the merge Gate's pull request is a Delivered branch, on a Local repo.
@@ -82,6 +92,79 @@ function MergeGateCard({ order, mergeGate }: { order: OrderView; mergeGate: NonN
         <ChecksList checks={mergeGate.checks} />
       </section>
     </Card>
+  );
+}
+
+/** How a repo's Gate state looks: merged done, open working, an abandoned one failed, the rest muted. */
+const REPO_GATE_TONES: Readonly<Record<RepoGateRow["state"], Tone>> = {
+  notDue: "muted",
+  waiting: "muted",
+  open: "working",
+  merged: "done",
+  unchanged: "muted",
+};
+
+/** A multi-repo Order's merge Gates side by side: each repo's Integration Branch, PR, Checks and Gate state. */
+function RepoGatesCard({ gates }: { gates: readonly RepoGateRow[] }) {
+  return (
+    <Card className="px-[18px] py-4">
+      <section aria-labelledby="repo-gates-heading" className="flex flex-col gap-2.5 [&_code]:font-mono [&_code]:text-xs">
+        <h2 id="repo-gates-heading" className="m-0 text-sm font-semibold text-muted-foreground">
+          Merge Gates
+        </h2>
+        <ul aria-label="Merge Gates" className="m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2">
+          {gates.map((gate) => (
+            <RepoGate key={gate.targetRepo} gate={gate} />
+          ))}
+        </ul>
+      </section>
+    </Card>
+  );
+}
+
+function RepoGate({ gate }: { gate: RepoGateRow }) {
+  const tone = TONE_CLASSES[gate.label === "Not merged" ? "failed" : REPO_GATE_TONES[gate.state]];
+  const delivered = gate.pullRequest?.delivered;
+  return (
+    <li aria-label={gate.targetRepo} className="flex min-w-0 flex-col gap-2 rounded-[10px] border border-border-subtle p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 font-mono text-xs break-all">{gate.targetRepo}</span>
+        <span data-testid="repo-gate-state" className={cn("rounded-full px-2 py-0.5 text-2xs font-medium", tone.text, tone.tint)}>
+          {gate.label}
+        </span>
+      </div>
+      <p data-testid="repo-gate-text" className="m-0 leading-relaxed">
+        {gate.text}
+      </p>
+      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+        <dt className="text-muted-foreground">Integration Branch</dt>
+        <dd className="m-0 min-w-0 break-all">{gate.integrationBranch ? <code>{gate.integrationBranch}</code> : "Not cut yet"}</dd>
+        <dt className="text-muted-foreground">{delivered ? "Delivered branch" : "PR"}</dt>
+        <dd className="m-0 min-w-0 break-all" data-testid="repo-gate-pr">
+          {gate.pullRequest === undefined ? (
+            "None yet"
+          ) : delivered ? (
+            <code>{delivered.branch}</code>
+          ) : (
+            <a href={gate.pullRequest.url} target="_blank" rel="noreferrer" className="text-link">
+              {pullRequestName(gate.pullRequest)}
+            </a>
+          )}
+        </dd>
+      </dl>
+      {gate.pullRequest !== undefined && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">{gate.checking ? "Checks (running)" : "Checks"}</span>
+          <ChecksList checks={gate.checks} />
+        </div>
+      )}
+      {gate.afterMerge !== undefined && gate.afterMerge.checks.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs text-muted-foreground">Checks on main after its merge</span>
+          <ChecksList checks={gate.afterMerge.checks} />
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -154,7 +237,11 @@ function Conversation({ order }: { order: OrderView }) {
           </ol>
         )}
         {isOpenOrder(order) && waiting.answerHere && (
-          <ReplyBox orderId={order.id} placeholder={waiting.item ? "Answer the question…" : "Reply to the PM…"} />
+          <ReplyBox
+            orderId={order.id}
+            placeholder={waiting.item ? "Answer the question…" : "Reply to the PM…"}
+            proposed={waiting.item ? undefined : proposedRepoOf(order)}
+          />
         )}
       </section>
     </Card>
@@ -186,8 +273,14 @@ function Message({ message, now }: { message: ConversationMessage; now: Date }) 
   return (
     <MessageFrame author={message.author} meta={`${via} · ${whenText(message.at, now)}`}>
       {message.round && <strong className="font-semibold">Grilling round {message.round.number}</strong>}
-      {message.text && <p className="m-0 leading-relaxed whitespace-pre-wrap text-foreground/90">{message.text}</p>}
+      {message.text &&
+        (message.author === "PM" ? (
+          <Prose source={message.text} />
+        ) : (
+          <p className="m-0 leading-relaxed whitespace-pre-wrap text-foreground/90">{message.text}</p>
+        ))}
       {message.round && <Questions questions={message.round.questions.map(({ number, question, recommendedAnswer }) => ({ number, question, recommendedAnswer }))} />}
+      {message.round?.proposedRepo && <ProposedRepoLine proposed={message.round.proposedRepo} />}
     </MessageFrame>
   );
 }
@@ -197,7 +290,7 @@ function SeamCheckMessage({ item, now }: { item: SeamCheckItem; now: Date }) {
   return (
     <MessageFrame author="PM" meta={` · ${whenText(item.openedAt, now)}`}>
       <strong className="font-semibold">Seam check</strong>
-      {item.preamble && <p className="m-0 leading-relaxed text-foreground/90">{item.preamble}</p>}
+      {item.preamble && <Prose source={item.preamble} />}
       <Questions questions={item.questions.map((question, index) => ({ number: index + 1, ...question }))} />
     </MessageFrame>
   );
@@ -207,32 +300,60 @@ function Questions({ questions }: { questions: readonly { number: number; questi
   return (
     <div className="flex flex-col gap-2">
       {questions.map((question) => (
-        <div key={question.number}>
-          <p className="m-0 leading-relaxed">
-            <strong>{question.number}.</strong> {question.question}
-          </p>
-          {question.recommendedAnswer !== undefined && (
-            <p className="m-0 text-xs text-muted-foreground">Recommended: {question.recommendedAnswer}</p>
-          )}
+        <div key={question.number} className="flex gap-1.5">
+          <strong className="leading-relaxed">{question.number}.</strong>{" "}
+          <div className="min-w-0 flex-1">
+            <Prose source={question.question} className="text-foreground" />
+            {question.recommendedAnswer !== undefined && (
+              <Prose source={`Recommended: ${question.recommendedAnswer}`} className="text-xs text-muted-foreground" />
+            )}
+          </div>
         </div>
       ))}
     </div>
   );
 }
 
-/** Sends `Answer`: the grilling round's answers, or the Order's one open Question or seam check. */
-function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: string }) {
+/** A repo the PM proposes adding to the Order's Target Repos, and why. */
+function ProposedRepoLine({ proposed }: { proposed: ProposedRepo }) {
+  return (
+    <p data-testid="proposed-repo" className="m-0 leading-relaxed text-foreground/90">
+      <strong className="font-semibold">Proposed Target Repo:</strong> <span className="font-mono text-xs">{proposed.targetRepo}</span>
+      {proposed.reason !== undefined && `: ${proposed.reason}`}
+    </p>
+  );
+}
+
+/** What the PM wrote: compact Markdown, its links only to the web, opening in a new tab. */
+function Prose({ source, className }: { source: string; className?: string }) {
+  return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
+}
+
+/**
+ * Sends `Answer`: the grilling round's answers, or the Order's one open
+ * Question or seam check. A round proposing a Target Repo needs the owner's
+ * decision on it too.
+ */
+function ReplyBox({ orderId, placeholder, proposed }: { orderId: string; placeholder: string; proposed?: ProposedRepo | undefined }) {
   const [text, setText] = useState("");
+  const [decision, setDecision] = useState<ProposedRepoDecision | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const hint = useId();
+  const legend = useId();
+  const undecided = proposed !== undefined && decision === undefined;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // ↵ in an empty box sends nothing, as the disabled button doesn't.
+    if (sending || text.trim() === "" || undecided) return;
     setSending(true);
     setError(null);
-    const result = await sendCommand({ type: "Answer", orderId, text, from: "ui" });
-    if (result.ok) setText("");
-    else setError(result.error);
+    const result = await sendCommand({ type: "Answer", orderId, text, ...(proposed && decision && { proposedRepo: decision }), from: "ui" });
+    if (result.ok) {
+      setText("");
+      setDecision(undefined);
+    } else setError(result.error);
     setSending(false);
   }
 
@@ -246,15 +367,32 @@ function ReplyBox({ orderId, placeholder }: { orderId: string; placeholder: stri
           id="reply-text"
           value={text}
           onChange={(event) => setText(event.target.value)}
-          onKeyDown={submitOnModEnter}
+          onKeyDown={submitOnEnter}
           rows={2}
           placeholder={placeholder}
+          aria-describedby={hint}
           className="min-h-[34px] grow resize-y py-2 text-sm"
         />
-        <Button type="submit" variant="secondary" size="sm" disabled={sending || text.trim() === ""}>
+        <Button type="submit" variant="secondary" size="sm" disabled={sending || text.trim() === "" || undecided}>
           Send answer
         </Button>
       </div>
+      {proposed && (
+        <fieldset aria-labelledby={legend} className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-0 p-0">
+          <legend id={legend} className="mb-1 p-0 text-xs text-muted-foreground">
+            The PM proposes adding {proposed.targetRepo} as a Target Repo.
+          </legend>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="radio" name={`proposed-repo-${orderId}`} checked={decision === "accept"} onChange={() => setDecision("accept")} required />
+            Add {proposed.targetRepo}
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="radio" name={`proposed-repo-${orderId}`} checked={decision === "decline"} onChange={() => setDecision("decline")} required />
+            Don&apos;t add it
+          </label>
+        </fieldset>
+      )}
+      <SendKeysHint id={hint} />
       {error && (
         <p role="alert" className="m-0 text-xs text-failed">
           {error}

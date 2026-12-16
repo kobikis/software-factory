@@ -68,22 +68,7 @@ repoContract(
 
 describe("GitRepo deleting an Order's branches", () => {
   it("removes a worktree kept on one of them (a Run's sandbox worktree), deletes the branches locally, and leaves origin's alone", { timeout: 20_000 }, async () => {
-    const root = await mkdtemp(join(tmpdir(), "sf-repo-git-"));
-    roots.push(root);
-    const origin = join(root, "origin.git");
-    const clone = join(root, "repos", "kobikis", "example-app");
-    await git(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
-    const seed = join(root, "seed");
-    await git(root, ["clone", "--quiet", origin, seed]);
-    await writeFile(join(seed, "README.md"), "# Example app\n");
-    await git(seed, ["add", "-A"]);
-    await git(seed, [...IDENTITY, "commit", "--quiet", "-m", "Initial commit"]);
-    await git(seed, ["push", "--quiet", "origin", "HEAD:main", "HEAD:factory/order-1/integration"]);
-    await git(root, ["clone", "--quiet", origin, clone]);
-    await git(clone, ["branch", "--no-track", "factory/order-1/integration", "origin/main"]);
-    const kept = join(clone, ".sandcastle", "worktrees", "ticket-1");
-    await git(clone, ["worktree", "add", "--quiet", "-b", "factory/order-1/ticket-1", kept, "origin/main"]);
-    await writeFile(join(kept, "half-done.ts"), "uncommitted\n");
+    const { root, origin, clone, kept } = await cloneWithKeptWorktree();
     const repo = new GitRepo({ repoDir: async (name) => join(root, "repos", name) });
 
     const outcome = await repo.deleteBranches("kobikis/example-app", "factory/order-1");
@@ -97,7 +82,47 @@ describe("GitRepo deleting an Order's branches", () => {
     expect(await hasBranch(origin, "factory/order-1/integration")).toBe(true);
     expect(await hasBranch(clone, "main")).toBe(true);
   });
+
+  it("does it holding the clone's lock, the one Runs hold to make and remove their worktrees", { timeout: 20_000 }, async () => {
+    const { root, clone, kept } = await cloneWithKeptWorktree();
+    const seen: { readonly at: "acquired" | "released"; readonly clone: string; readonly kept: boolean }[] = [];
+    const locks = {
+      async acquire(dir: string) {
+        seen.push({ at: "acquired", clone: dir, kept: existsSync(kept) });
+        return () => seen.push({ at: "released", clone: dir, kept: existsSync(kept) });
+      },
+    };
+    const repo = new GitRepo({ repoDir: async (name) => join(root, "repos", name), locks });
+
+    await repo.deleteBranches("kobikis/example-app", "factory/order-1");
+
+    expect(seen).toEqual([
+      { at: "acquired", clone, kept: true },
+      { at: "released", clone, kept: false },
+    ]);
+  });
 });
+
+/** A Target Repo's clone with an Order's Integration Branch and a Ticket branch that a kept sandbox worktree has checked out, with uncommitted work. */
+async function cloneWithKeptWorktree() {
+  const root = await mkdtemp(join(tmpdir(), "sf-repo-git-"));
+  roots.push(root);
+  const origin = join(root, "origin.git");
+  const clone = join(root, "repos", "kobikis", "example-app");
+  await git(root, ["init", "--quiet", "--bare", "--initial-branch=main", origin]);
+  const seed = join(root, "seed");
+  await git(root, ["clone", "--quiet", origin, seed]);
+  await writeFile(join(seed, "README.md"), "# Example app\n");
+  await git(seed, ["add", "-A"]);
+  await git(seed, [...IDENTITY, "commit", "--quiet", "-m", "Initial commit"]);
+  await git(seed, ["push", "--quiet", "origin", "HEAD:main", "HEAD:factory/order-1/integration"]);
+  await git(root, ["clone", "--quiet", origin, clone]);
+  await git(clone, ["branch", "--no-track", "factory/order-1/integration", "origin/main"]);
+  const kept = join(clone, ".sandcastle", "worktrees", "ticket-1");
+  await git(clone, ["worktree", "add", "--quiet", "-b", "factory/order-1/ticket-1", kept, "origin/main"]);
+  await writeFile(join(kept, "half-done.ts"), "uncommitted\n");
+  return { root, origin, clone, kept };
+}
 
 function hasBranch(dir: string, branch: string): Promise<boolean> {
   return git(dir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).then(

@@ -8,18 +8,25 @@ import {
   isAnswerItem,
   lessonTags,
   MERGE_GATE_RETURN_LABELS,
+  offersConflictResolution,
+  offersReject,
+  RESOLVE_CONFLICT_LABEL,
+  rejectIsAWayOn,
   MERGE_GATE_RETURNS,
   rejectionComment,
   rejectionConfirmation,
   rejectionPrompt,
 } from "@software-factory/foreman/client";
 import { useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
+import { SendKeysHint } from "@/components/send-keys-hint";
+import { TargetRepoFields } from "@/components/target-repo-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { submitOnModEnter } from "@/lib/field-submit";
+import { submitOnEnter } from "@/lib/field-submit";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
+import { parseCostCap, typedTargetRepos } from "@/lib/new-order";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 import { LessonTagsFields } from "./lesson-tags-fields";
@@ -104,6 +111,7 @@ function ErrorLine({ error }: { error: string | null }) {
 function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (itemId: string) => void; ref?: Ref<ItemControlsHandle> | undefined }) {
   const [text, setText] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
+  const hint = useId();
   const { sending, error, send } = useSend(() => onResolved(itemId));
   useImperativeHandle(ref, () => ({ itemId, approve() {}, reject() {}, answer: () => box.current?.focus(), focusDecision: () => box.current?.focus() }), [itemId]);
 
@@ -121,15 +129,17 @@ function AnswerForm({ itemId, onResolved, ref }: { itemId: string; onResolved: (
         placeholder="Answer the agent…"
         value={text}
         onChange={(event) => setText(event.target.value)}
-        onKeyDown={submitOnModEnter}
+        onKeyDown={submitOnEnter}
         rows={3}
         required
+        aria-describedby={hint}
         className="resize-y"
       />
+      <SendKeysHint id={hint} className="-mt-1.5" />
       <ErrorLine error={error} />
       <div className="flex gap-2.5">
         <Button type="submit" disabled={sending}>
-          Send answer <KeyHint keys={SHORTCUTS.fieldSubmit.keys} />
+          Send answer <KeyHint keys={SHORTCUTS.chatSend.keys} />
         </Button>
       </div>
     </form>
@@ -159,28 +169,44 @@ function Decision({
   const labels = decisionLabels(item);
   const suggestion = item.kind === "OrderSuggestion" ? item.suggestion : undefined;
   const [request, setRequest] = useState(suggestion?.request ?? "");
-  const [targetRepo, setTargetRepo] = useState(suggestion?.targetRepo ?? "");
+  const [targetRepos, setTargetRepos] = useState<string[]>(() => [...(suggestion?.targetRepos ?? [suggestion?.targetRepo ?? ""])]);
   const brainLesson = item.kind === "BrainChange" && isAimedLesson(item.proposal) ? item.proposal : undefined;
   const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
+  const specGate = item.kind === "SpecGate";
+  /** The spec Gate's optional Order cap, as typed: empty leaves the cap to the estimate. */
+  const [capInput, setCapInput] = useState("");
+  const [capError, setCapError] = useState<string | null>(null);
   const [rejecting, setRejecting] = useState(false);
   /** A was pressed once: the approve-type button waits for A again or Enter. */
   const [armed, setArmed] = useState(false);
   const fields = useRef<HTMLFormElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const hint = useId();
+  const requestHint = useId();
+  const capHint = useId();
   const { sending, error, send } = useSend(() => onResolved(item.id));
 
   function approve() {
     if (sending) return;
     if (fields.current && !fields.current.reportValidity()) return;
+    const cap = specGate ? parseCostCap(capInput) : { ok: true as const, capUsd: undefined };
+    setCapError(cap.ok ? null : cap.error);
+    if (!cap.ok) return;
     void send({
       type: "ResolveInboxItem",
       itemId: item.id,
       decision: "approve",
-      ...(suggestion && { request, targetRepo }),
+      ...(suggestion && { request, ...typedTargetRepos(targetRepos) }),
       ...(brainLesson && { audience: tags.audience, areas: tags.areas }),
+      ...(cap.capUsd !== undefined && { capUsd: cap.capUsd }),
       from: "ui",
     });
+  }
+
+  /** Resolve the conflict, on a Ticket stopped because its conflict pass left the same conflict: one more conflict pass. */
+  function resolveConflict() {
+    if (sending) return;
+    void send({ type: "ResolveConflict", itemId: item.id, from: "ui" });
   }
 
   function approveFromKey() {
@@ -189,10 +215,13 @@ function Decision({
     approveButton.current?.focus();
   }
 
+  const rejectable = offersReject(item);
+
   useImperativeHandle(ref, () => ({
     itemId: item.id,
     approve: approveFromKey,
-    reject: () => setRejecting(true),
+    // The Base image's failed build has Retry only: no reject for R to open.
+    reject: () => rejectable && setRejecting(true),
     answer() {},
     focusDecision: () => approveButton.current?.focus(),
   }));
@@ -211,21 +240,49 @@ function Decision({
         >
           <Label>
             Request
-            <Textarea value={request} onChange={(event) => setRequest(event.target.value)} rows={3} required className="resize-y" />
-          </Label>
-          <Label>
-            Target Repo
-            <Input
-              value={targetRepo}
-              onChange={(event) => setTargetRepo(event.target.value)}
-              placeholder="owner/name or ~/path/to/repo"
+            <Textarea
+              value={request}
+              onChange={(event) => setRequest(event.target.value)}
+              onKeyDown={submitOnEnter}
+              rows={3}
               required
-              className="font-mono"
+              aria-describedby={requestHint}
+              className="resize-y"
             />
           </Label>
+          <SendKeysHint id={requestHint} className="-mt-1.5" />
+          <TargetRepoFields repos={targetRepos} onChange={setTargetRepos} required />
         </form>
       )}
       {brainLesson && <LessonTagsFields tags={tags} onChange={setTags} />}
+      {specGate && (
+        <form
+          ref={fields}
+          aria-label="The Order's budget"
+          className="flex flex-col gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            approve();
+          }}
+        >
+          <Label>
+            Cap (optional)
+            <Input
+              value={capInput}
+              onChange={(event) => setCapInput(event.target.value)}
+              inputMode="decimal"
+              placeholder="e.g. $40"
+              aria-describedby={capHint}
+              aria-invalid={capError !== null || undefined}
+              className="max-w-40 tabular-nums"
+            />
+          </Label>
+          <p id={capHint} className="m-0 text-xs text-muted-foreground">
+            The Order&apos;s cap from approval on. Leave it empty to set the cap from the estimate when the Tickets are cut.
+          </p>
+          <ErrorLine error={capError} />
+        </form>
+      )}
       {rejecting ? (
         rejectionComment(item.kind) === "none" ? (
           <ConfirmReject item={item} subject={subject} onCancel={() => setRejecting(false)} onResolved={onResolved} />
@@ -254,9 +311,16 @@ function Decision({
             >
               {labels.approve} <KeyHint keys={SHORTCUTS.inboxApprove.keys} />
             </Button>
-            <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
-              {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
-            </Button>
+            {offersConflictResolution(item) && (
+              <Button type="button" variant="outline" onClick={resolveConflict} disabled={sending}>
+                {RESOLVE_CONFLICT_LABEL}
+              </Button>
+            )}
+            {rejectable && (
+              <Button type="button" variant="outline" onClick={() => setRejecting(true)} disabled={sending} aria-keyshortcuts={ariaKeyShortcuts(SHORTCUTS.inboxReject.keys)}>
+                {labels.reject}… <KeyHint keys={SHORTCUTS.inboxReject.keys} className="text-muted-foreground" />
+              </Button>
+            )}
           </div>
           {armed && (
             <p id={hint} role="status" className="m-0 text-xs text-done">
@@ -303,6 +367,7 @@ function RejectForm({
   const { sending, error, reject } = useReject(item, onResolved);
   const required = rejectionComment(item.kind) === "required";
   const legend = useId();
+  const hint = useId();
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -320,13 +385,15 @@ function RejectForm({
           onChange={(event) => setComment(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") onCancel();
-            submitOnModEnter(event);
+            submitOnEnter(event);
           }}
           rows={3}
           required={required}
+          aria-describedby={hint}
           className="resize-y"
         />
       </Label>
+      <SendKeysHint id={hint} className="-mt-1.5" />
       {item.kind === "MergeGate" && (
         <fieldset aria-labelledby={legend} className="m-0 flex flex-col gap-1.5 border-0 p-0">
           <legend id={legend} className="mb-1 p-0 text-xs text-muted-foreground">
@@ -386,7 +453,8 @@ function ConfirmReject({
       <ErrorLine error={error} />
       <div className="flex flex-wrap gap-2.5">
         {/* R opens this to be confirmed straight away: Enter confirms, Esc or Not now cancels. */}
-        <Button type="submit" variant="destructive" disabled={sending} autoFocus>
+        {/* Use the base image on a repo's failed image build or old-form Dockerfile is a way on, not a refusal. */}
+        <Button type="submit" variant={rejectIsAWayOn(item) ? "default" : "destructive"} disabled={sending} autoFocus>
           {action}
         </Button>
         <Button type="button" variant="ghost" onClick={onCancel}>

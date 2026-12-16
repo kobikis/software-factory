@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Foreman, type ForemanOptions } from "./index.ts";
+import { CHECKS_SETTLE_MS } from "./merge-gate.ts";
 import {
   cannedVerdict,
   createFakePorts,
@@ -94,6 +95,38 @@ describe("restarting the factory mid-Building", () => {
     // A restart isn't the Run's fault: it isn't a failed attempt.
     expect(order.tickets.every((ticket) => (ticket.failures ?? 0) === 0)).toBe(true);
     expect(order.runs.filter((run) => run.status === "Running")).toHaveLength(2);
+    expect(ports.agentRunner.runs).toHaveLength(7);
+  });
+
+  it("stops the sandboxes the killed factory left at work before any Run is reattached or its work starts again", async () => {
+    const { ports } = await orderBuilding(independent(3), { maxConcurrentRuns: 2 });
+    ports.agentRunner.restart();
+    ports.agentRunner.leftoverStops = 0;
+    let stopped!: () => void;
+    ports.agentRunner.leftoverSandboxes = () => new Promise<void>((resolve) => (stopped = resolve));
+
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() }, { maxConcurrentRuns: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(ports.agentRunner.leftoverStops).toBe(1);
+    expect(ports.agentRunner.reattached).toEqual([]);
+    expect(ports.agentRunner.runs).toHaveLength(5);
+
+    stopped();
+    await foreman.ready();
+    expect(ports.agentRunner.runs).toHaveLength(7);
+  });
+
+  it("recovers all the same when stopping the leftover sandboxes fails", async () => {
+    const { ports } = await orderBuilding(independent(3), { maxConcurrentRuns: 2 });
+    ports.agentRunner.leftoverSandboxes = async () => {
+      throw new Error("Cannot connect to the Docker daemon");
+    };
+    ports.agentRunner.leftoverStops = 0;
+
+    await restart(ports, { maxConcurrentRuns: 2 });
+
+    expect(ports.agentRunner.leftoverStops).toBe(1);
     expect(ports.agentRunner.runs).toHaveLength(7);
   });
 
@@ -207,7 +240,7 @@ describe("open Gates and Inbox items across a restart", () => {
     const { ports, orderId } = await orderBuilding(independent(1));
     await ports.agentRunner.fail("run-4", "Tests fail.");
     await ports.clock.advance(60_000);
-    await ports.agentRunner.fail("run-5", "Tests fail.");
+    await ports.agentRunner.fail("run-5", "The build breaks.");
     await ports.clock.advance(120_000);
     await ports.agentRunner.fail("run-6", "Tests fail.");
 
@@ -351,6 +384,22 @@ describe("Verifying and the merge Gate across a restart", () => {
     await restarted.ports.clock.advance(30_000);
     expect(restarted.foreman.inbox().filter((item) => item.kind === "MergeGate")).toHaveLength(1);
     expect(ports.repoHost.pullRequests).toHaveLength(1);
+  });
+
+  it("keeps the settle window after a push counting from the push, not from the restart", async () => {
+    const { ports, orderId, verifier } = await orderVerifying();
+    ports.repoHost.reportHeads(REPO);
+    await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+    await ports.clock.advance(60_000);
+
+    const restarted = await restart(ports);
+
+    const gates = () => restarted.foreman.inbox().filter((item) => item.kind === "MergeGate");
+    expect(orderOf(restarted.foreman, orderId).mergeGate).toMatchObject({ checking: true });
+    await restarted.ports.clock.advance(CHECKS_SETTLE_MS - 60_000 - 1);
+    expect(gates()).toHaveLength(0);
+    await restarted.ports.clock.advance(1);
+    expect(gates()).toHaveLength(1);
   });
 });
 

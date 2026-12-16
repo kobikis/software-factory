@@ -1,4 +1,4 @@
-import type { AgentQuestion } from "@software-factory/foreman";
+import { parseReview, type AgentQuestion } from "@software-factory/foreman";
 
 /** Printed by the agent when its work is completely done. */
 export const COMPLETE = "<promise>COMPLETE</promise>";
@@ -24,7 +24,7 @@ You can't write the Brain. To propose a change, put one block per change in your
 <brain-proposal>
 {"kind": "decision", "title": "…", "text": "markdown"}
 </brain-proposal>
-Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"; add "scope": "repo" for a lesson about this Target Repo alone, which becomes a pull request against its agent instructions or the markdown file named in "path", else it is kept in the Brain, where "audience" and "areas" lists aim it at the agents and areas of code it is for), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
+Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page, and in an Order with several Target Repos "repos": ["owner/a", "owner/b"] when it is about the contract between them), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"; add "scope": "repo" for a lesson about this Target Repo alone, which becomes a pull request against its agent instructions or the markdown file named in "path" (in an Order with several Target Repos, name which one with "repo": "owner/name"), else it is kept in the Brain, where "audience" and "areas" lists aim it at the agents and areas of code it is for), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
 
 /**
  * Appended after REPLY_PROTOCOL for devops Runs only: the one Role that may ask
@@ -69,9 +69,13 @@ export function extractBrainProposals(text: string): { readonly proposals: reado
 }
 
 /**
- * Reads the agent's final text. A questions block asks; the completion signal
- * finishes. Plain text without either is the agent talking to the owner and
- * waiting, so it becomes a single question.
+ * Reads the agent's final text. The completion signal finishes; a credentials
+ * or questions block asks. Without any of them, a Reviewer's or Lens's verdict
+ * (`<verdict>pass</verdict>` or `<verdict>changes</verdict>`) finishes too,
+ * with the whole text as the summary the review reads: a Reviewer is told to
+ * end with its verdict, and often leaves the signal out. Plain text without
+ * any of these is the agent talking to the owner and waiting, so it becomes a
+ * single question.
  */
 export function interpretReply(text: string): Reply {
   if (text.includes(COMPLETE)) {
@@ -88,6 +92,7 @@ export function interpretReply(text: string): Reply {
     return preamble ? { kind: "asked", questions: [{ question: preamble }] } : { kind: "silent" };
   }
   const plain = text.trim();
+  if (parseReview(plain) !== undefined) return { kind: "finished", summary: plain };
   return plain ? { kind: "asked", questions: [{ question: plain }] } : { kind: "silent" };
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, ownerSessionValue, returnPath } from "./owner-auth";
+import { ownerSessionValue } from "@software-factory/foreman/owner-session";
+import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, returnPath } from "./owner-auth";
 
 const TOKEN = "a".repeat(64);
 
@@ -35,22 +36,22 @@ describe("ownerAuthPolicy: who may use the UI and its API", () => {
     expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
   });
 
-  it("refuses the Assistant's test-only fake Google with real agents or beyond loopback, where its open routes would answer anyone", () => {
-    const fake = { FACTORY_OWNER_TOKEN: TOKEN, FACTORY_FAKE_GOOGLE_ASSISTANT: "1" };
-    expect(ownerAuthPolicy(fake)).toEqual({ mode: "token", token: TOKEN });
-    expect(ownerAuthPolicy({ ...fake, FACTORY_AGENT_RUNNER: "sandcastle" })).toEqual({
-      mode: "refuse",
-      reason: "FACTORY_FAKE_GOOGLE_ASSISTANT is a test-only fake Google: never use it with real agents or beyond loopback.",
-    });
-    expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
-  });
-
   it("refuses the Assistant's test-only fake GitHub with real agents or beyond loopback, where its open API would answer anyone", () => {
     const fake = { FACTORY_OWNER_TOKEN: TOKEN, FACTORY_FAKE_GITHUB_ASSISTANT: "1" };
     expect(ownerAuthPolicy(fake)).toEqual({ mode: "token", token: TOKEN });
     expect(ownerAuthPolicy({ ...fake, FACTORY_AGENT_RUNNER: "sandcastle" })).toEqual({
       mode: "refuse",
       reason: "FACTORY_FAKE_GITHUB_ASSISTANT is a test-only fake GitHub: never use it with real agents or beyond loopback.",
+    });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
+  });
+
+  it("refuses the test-only fake MCP server with real agents or beyond loopback, where it would answer anyone and call every name public", () => {
+    const fake = { FACTORY_OWNER_TOKEN: TOKEN, FACTORY_FAKE_MCP: "1" };
+    expect(ownerAuthPolicy(fake)).toEqual({ mode: "token", token: TOKEN });
+    expect(ownerAuthPolicy({ ...fake, FACTORY_AGENT_RUNNER: "sandcastle" })).toEqual({
+      mode: "refuse",
+      reason: "FACTORY_FAKE_MCP is a test-only fake MCP server: never use it with real agents or beyond loopback.",
     });
     expect(ownerAuthPolicy({ ...fake, FACTORY_LISTEN_HOST: "100.101.102.103" }).mode).toBe("refuse");
   });

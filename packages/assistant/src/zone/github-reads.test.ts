@@ -11,7 +11,6 @@ import { InMemoryAccessLog } from "./access-log.ts";
 import { AgentSdkRuntime, GITHUB_PROMPTS } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { InMemoryConnectors } from "./connectors.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import { GatewayGitHub, githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 import { InMemoryAssistantMemory, listMemory } from "./memory.ts";
@@ -52,7 +51,7 @@ async function task(runtime: AssistantRuntime, text: string, github: GitHubConne
   const memory = new InMemoryAssistantMemory();
   const sent: FromAssistant[] = [];
   const web = vi.fn(async (url: string) => ({ url, status: 200, text: "A page.", truncated: false }));
-  const zone = createAssistant({ runtime, memory, connectors: new InMemoryConnectors(), github, web, accessLog, now: () => NOW, send: (message) => sent.push(message) });
+  const zone = createAssistant({ runtime, memory, github, web, accessLog, now: () => NOW, send: (message) => sent.push(message) });
   await zone.handle({ type: "StartTask", taskId: "t1", text });
   const { entries } = await listMemory(memory, { limit: 1 });
   const done = sent.find((message) => message.type === "Answered" || message.type === "Failed") as { type: string; result?: string } | undefined;
@@ -168,7 +167,7 @@ describe("GitHub reads, as the model's tools", () => {
   });
 
   it("are read-only lookups, like every other tool", () => {
-    const tools = assistantTools({ connectors: new InMemoryConnectors(), github: NO_GITHUB, recall: async () => [] });
+    const tools = assistantTools({ github: NO_GITHUB, recall: async () => [] });
     for (const name of ["github_read", "github_file", "github_ci"]) {
       const tool = tools.find((candidate) => candidate.name === name);
       expect(tool?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
@@ -243,7 +242,6 @@ describe("GitHub reads, on a local model", () => {
       model: "llama3.2:3b",
       gateway: { url, key: KEY },
       fetch: localModelFetch((target, init) => globalThis.fetch(target, init), url),
-      connectors: "connected",
       github: () => "connected",
     });
     return { ollama, runtime, github };

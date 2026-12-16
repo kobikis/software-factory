@@ -45,7 +45,7 @@ function entry(minute: number, fields: Partial<AssistantAccessEntry> = {}): Assi
     at: `2026-12-04T09:${String(minute).padStart(2, "0")}:00.000Z`,
     source: "task",
     sourceId: "gone",
-    tool: "gmail_search",
+    tool: "github_search",
     query: `q${minute}`,
     results: minute,
     ...fields,
@@ -56,7 +56,7 @@ describe("`assistant activity` in Slack", () => {
   it("replies with the last 10 lookups, newest first, each with what it was for: the same lines as the UI", async () => {
     const { slack, ports } = setup();
     for (let minute = 1; minute <= 12; minute++) ports.assistant.recordAccess(entry(minute));
-    ports.assistant.recordAccess(entry(30, { source: "digest", sourceId: "h1", tool: "drive_search", query: "", results: 0 }));
+    ports.assistant.recordAccess(entry(30, { source: "digest", sourceId: "h1", tool: "github_file", query: "", results: 0 }));
     const payload = dm("assistant activity");
 
     await slack.receive(payload);
@@ -67,13 +67,23 @@ describe("`assistant activity` in Slack", () => {
     const lines = reply.text.split("\n");
     expect(lines[0]).toBe("*What the Assistant read*, latest 10 of 13:");
     expect(lines.slice(1, 11)).toEqual([
-      "• <!date^1796376600^{date_short_pretty} {time}|2026-12-04T09:30:00.000Z> · Morning digest · Drive search (everything): no results",
+      "• <!date^1796376600^{date_short_pretty} {time}|2026-12-04T09:30:00.000Z> · Morning digest · GitHub file (everything): no results",
       ...[12, 11, 10, 9, 8, 7, 6, 5, 4].map(
         (minute) =>
-          `• <!date^${Date.parse(entry(minute).at) / 1000}^{date_short_pretty} {time}|${entry(minute).at}> · Task gone · Gmail search “q${minute}”: ${minute} results`,
+          `• <!date^${Date.parse(entry(minute).at) / 1000}^{date_short_pretty} {time}|${entry(minute).at}> · Task gone · GitHub search “q${minute}”: ${minute} results`,
       ),
     ]);
     expect(lines.at(-1)).toBe("<http://127.0.0.1:3000/assistant?tab=activity|All of it, by Task, in the factory UI>");
+  });
+
+  it("words a call to an MCP connection's tool as the UI does: the connection, the tool and its arguments, never its result", async () => {
+    const { slack, ports } = setup();
+    ports.assistant.recordAccess(entry(5, { tool: "mcp_call", mcp: { connection: "notes", tool: "search_notes" }, query: '{"query":"plans"}', results: 1 }));
+
+    await slack.receive(dm("assistant activity"));
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
+    expect(slack.messages()[0]!.text).toContain('· Task gone · MCP notes · search_notes “{"query":"plans"}”: succeeded');
   });
 
   it("answers a DM too, rather than asking the Assistant", async () => {
@@ -97,8 +107,8 @@ describe("`assistant activity` in Slack", () => {
     await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
     const inThread = slack.messages().filter((message) => message.channel === "CWORK");
     expect(inThread).toEqual([expect.objectContaining({ threadTs: payload.event.ts, text: "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only." })]);
-    expect(slack.messages().filter((message) => message.channel === "UOWNER")).toEqual([
-      expect.objectContaining({ text: expect.stringContaining("Gmail search “private words”") }),
+    expect(slack.messages().filter((message) => message.channel === "DOWNER")).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("GitHub search “private words”") }),
     ]);
     expect(JSON.stringify(inThread)).not.toContain("private words");
   });

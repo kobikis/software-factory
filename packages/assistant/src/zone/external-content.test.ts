@@ -14,11 +14,7 @@ import { InMemoryAccessLog } from "./access-log.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import {
-  demoConnectors,
-  InMemoryConnectors,
-  type Connectors,
-} from "./connectors.ts";
+import { demoGitHub } from "./github-connector.ts";
 import { InMemoryAssistantMemory, listMemory, type AssistantMemory } from "./memory.ts";
 import { localModelFetch, OllamaRuntime } from "./ollama-runtime.ts";
 import type { AssistantRuntime } from "./runtime.ts";
@@ -77,7 +73,6 @@ function claudeUsing(...tools: string[]): AssistantRuntime {
 async function taskWith(
   runtime: AssistantRuntime,
   text = "What's new?",
-  connectors: Connectors = new InMemoryConnectors(),
   memory: AssistantMemory = new InMemoryAssistantMemory(),
 ) {
   const accessLog = new InMemoryAccessLog();
@@ -85,7 +80,8 @@ async function taskWith(
   const zone = createAssistant({
     runtime,
     memory,
-    connectors,
+    // GitHub's made-up demo: the owner's private, untrusted data a lookup reads.
+    github: demoGitHub(),
     web: async (url) => ({
       url,
       status: 200,
@@ -106,9 +102,8 @@ async function taskWith(
 async function markedExternal(
   runtime: AssistantRuntime,
   text?: string,
-  connectors?: Connectors,
 ): Promise<boolean> {
-  return (await taskWith(runtime, text, connectors)).external;
+  return (await taskWith(runtime, text)).external;
 }
 
 /** A memory holding one Task that read an invoice mail (from external content) and one about TOML that didn't. */
@@ -145,10 +140,8 @@ function callingTool(
 describe("the 'from external content' mark", () => {
   it.each([
     "mcp__assistant__web_fetch",
-    "mcp__assistant__gmail_search",
-    "mcp__assistant__calendar_events",
-    "mcp__assistant__drive_search",
-    "mcp__assistant__drive_read",
+    "mcp__assistant__github_search",
+    "mcp__assistant__github_read",
     "WebSearch",
   ])(
     "is set when a Task on Claude used %s before it was remembered",
@@ -173,22 +166,13 @@ describe("the 'from external content' mark", () => {
   });
 
   it.each([
-    ["gmail_search", { query: "invoice" }],
-    [
-      "calendar_events",
-      { from: "2026-12-04T00:00:00Z", to: "2026-12-05T00:00:00Z" },
-    ],
-    ["drive_search", { query: "plan" }],
-    ["drive_read", { file_id: "f1" }],
+    ["github_search", { query: "login" }],
+    ["github_read", { repo: "demo-org/demo", number: 7 }],
     ["web_fetch", { url: "https://example.com/" }],
   ])(
     "is set when the Task's %s tool runs, and the access log still records the lookup",
     async (tool, args) => {
-      const { external, logged } = await taskWith(
-        callingTool(tool, args),
-        "What's new?",
-        demoConnectors(NOW),
-      );
+      const { external, logged } = await taskWith(callingTool(tool, args));
 
       expect(external).toBe(true);
       expect(logged).toEqual([
@@ -218,7 +202,6 @@ describe("the 'from external content' mark", () => {
     const { external } = await taskWith(
       callingTool("memory_recall", { query: "invoice" }),
       "Remember the invoice note",
-      new InMemoryConnectors(),
       memory,
     );
 
@@ -231,24 +214,16 @@ describe("the 'from external content' mark", () => {
     const { external } = await taskWith(
       callingTool("memory_recall", { query: "toml" }),
       "TOML again",
-      new InMemoryConnectors(),
       memory,
     );
 
     expect(external).toBe(false);
   });
 
-  it("is set when the canned Assistant looks up mail, the calendar or Drive, and not otherwise", async () => {
-    const canned = new CannedResearchRuntime({ now: () => NOW });
-    const demo = demoConnectors(NOW);
-    expect(await markedExternal(canned, "look up mail: invoice", demo)).toBe(
-      true,
-    );
-    expect(await markedExternal(canned, "look up calendar", demo)).toBe(true);
-    expect(await markedExternal(canned, "look up drive: plan", demo)).toBe(
-      true,
-    );
-    expect(await markedExternal(canned, "TOML parsers", demo)).toBe(false);
+  it("is set when the canned Assistant looks up GitHub, and not otherwise", async () => {
+    const canned = new CannedResearchRuntime();
+    expect(await markedExternal(canned, "look up github: login")).toBe(true);
+    expect(await markedExternal(canned, "TOML parsers")).toBe(false);
   });
 });
 
@@ -280,27 +255,19 @@ async function localModel(
       (url, init) => globalThis.fetch(url, init),
       gatewayUrl,
     ),
-    connectors: "connected",
   });
 }
 
 describe("the 'from external content' mark on a local model", () => {
   it.each([
-    ["gmail_search", { query: "invoice" }],
-    [
-      "calendar_events",
-      { from: "2026-12-04T00:00:00Z", to: "2026-12-05T00:00:00Z" },
-    ],
-    ["drive_search", { query: "plan" }],
-    ["drive_read", { file_id: "f1" }],
+    ["github_search", { query: "login" }],
+    ["github_read", { repo: "demo-org/demo", number: 7 }],
     ["web_fetch", { url: "https://example.com/" }],
   ])(
     "is set when the local model used %s, which the access log records",
     async (tool, args) => {
       const { external, logged } = await taskWith(
         await localModel([{ toolCalls: [{ name: tool, arguments: args }] }]),
-        "What's new?",
-        demoConnectors(NOW),
       );
 
       expect(external).toBe(true);
@@ -314,7 +281,6 @@ describe("the 'from external content' mark on a local model", () => {
     const { external } = await taskWith(
       await localModel([{ toolCalls: [{ name: "memory_recall", arguments: { query: "invoice" } }] }]),
       "Remember the invoice note",
-      new InMemoryConnectors(),
       await rememberingPoisonedTask(),
     );
 

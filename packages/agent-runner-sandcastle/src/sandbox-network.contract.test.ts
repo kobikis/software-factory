@@ -14,11 +14,12 @@ import type { AgentStreamEvent } from "./sandbox.ts";
  * turn (the cheapest model: a fraction of a cent on your plan) in a temp git
  * repo. Never run by default, nor by implementers:
  *
- *   make image
- *   SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox ANTHROPIC_API_KEY=… \
+ *   SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox:<hash> ANTHROPIC_API_KEY=… \
  *     npx vitest run packages/agent-runner-sandcastle/src/sandbox-network.contract.test.ts
  *
- * GH_TOKEN is optional: without it, GitHub is reached anonymously.
+ * GH_TOKEN is optional: without it, GitHub is reached anonymously. The
+ * image is the factory's Base image, which it builds itself (ADR-0018): its
+ * tag is in the start-up log, or build it with SF_SANDBOX_IMAGE_CONTRACT.
  */
 const enabled = process.env.SF_SANDBOX_NETWORK_CONTRACT === "1";
 const TURN_MS = 5 * 60_000;
@@ -30,7 +31,7 @@ if (!enabled) {
 } else {
   describe("the locked sandbox network on real Docker", () => {
     const image = process.env.FACTORY_SANDBOX_IMAGE;
-    if (!image) throw new Error("Set FACTORY_SANDBOX_IMAGE to the factory's sandbox image (make image)");
+    if (!image) throw new Error("Set FACTORY_SANDBOX_IMAGE to the factory's Base image (software-factory-sandbox:<hash>, which the factory builds at start)");
     const clone = mkdtempSync(join(tmpdir(), "sf-network-contract-"));
     const git = (...args: string[]) => execFileSync("git", args, { cwd: clone, stdio: "pipe" });
     git("init", "-q", "-b", "main");
@@ -39,11 +40,11 @@ if (!enabled) {
     git("-c", "user.name=Factory", "-c", "user.email=factory@example.com", "commit", "-q", "-m", "Start");
     const { network } = sandboxNetworkFromEnv(process.env);
     if (network === undefined) throw new Error("Unset FACTORY_SANDBOX_EGRESS: this test checks the locked network");
-    const sandbox = sandcastleSandbox({ repoDir: async () => clone, imageName: image, network });
+    const sandbox = sandcastleSandbox({ repoDir: async () => clone, network });
     let commands = 0;
     /** Runs `command` in a locked sandbox on a throwaway branch: its exit status and output. */
     const inSandbox = (command: string) =>
-      sandbox.runCommand!({ targetRepo: "local/network-contract", branch: `network-contract-${++commands}`, baseBranch: "main", command, timeoutSeconds: 60 });
+      sandbox.runCommand!({ targetRepo: "local/network-contract", image, branch: `network-contract-${++commands}`, baseBranch: "main", command, timeoutSeconds: 60 });
 
     it("reaches GitHub through the gateway (git, by insteadOf)", async () => {
       const ran = await inSandbox("git ls-remote https://github.com/octocat/Hello-World HEAD");
@@ -68,6 +69,7 @@ if (!enabled) {
       const lines: string[] = [];
       await sandbox.invoke({
         targetRepo: "local/network-contract",
+        image,
         branch: "network-contract-claude",
         baseBranch: "main",
         model: "claude-haiku-5-5",

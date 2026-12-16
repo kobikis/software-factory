@@ -2,8 +2,8 @@
  * Evidence maps: an Implementer ends its pass with a fenced `evidence-map`
  * block naming, for each of its Ticket's acceptance criteria (by number), the
  * committed test or file that proves it and the commit it is in. The Foreman
- * checks the map against the Ticket and the files the attempt's commits
- * changed before any Reviewer runs. Plain values only: browser code reads the
+ * checks the map against the Ticket and the work on the Ticket's branch (its
+ * commits since the Integration Branch) before any Reviewer runs. Plain values only: browser code reads the
  * map through `@software-factory/foreman/client`.
  */
 
@@ -32,7 +32,11 @@ export interface EvidenceMap {
   readonly criteria: readonly EvidenceCriterion[];
 }
 
-/** What an attempt's Implementer passes committed: the only files and commits a map may cite. */
+/**
+ * The Ticket branch's work: its commits the Integration Branch doesn't have
+ * yet, by any pass of any attempt, and the files they changed. The only files
+ * and commits a map may cite.
+ */
 export interface AttemptWork {
   readonly changedFiles: readonly string[];
   readonly commits: readonly string[];
@@ -65,9 +69,10 @@ export function acceptanceCriteria(body: string): string[] {
 }
 
 /**
- * Reads the last evidence map in an Implementer's summary and checks it:
+ * Reads the last evidence map in an Implementer's summary and checks it
+ * (criteria given only by count, as the finish-check hook has them, are empty texts):
  * every criterion has a proof, every cited criterion is the Ticket's, and every
- * cited file and commit is one the attempt's commits changed and made.
+ * cited file and commit is one the Ticket branch's work changed and made.
  */
 export function checkEvidenceMap(summary: string, criteria: readonly string[], work: AttemptWork): EvidenceCheck {
   const blocks = [...summary.matchAll(MAP_BLOCK)];
@@ -95,13 +100,13 @@ export function checkEvidenceMap(summary: string, criteria: readonly string[], w
       problems.push(`Criterion ${criterion} isn't one of the Ticket's ${criteria.length} acceptance criteria.`);
       return;
     }
-    if (!work.changedFiles.includes(path!)) problems.push(`${path} (criterion ${criterion}) isn't a file this attempt's commits changed.`);
+    if (!work.changedFiles.includes(path!)) problems.push(`${path} (criterion ${criterion}) isn't a file this Ticket's branch changed.`);
     const sha = commit!.toLowerCase();
-    if (!work.commits.some((made) => made.toLowerCase().startsWith(sha))) problems.push(`Commit ${commit} (criterion ${criterion}) isn't one of this attempt's commits.`);
+    if (!work.commits.some((made) => made.toLowerCase().startsWith(sha))) problems.push(`Commit ${commit} (criterion ${criterion}) isn't on this Ticket's branch, or is already on the Integration Branch.`);
     proofs.set(criterion, [...(proofs.get(criterion) ?? []), { path: path!, commit: commit!, ...(note !== undefined && { note }) }]);
   });
   criteria.forEach((text, index) => {
-    if (!proofs.has(index + 1)) problems.push(`Acceptance criterion ${index + 1} (${JSON.stringify(text)}) has no proof in the evidence map.`);
+    if (!proofs.has(index + 1)) problems.push(`Acceptance criterion ${index + 1}${text === "" ? "" : ` (${JSON.stringify(text)})`} has no proof in the evidence map.`);
   });
   if (problems.length > 0) return { ok: false, rest, problems };
   return { ok: true, rest, map: { criteria: criteria.map((text, index) => ({ number: index + 1, text, proofs: proofs.get(index + 1)! })) } };

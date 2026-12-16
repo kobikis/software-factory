@@ -1,10 +1,13 @@
 "use client";
 
-import type { AssistantGitHubWrite, InboxItem, OrderView } from "@software-factory/foreman";
+import type { AssistantGitHubWrite, AssistantMcpCall, InboxItem, OrderView } from "@software-factory/foreman";
 import {
+  capEstimateText,
   brainChangeDestination,
+  claudeAccountText,
   createRepoText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -14,14 +17,22 @@ import {
   lessonTags,
   lessonTagsText,
   plural,
+  repeatedFailureText,
   resolutionSummary,
+  runActivityLine,
+  runFailedRetryText,
+  sandboxBuildFailedText,
+  sandboxDockerfileOldFormText,
+  SANDBOX_IMAGES_DOCS_URL,
+  SHORT_FORM_DOCKERFILE_EXAMPLE,
   scheduleWhen,
   usd,
   SETTINGS_PAGES,
+  ticketName,
 } from "@software-factory/foreman/client";
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
-import { Markdown } from "@/components/markdown";
+import { Markdown, webLink } from "@/components/markdown";
 import { PageDiff } from "@/components/page-diff";
 import { cn } from "@/lib/utils";
 import { InboxWords } from "../inbox-words";
@@ -30,6 +41,7 @@ import { ItemControls, type ItemControlsHandle } from "./item-controls";
 import { TONE_CLASSES } from "@/lib/tones";
 import { kindStyle } from "./kind-style";
 import { MergeGateDetail } from "./merge-gate-detail";
+import { ChecksList } from "../checks-list";
 
 /**
  * The selected item in full: its kind, title and Order, what it holds (each
@@ -71,7 +83,8 @@ export function ItemDetail({
           {order && (
             <>
               <span aria-hidden>·</span>
-              <span className="font-mono text-foreground/80">{order.targetRepo}</span>
+              {/* A multi-repo Order's merge Gate is about one of its repos. */}
+              <span className="font-mono text-foreground/80">{item.kind === "MergeGate" && item.targetRepo !== undefined ? item.targetRepo : order.targetRepo}</span>
             </>
           )}
           <span aria-hidden>·</span>
@@ -93,15 +106,6 @@ export function ItemDetail({
   );
 }
 
-/** A spec's links open in a new tab, so the Inbox stays where it is. */
-function externalLink(href: string, content: ReactNode): ReactNode {
-  return (
-    <a href={href} target="_blank" rel="noreferrer" className="text-link">
-      {content}
-    </a>
-  );
-}
-
 /** A card holding an item's text: a spec, a Brain change, a proposed message. */
 function TextCard({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
@@ -113,11 +117,20 @@ function TextCard({ children, testId }: { children: ReactNode; testId?: string }
 
 /** A GitHub action (ADR-0015): each field, and the text whole and unformatted, exactly as the gateway would post it. */
 function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
-  const { lead, fields, text } = githubActionText(github);
+  return <ActionFieldsDetail words={githubActionText(github)} label="What would be posted" testId="github-text" />;
+}
+
+/** A call to an MCP connection's Ask tool (ADR-0017): the connection, the tool, and the arguments as JSON, whole and unformatted, exactly as the gateway would send them. */
+function McpActionDetail({ call }: { call: AssistantMcpCall }) {
+  return <ActionFieldsDetail words={mcpActionText(call)} label="What would be sent" testId="mcp-arguments" />;
+}
+
+function ActionFieldsDetail({ words, label, testId }: { words: ReturnType<typeof githubActionText>; label: string; testId: string }) {
+  const { lead, fields, text } = words;
   return (
     <div className="flex flex-col gap-3">
       <Para>{lead}</Para>
-      <dl aria-label="What would be posted" className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
+      <dl aria-label={label} className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
         {fields.map(({ label, value }) => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
@@ -125,9 +138,14 @@ function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
           </div>
         ))}
       </dl>
-      {text !== undefined && <TextCard testId="github-text">{text}</TextCard>}
+      {text !== undefined && <TextCard testId={testId}>{text}</TextCard>}
     </div>
   );
+}
+
+/** What an agent or the Assistant wrote: compact Markdown, its links only to the web, opening in a new tab so the Inbox stays where it is. */
+function Prose({ source, className }: { source: string; className?: string }) {
+  return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
 }
 
 function Para({ children, testId }: { children: ReactNode; testId?: string }) {
@@ -157,8 +175,16 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             </a>
             : {item.spec.title}
           </Para>
+          {item.targetRepos && <Para testId="spec-gate-repos">Target Repos: {item.targetRepos.join(", ")}</Para>}
+          {item.mergeOrder && (
+            <div data-testid="spec-gate-merge-order" className="flex flex-col gap-1">
+              <Para>Merge order, and why each repo is safe on its own in it:</Para>
+              <Markdown source={item.mergeOrder} renderLink={webLink} />
+            </div>
+          )}
+          {item.estimate && <Para testId="spec-gate-estimate">{capEstimateText(item.estimate)}</Para>}
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
-            <Markdown source={item.spec.body} renderLink={externalLink} />
+            <Markdown source={item.spec.body} renderLink={webLink} />
           </div>
         </>
       );
@@ -168,15 +194,15 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         <div className="flex flex-col gap-3">
           {item.kind === "Question" && (
             <Para>
-              Ticket #{item.ticketId} · the Run waits for your answer.
+              Ticket {order ? ticketName(order, item.ticketId) : `#${item.ticketId}`} · the Run waits for your answer.
             </Para>
           )}
-          {item.preamble && <Para>{item.preamble}</Para>}
+          {item.preamble && <Prose source={item.preamble} />}
           <ol aria-label="Questions" className="m-0 flex flex-col gap-2.5 pl-5">
             {item.questions.map((question, index) => (
               <li key={index} className="leading-relaxed">
-                <p className="m-0">{question.question}</p>
-                {question.recommendedAnswer !== undefined && <p className="m-0 text-sm text-muted-foreground">Recommended: {question.recommendedAnswer}</p>}
+                <Prose source={question.question} className="text-foreground" />
+                {question.recommendedAnswer !== undefined && <Prose source={`Recommended: ${question.recommendedAnswer}`} className="text-sm text-muted-foreground" />}
               </li>
             ))}
           </ol>
@@ -198,20 +224,27 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
               )}
             </Para>
           )}
-          {item.summary !== "" && <TextCard>{item.summary}</TextCard>}
+          {item.summary !== "" && (
+            <div className="max-h-[480px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
+              <Prose source={item.summary} />
+            </div>
+          )}
         </div>
       );
     case "MergeGate":
       return <MergeGateDetail item={item} />;
     case "FailedTicket":
       return (
-        <ol aria-label="Failed attempts" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
-          {item.attempts.map(({ runId, attempt, reason }) => (
-            <li key={runId} className="border-b border-border-subtle px-4 py-2.5 last:border-b-0">
-              <strong>Attempt {attempt}:</strong> {reason}
-            </li>
-          ))}
-        </ol>
+        <div className="flex flex-col gap-3">
+          {item.repeated && <Para testId="failed-ticket-repeated">{repeatedFailureText(item.repeated)}</Para>}
+          <ol aria-label="Failed attempts" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
+            {item.attempts.map(({ runId, attempt, reason }) => (
+              <li key={runId} className="border-b border-border-subtle px-4 py-2.5 last:border-b-0">
+                <strong>Attempt {attempt}:</strong> {reason}
+              </li>
+            ))}
+          </ol>
+        </div>
       );
     case "VerifyingEscalation":
       return (
@@ -250,6 +283,20 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           <em>{item.message}</em> The paused Orders resume on their own at <When at={item.resetsAt} testId="plan-limit-reset" />
           {item.resetKnown ? "" : " (a guess: the agent didn't say when the limit resets)"}.
         </Para>
+      );
+    case "ClaudeAccount":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="claude-account-message">
+            <em>{item.message}</em>
+          </Para>
+          <Para>
+            <InboxWords text={claudeAccountText(item.refusal)} />
+          </Para>
+          <Para>
+            Opened <When at={item.openedAt} testId="claude-account-opened" />. Nothing resumes on its own; Runs already working carry on.
+          </Para>
+        </div>
       );
     case "BrainChange": {
       const { proposal, proposedBy } = item;
@@ -296,7 +343,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
               ))}
             </span>
           </div>
-          <Para>Why: {item.reason}</Para>
+          <Prose source={`Why: ${item.reason}`} />
           <Para>
             Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.
           </Para>
@@ -304,6 +351,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       );
     case "AssistantAction":
       if (item.action.github !== undefined) return <GitHubActionDetail github={item.action.github} />;
+      if (item.action.mcp !== undefined) return <McpActionDetail call={item.action.mcp} />;
       return (
         <div className="flex flex-col gap-3">
           <Para>
@@ -314,15 +362,10 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
       );
     case "OrderSuggestion":
       return (
-        <Para>
-          {item.suggestion.reason !== "" && (
-            <>
-              Why: {item.suggestion.reason}
-              <br />
-            </>
-          )}
-          No Order starts unless you approve. Only the request and the Target Repo below reach the factory.
-        </Para>
+        <div className="flex flex-col gap-1">
+          {item.suggestion.reason !== "" && <Prose source={`Why: ${item.suggestion.reason}`} />}
+          <Para>No Order starts unless you approve. Only the request and the Target Repo below reach the factory.</Para>
+        </div>
       );
     case "CreateRepo":
       return (
@@ -354,7 +397,95 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           {item.reason} The factory tries again at <When at={item.nextTryAt} testId="delivery-next-try" />.
         </Para>
       );
+    case "PostMergeChecks":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="post-merge-checks">
+            <a href={item.pullRequest.url} target="_blank" rel="noreferrer">
+              PR #{item.pullRequest.number}
+            </a>{" "}
+            merged into <code className="font-mono text-sm">{item.targetRepo}</code>&apos;s main, and its Checks there didn&apos;t pass. The merge Gate of{" "}
+            {item.waiting.join(" and ")} waits for them.
+          </Para>
+          <ChecksList checks={item.checks} />
+        </div>
+      );
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;
+    case "SandboxBuildFailed":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="sandbox-build-failed">{sandboxBuildFailedText(item)}</Para>
+          <section aria-labelledby={`sandbox-build-log-${item.id}`} className="flex flex-col gap-1.5">
+            <h3 id={`sandbox-build-log-${item.id}`} className="m-0 text-sm font-medium text-muted-foreground">
+              End of the build log
+            </h3>
+            {item.logTail === "" ? (
+              <Para>The build wrote nothing before it stopped.</Para>
+            ) : (
+              <pre
+                tabIndex={0}
+                aria-label="End of the build log"
+                data-testid="sandbox-build-log"
+                className="m-0 max-h-80 overflow-auto rounded-xl border border-border-subtle bg-card p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"
+              >
+                {item.logTail}
+              </pre>
+            )}
+          </section>
+        </div>
+      );
+    case "SandboxDockerfileOldForm":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="sandbox-dockerfile-old-form">
+            <InboxWords text={sandboxDockerfileOldFormText(item)} />
+          </Para>
+          <section aria-labelledby={`sandbox-short-form-${item.id}`} className="flex flex-col gap-1.5">
+            <h3 id={`sandbox-short-form-${item.id}`} className="m-0 text-sm font-medium text-muted-foreground">
+              The short form
+            </h3>
+            <pre
+              tabIndex={0}
+              aria-label="The short form of .sandcastle/Dockerfile"
+              data-testid="sandbox-short-form"
+              className="m-0 max-h-80 overflow-auto rounded-xl border border-border-subtle bg-card p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"
+            >
+              {SHORT_FORM_DOCKERFILE_EXAMPLE}
+            </pre>
+          </section>
+          <Para>
+            <a href={SANDBOX_IMAGES_DOCS_URL} target="_blank" rel="noreferrer" className="text-link">
+              How to write .sandcastle/Dockerfile (docs: Sandbox images)
+            </a>
+          </Para>
+        </div>
+      );
+    case "RunFailed":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="run-failed-reason">{item.reason}</Para>
+          <section aria-labelledby={`run-failed-activity-${item.id}`} className="flex flex-col gap-1.5">
+            <h3 id={`run-failed-activity-${item.id}`} className="m-0 text-sm font-medium text-muted-foreground">
+              Last activity
+            </h3>
+            {item.lastActivity.length === 0 ? (
+              <Para>The Run reported no activity before it failed.</Para>
+            ) : (
+              <ol className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0" data-testid="run-failed-activity">
+                {item.lastActivity.map((entry, index) => (
+                  <li key={index} className="flex gap-3 border-b border-border-subtle px-4 py-2 font-mono text-sm break-words last:border-b-0">
+                    <time dateTime={entry.at} className="shrink-0 text-muted-foreground">
+                      {new Date(entry.at).toLocaleTimeString()}
+                    </time>
+                    <span className="min-w-0">{runActivityLine(entry)}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
+          <Para>{runFailedRetryText(item.step)}</Para>
+        </div>
+      );
   }
 }

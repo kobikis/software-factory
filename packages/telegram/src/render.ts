@@ -1,6 +1,7 @@
 import {
   decisionLabels,
   githubActionText,
+  mcpActionText,
   isGitHubLink,
   isTelegramUsername,
   resolutionSummary,
@@ -12,6 +13,7 @@ import {
   type SettledApprovalStatus,
   type AssistantActionItem,
   type AssistantNotice,
+  type OrderBlockedNotice,
   type AssistantTaskView,
   skillListings,
   skillsUsedText,
@@ -28,7 +30,7 @@ import {
   scheduleNextRun,
   scheduleWhen,
 } from "@software-factory/foreman";
-import type { TelegramKeyboard, TelegramUser } from "./bot-api.ts";
+import { MAX_MESSAGE_LENGTH, type TelegramKeyboard, type TelegramUser } from "./bot-api.ts";
 
 // What the factory's Telegram bot says. Plain text: the bot sends no parse
 // mode, so nothing anyone wrote (the Assistant, a mail's subject) is read as
@@ -106,19 +108,42 @@ export function renderSkillsRefusal(error: string): string {
 }
 
 /**
- * The digest or urgent news. The digest is the Assistant's summary (senders
+ * The digest, urgent news or a one-off notice. The digest is the Assistant's summary (senders
  * and subjects of unread mail, today's events, changed files by name); the
  * bot sends it as it is and never adds mail contents.
  */
 export function renderNotice(notice: AssistantNotice): string {
-  return notice.kind === "Digest" ? `Assistant digest\n${notice.text}` : `Urgent, from the Assistant: ${notice.text}`;
+  if (notice.kind === "Digest") return `Assistant digest\n${notice.text}`;
+  return notice.kind === "Urgent" ? `Urgent, from the Assistant: ${notice.text}` : `From the Assistant: ${notice.text}`;
 }
 
+/** The longest item title a notice carries, so the message always fits. */
+const NOTICE_TITLE_LIMIT = 1_000;
+
+/**
+ * An Inbox item that stops an Order: its title, why the Order waits, and the
+ * item's address in the factory UI (`uiUrl`; the path alone without one).
+ * A notice only: the owner decides the item in the UI or Slack.
+ */
+export function renderOrderBlocked(notice: OrderBlockedNotice, uiUrl?: string): string {
+  const title = notice.title.length <= NOTICE_TITLE_LIMIT ? notice.title : `${notice.title.slice(0, NOTICE_TITLE_LIMIT - 1)}…`;
+  const path = `/inbox?${new URLSearchParams({ item: notice.itemId })}`;
+  return `${title}\n${notice.reason}.\n${uiUrl === undefined ? path : `${uiUrl.replace(/\/+$/, "")}${path}`}`;
+}
+
+/** Said after an approval's detail (an MCP tool's answer, say) cut to fit one message. */
+export const APPROVAL_DETAIL_CUT = "\n[Cut to fit one Telegram message: the whole answer is on the Task in the factory.]";
+
 export function renderApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
-  const detail = approval.detail ? ` ${approval.detail}` : "";
   // A GitHub write's link, on github.com only (the Foreman keeps no other).
   const link = approval.status === "Done" && isGitHubLink(approval.url) ? ` ${approval.url}` : "";
-  return `Assistant: ${SETTLED_APPROVAL_WORDS[approval.status]}: ${approval.summary}.${detail}${link}`;
+  const lead = `Assistant: ${SETTLED_APPROVAL_WORDS[approval.status]}: ${approval.summary}.`;
+  const detail = approval.detail ? ` ${approval.detail}` : "";
+  const whole = `${lead}${detail}${link}`;
+  if ([...whole].length <= MAX_MESSAGE_LENGTH) return whole;
+  // Too long for one message (an MCP tool may answer up to 20,000 characters): cut the detail, and say so.
+  const room = MAX_MESSAGE_LENGTH - [...lead].length - [...link].length - [...APPROVAL_DETAIL_CUT].length;
+  return `${lead}${[...detail].slice(0, Math.max(0, room)).join("")}${APPROVAL_DETAIL_CUT}${link}`;
 }
 
 type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
@@ -133,16 +158,24 @@ export function renderProposal(item: ProposalItem): string {
     const { lead, fields, text } = githubActionText(item.action.github);
     return [item.title, lead, ...fields.map(({ label, value }) => `${label}: ${value}`), ...(text === undefined ? [] : ["Text:", text])].join("\n");
   }
+  if (item.kind === "AssistantAction" && item.action.mcp !== undefined) {
+    // The connection, the tool and the arguments whole, as plain text (ADR-0017). Pretty-printed when that fits one
+    // message; otherwise as compact JSON, which always does (at most 3,000 characters): never cut.
+    const { lead, fields, text } = mcpActionText(item.action.mcp);
+    const message = (args: string) => [item.title, lead, ...fields.map(({ label, value }) => `${label}: ${value}`), "Arguments:", args].join("\n");
+    const pretty = message(text ?? "{}");
+    return [...pretty].length <= MAX_MESSAGE_LENGTH ? pretty : message(JSON.stringify(item.action.mcp.arguments));
+  }
   if (item.kind === "AssistantAction") {
     const { kind, target, body } = item.action;
     const lead = `The Assistant would ${kind} this (${target}). Nothing happens unless you approve.`;
     return [item.title, lead, ...(body === "" ? [] : ["", body])].join("\n");
   }
-  const { request, targetRepo, reason } = item.suggestion;
+  const { request, targetRepo, targetRepos, reason } = item.suggestion;
   return [
     item.title,
     `Request: ${request}`,
-    `Target Repo: ${targetRepo || "none named; open the Inbox to give one"}`,
+    targetRepos === undefined ? `Target Repo: ${targetRepo || "none named; open the Inbox to give one"}` : `Target Repos: ${targetRepos.join(", ")}`,
     ...(reason === "" ? [] : [`Why: ${reason}`]),
     "No Order starts unless you approve. Only the request and the Target Repo reach the factory.",
   ].join("\n");

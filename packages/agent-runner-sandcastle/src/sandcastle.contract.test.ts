@@ -1,7 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { localClones, SandcastleAgentRunner, sandboxLimitsFromEnv, sandcastleConfigFromEnv, sandcastleSandbox } from "./index.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DockerSandboxImages,
+  localClones,
+  SandcastleAgentRunner,
+  sandboxImageOverrideFromEnv,
+  sandboxLimitsFromEnv,
+  sandcastleConfigFromEnv,
+  sandcastleSandbox,
+} from "./index.ts";
 import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
 
 /**
@@ -16,7 +27,8 @@ import type { Sandbox, SandboxInvocation, SandboxResult } from "./sandbox.ts";
  *   ANTHROPIC_API_KEY=… SF_SANDCASTLE_CONTRACT_REPO=<you>/sf-runner-test \
  *     npx vitest run packages/agent-runner-sandcastle/src/sandcastle.contract.test.ts
  *
- * Or, with the factory's own image (`make image`), add FACTORY_SANDBOX_IMAGE=software-factory-sandbox.
+ * Runs start in the factory's Base image, which it builds first if no image has its hash (real Docker),
+ * or in FACTORY_SANDBOX_IMAGE when that is set.
  * The sandbox is hardened as every real Run's is (README "Sandbox hardening"), so a pass also proves a
  * Run still works with no capabilities, no_new_privs, the limits (FACTORY_SANDBOX_*) and a non-root user.
  *
@@ -43,7 +55,6 @@ if (!repo) {
         const turns: { invocation: SandboxInvocation; result?: SandboxResult; sessionIds: Set<string> }[] = [];
         const real = sandcastleSandbox({
           repoDir: localClones(config.reposDir),
-          ...(config.imageName !== undefined && { imageName: config.imageName }),
           ...(config.agentEnv !== undefined && { agentEnv: config.agentEnv }),
           // The sandbox is hardened as every real Run's is (no capabilities, no_new_privs, these limits, non-root).
           limits: sandboxLimitsFromEnv(process.env),
@@ -68,10 +79,15 @@ if (!repo) {
           },
         };
         const ports = createFakePorts();
-        const foreman = createForeman({
-          ...ports,
-          agentRunner: new SandcastleAgentRunner({ sandbox: recording, models: config.models }),
-        });
+        const override = sandboxImageOverrideFromEnv(process.env);
+        const foreman = createForeman(
+          {
+            ...ports,
+            agentRunner: new SandcastleAgentRunner({ sandbox: recording, models: config.models }),
+            sandboxImages: new DockerSandboxImages({ dataDir: mkdtempSync(join(tmpdir(), "sf-runner-contract-")) }),
+          },
+          override === undefined ? {} : { sandboxImage: override },
+        );
         const started = await foreman.execute({
           type: "StartOrder",
           request: "Add a /health endpoint that answers 200 OK. Keep grilling to one or two short questions.",

@@ -64,6 +64,15 @@ describe("LocalRepoHost", () => {
     expect(await host().readFile(REPO, "missing.md")).toBeUndefined();
   });
 
+  it("lists the files at or under each path on the default branch, with blob ids that follow their content", async () => {
+    const listed = await host().listFiles(REPO, ["docs/adr", "GLOSSARY.md", "missing", "docs/adr/0001-storage.md"]);
+
+    expect(listed.map((file) => file.path)).toEqual(["GLOSSARY.md", "docs/adr/0001-storage.md", "docs/adr/0002-search.md", "docs/adr/README.txt"]);
+    // The committed glossary, not the half-edited one in the folder: git's blob id of its content.
+    expect(listed[0]!.blob).toBe((await git(folder, ["rev-parse", "HEAD:GLOSSARY.md"])).trim());
+    expect(await host().listFiles(REPO, ["missing"])).toEqual([]);
+  });
+
   it("says a Local repo exists while its folder does, and never offers to create one", async () => {
     expect(await host().repoExists(REPO)).toBe(true);
     expect(await host().repoExists("local/gone")).toBe(false);
@@ -73,7 +82,8 @@ describe("LocalRepoHost", () => {
 
   it("never merges a Delivered branch itself, and has no Checks of its own yet", async () => {
     await expect(host().mergePullRequest(REPO, "factory/order-x")).rejects.toThrow(/owner merges Delivered branches themselves/);
-    expect(await host().checks(REPO, "factory/order-x")).toEqual([]);
+    expect(await host().checks(REPO, "factory/order-x")).toEqual({ checks: [] });
+    expect(await host().postMergeChecks(REPO, "factory/order-x")).toEqual({ checks: [] });
   });
 });
 

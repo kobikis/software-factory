@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RunRequest } from "./ports/index.ts";
+import { trackerTicketId } from "./ticket-ids.ts";
 
 /**
  * Every branch name the factory makes, in one place. An Order's branches sit
@@ -46,15 +47,22 @@ export function integrationBranchOf(orderId: string): string {
  */
 export function runBranch(request: Pick<RunRequest, "orderId" | "ticketId" | "readOnly" | "role">, runId: string): string {
   const order = orderPrefix(request.orderId);
-  if (request.ticketId !== undefined && request.readOnly === true) {
-    return `${order}/ticket-${request.ticketId}-review-${request.role}-${runId.slice(0, 8)}`;
+  // A branch lives in its Ticket's own repo, where the tracker's own id names the Ticket.
+  const ticket = request.ticketId === undefined ? undefined : trackerTicketId(request.ticketId);
+  if (ticket !== undefined && request.readOnly === true) {
+    return `${order}/ticket-${ticket}-review-${request.role}-${runId.slice(0, 8)}`;
   }
-  return request.ticketId !== undefined ? `${order}/ticket-${request.ticketId}` : `${order}/${request.role}-${runId.slice(0, 8)}`;
+  return ticket !== undefined ? `${order}/ticket-${ticket}` : `${order}/${request.role}-${runId.slice(0, 8)}`;
 }
 
 /** A throwaway branch a merge Gate's local tests run on, cut from the Integration Branch; a new one each run. */
 export function localTestsBranch(orderId: string): string {
   return `${orderPrefix(orderId)}/local-tests-${randomUUID().slice(0, 8)}`;
+}
+
+/** A throwaway branch an Onboarding's Test command runs on before its PR, cut from the Onboarding Run's branch; a new one each run. */
+export function onboardingTestsBranch(orderId: string): string {
+  return `${orderPrefix(orderId)}/onboarding-tests-${randomUUID().slice(0, 8)}`;
 }
 
 /** The branch an approved repo lesson (a Brain change) is committed on. */

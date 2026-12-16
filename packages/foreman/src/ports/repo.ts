@@ -23,8 +23,23 @@ export interface Repo {
    * `into` may not be the default branch. `commits` lists main's new commits.
    */
   mergeDefaultBranch(targetRepo: string, into: string, message: string): Promise<MergeOutcome>;
-  /** The commits on `branch` that aren't on the default branch, oldest first. Empty if there's no such branch. */
-  log(targetRepo: string, branch: string): Promise<readonly CommitSummary[]>;
+  /**
+   * Refreshes a Ticket's `branch` on `onto` (the Order's Integration Branch)
+   * before it lands: brings what `onto` gained since the branch left it onto
+   * `branch`, with one merge commit by the factory. Nothing checked out is
+   * touched. A branch that already has all of `onto` gets no commit (`commit`
+   * is its tip, `commits` empty). A conflict changes nothing and names the
+   * files, for a conflict pass to resolve. `commits` lists `onto`'s commits
+   * the branch didn't have, merge commits left out. Refuses the default
+   * branch as `branch`, and a `branch` or `onto` that doesn't exist.
+   */
+  refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome>;
+  /**
+   * The commits on `branch` that aren't on `base` (the default branch if not
+   * given), oldest first, merge commits left out: git's `base..branch`. Empty
+   * if there's no such branch; throws if there's no such `base`.
+   */
+  log(targetRepo: string, branch: string, base?: string): Promise<readonly CommitSummary[]>;
   /**
    * The Foreman's own small change, such as a lesson for the repo's agent
    * instructions: commits `files` (path to whole content) on `branch` in one
@@ -32,6 +47,12 @@ export interface Repo {
    * doesn't exist. Nothing checked out is touched. Refuses the default branch.
    */
   commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary>;
+  /**
+   * The sha of `branch`'s tip in the factory's clone, or undefined if there's
+   * no such branch: e.g. where another repo's Integration Branch stands when a
+   * Run starts, to pin its read-only copy there. Reads only.
+   */
+  tip(targetRepo: string, branch: string): Promise<string | undefined>;
   /** The text of the file at `path` on `branch`'s tip, or undefined if the branch or the file isn't there. Reads only. */
   readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined>;
   /**

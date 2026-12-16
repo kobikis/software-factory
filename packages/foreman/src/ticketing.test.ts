@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, DEFAULT_DIFF_CHECK_RULES, type ForemanEvent } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -47,6 +47,7 @@ describe("the Ticketing Run", () => {
         role: "pm",
         orderId,
         targetRepo: "kobikis/example-app",
+        image: FAKE_BASE_IMAGE,
         prompt: expect.stringMatching(/^\/mattpocock-skills:to-tickets /),
         model: "claude-opus-5-5",
         budgetUsd: 5,
@@ -176,6 +177,7 @@ describe("dispatching the Frontier", () => {
           role: "frontend",
           orderId,
           targetRepo: "kobikis/example-app",
+          image: FAKE_BASE_IMAGE,
           ticketId: ticketId("Theme tokens"),
           baseBranch: `factory/order-${orderId.slice(0, 8)}/integration`,
           prompt: expect.stringContaining("Add light and dark tokens."),
@@ -185,6 +187,8 @@ describe("dispatching the Frontier", () => {
           finishCheck: { command: "npm ci && npm test", timeoutSeconds: 600 },
           // Its changes are scanned before any Reviewer.
           diffCheck: DEFAULT_DIFF_CHECK_RULES,
+          // Its acceptance criteria, which the finish-check hook checks the evidence map against: none.
+          criteriaCount: 0,
         },
       },
     ]);

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, PullRequestChecks, RepoFileEntry, RepoHost, RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -69,10 +69,35 @@ export class GitHubRepoHost implements RepoHost {
       throw new GhError(args, result);
     }
     const file = JSON.parse(result.stdout) as { type?: string; encoding?: string; content?: string };
+    if (file.type === "file" && file.encoding === "none") {
+      // Over 1 MB (a lockfile, say), the contents API gives no content in JSON; asked for raw, it gives up to 100 MB.
+      const rawArgs = ["api", "-H", "Accept: application/vnd.github.raw+json", args[1]!];
+      const raw = await this.#gh(rawArgs);
+      if (raw.code !== 0) throw new GhError(rawArgs, raw);
+      return raw.stdout;
+    }
     if (file.type !== "file" || file.encoding !== "base64" || file.content === undefined) {
       throw new Error(`${path} in ${targetRepo} is not a file GitHub returned the content of`);
     }
     return Buffer.from(file.content, "base64").toString("utf8");
+  }
+
+  /** One read of the default branch's whole tree (`git/trees/<branch>?recursive=1`), so a folder costs no more calls than a file. */
+  async listFiles(targetRepo: string, paths: readonly string[]): Promise<readonly RepoFileEntry[]> {
+    if (paths.length === 0) return [];
+    const repo = checkRepo(targetRepo);
+    const { default_branch: branch } = await this.#json<{ default_branch: string }>(["api", `repos/${repo}`]);
+    const tree = await this.#json<{ tree?: { path?: string; type?: string; sha?: string }[]; truncated?: boolean }>([
+      "api",
+      `repos/${repo}/git/trees/${branch.split("/").map(encodeURIComponent).join("/")}?recursive=1`,
+    ]);
+    if (tree.truncated) throw new Error(`${targetRepo}'s tree is too big for GitHub to list in one answer`);
+    const wanted = paths.map((path) => path.replace(/\/+$/, ""));
+    return (tree.tree ?? [])
+      .filter((entry): entry is { path: string; type: string; sha: string } => entry.type === "blob" && typeof entry.path === "string" && typeof entry.sha === "string")
+      .filter((entry) => wanted.some((path) => entry.path === path || entry.path.startsWith(`${path}/`)))
+      .map((entry) => ({ path: entry.path, blob: entry.sha }))
+      .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   }
 
   async proposeBranch(input: ProposedBranch): Promise<RepoPullRequest> {
@@ -109,18 +134,19 @@ export class GitHubRepoHost implements RepoHost {
     return state === "MERGED";
   }
 
-  async checks(targetRepo: string, number: string): Promise<readonly Check[]> {
+  /** The status rollup of the PR's head commit, with that commit's sha, which the merge Gate matches against what it pushed. */
+  async checks(targetRepo: string, number: string): Promise<PullRequestChecks> {
     const repo = checkRepo(targetRepo);
-    const { statusCheckRollup } = await this.#json<{ statusCheckRollup: RollupEntry[] | null }>([
+    const { headRefOid, statusCheckRollup } = await this.#json<{ headRefOid?: string; statusCheckRollup: RollupEntry[] | null }>([
       "pr",
       "view",
       prNumber(number),
       "--repo",
       repo,
       "--json",
-      "statusCheckRollup",
+      "headRefOid,statusCheckRollup",
     ]);
-    return (statusCheckRollup ?? []).map((entry) => {
+    const checks = (statusCheckRollup ?? []).map((entry): Check => {
       const url = entry.__typename === "StatusContext" ? entry.targetUrl : entry.detailsUrl;
       return {
         name: (entry.__typename === "StatusContext" ? entry.context : entry.name) ?? "Check",
@@ -128,6 +154,34 @@ export class GitHubRepoHost implements RepoHost {
         ...(url && { url }),
       };
     });
+    return { checks, ...(headRefOid && { head: headRefOid }) };
+  }
+
+  /**
+   * The merged PR's merge commit (`gh pr view --json mergeCommit`), and the
+   * check runs and commit statuses on it, from the REST API. A PR not merged
+   * yet has none to read, so this rejects.
+   */
+  async postMergeChecks(targetRepo: string, number: string): Promise<PullRequestChecks> {
+    const repo = checkRepo(targetRepo);
+    const { mergeCommit } = await this.#json<{ mergeCommit?: { oid?: string } | null }>(["pr", "view", prNumber(number), "--repo", repo, "--json", "mergeCommit"]);
+    const sha = mergeCommit?.oid;
+    if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`PR #${number} of ${repo} isn't merged yet, so it has no merge commit to read the Checks of.`);
+    const { check_runs: runs } = await this.#json<{ check_runs?: CommitCheckRun[] }>(["api", `repos/${repo}/commits/${sha}/check-runs?per_page=100`]);
+    const { statuses } = await this.#json<{ statuses?: CommitStatus[] }>(["api", `repos/${repo}/commits/${sha}/status`]);
+    const checks = [
+      ...(runs ?? []).map((run): Check => ({
+        name: run.name ?? "Check",
+        state: run.status !== "completed" ? "pending" : PASSING_CONCLUSIONS.has((run.conclusion ?? "").toUpperCase()) ? "passed" : "failed",
+        ...(run.html_url && { url: run.html_url }),
+      })),
+      ...(statuses ?? []).map((status): Check => ({
+        name: status.context ?? "Check",
+        state: status.state === "pending" ? "pending" : status.state === "success" ? "passed" : "failed",
+        ...(status.target_url && { url: status.target_url }),
+      })),
+    ];
+    return { head: sha, checks };
   }
 
   /** From the pull request's REST fields: `changed_files`, `additions` and `deletions`. */
@@ -209,6 +263,21 @@ type RollupEntry =
       readonly conclusion?: string;
       readonly detailsUrl?: string;
     };
+
+/** A check run on a commit, as `GET repos/{repo}/commits/{sha}/check-runs` gives it. */
+interface CommitCheckRun {
+  readonly name?: string;
+  readonly status?: string;
+  readonly conclusion?: string | null;
+  readonly html_url?: string | null;
+}
+
+/** A commit status, as `GET repos/{repo}/commits/{sha}/status` gives it. */
+interface CommitStatus {
+  readonly context?: string;
+  readonly state?: string;
+  readonly target_url?: string | null;
+}
 
 const PASSING_CONCLUSIONS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 

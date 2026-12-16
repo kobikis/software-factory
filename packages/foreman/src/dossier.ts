@@ -1,7 +1,9 @@
 import { BRAIN_PATHS } from "./brain.ts";
+import { pullRequestName } from "./delivered-branches.ts";
 import type { OwnerResolution } from "./inbox.ts";
 import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type SpecView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
+import { hasRepoGates, repoGateOf } from "./repo-gates.ts";
 import { isLocalRepo } from "./target-repos.ts";
 
 const SURFACE_NAMES = { slack: "Slack", ui: "UI" } as const;
@@ -22,6 +24,14 @@ export function dossierPath(order: OrderView): string {
  */
 export function repoPagePath(targetRepo: string): string {
   return `${BRAIN_PATHS.repos}/${brainSegments(targetRepo)}.md`;
+}
+
+/** The Target Repo whose Brain page is at `pagePath`, among `candidates` (the repos the factory knows, the page's title), or undefined. */
+export function targetRepoOfPage(pagePath: string, candidates: Iterable<string | undefined>): string | undefined {
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate.includes("/") && repoPagePath(candidate) === pagePath) return candidate;
+  }
+  return undefined;
 }
 
 /** The Target Repo's name as Brain path segments: a segment can't start with a dot, and repos such as `.github` do. */
@@ -49,7 +59,7 @@ export function startDossier(order: OrderView, spec: SpecView, approval: OwnerRe
       `# Dossier: ${order.request}`,
       "",
       `- Order: ${order.id}`,
-      `- Target Repo: ${linked(order.targetRepo, repoUrl(order.targetRepo))} (Brain page: [${order.targetRepo}](${relative(path, repoPagePath(order.targetRepo))}))`,
+      `- Target Repo${order.targetRepos.length > 1 ? "s" : ""}: ${order.targetRepos.map((repo) => `${linked(repo, repoUrl(repo))} (Brain page: [${repo}](${relative(path, repoPagePath(repo))}))`).join(", ")}`,
       `- Started: ${order.createdAt}`,
       `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
       "",
@@ -77,13 +87,14 @@ function transcriptEntry(message: ConversationMessage): string[] {
 }
 
 /**
- * The Target Repo's Brain page with the Order's Dossier listed on it. A new
+ * The Target Repo's Brain page (the Order's first repo unless `targetRepo`
+ * names another of its repos) with the Order's Dossier listed on it. A new
  * page links to the repo's own glossary and ADRs, which the Brain never copies.
  */
-export function listDossierOnRepoPage(existing: string | undefined, order: OrderView): BrainPage {
-  const path = repoPagePath(order.targetRepo);
+export function listDossierOnRepoPage(existing: string | undefined, order: OrderView, targetRepo = order.targetRepo): BrainPage {
+  const path = repoPagePath(targetRepo);
   const entry = `- [${order.createdAt.slice(0, 10)} ${order.request}](${relative(path, dossierPath(order))})`;
-  const page = existing ?? `${repoPageHeader(order.targetRepo)}## Dossiers\n\n`;
+  const page = existing ?? `${repoPageHeader(targetRepo)}## Dossiers\n\n`;
   if (page.split("\n").includes(entry)) return { path, content: page };
   return { path, content: `${page.endsWith("\n") ? page : `${page}\n`}${entry}\n` };
 }
@@ -110,4 +121,21 @@ function linked(text: string, url: string | undefined): string {
 function relative(from: string, to: string): string {
   const depth = from.split("/").length - 1;
   return `${"../".repeat(depth)}${to}`;
+}
+
+/**
+ * How each of a multi-repo Order's Target Repos ended, one line each, for the
+ * Dossier's Closed section: merged into main (from which PR), unchanged (the
+ * Order cut no Tickets in it), or not merged (with its PR, if it had one). A
+ * one-repo Order's outcome is its one sentence, so it has none.
+ */
+export function repoOutcomeLines(order: OrderView): string[] {
+  if (!hasRepoGates(order)) return [];
+  return order.targetRepos.map((targetRepo) => {
+    const gate = repoGateOf(order, targetRepo);
+    const pullRequest = gate?.mergeGate?.pullRequest;
+    if (gate?.state === "merged") return `- ${targetRepo}: merged into main${pullRequest ? ` from ${pullRequestName(pullRequest)}` : ""}.`;
+    if (gate?.state === "unchanged") return `- ${targetRepo}: unchanged, the Order cut no Tickets in it.`;
+    return `- ${targetRepo}: not merged${pullRequest ? ` (${pullRequestName(pullRequest)})` : ""}.`;
+  });
 }

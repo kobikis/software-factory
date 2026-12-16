@@ -1,11 +1,16 @@
+import { runRepo } from "./costs.ts";
 import { diffCheckFailed, diffCheckText } from "./diff-check.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
+import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { choiceText, isAnswerItem, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
-import { ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
+import { CHANGELOG_ROLE, ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+import { orderRepoGates, waitsForText } from "./repo-gates.ts";
+import { clockTime } from "./text.ts";
+import { ticketName } from "./ticket-ids.ts";
 
 /**
  * One Order at a glance, as a Surface shows it on the Order's own page: where
@@ -54,7 +59,7 @@ const stepLabel = (step: Step): string => (step === "Done" ? "Done" : ORDER_PHAS
  * Verifying, Merge Gate, then Done or Abandoned. Ticketing and a pause for
  * answers count as Building, the Retro as Done. The current step says what
  * holds the Order: its own hold, its queue, or what holds every new Run
- * (`newRuns`, from `newRunsStatus`: Coding Hours, a plan limit, the monthly ceiling).
+ * (`newRuns`, from `newRunsStatus`: a drain, Coding Hours, a plan limit, the monthly ceiling).
  */
 export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): PhaseStep[] {
   const onboarded = order.phase === "Onboarding" || order.runs.some((run) => run.role === ONBOARDING_ROLE && run.ticketId === undefined);
@@ -78,7 +83,7 @@ export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): Phas
 
 /** How far an abandoned Order got, from what it left behind. */
 function furthestStep(order: OrderView): Step {
-  if (order.mergeGate) return "MergeGate";
+  if (order.mergeGate || order.mergeGates?.some((gate) => gate.mergeGate !== undefined || gate.state === "merged")) return "MergeGate";
   if (order.runs.some((run) => run.role === VERIFIER_ROLE)) return "Verifying";
   if (order.tickets.length > 0) return "Building";
   if (order.spec) return "SpecGate";
@@ -87,10 +92,14 @@ function furthestStep(order: OrderView): Step {
   return "Intake";
 }
 
-function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
+/** What keeps the Order from going on, in a few words, as its phase stepper says it (and Order status's Next). */
+export function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string | undefined {
   if (order.phase === "Retro") return "Retro";
+  // The factory restarts when idle: every Order says so first, whatever else holds it.
+  if (newRuns?.state === "Draining") return newRuns.text;
   if (order.hold?.reason === "OrderCap") return "On hold at its cap";
   if (order.hold?.reason === "PlanLimit") return "On hold: plan limit";
+  if (order.hold?.reason === "ClaudeAccount") return "On hold: Claude account";
   if (order.queued) return "Queued behind the repo's other Orders";
   if (order.phase === "Paused") return "Paused for your answers";
   if (newRuns && newRuns.state !== "Open") return newRuns.text;
@@ -100,7 +109,10 @@ function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): string 
 /** One Run as the Order's Run list shows it. */
 export interface RunSummary {
   readonly run: RunView;
-  /** "Ticket #3 · backend", "Ticket #3 · frontend review", "Ticket #3 · security Lens", or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro". */
+  /**
+   * "Ticket #3 · backend", "Ticket #3 · frontend review", "Ticket #3 · security Lens" (on a multi-repo Order
+   * "Ticket owner/name#3 · backend"), or the phase's Run: "PM Run 2", "Onboarding", "Verifier", "Retro".
+   */
   readonly name: string;
   /** A Ticket Run's attempt: "attempt 2", or "attempt 2, pass 2" for a later pass after its Reviewers' findings. */
   readonly attempt?: string;
@@ -125,10 +137,11 @@ const PHASE_RUN_NAMES: Readonly<Record<string, string>> = {
   [ONBOARDING_ROLE]: "Onboarding",
   [VERIFIER_ROLE]: "Verifier",
   [RETRO_ROLE]: "Retro",
+  [CHANGELOG_ROLE]: "Changelog",
 };
 
 /** Every Run the Order started, newest first. */
-export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary[] {
+export function orderRuns(order: Pick<OrderView, "runs" | "targetRepo" | "targetRepos">, now: Date): RunSummary[] {
   return order.runs
     .map((run, index): RunSummary => {
       const earlier = order.runs.slice(0, index);
@@ -136,7 +149,7 @@ export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary
       const attempt = run.ticketId === undefined ? undefined : attemptText(run, earlier);
       return {
         run,
-        name: runName(run, order.runs, earlier),
+        name: runName(order, run, earlier),
         ...(attempt !== undefined && { attempt }),
         status: RUN_STATUS_TEXT[run.status],
         ...(durationMs !== undefined && { durationMs }),
@@ -145,8 +158,9 @@ export function orderRuns(order: Pick<OrderView, "runs">, now: Date): RunSummary
     .toReversed();
 }
 
-function runName(run: RunView, all: readonly RunView[], earlier: readonly RunView[]): string {
-  if (run.ticketId !== undefined) return `Ticket #${run.ticketId} · ${run.role}${run.lens ? " Lens" : run.reviewer ? " review" : ""}`;
+function runName(order: Pick<OrderView, "runs" | "targetRepo" | "targetRepos">, run: RunView, earlier: readonly RunView[]): string {
+  const all = order.runs;
+  if (run.ticketId !== undefined) return `Ticket ${ticketName(order, run.ticketId)} · ${run.role}${run.lens ? " Lens" : run.reviewer ? " review" : ""}`;
   const name = PHASE_RUN_NAMES[run.role] ?? run.role;
   const sameRole = (candidate: RunView) => candidate.ticketId === undefined && candidate.role === run.role;
   if (all.filter(sameRole).length === 1) return name;
@@ -198,6 +212,8 @@ export interface RunLogEntry {
   readonly kind: string;
   readonly text: string;
   readonly tone: "text" | "tool" | "done" | "failed" | "warning" | "muted";
+  /** Set when `text` is the agent's own words, to show as Markdown; tool calls, checks and the factory's notes stay as they are. */
+  readonly markdown?: true;
 }
 
 const INTERVENTION_TEXT = { steer: "Steered", stop: "Stopped", ask: "Asked the owner" } as const;
@@ -215,7 +231,7 @@ export function runLog(run: RunView): RunLogEntry[] {
     ...(run.activity ?? []).map((entry): RunLogEntry => {
       switch (entry.kind) {
         case "text":
-          return { at: entry.at, kind: "Says", text: entry.text, tone: "text" };
+          return { at: entry.at, kind: "Says", text: entry.text, tone: "text", markdown: true };
         case "toolCall":
           return { at: entry.at, kind: entry.name, text: entry.args, tone: "tool" };
         case "finishCheck":
@@ -263,13 +279,16 @@ export function finishCheckText(check: FinishCheck): string {
   const command = check.command === undefined ? "" : ` (${check.command})`;
   switch (check.outcome) {
     case "passed":
-      return `Finish check passed: the tests pass${command}.`;
+      return `Finish check passed: the tests pass${command}${check.unchangedSince === undefined ? "" : `, unchanged since ${clockTime(check.unchangedSince)}`}.`;
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
-      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       const next =
         check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
+        return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems, so the tests didn't run. ${next}`;
+      }
+      const how = check.timedOut === true ? "ran past their time limit" : "fail";
       return `Finish check failed: the tests ${how}${command}. ${next}`;
     }
   }
@@ -300,7 +319,7 @@ export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): O
   if (order.phase === "Abandoned") return nobody("Nothing: the Order was abandoned", "Its Runs are stopped.");
   const items = orderInboxItems(order, inbox);
   // A held Order's grilling can't go on until the item that lifts the hold is settled.
-  const holdItem = items.find((item) => item.kind === "OrderCap" || item.kind === "PlanLimit");
+  const holdItem = items.find((item) => item.kind === "OrderCap" || item.kind === "PlanLimit" || item.kind === "ClaudeAccount");
   if (order.awaitingAnswer && !(order.hold && holdItem)) {
     const round = order.conversation.findLast((message) => message.round !== undefined)?.round;
     return {
@@ -336,9 +355,26 @@ function factoryReason(order: OrderView): string {
   if (order.hold?.reason === "PlanLimit") {
     return "Claude's plan limit was reached. It starts no new Runs until the limit resets, then resumes on its own.";
   }
+  if (order.hold?.reason === "ClaudeAccount") {
+    return "Claude's account refused the work. It starts no new Runs until you fix the account and resume from the Inbox.";
+  }
   if (order.hold?.reason === "OrderCap") return "It reached its cap and starts no new Runs until you continue it or raise the cap.";
   if (order.mergeGate?.checking) return "The PR's Checks are running. The Merge Gate opens when they finish.";
+  const gates = order.phase === "MergeGate" ? repoGatesReason(order) : "";
+  if (gates !== "") return gates;
   return [working(order.runs), nextDecision(order)].filter((part) => part !== "").join(" ");
+}
+
+/** What a multi-repo Order's Gates wait for that isn't the owner: a PR's Checks, Checks on main after a merge, an earlier repo. */
+function repoGatesReason(order: OrderView): string {
+  return orderRepoGates(order)
+    .flatMap((gate) => {
+      if (gate.checking) return [`${gate.targetRepo}'s PR Checks are running. Its Merge Gate opens when they finish.`];
+      if (gate.afterMerge?.state === "checking") return [`Reading ${gate.targetRepo}'s Checks on main.`];
+      if (gate.state === "waiting" && gate.waitsFor) return [`${gate.targetRepo}'s merge Gate waits for ${waitsForText(gate.waitsFor)}.`];
+      return [];
+    })
+    .join(" ");
 }
 
 function working(runs: readonly RunView[]): string {
@@ -346,6 +382,7 @@ function working(runs: readonly RunView[]): string {
   const ticketRuns = running.filter((run) => run.ticketId !== undefined).length;
   if (ticketRuns > 0) return `${ticketRuns} Ticket ${ticketRuns === 1 ? "Run is" : "Runs are"} working.`;
   if (running.some((run) => run.role === VERIFIER_ROLE)) return "The Verifier is working.";
+  if (running.some((run) => run.role === CHANGELOG_ROLE)) return "The changelog Run is working.";
   if (running.some((run) => run.role === RETRO_ROLE)) return "The Retro is working.";
   if (running.some((run) => run.role === ONBOARDING_ROLE)) return "The Onboarding Run is working.";
   if (running.length > 0) return "The PM is working.";
@@ -404,6 +441,36 @@ export function orderCostByRole(order: Pick<OrderView, "runs" | "cost">): RoleCo
   return order.cost.byRole.map(({ role, cost }) => ({
     role,
     runs: order.runs.filter((run) => run.role === role).length,
+    cost,
+    share: total > 0 ? cost.estimatedUsd / total : 0,
+  }));
+}
+
+export interface RepoCost {
+  /** The Target Repo; none for the Runs of the whole Order (grilling, the spec, Ticketing, Verifying, the Retro). */
+  readonly targetRepo?: string;
+  /** How many of the Order's Runs count under it. */
+  readonly runs: number;
+  readonly cost: Cost;
+  /** Its share of the Order's estimated total, from 0 to 1. */
+  readonly share: number;
+}
+
+/** A multi-repo Order's Cost by Target Repo, first repo first, then the whole Order's Runs. None for a one-repo Order. */
+export function orderCostByRepo(order: Pick<OrderView, "targetRepo" | "tickets" | "runs" | "cost">): RepoCost[] {
+  const { byRepo, orderWide } = order.cost;
+  if (byRepo === undefined) return [];
+  const total = order.cost.total.estimatedUsd;
+  const repos = byRepo.map((entry) => entry.targetRepo);
+  const runsOf = (targetRepo: string | undefined) =>
+    order.runs.filter((run) => {
+      const repo = runRepo(order, run);
+      return targetRepo === undefined ? repo === undefined || !repos.includes(repo) : repo === targetRepo;
+    }).length;
+  const entries = [...byRepo, ...(orderWide ? [{ targetRepo: undefined, cost: orderWide }] : [])];
+  return entries.map(({ targetRepo, cost }) => ({
+    ...(targetRepo !== undefined && { targetRepo }),
+    runs: runsOf(targetRepo),
     cost,
     share: total > 0 ? cost.estimatedUsd / total : 0,
   }));

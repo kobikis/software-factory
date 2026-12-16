@@ -1,10 +1,12 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { shortSkillVersion, type TaskCost } from "../protocol.ts";
-import { NO_CONNECTORS, NotConnectedError, type Connectors } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { suggestedRepos } from "./outbound.ts";
+import { mcpResultText } from "./tools.ts";
 
 /** What each canned Task costs. */
 export const CANNED_TASK_COST: TaskCost = {
@@ -19,14 +21,15 @@ export const CANNED_TASK_COST: TaskCost = {
 const SUGGEST = /^\s*suggest an order:\s*/i;
 /** "send <who>: <text>" makes the canned Assistant propose sending it. */
 const SEND = /^\s*send\s+([^:]+):\s*([\s\S]*)$/i;
-const REPO = /\s*\brepo:(\S+)/i;
+/** Each `repo:` names a Target Repo; several make a multi-repo Order. */
+const REPO = /\s*\brepo:(\S+)/gi;
 /** "comment on <owner/name>#<number>: <text>" makes the canned Assistant propose that GitHub comment. */
 const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
 /** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
 const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]*))?$/i;
 
-/** "look up mail: <words>", "look up calendar", "look up drive: <words>" or "look up github: <search>" makes the canned Assistant read its connectors. */
-const LOOK_UP = /^\s*look up (mail|calendar|drive|github)\s*(?::\s*([\s\S]*))?$/i;
+/** "look up github: <search>" makes the canned Assistant search GitHub. */
+const LOOK_UP = /^\s*look up github\s*(?::\s*([\s\S]*))?$/i;
 /**
  * "look up github issue: owner/name#14", "look up github file: owner/name:path@ref" (path and ref optional)
  * or "look up github ci: owner/name#14" (or `owner/name@branch`, or the default branch) makes it read GitHub.
@@ -63,48 +66,42 @@ function fileText(found: GitHubFile | GitHubFolder): string {
 /** "use the <name> skill", anywhere in the request, makes the canned Assistant load that Skill, if the Task was given it. */
 const USE_SKILL = /\buse the ([a-z0-9]+(?:-[a-z0-9]+)*) skill\b/i;
 
+/** "call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant call one of the Task's MCP tools, as the model would: an Ask tool's call is proposed. */
+const CALL_MCP = /^\s*call mcp\s+([a-z0-9-]+)\s+(\S+)\s*(?::\s*([\s\S]*))?$/i;
+
+/** "order status" (or "order status <id>") makes the canned Assistant read an Order's status from the factory, as the model would with order_status. */
+const ORDER_STATUS = /^\s*order status\s*(?::?\s*(\S+))?\s*$/i;
+
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
+
+/** Resolves once `file` exists, looking every 100 ms. */
+async function untilExists(file: string): Promise<void> {
+  for (;;) {
+    try {
+      await access(file);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
 
 /**
  * A stand-in for the model, for running the factory without credentials and
  * for tests: it researches nothing, and says so. On cue it reads the owner's
- * mail, calendar or Drive through its connectors (as the real one would, so
- * the connectors can be tried end to end without a model), proposes an
+ * GitHub or calls one of the Task's MCP tools (as the real one would, so
+ * they can be tried end to end without a model), proposes an
  * action (a GitHub comment or issue among them) or suggests an Order, so the
  * approvals can be tried too.
  */
 export class CannedResearchRuntime implements AssistantRuntime {
   readonly #delayMs: number;
-  readonly #connectors: Connectors;
-  readonly #now: () => Date;
-  /** `connectors` are read only when a Task comes without its own lookups (the zone always gives them, watched by the access log). */
-  constructor(options: { delayMs?: number; connectors?: Connectors; now?: () => Date } = {}) {
+  readonly #holdFile: string | undefined;
+  /** With `holdFile` (tests), each Task answers only once that file exists, so a test decides when its Task ends. */
+  constructor(options: { delayMs?: number; holdFile?: string } = {}) {
     this.#delayMs = options.delayMs ?? 0;
-    this.#connectors = options.connectors ?? NO_CONNECTORS;
-    this.#now = options.now ?? (() => new Date());
-  }
-
-  /** What the connectors say: matches, or why they can't look (not connected, refused, gateway down). */
-  async #lookUp(connectors: Connectors, source: string, words: string): Promise<string> {
-    try {
-      if (source === "calendar") {
-        const from = this.#now();
-        const events = await connectors.calendar.events({ from: from.toISOString(), to: new Date(from.getTime() + 86_400_000).toISOString() });
-        return events.length === 0 ? "Calendar, the next 24 hours: nothing." : `Calendar, the next 24 hours:\n${events.map((event) => `• ${event.start} ${event.title}`).join("\n")}`;
-      }
-      if (source === "mail") {
-        const mail = await connectors.mail.search({ text: words, limit: 5 });
-        return mail.length === 0 ? `Mail matching "${words}": none.` : `Mail matching "${words}":\n${mail.map((message) => `• ${message.from}: ${message.subject}`).join("\n")}`;
-      }
-      const files = await connectors.drive.search({ text: words, limit: 5 });
-      if (files.length === 0) return `Drive files matching "${words}": none.`;
-      const first = files[0]!;
-      return `Drive files matching "${words}":\n${files.map((file) => `• ${file.name}`).join("\n")}\n\n${first.name} says: ${await connectors.drive.read(first.id)}`;
-    } catch (error) {
-      if (error instanceof NotConnectedError) return error.message;
-      throw error;
-    }
+    this.#holdFile = options.holdFile;
   }
 
   /** What GitHub's search says: matches, or why it can't look (not connected, refused, gateway down). */
@@ -155,6 +152,31 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /**
+   * One of the Task's MCP tools, called as the Claude runtime would (only a
+   * tool the Task was given): what it answered, or why not. An Ask tool's
+   * call is proposed to the owner instead, as canUseTool does on Claude.
+   */
+  async #callMcp(lookups: Lookups | undefined, connection: string, tool: string, args: string): Promise<string> {
+    const given = lookups?.mcpTools?.find((candidate) => candidate.name === connection)?.tools.find((candidate) => candidate.name === tool);
+    const reach = given?.switch === "ask" ? lookups?.proposeMcp : lookups?.callMcp;
+    if (given === undefined || reach === undefined) return `The Task wasn't given ${tool} on the MCP connection ${connection}, so it wasn't called.`;
+    let parsed: unknown;
+    try {
+      parsed = args.trim() === "" ? {} : JSON.parse(args);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "The arguments for an MCP tool are a JSON object.";
+    if (given.switch === "ask") return lookups!.proposeMcp!(connection, tool, parsed as Record<string, unknown>);
+    try {
+      const answer = await lookups!.callMcp!(connection, tool, parsed as Record<string, unknown>);
+      return `${connection} · ${tool} ${answer.isError ? "said it failed" : "answered"}:\n${mcpResultText(answer)}`;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
+
   /** A Skill the Task was given, loaded from its read-only plugin as the real one would: its SKILL.md. */
   async #useSkill(lookups: Lookups | undefined, name: string): Promise<string> {
     const skills = lookups?.skills;
@@ -167,17 +189,21 @@ export class CannedResearchRuntime implements AssistantRuntime {
 
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
+    if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    const orderStatus = ORDER_STATUS.exec(text);
+    if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
+    const callMcp = CALL_MCP.exec(text);
+    if (callMcp) return this.#callMcp(lookups, callMcp[1]!.toLowerCase(), callMcp[2]!, callMcp[3] ?? "");
     const read = GITHUB_READ.exec(text);
     if (read) return this.#readGitHub(lookups?.github, read[1]!.toLowerCase(), read[2]!.trim());
     const lookUp = LOOK_UP.exec(text);
-    if (lookUp?.[1]!.toLowerCase() === "github") return this.#searchGitHub(lookups?.github, (lookUp[2] ?? "").trim());
-    if (lookUp) return this.#lookUp(lookups?.connectors ?? this.#connectors, lookUp[1]!.toLowerCase(), (lookUp[2] ?? "").trim());
+    if (lookUp) return this.#searchGitHub(lookups?.github, (lookUp[1] ?? "").trim());
     if (SUGGEST.test(text)) {
       const rest = text.replace(SUGGEST, "");
-      const targetRepo = REPO.exec(rest)?.[1];
-      const suggestion = { request: rest.replace(REPO, "").trim(), ...(targetRepo && { targetRepo }), reason: "You asked the canned Assistant to suggest it." };
+      const repos = suggestedRepos([...rest.matchAll(REPO)].map((match) => match[1]));
+      const suggestion = { request: rest.replace(REPO, "").trim(), ...repos, reason: "You asked the canned Assistant to suggest it." };
       return `Suggested an Order for your Inbox.\n<order-suggestion>${JSON.stringify(suggestion)}</order-suggestion>`;
     }
     const comment = GITHUB_COMMENT.exec(text);

@@ -15,7 +15,7 @@ import {
   newestFirst,
   resolutionSummary,
 } from "./inbox-view.ts";
-import { INBOX_OUTCOME_WORDS, MERGE_GATE_RETURN_LABELS, rejectionComment, rejectionConfirmation, rejectionPrompt } from "./inbox.ts";
+import { choiceText, INBOX_OUTCOME_WORDS, isBaseImageBuildItem, MERGE_GATE_RETURN_LABELS, offersReject, rejectIsAWayOn, rejectionComment, rejectionConfirmation, rejectionPrompt } from "./inbox.ts";
 
 const item = (fields: Partial<InboxItem> & Pick<InboxItem, "id">): InboxItem =>
   ({ kind: "PlanLimit", title: "t", openedAt: "2026-12-04T10:00:00Z", resetsAt: "", resetKnown: true, message: "", orderIds: [], ...fields }) as InboxItem;
@@ -35,6 +35,17 @@ describe("what an Inbox item is about", () => {
     expect(inboxItemSubject({ ...item({ id: "x" }), kind: "CreateRepo", orderId: "o1", targetRepo: "kobikis/turncall" } as InboxItem, orders)).toBe(
       "Add a dark mode toggle",
     );
+  });
+
+  it("names the open Orders a Claude account hold holds, which Stop would abandon", () => {
+    const held = [
+      ...orders,
+      { id: "o2", request: "Add a changelog page", phase: "Grilling" } as OrderView,
+      { id: "o3", request: "Gone already", phase: "Abandoned" } as OrderView,
+    ];
+    const account = { id: "x", kind: "ClaudeAccount", title: "t", openedAt: "", refusal: "credit", message: "", orderIds: ["o1", "o2", "o3"] } as InboxItem;
+    expect(inboxItemSubject(account, held)).toBe("Add a dark mode toggle; Add a changelog page");
+    expect(inboxItemSubject({ ...account, orderIds: ["o3"] } as InboxItem, held)).toBe("No open Orders");
   });
 
   it("names the factory, the Assistant or the paused Orders for items without an Order", () => {
@@ -178,6 +189,7 @@ describe("what a rejection asks the owner", () => {
       "VerifyingEscalation",
       "VerifierFailed",
       "PlanLimit",
+      "ClaudeAccount",
       "AssistantAction",
       "OrderSuggestion",
       "CreateRepo",
@@ -202,11 +214,44 @@ describe("what a rejection asks the owner", () => {
     });
   });
 
+  it("asks Stop on a Claude account hold to confirm abandoning the held Orders, by name", () => {
+    expect(rejectionConfirmation({ kind: "ClaudeAccount" } as never, "Add a dark mode toggle; Add a changelog page")).toEqual({
+      question: "Stop and abandon the held Orders: Add a dark mode toggle; Add a changelog page?",
+      action: "Stop",
+    });
+  });
+
   it("names where a rejected merge Gate can send the Order", () => {
     expect(MERGE_GATE_RETURN_LABELS).toEqual({
       Building: "Back to Building: your comment becomes Tickets",
       Grilling: "Back to Grilling: the spec was wrong",
     });
+  });
+});
+
+describe("a sandbox image item's choices", () => {
+  const at = "2026-12-11T10:00:00.000Z";
+  const build = { kind: "SandboxBuildFailed", title: "Failed", openedAt: at, image: "sandcastle:x", error: "exit 1", logTail: "" } as const;
+  const baseBuild = { ...build, id: "base" } as InboxItem;
+  const repoBuild = { ...build, id: "repo", targetRepo: "kobikis/app", dockerfileHash: "abc" } as InboxItem;
+  const oldForm = { kind: "SandboxDockerfileOldForm", id: "old", title: "Old", openedAt: at, targetRepo: "kobikis/app", dockerfileHash: "abc", problem: "two FROMs" } as InboxItem;
+  const failedTicket = { kind: "FailedTicket", id: "ticket", title: "Failed", openedAt: at } as InboxItem;
+
+  it("tells the Base image's build item from a repo's", () => {
+    expect([baseBuild, repoBuild, oldForm, failedTicket].map(isBaseImageBuildItem)).toEqual([true, false, false, false]);
+  });
+
+  it("offers no reject on the Base image's build item, which has Retry only", () => {
+    expect([baseBuild, repoBuild, oldForm, failedTicket].map(offersReject)).toEqual([false, true, true, true]);
+  });
+
+  it("makes a repo's Use the base image a way on, not a refusal", () => {
+    expect([baseBuild, repoBuild, oldForm, failedTicket].map(rejectIsAWayOn)).toEqual([false, true, true, false]);
+  });
+
+  it("says what a repo's build item's two choices do, and the Base image's Retry", () => {
+    expect(choiceText(repoBuild)).toContain("Use the base image runs the repo's Runs on the base image");
+    expect(choiceText(baseBuild)).toBe("Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.");
   });
 });
 

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakeGitHub } from "../fake-github.ts";
 import { startGateway } from "../gateway/gateway.ts";
-import { NotConnectedError } from "./connectors.ts";
+import { NotConnectedError } from "./not-connected.ts";
 import { demoGitHub, GITHUB_PR_FILES_MAX, GITHUB_READ_BODY_CUT, GITHUB_COMMENT_MAX, GITHUB_COMMENTS_MAX, GITHUB_FILE_TEXT_MAX, GITHUB_FOLDER_MAX, NO_GITHUB } from "./github-connector.ts";
 import { GatewayGitHub, GitHubRefusedError, githubReadOnlyFetch, type GitHubFetchFn } from "./github-gateway-connector.ts";
 

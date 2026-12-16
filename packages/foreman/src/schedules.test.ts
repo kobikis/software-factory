@@ -94,6 +94,36 @@ describe("schedules made on the Assistant page", () => {
     expect(schedule(foreman, id)!.lastRun).toEqual({ at: "2026-12-03T06:00:00.000Z", outcome: "Ran", taskId });
   });
 
+  it("send their runs to the Slack DM or Telegram when the owner chooses, and to the Assistant page alone by default", async () => {
+    const { ports, foreman } = await factory();
+    const slack = await fromForm(foreman, { text: "Daily digest", sendTo: "slack" });
+    const telegram = await fromForm(foreman, { text: "Fares", sendTo: "telegram" });
+    const page = await fromForm(foreman, { text: "Calendar" });
+
+    expect(schedule(foreman, slack)).toMatchObject({ from: "ui", sendTo: "slack" });
+    expect(schedule(foreman, telegram)).toMatchObject({ from: "ui", sendTo: "telegram" });
+    expect(schedule(foreman, page)).not.toHaveProperty("sendTo");
+    await ports.clock.advance(HOUR);
+
+    const task = (text: string) => foreman.assistantTasks().find((candidate) => candidate.text === text);
+    expect(task("Daily digest")).toMatchObject({ from: "ui", sendTo: "slack", scheduleId: slack });
+    expect(task("Fares")).toMatchObject({ from: "ui", sendTo: "telegram", scheduleId: telegram });
+    expect(task("Calendar")).not.toHaveProperty("sendTo");
+  });
+
+  it("refuses a Send to it doesn't know, and one from chat, which answers where it was asked", async () => {
+    const { foreman } = await factory();
+
+    expect(await foreman.execute({ type: "CreateSchedule", text: "x", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "email" } as never)).toEqual({
+      ok: false,
+      error: "A schedule sends its runs to Slack or Telegram, or only to the Assistant page.",
+    });
+    expect(
+      await foreman.execute({ type: "CreateSchedule", text: "x", rule: { kind: "daily", time: "08:00" }, from: "slack", slackThread: THREAD, sendTo: "telegram" }),
+    ).toEqual({ ok: false, error: "Only a schedule made on the Assistant page chooses where its runs go: one asked for in chat answers there." });
+    expect(foreman.schedules()).toEqual([]);
+  });
+
   it("runs weekly on the given days, and monthly on a date", async () => {
     const { ports, foreman } = await factory();
     await fromForm(foreman, { text: "weekly", rule: { kind: "weekly", days: ["mon", "fri"], time: "09:00" } });

@@ -1,9 +1,30 @@
 import { App, LogLevel, type Receiver, type ReceiverEvent } from "@slack/bolt";
 import type { StateStore, SurfaceForeman } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
-import type { SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
+import type { PostedAt, SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 import { createSlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
+import { richTextMrkdwn, type RichTextBlock } from "./rich-text.ts";
+
+/**
+ * A message's blocks as text to assert on: a rich text block back in the
+ * Slack mrkdwn it was written in, any other block as its JSON.
+ */
+export function blocksText(blocks: readonly unknown[] | undefined): string {
+  return (blocks ?? [])
+    .map((block) => ((block as { type?: string }).type === "rich_text" ? richTextMrkdwn(block as RichTextBlock) : JSON.stringify(block)))
+    .join("\n");
+}
+
+/** The text of each rich text block in a message, in mrkdwn. */
+export function richTexts(blocks: readonly unknown[] | undefined): string[] {
+  return (blocks ?? []).flatMap((block) => ((block as { type?: string }).type === "rich_text" ? [richTextMrkdwn(block as RichTextBlock)] : []));
+}
+
+/** A message the Surface posted as words alone (one rich text block), not an Inbox item with its blocks and buttons. */
+export function isPlainMessage(message: SlackMessage): boolean {
+  return (message.blocks?.length ?? 0) <= 1;
+}
 
 /** A message the fake Slack was asked to post, with the `ts` it was given. */
 export interface PostedMessage extends SlackMessage {
@@ -16,16 +37,29 @@ export interface OpenedModal {
   readonly view: SlackModal;
 }
 
-/** Records every message and modal instead of sending it; an update rewrites the message in place. */
+/**
+ * The DM channel a post to a user id lands in, as Slack does: `UOWNER`'s DM
+ * with the bot is `DOWNER`. Channel ids are kept as they are.
+ */
+export function fakeDmChannel(channel: string): string {
+  return /^[UW][A-Z0-9]+$/.test(channel) ? `D${channel.slice(1)}` : channel;
+}
+
+/**
+ * Records every message and modal instead of sending it; an update rewrites
+ * the message in place. A message posted to a user id is recorded in their DM
+ * channel, and only that channel can update it, as in Slack.
+ */
 export class InMemorySlackApi implements SlackApi {
   readonly messages: PostedMessage[] = [];
   readonly modals: OpenedModal[] = [];
   #next = 0;
-  async postMessage(message: SlackMessage): Promise<{ readonly ts: string }> {
+  async postMessage(message: SlackMessage): Promise<PostedAt> {
     this.#next += 1;
     const ts = `9000000000.${String(this.#next).padStart(6, "0")}`;
-    this.messages.push({ ...message, ts });
-    return { ts };
+    const channel = fakeDmChannel(message.channel);
+    this.messages.push({ ...message, channel, ts });
+    return { channel, ts };
   }
   async updateMessage({ channel, ts, text, blocks }: SlackMessageUpdate): Promise<void> {
     const index = this.messages.findIndex((message) => message.channel === channel && message.ts === ts);

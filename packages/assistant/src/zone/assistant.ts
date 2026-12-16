@@ -1,3 +1,4 @@
+import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
   parseToAssistant,
   type AccessLogRequestMessage,
@@ -5,14 +6,16 @@ import {
   type FromAssistant,
   type HeartbeatMessage,
   type MemoryRequestMessage,
+  type StartTaskMessage,
   type TaskCost,
 } from "../protocol.ts";
-import { describedQuery, InMemoryAccessLog, watchedLookup, watchLookups, type AccessContext, type AccessLog } from "./access-log.ts";
-import { NO_CONNECTORS, type Connectors } from "./connectors.ts";
+import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
+import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
+import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
 import type { WebPage } from "../web-fetch.ts";
@@ -23,8 +26,6 @@ const MAIL_COUNT_LIMIT = 50;
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
   readonly memory: AssistantMemory;
-  /** The owner's Gmail, Calendar and Drive, read-only. By default they find nothing. */
-  readonly connectors?: Connectors;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
   /**
@@ -35,6 +36,19 @@ export interface AssistantOptions {
   readonly githubNotifications?: GitHubNotificationsConnector;
   /** Reads one public web page. Without it, the model has no `web_fetch`. */
   readonly web?: (url: string) => Promise<WebPage>;
+  /**
+   * Calls an MCP connection's tool through the Assistant gateway (ADR-0017),
+   * for the tools the factory sends with a Task. By default every call says
+   * the gateway is down: nothing reaches a server any other way.
+   */
+  readonly mcp?: McpCaller;
+  /**
+   * The model-free reads of the owner's mail and calendar (spec #225), for
+   * the heartbeat, the digest and a schedule's skip check: through the
+   * owner's MCP connections to Google's Gmail and Calendar servers, by the
+   * gateway. By default the gateway is down, and neither is connected.
+   */
+  readonly mcpReads?: McpReads;
   /** Where every lookup is recorded, shape only (access-log.ts). By default, in memory. */
   readonly accessLog?: AccessLog;
   readonly now: () => Date;
@@ -42,19 +56,23 @@ export interface AssistantOptions {
   readonly send: (message: FromAssistant) => void;
   /** Carries out actions the owner approved. By default none can be: the connectors are read-only. */
   readonly performer?: ActionPerformer;
+  /** How long `order_status` waits for the factory's answer. By default 15 seconds. */
+  readonly orderStatusTimeoutMs?: number;
 }
+
+/** How long `order_status` waits for the factory's answer by default. */
+const ORDER_STATUS_TIMEOUT_MS = 15_000;
 
 /**
  * A Task's lookups that call `readExternal` whenever the Task reads untrusted
- * content: the owner's mail, calendar, Drive or GitHub, or a web page (and, through
+ * content: the owner's GitHub, a web page or an MCP tool's answer (and, through
  * `readExternal`, anything a runtime reads otherwise, such as web search).
  * Its own memory is external only where what it recalls was: a recalled Task
  * marked "from external content" carries the mark to this one. Each call
  * still goes through `lookups`, so the access log watches it as before.
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
-  const { mail, calendar, drive } = lookups.connectors;
-  const { web, recall, searchedWeb, github, githubNotifications } = lookups;
+  const { web, recall, searchedWeb, github, githubNotifications, callMcp } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
@@ -63,11 +81,6 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
     };
   return {
     ...lookups,
-    connectors: {
-      mail: { search: reading((query) => mail.search(query)) },
-      calendar: { events: reading((range) => calendar.events(range)) },
-      drive: { search: reading((query) => drive.search(query)), read: reading((fileId) => drive.read(fileId)) },
-    },
     github:
       github === undefined
         ? undefined
@@ -79,6 +92,8 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
           },
     githubNotifications: githubNotifications === undefined ? undefined : { unread: reading((limit?: number) => githubNotifications.unread(limit)) },
     web: web === undefined ? undefined : reading((url: string) => web(url)),
+    // What an MCP server answers was written by a third party.
+    callMcp: callMcp === undefined ? undefined : reading((connection: string, tool: string, args: { readonly [key: string]: unknown }) => callMcp(connection, tool, args)),
     searchedWeb(search) {
       readExternal();
       searchedWeb?.(search);
@@ -93,11 +108,35 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
 }
 
 /**
+ * A Task's proposals of calls to its Ask tools (ADR-0017): `propose` checks
+ * the call is to a tool the factory gave the Task at Ask and that its
+ * arguments fit one proposal, keeps it with its exact arguments, and says
+ * what the model is told. Nothing is called.
+ */
+function mcpProposals(task: StartTaskMessage) {
+  const calls: McpProposedCall[] = [];
+  return {
+    calls,
+    propose(connection: string, tool: string, args: { readonly [key: string]: unknown }): string {
+      const asks = task.mcp?.find((candidate) => candidate.name === connection)?.tools.some((candidate) => candidate.name === tool && candidate.switch === "ask");
+      if (asks !== true) return `${tool} on ${connection} isn't a tool this Task may propose a call to, so nothing was proposed.`;
+      const problem = mcpArgumentsProblem(args);
+      if (problem !== undefined) return problem;
+      calls.push({ connection, tool, arguments: JSON.parse(JSON.stringify(args)) as McpProposedCall["arguments"] });
+      return [
+        `The call to ${tool} on ${connection} was proposed to the owner for approval, with exactly these arguments. It won't run now, and you won't see its result.`,
+        "Don't call it again: say in your answer that it waits for the owner's approval in their Inbox.",
+      ].join(" ");
+    },
+  };
+}
+
+/**
  * The Assistant inside its own trust zone (ADR-0004). It takes Tasks from the
  * factory, does read-only research on them, remembers them privately and
  * reports back the answer and the Cost. On each heartbeat it checks the
- * owner's connectors for the digest and for anything urgent. Every lookup it
- * makes goes in its access log, which the factory may read (entries only,
+ * owner's mail and calendar (through their MCP connections) and GitHub for
+ * the digest and for anything urgent. Every lookup it makes goes in its access log, which the factory may read (entries only,
  * never contents) or clear. Anything it would do outside itself, and any
  * Order it would start, goes back as a proposal for the owner; an action is
  * carried out only once the owner approves it. Anything else the factory
@@ -106,18 +145,44 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
 export function createAssistant({
   runtime,
   memory,
-  connectors = NO_CONNECTORS,
   github = NO_GITHUB,
   githubNotifications,
   web,
+  mcp = MCP_GATEWAY_DOWN,
+  mcpReads = MCP_READS_GATEWAY_DOWN,
   accessLog = new InMemoryAccessLog(),
   now,
   send,
   performer = noConnectorPerformer,
+  orderStatusTimeoutMs = ORDER_STATUS_TIMEOUT_MS,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const lookups: Lookups = { connectors, github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web };
-  const watched = (context: AccessContext) => watchLookups(lookups, accessLog, context, now);
+  const lookups: Lookups = { github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
+  const watched = (context: AccessContext, extra: Partial<Lookups> = {}) => watchLookups({ ...lookups, ...extra }, accessLog, context, now);
+
+  // The factory's answers to order_status, by request id: text only (protocol.ts, OrderStatusAnswered).
+  const statusAsks = new Map<string, (text: string) => void>();
+  let statusAskCount = 0;
+  /** A Task's `order_status`: asks the factory, which only reads, and waits for its text. */
+  const orderStatusFor =
+    (taskId: string) =>
+    (orderId?: string): Promise<string> => {
+      statusAskCount += 1;
+      const requestId = `${taskId}:status:${statusAskCount}`;
+      return new Promise<string>((resolve) => {
+        const timer = setTimeout(() => {
+          statusAsks.delete(requestId);
+          resolve("The factory didn't answer with the Order's status in time.");
+        }, orderStatusTimeoutMs);
+        statusAsks.set(requestId, (text) => {
+          clearTimeout(timer);
+          statusAsks.delete(requestId);
+          resolve(text);
+        });
+        const wanted = orderId?.trim();
+        send({ type: "OrderStatusAsked", taskId, requestId, ...(wanted !== undefined && wanted !== "" && { orderId: wanted }) });
+      });
+    };
 
   // One heartbeat at a time: each reads what earlier ones reported before it remembers its own, so overlapping
   // heartbeats (the factory doesn't wait for one before the next) would report the same urgent news twice.
@@ -132,8 +197,9 @@ export function createAssistant({
       const forHeartbeat = watched({ source: "heartbeat", sourceId: message.heartbeatId });
       const forDigest = watched({ source: "digest", sourceId: message.heartbeatId });
       const outcome = await heartbeat(message, {
-        connectors: forHeartbeat.connectors,
-        digestConnectors: forDigest.connectors,
+        // Mail and the calendar through the owner's MCP connections to Google (spec #225).
+        connectors: watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now),
+        digestConnectors: watchMcpReads(mcpReads, accessLog, { source: "digest", sourceId: message.heartbeatId }, now),
         githubNotifications: forHeartbeat.githubNotifications,
         digestGitHubNotifications: forDigest.githubNotifications,
         memory,
@@ -155,26 +221,20 @@ export function createAssistant({
   }
 
   /**
-   * A schedule's skip check: unread mail from a sender and/or with some words, counted without the model.
-   * It reads mail, so it is in the access log too: one Gmail search for the schedule, with how many matched.
+   * A schedule's skip check: unread mail from a sender and/or with some words, counted without the model,
+   * through the owner's Gmail MCP connection (spec #225). It is in the access log too: one search_threads
+   * call for the schedule, with how many matched. Not connected, it fails, and the factory lets the run go ahead.
    */
   async function onCount(message: CountUnreadMailMessage): Promise<void> {
-    const from = message.from?.toLowerCase();
-    const query = describedQuery(message.matching, message.from !== undefined && `from ${message.from}`, "unread only");
     try {
-      const count = await watchedLookup(
-        accessLog,
-        { source: "schedule", sourceId: message.countId },
-        "gmail_search",
-        query,
-        async () => {
-          const unread = await connectors.mail.search({ unreadOnly: true, limit: MAIL_COUNT_LIMIT, ...(message.matching !== undefined && { text: message.matching }) });
-          return unread.filter((mail) => mail.unread && (from === undefined || mail.from.toLowerCase().includes(from))).length;
-        },
-        (matched) => matched,
-        now,
-      );
-      send({ type: "UnreadMailCounted", countId: message.countId, count });
+      const { mail } = watchMcpReads(mcpReads, accessLog, { source: "schedule", sourceId: message.countId }, now);
+      const unread = await mail.search({
+        unreadOnly: true,
+        limit: MAIL_COUNT_LIMIT,
+        ...(message.from !== undefined && { from: message.from }),
+        ...(message.matching !== undefined && { text: message.matching }),
+      });
+      send({ type: "UnreadMailCounted", countId: message.countId, count: unread.filter((found) => found.unread).length });
     } catch (error) {
       send({ type: "UnreadMailCountFailed", countId: message.countId, reason: error instanceof Error ? error.message : String(error) });
     }
@@ -204,8 +264,10 @@ export function createAssistant({
     async handle(message: unknown): Promise<void> {
       const task = parseToAssistant(message);
       if (!task) return;
+      if (task.type === "OrderStatusAnswered") return void statusAsks.get(task.requestId)?.(task.text);
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
+      if (task.type === "RecordApprovedMcpCall") return recordApprovedMcpCall(accessLog, task.taskId, task.call, task.outcome, now);
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       if (task.type !== "StartTask") return onMemory(task);
@@ -221,17 +283,22 @@ export function createAssistant({
       };
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
+      const proposals = mcpProposals(task);
       let outcome: { result: string } | { failure: string };
       try {
-        // Watched by the access log, and marking the Task as having read external content when it reads mail, the calendar, Drive or the web.
+        // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
         const lookups = {
-          ...readingExternal(watched({ source: "task", sourceId: task.taskId }), readExternal),
+          ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
+          // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
+          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
         };
         const research = await runtime.research(task.text, reportCost, lookups);
-        outcome = { result: outbox.propose(task.taskId, research) };
+        outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
+        // The model was told its calls went to the owner: they still do.
+        outbox.propose(task.taskId, "", proposals.calls);
       }
       try {
         // While the owner has paused memory, the Task is answered and not remembered.

@@ -6,11 +6,15 @@
 export {
   choiceText,
   createRepoText,
+  claudeAccountText,
   githubActionText,
+  mcpActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
+  offersConflictResolution,
+  RESOLVE_CONFLICT_LABEL,
   INBOX_CHOICE_TEXT,
   INBOX_DECISION_LABELS,
   INBOX_KIND_LABELS,
@@ -25,9 +29,23 @@ export {
   rejectionConfirmation,
   rejectionNeedsComment,
   rejectionPrompt,
+  runActivityLine,
+  runFailedRetryText,
+  isBaseImageBuildItem,
+  offersReject,
+  rejectIsAWayOn,
+  sandboxBuildFailedText,
+  sandboxDockerfileOldFormText,
+  SANDBOX_IMAGES_DOCS_URL,
+  SHORT_FORM_DOCKERFILE_EXAMPLE,
+  RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
-export { ORIGIN_NAMES } from "./orders.ts";
+export { ORIGIN_NAMES, ticketRepo } from "./orders.ts";
+export { proposedRepoOf } from "./proposed-repo.ts";
+export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
+export { gateWaitsFor, hasRepoGates, mergeGateIn, orderRepoGates, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
+export type { RepoGateRow } from "./repo-gates.ts";
 export { crowdedAssistantSkills, crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
 export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export {
@@ -92,18 +110,9 @@ export {
   connectionDetailRows,
   connectionSummary,
   factoryClaudeNotice,
-  googleTestingWarning,
   PERSONAL_USE_ONLY,
   slackReinstallHint,
 } from "./connection-view.ts";
-export {
-  GOOGLE_ASSISTANT_PERMISSIONS,
-  GOOGLE_CONNECT_OUTCOMES,
-  GOOGLE_SETUP_LINKS,
-  googleConnectMessage,
-  isGoogleConnectOutcome,
-} from "./google-connection.ts";
-export type { GoogleConnectOutcome } from "./google-connection.ts";
 export {
   GITHUB_ASSISTANT_PERMISSIONS,
   GITHUB_CHECKED_PERMISSIONS,
@@ -129,7 +138,7 @@ export {
   slackManifestJson,
   slackNewAppUrl,
 } from "./slack-app.ts";
-export { assistantConnectorsSummary } from "./assistant-connectors.ts";
+export { assistantReachSummary } from "./assistant-connectors.ts";
 export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
 export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
@@ -138,12 +147,14 @@ export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,
   SLACK_ACTIVITY_COUNT,
+  assistantActivityFilter,
+  assistantActivityFilters,
   assistantActivityGroups,
   assistantActivityLine,
   assistantActivityTitle,
   latestAssistantActivity,
 } from "./assistant-activity.ts";
-export { AGENT_MODES, DEFAULT_SANDBOX_IMAGE, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
+export { AGENT_MODES, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
 export { isImageEvidence } from "./evidence.ts";
 export { WEEKDAYS } from "./coding-hours.ts";
 export {
@@ -196,6 +207,7 @@ export {
   durationText,
   finishCheckText,
   orderCapUse,
+  orderCostByRepo,
   orderCostByRole,
   orderOrigin,
   orderPhaseSteps,
@@ -206,14 +218,19 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { orderStatus, orderStatusText } from "./order-status.ts";
+export type { OrderStatus, StatusRun, StatusTicket, StatusWait } from "./order-status.ts";
 export { diffCheckFailed, diffCheckFindingText, diffCheckText } from "./diff-check.ts";
 export type { DiffCheckFinding, DiffCheckResult } from "./diff-check.ts";
 export { diffCheckSettingsView } from "./diff-check-settings.ts";
 export type { DiffCheckSettings, DiffCheckSettingsRow, DiffCheckSettingsView } from "./diff-check-settings.ts";
 export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
-export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary } from "./agent-mode-view.ts";
+export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText } from "./agent-mode-view.ts";
 export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
+export { ticketSequence } from "./touches.ts";
+export { capEstimateText } from "./cap-estimate.ts";
+export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export {
   TELEGRAM_BOT_GUIDE_URL,
@@ -222,3 +239,24 @@ export {
   TELEGRAM_PRIVACY_NOTE,
   telegramPairCommand,
 } from "./telegram-bot.ts";
+export {
+  assistantRunsOnLocalModel,
+  MCP_CONNECTION_STATUS_LABELS,
+  MCP_LOCAL_MODEL_NOTE,
+  MCP_SIGN_IN_LABELS,
+  MCP_SIGN_IN_METHODS,
+  MCP_SIGN_IN_OUTCOME_MESSAGES,
+  MCP_TOOL_DRIFT_LABELS,
+  MCP_TOOL_SWITCH_LABELS,
+  MCP_TOOL_SWITCH_VALUES,
+  mcpOAuthText,
+  mcpTokenHeaderText,
+  mcpToolInputs,
+  type McpToolInput,
+} from "./mcp-connection-words.ts";
+export { MCP_CONNECTION_NAME_LIMIT, MCP_HEADER_NAME_LIMIT } from "./mcp-connections.ts";
+
+export { drainText } from "./drain.ts";
+export type { DrainView } from "./drain.ts";
+export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
+export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";

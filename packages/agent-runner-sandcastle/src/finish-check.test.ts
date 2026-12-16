@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FinishCheck, RunEvent, RunRequest } from "@software-factory/foreman";
+import { DEFAULT_DIFF_CHECK_RULES, type FinishCheck, type RunEvent, type RunRequest } from "@software-factory/foreman";
 import { SandcastleAgentRunner } from "./index.ts";
 import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
 
@@ -8,6 +8,7 @@ const IMPLEMENTER: RunRequest = {
   prompt: "/mattpocock-skills:tdd Implement Ticket #34: Checkout form",
   orderId: "0c9e4f7a-1111-2222-3333-444455556666",
   targetRepo: "kobikis/example-app",
+  image: "software-factory-sandbox:0123456789ab",
   ticketId: "34",
   finishCheck: { command: "npm test", timeoutSeconds: 600 },
 };
@@ -45,6 +46,15 @@ describe("the runner's finish check", () => {
 
     expect((await sandbox.next()).invocation.finishCheck).toEqual({ command: "npm test", timeoutSeconds: 600 });
     expect((await sandbox.next()).invocation.finishCheck).toBeUndefined();
+  });
+
+  it("passes the sandbox what the hook checks before the tests: the Diff check's rules and the Ticket's criteria count", async () => {
+    const { sandbox, runner, onEvent } = harness();
+    const rules = { ...DEFAULT_DIFF_CHECK_RULES, maxNewFileLines: 400 };
+
+    await runner.startRun({ ...IMPLEMENTER, baseBranch: "factory/order-0c9e4f7a/integration", diffCheck: rules, criteriaCount: 4 }, onEvent);
+
+    expect((await sandbox.next()).invocation).toMatchObject({ baseBranch: "factory/order-0c9e4f7a/integration", diffCheck: rules, criteriaCount: 4 });
   });
 
   it("reports each check the hook made as Run activity, and finishes once the tests pass", async () => {

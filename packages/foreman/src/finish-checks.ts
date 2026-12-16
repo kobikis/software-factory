@@ -1,15 +1,17 @@
 import type { ForemanContext } from "./context.ts";
+import { foundBeforeTestsText } from "./finish-check-hook.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
-import type { OrderView, RunView } from "./orders.ts";
-import type { FinishCheck, FinishCheckRequest, ForemanPorts, RepoHost, Tracker } from "./ports/index.ts";
+import { ticketRepo, type OrderView, type RunView } from "./orders.ts";
+import type { FinishCheck, FinishCheckRequest, ForemanPorts, PassedTree, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
 import { testCommand } from "./run-recipe.ts";
-import { errorText, plural } from "./text.ts";
+import { finishCheckCommand } from "./run-recipe-docs.ts";
+import { clockTime, errorText, timeLimitWords } from "./text.ts";
 
 /** What the finish checks need from the Foreman. */
 export interface FinishChecksContext extends Pick<ForemanContext, "now" | "save" | "emit"> {
   readonly ports: ForemanPorts;
-  readonly trackerOf: (order: OrderView) => Tracker;
+  readonly ticketTracker: (order: OrderView, ticketId: string) => Tracker;
 }
 
 /** An Implementer Run's finish check, before it starts: the test command to run, or why there is none. */
@@ -22,22 +24,34 @@ const NO_TEST_SECTION = `The Run Recipe (${ONBOARDING_FILES.runRecipe}) on the d
 /** " of 10 minutes", or nothing without a time limit. */
 export function timeLimit(seconds: number | undefined): string {
   if (seconds === undefined) return "";
-  return ` of ${seconds % 60 === 0 ? plural(seconds / 60, "minute") : plural(seconds, "second")}`;
+  return ` of ${timeLimitWords(seconds)}`;
 }
 
 /** One line on how a finish check went, for a Ticket comment or a Reviewer's prompt. */
 export function describeFinishCheck(check: FinishCheck): string {
   switch (check.outcome) {
-    case "passed":
-      return `Finish check passed: the repo's tests (\`${check.command ?? "the test command"}\`) pass.`;
+    case "passed": {
+      const unchanged =
+        check.unchangedSince === undefined ? "" : `, unchanged since they passed at ${clockTime(check.unchangedSince, { timeZone: "UTC" })} UTC, so they didn't run again`;
+      return `Finish check passed: the repo's tests (\`${check.command ?? "the test command"}\`) pass${unchanged}.`;
+    }
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
+      if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
+        return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems before the tests, which didn't run:\n\n${check.output ?? ""}`.trimEnd();
+      }
       const how = check.timedOut === true ? `run past their time limit${timeLimit(check.timeLimitSeconds)}` : "fail";
       const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n\`\`\`\n${check.output}\n\`\`\``;
       return `Finish check failed: the repo's tests (\`${check.command ?? "the test command"}\`) still ${how}.${output}`;
     }
   }
+}
+
+/** The tree a passing check's tests passed on, and since when: a check that didn't run them again keeps the first time. */
+function passedTreeOf(check: FinishCheck, at: string): { passedTree: PassedTree } | Record<string, never> {
+  if (check.outcome !== "passed" || check.tree === undefined || check.command === undefined) return {};
+  return { passedTree: { tree: check.tree, command: check.command, at: check.unchangedSince ?? at } };
 }
 
 /** The Target Repo's test command, or why there is none: its Run Recipe couldn't be read, or has no runnable Test section. */
@@ -47,41 +61,53 @@ export type TestCommand =
 
 /**
  * The Target Repo's test command, from the Run Recipe's Test section on its
- * default branch, so no branch's own changes can alter or disable it.
+ * default branch, so no branch's own changes can alter or disable it. `read`
+ * picks the command from the recipe: the Test section's by default.
  */
-export async function readTestCommand(repoHost: RepoHost, targetRepo: string): Promise<TestCommand> {
+export async function readTestCommand(
+  repoHost: RepoHost,
+  targetRepo: string,
+  read: (recipe: string) => FinishCheckRequest | undefined = testCommand,
+): Promise<TestCommand> {
   let recipe: string | undefined;
   try {
     recipe = await repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
   } catch (error) {
     return { unreadable: errorText(error) };
   }
-  const request = recipe === undefined ? undefined : testCommand(recipe);
+  const request = recipe === undefined ? undefined : read(recipe);
   return request ? { request } : {};
 }
 
 /**
  * The finish check (the sandbox's side is finish-check-hook.ts): an
  * Implementer Run gets its Target Repo's test command from the Run Recipe's
- * Test section, read on the default branch so a Ticket's own changes can
- * never alter or disable it. The runner reports each check as Run activity;
+ * Test section, then its Docs section's generated-doc checks
+ * (`finishCheckCommand`), read on the default branch so a Ticket's own
+ * changes can never alter or disable it. The runner reports each check as Run activity;
  * the turn's last one is kept on the Run, commented on the Ticket and shown
  * to the Reviewers.
  */
 export function createFinishChecks(context: FinishChecksContext) {
   async function comment(order: OrderView, ticketId: string, body: string): Promise<void> {
     try {
-      await context.trackerOf(order).comment(ticketId, body);
+      await context.ticketTracker(order, ticketId).comment(ticketId, body);
     } catch (error) {
       console.error(`Foreman could not comment the finish check on Ticket ${ticketId}`, error);
     }
   }
 
   return {
-    /** The finish check for an Implementer Run of the Order's Target Repo. */
-    async plan(order: OrderView): Promise<FinishCheckPlan> {
-      const test = await readTestCommand(context.ports.repoHost, order.targetRepo);
-      if (test.request) return { request: test.request };
+    /**
+     * The finish check for an Implementer Run of its Ticket's Target Repo; for a
+     * Ticket's pass, with the tree its tests last passed on in an earlier pass.
+     */
+    async plan(order: OrderView, ticketId?: string): Promise<FinishCheckPlan> {
+      const test = await readTestCommand(context.ports.repoHost, ticketRepo(order, ticketId), finishCheckCommand);
+      if (test.request) {
+        const passedTree = ticketId === undefined ? undefined : order.runs.findLast((run) => run.ticketId === ticketId && run.passedTree !== undefined)?.passedTree;
+        return { request: { ...test.request, ...(passedTree !== undefined && { passedTree }) } };
+      }
       const reason = test.unreadable === undefined ? NO_TEST_SECTION : `The Run Recipe couldn't be read: ${test.unreadable}`;
       return { skipped: { outcome: "skipped", reason } };
     },
@@ -98,7 +124,7 @@ export function createFinishChecks(context: FinishChecksContext) {
       const updated = context.save({
         ...order,
         runs: order.runs.map((candidate) =>
-          candidate.id === run.id ? { ...candidate, ...withActivity(candidate, { kind: "finishCheck", check }, at), finishCheck: check } : candidate,
+          candidate.id === run.id ? { ...candidate, ...withActivity(candidate, { kind: "finishCheck", check }, at), finishCheck: check, ...passedTreeOf(check, at) } : candidate,
         ),
       });
       await context.emit({ type: "RunProgressed", at, order: updated, runId: run.id });

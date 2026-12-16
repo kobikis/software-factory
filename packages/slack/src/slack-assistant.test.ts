@@ -80,6 +80,65 @@ describe("Assistant Tasks in Slack", () => {
     );
   });
 
+  it("shows the Assistant's Markdown answer as rich text: headings, bold, lists, links and code", async () => {
+    const { slack, ports } = setup();
+    await slack.receive(mention(slack.botUserId, "ask summarise my mail"));
+    const { taskId } = ports.assistant.tasks[0]!;
+
+    await ports.assistant.answer(
+      taskId,
+      "## Mail\n**2 threads** need you:\n- Invoice from [Acme](https://acme.example/inv) <due>\n- Build of `my_app` failed\n\n```sh\nnpm test\n```",
+    );
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
+    const answer = slack.messages().at(-1)!;
+    expect(answer.text).toContain("*Assistant:* ## Mail");
+    expect(answer.blocks).toEqual([
+      {
+        type: "rich_text",
+        elements: [
+          {
+            type: "rich_text_section",
+            elements: [
+              { type: "text", text: "Assistant: ", style: { bold: true } },
+              { type: "text", text: "Mail", style: { bold: true } },
+            ],
+          },
+          {
+            type: "rich_text_section",
+            elements: [
+              { type: "text", text: "2 threads", style: { bold: true } },
+              { type: "text", text: " need you:" },
+            ],
+          },
+          {
+            type: "rich_text_list",
+            style: "bullet",
+            elements: [
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "Invoice from " },
+                  { type: "link", url: "https://acme.example/inv", text: "Acme" },
+                  { type: "text", text: " <due>" },
+                ],
+              },
+              {
+                type: "rich_text_section",
+                elements: [
+                  { type: "text", text: "Build of " },
+                  { type: "text", text: "my_app", style: { code: true } },
+                  { type: "text", text: " failed" },
+                ],
+              },
+            ],
+          },
+          { type: "rich_text_preformatted", elements: [{ type: "text", text: "npm test" }] },
+        ],
+      },
+    ]);
+  });
+
   it("says in the thread why the Assistant couldn't do a Task", async () => {
     const { slack, ports } = setup();
     const payload = mention(slack.botUserId, "ask something");

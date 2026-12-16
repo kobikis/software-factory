@@ -1,6 +1,8 @@
-import { INFRA_PATHS, pathMatchesAny } from "./roles.ts";
+import { pathMatchesAny } from "./path-globs.ts";
+import { INFRA_PATHS } from "./roles.ts";
 import { LOCKFILE_GLOBS } from "./diff-check.ts";
 import { diffCheckAreaLines } from "./diff-check-settings.ts";
+import type { DocsSection } from "./run-recipe-docs.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
 import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
@@ -9,7 +11,7 @@ import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type 
  * it touches, beside its Role Reviewers. Each has its own review focus
  * (`LENS_PACKS` in roles.ts).
  */
-export const LENSES = ["security", "privacy", "doubt"] as const;
+export const LENSES = ["security", "privacy", "doubt", "docs"] as const;
 
 export type Lens = (typeof LENSES)[number];
 
@@ -106,6 +108,8 @@ export const DEFAULT_AREA_GLOBS: AreaGlobs = {
 const SECURITY_AREAS: readonly TicketArea[] = ["auth", "api", "infra", "deps"];
 /** The areas that bring the privacy Lens: personal or stored data. */
 const PRIVACY_AREAS: readonly TicketArea[] = ["data"];
+/** The areas that bring the docs Lens, in a repo whose Run Recipe names its docs: what users call or see. */
+const DOCS_AREAS: readonly TicketArea[] = ["api", "ui"];
 /** How many changed files a reason names per area before "and N more". */
 const NAMED_FILES = 3;
 
@@ -116,38 +120,44 @@ export interface LensRouting {
   /** What the Implementer's pass changed, relative to the repo root. */
   readonly changedPaths: readonly string[];
   readonly areaGlobs: AreaGlobs;
+  /** The Run Recipe's Docs section's user docs and user-visible surface, if it has one (run-recipe-docs.ts). */
+  readonly docs?: Pick<DocsSection, "docs" | "surface">;
 }
 
 /**
  * The Lenses a Ticket's work goes through, each with its reason, in LENSES
  * order. security: medium or high risk, or auth, api, infra or deps. privacy:
- * data. doubt: high risk. Changed paths in an area the PM didn't predict add
- * that area's Lens (never doubt, which is about risk), saying which files.
+ * data. doubt: high risk. docs, only when the Run Recipe names the repo's
+ * docs: api or ui. Changed paths in an area the PM didn't predict add that
+ * area's Lens (never doubt, which is about risk), and changed paths on the
+ * recipe's surface add docs, saying which files.
  */
-export function routeLenses({ risk, areas, changedPaths, areaGlobs }: LensRouting): readonly RoutedLens[] {
+export function routeLenses({ risk, areas, changedPaths, areaGlobs, docs }: LensRouting): readonly RoutedLens[] {
+  const changedIn = (globs: readonly string[], label: string): string | undefined => {
+    const files = changedPaths.filter((path) => pathMatchesAny(path, globs));
+    if (files.length === 0) return undefined;
+    const more = files.length - NAMED_FILES;
+    return `${files.slice(0, NAMED_FILES).join(", ")}${more > 0 ? ` and ${more} more` : ""} changed (${label})`;
+  };
   const changed = (wanted: readonly TicketArea[]): string | undefined => {
-    const reasons = wanted.flatMap((area) => {
-      const files = changedPaths.filter((path) => pathMatchesAny(path, areaGlobs[area]));
-      if (files.length === 0) return [];
-      const more = files.length - NAMED_FILES;
-      return [`${files.slice(0, NAMED_FILES).join(", ")}${more > 0 ? ` and ${more} more` : ""} changed (${area})`];
-    });
+    const reasons = wanted.flatMap((area) => changedIn(areaGlobs[area], area) ?? []);
     return reasons.length === 0 ? undefined : reasons.join("; ");
   };
   const predicted = (wanted: readonly TicketArea[]) => {
     const named = wanted.filter((area) => areas.includes(area));
     return named.length === 0 ? undefined : `areas: ${named.join(", ")}`;
   };
-  const lens = (name: Lens, reasons: readonly (string | undefined)[], wanted: readonly TicketArea[]): RoutedLens[] => {
+  const lens = (name: Lens, reasons: readonly (string | undefined)[], fromChanges: string | undefined): RoutedLens[] => {
     const given = reasons.filter((reason) => reason !== undefined);
     if (given.length > 0) return [{ lens: name, reason: given.join("; ") }];
-    const fromChanges = changed(wanted);
     return fromChanges === undefined ? [] : [{ lens: name, reason: fromChanges, fromChanges: true }];
   };
+  const hasDocs = docs !== undefined && docs.docs.length > 0;
   return [
-    ...lens("security", [risk === "low" ? undefined : `${risk} risk`, predicted(SECURITY_AREAS)], SECURITY_AREAS),
-    ...lens("privacy", [predicted(PRIVACY_AREAS)], PRIVACY_AREAS),
-    ...lens("doubt", [risk === "high" ? "high risk" : undefined], []),
+    ...lens("security", [risk === "low" ? undefined : `${risk} risk`, predicted(SECURITY_AREAS)], changed(SECURITY_AREAS)),
+    ...lens("privacy", [predicted(PRIVACY_AREAS)], changed(PRIVACY_AREAS)),
+    ...lens("doubt", [risk === "high" ? "high risk" : undefined], undefined),
+    ...(hasDocs ? lens("docs", [predicted(DOCS_AREAS)], changedIn(docs.surface, "surface")) : []),
   ];
 }
 
