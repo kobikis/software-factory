@@ -17,3 +17,7 @@ Single-context: root GLOSSARY.md + docs/adr/. See `docs/agents/domain.md`.
 ### Agent map and Run Recipe
 
 Where the code, tests and docs live, the commands, and what not to touch: `docs/agents/agent-map.md`. How to boot, health-check and test the app in a factory sandbox: `docs/agents/run-recipe.md`.
+
+## Lesson: The Assistant gateway's 8 MB Ollama body limit is below the 25 MB Attachment limit
+
+In Order b5b0e099 (Ticket #233), the Ollama runtime started sending images as base64 in /api/chat's `images`. The Assistant gateway forwards at most 8 MB per request to Ollama (MAX_OLLAMA_BODY_BYTES in packages/assistant/src/gateway/gateway.ts), but an Attachment may be 25 MB (NOTE_ATTACHMENT_MAX_BYTES). A large image therefore fails a local Task with 'The local model refused the request'. Raise the limit for chat requests with images, or have the runtime fall back to the name and caption when the body would be too large.
