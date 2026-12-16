@@ -2,7 +2,7 @@
 
 import { attachmentRefusal } from "@software-factory/assistant/protocol";
 import type { AssistantNote, AssistantNoteAttachment } from "@software-factory/foreman";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Markdown, webLink } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,11 +11,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { askAssistant } from "./assistant-request";
 
 type Loaded = { readonly notes: readonly AssistantNote[]; readonly total: number } | { readonly error: string } | undefined;
-/** What the tab shows beside the list: a note, the form for a new one or for changing one, or nothing. */
-type Open = { readonly view: AssistantNote } | { readonly edit: AssistantNote | undefined } | undefined;
+/** What the tab shows beside the list: a note (`focus`: move focus to it, after the form closes), the form for a new one or for changing one, or nothing. */
+type Open = { readonly view: AssistantNote; readonly focus?: boolean } | { readonly edit: AssistantNote | undefined } | undefined;
 /** A file the owner picked to add, with its caption. */
 type Picked = { readonly file: File; readonly caption: string };
-
 const NOTES = "/api/assistant/notes";
 const notePath = (noteId: string) => `${NOTES}/${encodeURIComponent(noteId)}`;
 const filePath = (noteId: string, attachmentId: string) => `${notePath(noteId)}/attachments/${encodeURIComponent(attachmentId)}`;
@@ -32,6 +31,7 @@ export function AssistantNotes() {
   const [open, setOpen] = useState<Open>(undefined);
   const [reloads, setReloads] = useState(0);
   const reload = useCallback(() => setReloads((count) => count + 1), []);
+  const newNote = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -48,9 +48,10 @@ export function AssistantNotes() {
     };
   }, [search, reloads]);
 
-  const shown = (note: AssistantNote | undefined) => {
-    setOpen(note && { view: note });
-    reload();
+  const shown = (note: AssistantNote | undefined, changed = true) => { // after the form or a deleted note: focus on `note`, else on New note
+    setOpen(note && { view: note, focus: true });
+    if (!note) newNote.current?.focus();
+    if (changed) reload();
   };
 
   if (loaded && "error" in loaded) return <p role="alert" className="m-0 rounded-xl border border-failed/40 px-4 py-3 text-sm text-failed">Couldn&apos;t read the Assistant&apos;s notes: {loaded.error}</p>;
@@ -62,7 +63,7 @@ export function AssistantNotes() {
             Search notes
             <Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text or caption" />
           </Label>
-          <Button type="button" onClick={() => setOpen({ edit: undefined })}>New note</Button>
+          <Button ref={newNote} type="button" onClick={() => setOpen({ edit: undefined })}>New note</Button>
         </form>
         {loaded === undefined ? (
           <p role="status" className="m-0 text-sm text-muted-foreground">Reading your notes…</p>
@@ -87,8 +88,8 @@ export function AssistantNotes() {
           </>
         )}
       </section>
-      {open && "view" in open && <NoteView key={open.view.id} note={open.view} onEdit={() => setOpen({ edit: open.view })} onDeleted={() => shown(undefined)} />}
-      {open && "edit" in open && <NoteForm key={open.edit?.id ?? "new"} note={open.edit} onSaved={shown} onCancel={() => setOpen(open.edit && { view: open.edit })} />}
+      {open && "view" in open && <NoteView key={open.view.id} note={open.view} focus={open.focus === true} onEdit={() => setOpen({ edit: open.view })} onDeleted={() => shown(undefined)} />}
+      {open && "edit" in open && <NoteForm key={open.edit?.id ?? "new"} note={open.edit} onSaved={shown} onStored={reload} onCancel={() => shown(open.edit, false)} />}
     </div>
   );
 }
@@ -106,16 +107,17 @@ function Attachment({ noteId, attachment }: { noteId: string; attachment: Assist
       ) : (
         <video controls preload="metadata" src={src} aria-label={label} className="max-h-96 max-w-full rounded-lg" />
       )}
-      <figcaption className="text-xs text-muted-foreground">
-        {attachment.name}
-        {attachment.caption && ` · ${attachment.caption}`}
-      </figcaption>
+      <figcaption className="text-xs text-muted-foreground">{attachment.caption ? `${attachment.name} · ${attachment.caption}` : attachment.name}</figcaption>
     </figure>
   );
 }
 
-function NoteView({ note, onEdit, onDeleted }: { note: AssistantNote; onEdit: () => void; onDeleted: () => void }) {
-  const [confirming, setConfirming] = useState(false);
+function NoteView({ note, focus, onEdit, onDeleted }: { note: AssistantNote; focus: boolean; onEdit: () => void; onDeleted: () => void }) {
+  const [confirming, setConfirming] = useState<boolean>(); // false after Keep, which puts focus back on Delete…
+  const heading = useRef<HTMLHeadingElement>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => void (focus && heading.current?.focus()), [focus]);
+  useEffect(() => void (confirming === false && deleteButton.current?.focus()), [confirming]);
   const [error, setError] = useState<string | null>(null);
   const title = note.title || "Untitled";
   async function remove() {
@@ -125,7 +127,7 @@ function NoteView({ note, onEdit, onDeleted }: { note: AssistantNote; onEdit: ()
   }
   return (
     <article aria-label={title} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
-      <h2 className="m-0 text-lg font-semibold">{title}</h2>
+      <h2 ref={heading} tabIndex={-1} className="m-0 text-lg font-semibold outline-none">{title}</h2>
       <Markdown source={note.body} renderLink={webLink} />
       {note.attachments.length > 0 && (
         <ul aria-label="Attachments" className="m-0 flex list-none flex-col gap-3 p-0">
@@ -146,7 +148,7 @@ function NoteView({ note, onEdit, onDeleted }: { note: AssistantNote; onEdit: ()
             <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>Keep</Button>
           </span>
         ) : (
-          <Button size="sm" variant="ghost" className="text-failed" aria-label={`Delete “${title}”…`} onClick={() => setConfirming(true)}>Delete…</Button>
+          <Button ref={deleteButton} size="sm" variant="ghost" className="text-failed" aria-label={`Delete “${title}”…`} onClick={() => setConfirming(true)}>Delete…</Button>
         )}
       </div>
     </article>
@@ -154,50 +156,53 @@ function NoteView({ note, onEdit, onDeleted }: { note: AssistantNote; onEdit: ()
 }
 
 /** The form for a new note (no `note`) or for changing one: title, Markdown text, each file's caption, removing files, and adding files. */
-function NoteForm({ note, onSaved, onCancel }: { note: AssistantNote | undefined; onSaved: (note: AssistantNote) => void; onCancel: () => void }) {
+function NoteForm({ note, onSaved, onStored, onCancel }: { note: AssistantNote | undefined; onSaved: (note: AssistantNote) => void; onStored: () => void; onCancel: () => void }) {
   const [title, setTitle] = useState(note?.title ?? "");
   const [body, setBody] = useState(note?.body ?? "");
-  const [kept, setKept] = useState<readonly AssistantNoteAttachment[]>(note?.attachments ?? []);
-  const [captions, setCaptions] = useState<Readonly<Record<string, string>>>(Object.fromEntries(kept.map((attachment) => [attachment.id, attachment.caption])));
+  // The note as the zone last returned it: after a save that failed part way, a retry saves against it.
+  const [base, setBase] = useState(note);
+  const [removed, setRemoved] = useState<readonly string[]>([]);
+  const kept = (base?.attachments ?? []).filter((attachment) => !removed.includes(attachment.id));
+  const [captions, setCaptions] = useState<Readonly<Record<string, string>>>({});
+  const caption = (attachment: AssistantNoteAttachment) => captions[attachment.id] ?? attachment.caption;
   const [picked, setPicked] = useState<readonly Picked[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   function pick(files: FileList | null) {
-    const refusals: string[] = [];
-    const taken = [...(files ?? [])].filter((file) => {
-      const refusal = attachmentRefusal(file.name, file.type, file.size);
-      if (refusal) refusals.push(refusal);
-      return refusal === undefined;
-    });
-    setError(refusals.length > 0 ? refusals.join(" ") : null);
-    setPicked((before) => [...before, ...taken.map((file) => ({ file, caption: "" }))]);
+    const checked = [...(files ?? [])].map((file) => ({ file, refusal: attachmentRefusal(file.name, file.type, file.size) }));
+    setError(checked.flatMap(({ refusal }) => refusal ?? []).join(" ") || null);
+    setPicked((before) => [...before, ...checked.flatMap(({ file, refusal }) => (refusal ? [] : [{ file, caption: "" }]))]);
   }
 
   async function save(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
-    const saved = note
-      ? await askAssistant<{ note: AssistantNote }>(notePath(note.id), { title, body, captions: Object.fromEntries(kept.map((attachment) => [attachment.id, captions[attachment.id] ?? ""])) }, "PATCH")
-      : await askAssistant<{ note: AssistantNote }>(NOTES, { title, body });
-    let reply = saved;
-    for (const removed of (note?.attachments ?? []).filter((attachment) => !kept.includes(attachment))) {
-      if (reply.ok) reply = await askAssistant<{ note: AssistantNote }>(filePath(reply.note.id, removed.id), undefined, "DELETE");
-    }
-    for (const { file, caption } of picked) {
-      if (!reply.ok) break;
+    let latest = base;
+    const step = async (path: string, payload: unknown, method?: "PATCH" | "DELETE") => {
+      const reply = await askAssistant<{ note: AssistantNote }>(path, payload, method);
+      if (reply.ok) latest = reply.note;
+      else setError(reply.error);
+      return reply.ok;
+    };
+    let ok = await (base ? step(notePath(base.id), { title, body, captions: Object.fromEntries(kept.map((attachment) => [attachment.id, caption(attachment)])) }, "PATCH") : step(NOTES, { title, body }));
+    for (const attachment of latest?.attachments.filter(({ id }) => removed.includes(id)) ?? []) ok = ok && (await step(filePath(latest!.id, attachment.id), undefined, "DELETE"));
+    let left = picked;
+    while (ok && left[0]) {
       const form = new FormData();
-      form.set("file", file);
-      form.set("caption", caption);
-      reply = await askAssistant<{ note: AssistantNote }>(`${notePath(reply.note.id)}/attachments`, form);
+      for (const [key, value] of Object.entries(left[0])) form.set(key, value);
+      ok = await step(`${notePath(latest!.id)}/attachments`, form);
+      left = ok ? left.slice(1) : left;
     }
     setSaving(false);
-    if (reply.ok) onSaved(reply.note);
-    else setError(reply.error);
+    setBase(latest);
+    setPicked(left);
+    if (ok && latest) return onSaved(latest);
+    if (latest !== base) onStored(); // part of it was saved: the list shows it
   }
 
   return (
-    <form aria-label={note ? `Edit “${note.title || "Untitled"}”` : "New note"} onSubmit={save} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
+    <form aria-label={base ? `Edit “${base.title || "Untitled"}”` : "New note"} onSubmit={save} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
       <Label>
         Title
         <Input value={title} onChange={(event) => setTitle(event.target.value)} required />
@@ -212,9 +217,9 @@ function NoteForm({ note, onSaved, onCancel }: { note: AssistantNote | undefined
             <li key={attachment.id} className="flex items-end gap-2">
               <Label className="flex-1">
                 Caption for {attachment.name}
-                <Input value={captions[attachment.id] ?? ""} onChange={(event) => setCaptions({ ...captions, [attachment.id]: event.target.value })} />
+                <Input value={caption(attachment)} onChange={(event) => setCaptions({ ...captions, [attachment.id]: event.target.value })} />
               </Label>
-              <Button type="button" variant="ghost" aria-label={`Remove ${attachment.name}`} onClick={() => setKept(kept.filter((other) => other !== attachment))}>Remove</Button>
+              <Button type="button" variant="ghost" aria-label={`Remove ${attachment.name}`} onClick={() => setRemoved([...removed, attachment.id])}>Remove</Button>
             </li>
           ))}
           {picked.map((entry, index) => (

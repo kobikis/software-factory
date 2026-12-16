@@ -33,12 +33,19 @@ test("the owner creates a note with an image and audio, finds it, edits a captio
   await fileInput(page).setInputFiles([
     { name: "scan.png", mimeType: "image/png", buffer: PNG },
     { name: "voice.mp3", mimeType: "audio/mpeg", buffer: MP3 },
+    { name: "fake.png", mimeType: "image/png", buffer: Buffer.from("not a picture") },
   ]);
   await form.getByLabel("Caption for scan.png").fill("the photo page");
   await form.getByLabel("Caption for voice.mp3").fill("how to renew");
   await expectAccessibleInBothThemes(page);
   await form.getByRole("button", { name: "Save note" }).click();
+  const retry = page.getByRole("form", { name: `Edit “${title}”` }); // the zone refused fake.png's contents after saving the note and its other files
+  await expect(retry.getByRole("alert")).toHaveText("fake.png isn't a image/png file: its contents don't match that type.");
+  await retry.getByRole("button", { name: "Remove fake.png" }).click();
+  await retry.getByRole("button", { name: "Save note" }).click();
   const note = page.getByRole("article", { name: title });
+  await expect(note.getByRole("heading", { name: title })).toBeFocused();
+  await expect(notesList(page).filter({ hasText: title })).toHaveCount(1);
   await expect(note.getByRole("link", { name: "the office" })).toHaveAttribute("href", "https://example.com/renew");
   await expect(note.getByRole("img", { name: "the photo page" })).toBeVisible();
   await expect(note.getByLabel("how to renew")).toHaveJSProperty("tagName", "AUDIO");
@@ -65,6 +72,7 @@ test("the owner creates a note with an image and audio, finds it, edits a captio
   await expectAccessibleInBothThemes(page);
   await note.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(note).toBeHidden();
+  await expect(page.getByRole("button", { name: "New note" })).toBeFocused();
   await expect(notesList(page).filter({ hasText: title })).toHaveCount(0);
 });
 
