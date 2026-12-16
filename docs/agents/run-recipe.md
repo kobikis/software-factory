@@ -2,11 +2,13 @@
 
 How a Verifier boots the factory UI in the sandbox: production build, pretend (canned) agents, every
 outside service faked, and all state in a temp folder. On loopback with no `FACTORY_OWNER_TOKEN`, the
-UI needs no login (`apps/web/src/server/owner-auth.ts`). Node 26 comes from `.sandcastle/Dockerfile`.
+UI needs no login (`apps/web/src/server/owner-auth.ts`). Node 26 is at `/opt/node26/bin` in the sandbox
+(`.sandcastle/Dockerfile`; PATH's `node` stays the base image's Node 22), so each block puts it first on PATH.
 
 ## Boot
 
 ```sh
+export PATH="/opt/node26/bin:$PATH"
 # The Brain is a git repo the server commits to: give git an identity for this shell only.
 export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=Factory GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=factory@example.invalid
 npm ci
@@ -45,6 +47,7 @@ None. Pretend agents and the fakes call no outside service.
 ## Test
 
 ```sh
+export PATH="/opt/node26/bin:$PATH"
 export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=Factory GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=factory@example.invalid GIT_CONFIG_KEY_2=init.defaultBranch GIT_CONFIG_VALUE_2=main
 npm ci && npm run allowed-install-scripts && npm run typecheck && npm run test:unit
 ```

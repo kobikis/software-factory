@@ -20,7 +20,8 @@ full reference (its "Development" section lists every package).
 
 ## Commands
 
-Node 26 and npm 11 (`.sandcastle/Dockerfile` puts Node 26 in the sandbox). `make help` lists everything.
+Node 26 and npm 11. In a factory sandbox Node 26 is at `/opt/node26/bin` and PATH's `node` is Node 22:
+run `export PATH="/opt/node26/bin:$PATH"` first (never replace `/usr/local/bin/node`). `make help` lists everything.
 
 ```sh
 npm ci                              # install (the repo's .npmrc runs no dependency install scripts)
