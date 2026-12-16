@@ -60,7 +60,7 @@ async function lookup(run: () => Promise<unknown>) {
  * from the factory, and recall from its own private memory. None of them
  * sends, creates or changes anything.
  */
-export function assistantTools({ github, githubNotifications, recall, web, orderStatus }: AssistantToolbox): readonly AssistantTool[] {
+export function assistantTools({ github, githubNotifications, recall, recallNotes, web, orderStatus }: AssistantToolbox): readonly AssistantTool[] {
   return [
     ...(web === undefined
       ? []
@@ -157,6 +157,24 @@ export function assistantTools({ github, githubNotifications, recall, web, order
       { query: z.string(), limit: z.number().int().min(1).max(20).optional() },
       (args) => lookup(() => recall(args.query, args.limit)),
     ),
+    ...(recallNotes === undefined
+      ? []
+      : [
+          lookupTool(
+            "note_recall",
+            "Find the owner's own notes that match some words, in their titles, text and attachment captions: at most 5, best match first. Each comes with its title, its text, and each attachment's name, kind (image, audio or video) and caption.",
+            { query: z.string().describe("Words to look for.") },
+            // Text only: an attachment's file never comes back here.
+            (args) =>
+              lookup(async () =>
+                (await recallNotes(args.query)).map(({ title, body, attachments }) => ({
+                  title,
+                  body,
+                  attachments: attachments.map(({ name, kind, caption }) => ({ name, kind, caption })),
+                })),
+              ),
+          ),
+        ]),
   ];
 }
 

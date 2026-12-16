@@ -59,11 +59,17 @@ export function heartbeatEntryId(heartbeatId: string): string {
 }
 
 /** The words of a query, lowercased, as recall and search match them. */
-function wordsOf(query: string): string[] {
+export function wordsOf(query: string): string[] {
   return query
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u)
     .filter((word) => word.length > 1);
+}
+
+/** How many of `words` a text holds: how well it matches a recall's query. */
+export function scoreWords(text: string, words: readonly string[]): number {
+  const lower = text.toLowerCase();
+  return words.filter((word) => lower.includes(word)).length;
 }
 
 /**
@@ -73,8 +79,7 @@ function wordsOf(query: string): string[] {
 export async function recall(memory: AssistantMemory, query: string, limit = 5): Promise<readonly RememberedTask[]> {
   const words = wordsOf(query);
   const scored = (await memory.tasks()).map((task, index) => {
-    const text = `${task.text} ${task.result ?? ""}`.toLowerCase();
-    return { task, index, score: words.filter((word) => text.includes(word)).length };
+    return { task, index, score: scoreWords(`${task.text} ${task.result ?? ""}`, words) };
   });
   return scored
     .filter(({ score }) => score > 0)

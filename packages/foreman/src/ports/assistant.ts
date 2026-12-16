@@ -286,6 +286,8 @@ export type AssistantLookupTool =
   | "web_fetch"
   | "web_search"
   | "memory_recall"
+  /** The owner's Assistant notes. */
+  | "note_recall"
   /** An Order's status, which the factory told it (spec #175). */
   | "order_status"
   /** A call to one of the owner's MCP connections' tools (ADR-0017): `mcp` names which. */

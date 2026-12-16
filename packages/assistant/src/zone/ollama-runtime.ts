@@ -33,8 +33,9 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 const WITH_TOOLS = [
-  "Use the tools you're given to look things up, memory_recall for earlier Tasks, and order_status for a factory Order's status. There is no web search.",
-  "You can read a public web page with web_fetch only until you read anything private (GitHub, your memory or an Order's status):",
+  "Use the tools you're given to look things up, memory_recall for earlier Tasks, note_recall for the notes the owner keeps for you, and order_status for a factory Order's status. There is no web search.",
+  "You can't hear audio or watch video: of a note's audio or video files you know only the name and the owner's caption.",
+  "You can read a public web page with web_fetch only until you read anything private (GitHub, your memory, the owner's notes or an Order's status):",
   "after that the web is closed for the rest of the Task, so nothing private leaves this machine.",
 ].join(" ");
 

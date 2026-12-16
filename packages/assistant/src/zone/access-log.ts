@@ -329,6 +329,7 @@ export function watchLookups(lookups: Lookups, log: AccessLog, context: AccessCo
       orderStatus: (orderId?: string) => watched("order_status", orderId ?? "latest open Order", () => lookups.orderStatus!(orderId), one),
     }),
     recall: (query, limit) => watched("memory_recall", described(query, limit !== undefined && `limit ${limit}`), () => lookups.recall(query, limit), length),
+    ...(lookups.recallNotes !== undefined && { recallNotes: (query: string) => watched("note_recall", query, () => lookups.recallNotes!(query), length) }),
     ...(web !== undefined && { web: (url: string) => watched("web_fetch", url, () => web(url), one) }),
     searchedWeb: ({ query, results, failed }) => {
       void recordLookup(log, context, "web_search", query, failed ? { results: 0, outcome: "failed" } : { results }, now);

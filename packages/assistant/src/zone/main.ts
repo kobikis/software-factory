@@ -47,6 +47,7 @@ import {
   type GitHubNotificationsConnector,
 } from "./github-notifications.ts";
 import { FileAssistantMemory } from "./memory.ts";
+import { FileAssistantNotes } from "./notes.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { LocalModelFetchFn } from "./ollama-runtime.ts";
 import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
@@ -65,6 +66,8 @@ if (!dataDir || channel === undefined) {
 }
 const send = (message: FromAssistant) => channel.send(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: claudeTranscripts(dataDir) });
+// The owner's notes and their files, beside the memory and apart from it: Forget and Pause memory never touch them.
+const notes = new FileAssistantNotes(join(dataDir, "notes"));
 
 /**
  * Where the Assistant gateway listens and the key the Assistant carries
@@ -222,6 +225,7 @@ await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
 const assistant = createAssistant({
   runtime: await runtime(),
   memory,
+  notes,
   github: ownedGitHub.github,
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   ...(web !== undefined && { web }),

@@ -181,6 +181,14 @@ _Avoid_: Brain, history, context
 A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. The Assistant reaches Google's Gmail, Calendar and Drive only through MCP connections to Google's own servers, never a Google connection of its own. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
 _Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in GitHub readers), MCP server
 
+**Assistant note**:
+Something the owner saves for the Assistant to recall in any later Task: a title, text with links, and any Attachments. It counts as the owner's own words, though a page fetched from one of its links is still external. It lives in the Assistant's trust zone, apart from Assistant memory. Only the owner adds one.
+_Avoid_: Memory, knowledge base, document
+
+**Attachment**:
+An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption.
+_Avoid_: Upload, media, file
+
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.
 _Avoid_: Spend, bill, price

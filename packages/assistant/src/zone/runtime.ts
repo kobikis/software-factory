@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
+import type { AssistantNote, TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -18,6 +18,13 @@ export interface Lookups {
   readonly githubNotifications?: GitHubNotificationsConnector | undefined;
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
+  /**
+   * The owner's Assistant notes that best match some words, in titles, bodies
+   * and captions: at most 5, best match first (notes.ts, `recallNotes`). Read
+   * only: nothing a Task reaches creates, changes or deletes a note
+   * (ADR-0021). Without it, no `note_recall` tool.
+   */
+  readonly recallNotes?: ((query: string) => Promise<readonly AssistantNote[]>) | undefined;
   /**
    * An Order's status as the factory tells it (spec #175): the Order with this
    * id (or its first characters), or the latest open one. Text only; it asks
