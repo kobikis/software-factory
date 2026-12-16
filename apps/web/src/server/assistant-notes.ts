@@ -1,5 +1,5 @@
 import { attachmentProblem } from "@software-factory/assistant";
-import { attachmentRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
+import { attachmentRefusal, isNoteRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
 import type { AssistantNoteAnswer, AssistantNoteRequest } from "@software-factory/foreman";
 
 /** The Foreman's `assistantNotes`: one note action, done in the Assistant's zone. */
@@ -63,13 +63,15 @@ function byteRange(header: string | null, size: number): readonly [number, numbe
 /**
  * An attachment's bytes, with its MIME type, read from the zone: whole, or
  * with 206 the range a `Range` header asks for, so audio and video can seek.
+ * No such note or file is 404; an Assistant that isn't running, 503.
  */
 export async function attachmentResponse(request: Request, ask: AskNotes, noteId: string, attachmentId: string): Promise<Response> {
   let read: AssistantNoteAnswer<{ type: "ReadNoteAttachment"; noteId: string; attachmentId: string }>;
   try {
     read = await ask({ type: "ReadNoteAttachment", noteId, attachmentId });
   } catch (error) {
-    return failed(error instanceof Error ? error.message : String(error), 404);
+    // 404 for the zone's "no such note or file"; 503, as the other note routes answer, when the Assistant can't be asked.
+    return failed(error instanceof Error ? error.message : String(error), isNoteRefusal(error) ? 404 : 503);
   }
   const bytes = Buffer.from(read.data, "base64");
   const headers = { ...NO_STORE, "Content-Type": read.attachment.mimeType, "Accept-Ranges": "bytes", "Content-Disposition": "inline" };

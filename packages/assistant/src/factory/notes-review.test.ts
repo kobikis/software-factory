@@ -4,6 +4,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { isNoteRefusal } from "../protocol.ts";
 import { ProcessAssistant } from "./process-assistant.ts";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -43,5 +44,16 @@ describe("the owner's notes, through the factory to the real Assistant", () => {
     await expect(foreman.assistantNotes({ type: "AddNoteAttachment", noteId: note.id, name: "x.png", mimeType: "image/png", data: Buffer.from("not a png").toString("base64") })).rejects.toThrow(
       "x.png isn't a image/png file: its contents don't match that type.",
     );
+  });
+  it("tells a zone's refusal (no such note) apart from an Assistant that isn't running", async () => {
+    const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-notes-review-"))), "assistant");
+    const assistant = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } });
+    closers.push(() => assistant.stop());
+    const missing = await assistant.notes({ type: "ReadNoteAttachment", noteId: "gone", attachmentId: "a1" }).catch((error: unknown) => error);
+    expect(isNoteRefusal(missing)).toBe(true);
+    await assistant.stop();
+    const stopped = await assistant.notes({ type: "GetNote", noteId: "gone" }).catch((error: unknown) => error);
+    expect(stopped).toEqual(new Error("The Assistant has been stopped."));
+    expect(isNoteRefusal(stopped)).toBe(false);
   });
 });

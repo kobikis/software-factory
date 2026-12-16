@@ -34,6 +34,7 @@ import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "
 import { ollamaModelProblem } from "../local-model.ts";
 import {
   MEMORY_PAGE_LIMIT,
+  NoteRefusal,
   parseAccessEntry,
   type AssistantRuntimeName,
   type FromAssistant,
@@ -1095,7 +1096,7 @@ export class ProcessAssistant implements AssistantPort {
       if (message.type === "NotesListed" || message.type === "NoteAnswered" || message.type === "NoteDeleted" || message.type === "NoteAttachmentRead" || message.type === "NoteRequestFailed") {
         const waiting = noteRequests.get(message.requestId);
         noteRequests.delete(message.requestId);
-        if (message.type === "NoteRequestFailed") waiting?.reject(new Error(String(message.reason)));
+        if (message.type === "NoteRequestFailed") waiting?.reject(new NoteRefusal(String(message.reason)));
         else if (message.type === "NotesListed") waiting?.resolve({ notes: message.notes, total: wholeNumber(message.total) });
         else if (message.type === "NoteAnswered") waiting?.resolve({ note: message.note });
         else if (message.type === "NoteDeleted") waiting?.resolve({ deleted: message.deleted === true });

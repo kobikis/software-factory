@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Route } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,10 +56,16 @@ test("the owner creates a note with an image and audio, finds it, edits a captio
   expect(await ranged.text()).toBe("ID3");
   await expectAccessibleInBothThemes(page);
   await page.reload();
-  await page.getByRole("searchbox", { name: "Search notes" }).fill(`how to renew ${word}`);
-  // Best match first: its caption and title hold every word.
-  await expect(notesList(page).first()).toContainText(title);
-  await notesList(page).first().getByRole("button").click();
+  const search = page.getByRole("searchbox", { name: "Search notes" });
+  // A word no note holds matches none, so the list below is the search's, not the newest-first list.
+  await search.fill(randomUUID());
+  await expect(page.getByRole("status", { name: "Notes summary" })).toHaveText("No notes match.");
+  await expect(notesList(page)).toHaveCount(0);
+  await search.fill(word);
+  await expect(page.getByRole("status", { name: "Notes summary" })).toHaveText("1 note");
+  await expect(notesList(page)).toHaveCount(1);
+  await expect(notesList(page)).toContainText(title);
+  await notesList(page).getByRole("button").click();
   await note.getByRole("button", { name: "Edit" }).click();
   const edit = page.getByRole("form", { name: `Edit “${title}”` });
   await edit.getByLabel("Caption for voice.mp3").fill("renewal steps");
@@ -68,7 +74,7 @@ test("the owner creates a note with an image and audio, finds it, edits a captio
   await expect(note.getByLabel("renewal steps")).toBeVisible();
   await expect(note.getByRole("img")).toHaveCount(0);
   await note.getByRole("button", { name: `Delete “${title}”…` }).click();
-  await expect(note.getByRole("group", { name: `Delete “${title}”?` })).toBeVisible();
+  await expect(note.getByRole("group", { name: `Delete “${title}”?` })).toBeFocused(); // not left on <body>
   await expectAccessibleInBothThemes(page);
   await note.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(note).toBeHidden();
@@ -98,10 +104,21 @@ test("Forget everything leaves the owner's notes in place", async ({ page }) => 
   }
 });
 
-test("the Notes tab says when the Assistant isn't running, as the memory review does", async ({ page }) => {
+test("the Notes tab says when the Assistant isn't running, as the memory review does, and keeps its controls", async ({ page }) => {
   // What the notes route answers when the Assistant's process can't be asked.
-  await page.route("**/api/assistant/notes/search", (route) => route.fulfill({ status: 503, json: { ok: false, error: "The Assistant has been stopped." } }));
+  const down = (route: Route) => route.fulfill({ status: 503, json: { ok: false, error: "The Assistant has been stopped." } });
+  await page.route("**/api/assistant/notes/search", down);
   await page.goto("/assistant?tab=notes");
-  await expect(page.getByRole("tabpanel", { name: "Notes" }).getByRole("alert")).toHaveText("Couldn't read the Assistant's notes: The Assistant has been stopped.");
+  const notes = page.getByRole("region", { name: "Your notes" });
+  await expect(notes.getByRole("alert")).toHaveText("Couldn't read the Assistant's notes: The Assistant has been stopped.");
   await expectAccessibleInBothThemes(page);
+  // The search box, New note and an open form stay, so the owner can try again without losing what they typed.
+  await page.getByRole("button", { name: "New note" }).click();
+  const form = page.getByRole("form", { name: "New note" });
+  await form.getByLabel("Title").fill("Half typed");
+  await page.unroute("**/api/assistant/notes/search", down);
+  await notes.getByRole("searchbox", { name: "Search notes" }).fill(randomUUID());
+  await expect(notes.getByRole("status", { name: "Notes summary" })).toHaveText("No notes match.");
+  await expect(notes.getByRole("alert")).toHaveCount(0);
+  await expect(form.getByLabel("Title")).toHaveValue("Half typed");
 });

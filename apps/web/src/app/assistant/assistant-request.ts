@@ -5,8 +5,8 @@ export type AssistantReply<T extends object> = ({ readonly ok: true } & T) | { r
  * Asks one of the Assistant page's routes (`/api/assistant/*`) for what the
  * Assistant keeps, never cached: a GET, or a JSON POST when there is a body
  * (a multipart one for FormData; a note's change says PATCH or DELETE),
- * so search words stay out of URLs and logs. The Memory and Activity tabs'
- * one way to the server.
+ * so search words stay out of URLs and logs. The Memory, Activity and Notes
+ * tabs' one way to the server.
  */
 export async function askAssistant<T extends object>(path: string, body?: unknown, method?: "PATCH" | "DELETE"): Promise<AssistantReply<T>> {
   try {

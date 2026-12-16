@@ -538,6 +538,18 @@ export type FromAssistant =
    */
   | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
 
+/**
+ * Why the zone didn't do a note request (NoteRequestFailed): no such note or
+ * attachment, or a refused file. Unlike an Assistant that isn't running,
+ * asking again won't help.
+ */
+export class NoteRefusal extends Error {
+  override readonly name = "NoteRefusal";
+}
+
+/** Whether `error` is the zone's NoteRefusal; by name, so it holds across bundles of this module. */
+export const isNoteRefusal = (error: unknown): error is NoteRefusal => error instanceof Error && error.name === "NoteRefusal";
+
 /** Whether a message is one of the owner's note requests. */
 /** Every note request's type, named one by one: the type checker refuses a new one left out. */
 const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true };

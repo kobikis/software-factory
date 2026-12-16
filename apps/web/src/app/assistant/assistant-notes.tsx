@@ -48,13 +48,13 @@ export function AssistantNotes() {
     };
   }, [search, reloads]);
 
-  const shown = (note: AssistantNote | undefined, changed = true) => { // after the form or a deleted note: focus on `note`, else on New note
+  /** Closes the form, or a deleted note, onto `note` (focus on its heading) or onto nothing (focus on New note); reloads the list when something `changed`. */
+  const closeOnto = (note: AssistantNote | undefined, changed = true) => {
     setOpen(note && { view: note, focus: true });
     if (!note) newNote.current?.focus();
     if (changed) reload();
   };
 
-  if (loaded && "error" in loaded) return <p role="alert" className="m-0 rounded-xl border border-failed/40 px-4 py-3 text-sm text-failed">Couldn&apos;t read the Assistant&apos;s notes: {loaded.error}</p>;
   return (
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
       <section aria-label="Your notes" className="flex min-w-0 flex-col gap-3">
@@ -67,6 +67,9 @@ export function AssistantNotes() {
         </form>
         {loaded === undefined ? (
           <p role="status" className="m-0 text-sm text-muted-foreground">Reading your notes…</p>
+        ) : "error" in loaded ? (
+          // The search box, New note and an open form stay: a new search, or the next reload, tries again.
+          <p role="alert" className="m-0 rounded-xl border border-failed/40 px-4 py-3 text-sm text-failed">Couldn&apos;t read the Assistant&apos;s notes: {loaded.error}</p>
         ) : (
           <>
             <p role="status" aria-label="Notes summary" className="m-0 text-sm text-muted-foreground">{loaded.total === 0 ? (search.trim() ? "No notes match." : "No notes yet.") : `${loaded.total} ${loaded.total === 1 ? "note" : "notes"}`}</p>
@@ -88,8 +91,8 @@ export function AssistantNotes() {
           </>
         )}
       </section>
-      {open && "view" in open && <NoteView key={open.view.id} note={open.view} focus={open.focus === true} onEdit={() => setOpen({ edit: open.view })} onDeleted={() => shown(undefined)} />}
-      {open && "edit" in open && <NoteForm key={open.edit?.id ?? "new"} note={open.edit} onSaved={shown} onStored={reload} onCancel={() => shown(open.edit, false)} />}
+      {open && "view" in open && <NoteView key={open.view.id} note={open.view} focus={open.focus === true} onEdit={() => setOpen({ edit: open.view })} onDeleted={() => closeOnto(undefined)} />}
+      {open && "edit" in open && <NoteForm key={open.edit?.id ?? "new"} note={open.edit} onSaved={closeOnto} onStored={reload} onCancel={() => closeOnto(open.edit, false)} />}
     </div>
   );
 }
@@ -114,16 +117,21 @@ function Attachment({ noteId, attachment }: { noteId: string; attachment: Assist
 
 function NoteView({ note, focus, onEdit, onDeleted }: { note: AssistantNote; focus: boolean; onEdit: () => void; onDeleted: () => void }) {
   const [confirming, setConfirming] = useState<boolean>(); // false after Keep, which puts focus back on Delete…
+  const [deleting, setDeleting] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const deleteButton = useRef<HTMLButtonElement>(null);
+  const confirmation = useRef<HTMLSpanElement>(null);
   useEffect(() => void (focus && heading.current?.focus()), [focus]);
-  useEffect(() => void (confirming === false && deleteButton.current?.focus()), [confirming]);
+  // Delete… goes away when pressed: focus moves to the question that replaces it, and back to Delete… after Keep.
+  useEffect(() => void (confirming ? confirmation.current?.focus() : confirming === false && deleteButton.current?.focus()), [confirming]);
   const [error, setError] = useState<string | null>(null);
   const title = note.title || "Untitled";
   async function remove() {
+    setDeleting(true);
     const reply = await askAssistant(notePath(note.id), undefined, "DELETE");
-    if (reply.ok) onDeleted();
-    else setError(reply.error);
+    if (reply.ok) return onDeleted();
+    setDeleting(false);
+    setError(reply.error);
   }
   return (
     <article aria-label={title} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
@@ -142,9 +150,9 @@ function NoteView({ note, focus, onEdit, onDeleted }: { note: AssistantNote; foc
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" onClick={onEdit}>Edit</Button>
         {confirming ? (
-          <span role="group" aria-label={`Delete “${title}”?`} className="flex items-center gap-2 text-sm">
+          <span ref={confirmation} tabIndex={-1} role="group" aria-label={`Delete “${title}”?`} className="flex items-center gap-2 text-sm outline-none">
             Delete it and its files? This can&apos;t be undone.
-            <Button size="sm" variant="destructive" onClick={() => void remove()}>Delete</Button>
+            <Button size="sm" variant="destructive" disabled={deleting} onClick={() => void remove()}>{deleting ? "Deleting…" : "Delete"}</Button>
             <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>Keep</Button>
           </span>
         ) : (
@@ -214,22 +222,16 @@ function NoteForm({ note, onSaved, onStored, onCancel }: { note: AssistantNote |
       {(kept.length > 0 || picked.length > 0) && (
         <ul aria-label="Files" className="m-0 flex list-none flex-col gap-2 p-0">
           {kept.map((attachment) => (
-            <li key={attachment.id} className="flex items-end gap-2">
-              <Label className="flex-1">
-                Caption for {attachment.name}
-                <Input value={caption(attachment)} onChange={(event) => setCaptions({ ...captions, [attachment.id]: event.target.value })} />
-              </Label>
-              <Button type="button" variant="ghost" aria-label={`Remove ${attachment.name}`} onClick={() => setRemoved([...removed, attachment.id])}>Remove</Button>
-            </li>
+            <FileRow key={attachment.id} name={attachment.name} caption={caption(attachment)} onCaption={(text) => setCaptions({ ...captions, [attachment.id]: text })} onRemove={() => setRemoved([...removed, attachment.id])} />
           ))}
           {picked.map((entry, index) => (
-            <li key={`${entry.file.name}-${index}`} className="flex items-end gap-2">
-              <Label className="flex-1">
-                Caption for {entry.file.name}
-                <Input value={entry.caption} onChange={(event) => setPicked(picked.map((other, at) => (at === index ? { ...other, caption: event.target.value } : other)))} />
-              </Label>
-              <Button type="button" variant="ghost" aria-label={`Remove ${entry.file.name}`} onClick={() => setPicked(picked.filter((_, at) => at !== index))}>Remove</Button>
-            </li>
+            <FileRow
+              key={`${entry.file.name}-${index}`}
+              name={entry.file.name}
+              caption={entry.caption}
+              onCaption={(text) => setPicked(picked.map((other, at) => (at === index ? { ...other, caption: text } : other)))}
+              onRemove={() => setPicked(picked.filter((_, at) => at !== index))}
+            />
           ))}
         </ul>
       )}
@@ -243,5 +245,18 @@ function NoteForm({ note, onSaved, onStored, onCancel }: { note: AssistantNote |
         <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </form>
+  );
+}
+
+/** One file in the form, kept or newly picked: its caption, and Remove. */
+function FileRow({ name, caption, onCaption, onRemove }: { name: string; caption: string; onCaption: (text: string) => void; onRemove: () => void }) {
+  return (
+    <li className="flex items-end gap-2">
+      <Label className="flex-1">
+        Caption for {name}
+        <Input value={caption} onChange={(event) => onCaption(event.target.value)} />
+      </Label>
+      <Button type="button" variant="ghost" aria-label={`Remove ${name}`} onClick={onRemove}>Remove</Button>
+    </li>
   );
 }

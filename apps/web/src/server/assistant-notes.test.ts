@@ -1,4 +1,5 @@
 import type { AssistantNoteAnswer, AssistantNoteAttachment, AssistantNoteRequest } from "@software-factory/foreman";
+import { NoteRefusal } from "@software-factory/assistant/protocol";
 import { describe, expect, it } from "vitest";
 import { addAttachment, attachmentResponse } from "./assistant-notes";
 
@@ -39,6 +40,16 @@ describe("an attachment's bytes", () => {
     const response = await attachmentResponse(get({ range: "bytes=100-" }), zone().ask, "n1", "a1");
     expect(response.status).toBe(416);
     expect(response.headers.get("content-range")).toBe("bytes */100");
+  });
+  it("answer 404 when the zone has no such note or file", async () => {
+    const response = await attachmentResponse(get(), async () => { throw new NoteRefusal("There's no note gone."); }, "gone", "a1");
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ ok: false, error: "There's no note gone." });
+  });
+  it("answer 503 when the Assistant isn't running, as the other note routes do", async () => {
+    const response = await attachmentResponse(get(), async () => { throw new Error("The Assistant has been stopped."); }, "n1", "a1");
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "The Assistant has been stopped." });
   });
 });
 
