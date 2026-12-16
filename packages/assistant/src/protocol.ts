@@ -189,6 +189,8 @@ export const LOOKUP_TOOLS = {
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
+  // The owner's own Assistant notes (ADR-0017 "only the owner saves an Assistant note"): their words, so not external; but private.
+  note_recall: { external: false, private: true },
   // An Order's status, as the factory tells it (spec #175): the factory's own words about the owner's work, which may be on a private repo.
   order_status: { external: false, private: true },
   // A call to one of the owner's MCP connections' On tools (ADR-0017): its answer comes from a third party's server.
@@ -315,7 +317,8 @@ export type ToAssistant =
   | RecordApprovedMcpCallMessage
   | CountUnreadMailMessage
   | AccessLogRequestMessage
-  | MemoryRequestMessage;
+  | MemoryRequestMessage
+  | NoteRequestMessage;
 
 /** The most memory entries one ListMemory may ask for: a page the owner views, never the whole store. */
 export const MEMORY_PAGE_LIMIT = 100;
@@ -353,6 +356,77 @@ export interface MemoryEntry {
   readonly failed?: true;
   readonly external: boolean;
 }
+
+/** The file types an Attachment may be, by MIME type, each with its kind. */
+export const NOTE_ATTACHMENT_TYPES = {
+  "image/png": "image",
+  "image/jpeg": "image",
+  "image/gif": "image",
+  "image/webp": "image",
+  "audio/mpeg": "audio",
+  "audio/mp4": "audio",
+  "audio/wav": "audio",
+  "audio/ogg": "audio",
+  "video/mp4": "video",
+  "video/webm": "video",
+  "video/quicktime": "video",
+} as const satisfies Record<string, AttachmentKind>;
+export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
+export type AttachmentKind = "image" | "audio" | "video";
+/** The largest Attachment a note takes: 25 MB. */
+export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** The most notes one ListNotes may ask for. */
+export const NOTE_PAGE_LIMIT = 100;
+
+/** An image, audio or video file on an Assistant note. Its bytes cross only in answer to ReadNoteAttachment. */
+export interface NoteAttachment {
+  readonly id: string;
+  /** The file's original name. */
+  readonly name: string;
+  readonly kind: AttachmentKind;
+  readonly mimeType: AttachmentMimeType;
+  /** In bytes. */
+  readonly size: number;
+  /** The owner's words about it; empty until they write some. */
+  readonly caption: string;
+}
+
+/** Something the owner saved for the Assistant to recall (GLOSSARY: Assistant note). */
+export interface AssistantNote {
+  readonly id: string;
+  readonly title: string;
+  /** Markdown. */
+  readonly body: string;
+  /** ISO-8601. */
+  readonly createdAt: string;
+  /** ISO-8601. */
+  readonly updatedAt: string;
+  readonly attachments: readonly NoteAttachment[];
+}
+
+/**
+ * The owner works on their Assistant notes (ADR-0017: only the owner saves
+ * one). The zone handles these outside any Task; no tool a runtime reaches
+ * sends them. An attachment's bytes cross as base64.
+ */
+export type NoteRequestMessage =
+  /** The newest `limit` notes, or with `search`, the best matches for its words. */
+  | { readonly type: "ListNotes"; readonly requestId: string; readonly search?: string; readonly limit: number }
+  | { readonly type: "GetNote"; readonly requestId: string; readonly noteId: string }
+  | { readonly type: "CreateNote"; readonly requestId: string; readonly title: string; readonly body: string }
+  /** Changes the title, the body and any attachment's caption (by attachment id); what is left out stays. */
+  | {
+      readonly type: "UpdateNote";
+      readonly requestId: string;
+      readonly noteId: string;
+      readonly title?: string;
+      readonly body?: string;
+      readonly captions?: { readonly [attachmentId: string]: string };
+    }
+  | { readonly type: "AddNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly name: string; readonly mimeType: string; readonly data: string }
+  | { readonly type: "RemoveNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string }
+  | { readonly type: "DeleteNote"; readonly requestId: string; readonly noteId: string }
+  | { readonly type: "ReadNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string };
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -463,6 +537,16 @@ export type FromAssistant =
   /** A forget or pause is done: how many entries were forgotten, and whether memory is paused now. */
   | { readonly type: "MemoryChanged"; readonly requestId: string; readonly forgotten: number; readonly paused: boolean }
   | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string }
+  /** A page of the owner's notes: newest first, or best match first for a search; `total` match in all. */
+  | { readonly type: "NotesListed"; readonly requestId: string; readonly notes: readonly AssistantNote[]; readonly total: number }
+  /** The note asked for, or as it is after a create, update, or an attachment added or removed. */
+  | { readonly type: "NoteAnswered"; readonly requestId: string; readonly note: AssistantNote }
+  /** A note and its files are gone; `deleted` is false when there was no such note. */
+  | { readonly type: "NoteDeleted"; readonly requestId: string; readonly deleted: boolean }
+  /** An attachment's bytes, as base64. */
+  | { readonly type: "NoteAttachmentRead"; readonly requestId: string; readonly attachment: NoteAttachment; readonly data: string }
+  /** Why a note request wasn't done: no such note or attachment, or a refused file (too large, an unsupported type, or contents that don't match it). */
+  | { readonly type: "NoteRequestFailed"; readonly requestId: string; readonly reason: string }
   /**
    * The Task's model asked for an Order's status (`order_status`): the Order's id, or its first characters,
    * or none for the latest open Order. The factory answers with OrderStatusAnswered; it only reads.
@@ -476,6 +560,8 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
   const memoryRequest = parseMemoryRequest(message as Record<string, unknown>);
   if (memoryRequest) return memoryRequest;
+  const noteRequest = parseNoteRequest(message as Record<string, unknown>);
+  if (noteRequest) return noteRequest;
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
   if (type === "OrderStatusAnswered") {
     if (typeof requestId !== "string" || requestId === "" || typeof text !== "string") return undefined;
@@ -554,6 +640,41 @@ function parseMemoryRequest({ type, requestId, search, limit, entryId, paused }:
   if (type === "ForgetMemory") return typeof entryId === "string" && entryId !== "" ? { type, requestId, entryId } : undefined;
   if (type === "ForgetAllMemory") return { type, requestId };
   if (type === "PauseMemory") return typeof paused === "boolean" ? { type, requestId, paused } : undefined;
+  return undefined;
+}
+
+const isId = (value: unknown): value is string => typeof value === "string" && value !== "" && value.length <= 200;
+
+function parseNoteRequest(message: Record<string, unknown>): NoteRequestMessage | undefined {
+  const { type, requestId, search, limit, noteId, attachmentId, title, body, captions, name, mimeType, data } = message;
+  if (!isId(requestId)) return undefined;
+  if (type === "ListNotes") {
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > NOTE_PAGE_LIMIT) return undefined;
+    if (search !== undefined && typeof search !== "string") return undefined;
+    return { type, requestId, limit, ...(search !== undefined && search.trim() !== "" && { search }) };
+  }
+  if (type === "CreateNote") return typeof title === "string" && typeof body === "string" ? { type, requestId, title, body } : undefined;
+  if (!isId(noteId)) return undefined;
+  if (type === "GetNote" || type === "DeleteNote") return { type, requestId, noteId };
+  if (type === "UpdateNote") {
+    if ((title !== undefined && typeof title !== "string") || (body !== undefined && typeof body !== "string")) return undefined;
+    let given: Record<string, string> | undefined;
+    if (captions !== undefined) {
+      if (typeof captions !== "object" || captions === null || Array.isArray(captions)) return undefined;
+      given = {};
+      for (const [id, caption] of Object.entries(captions)) {
+        if (!isId(id) || typeof caption !== "string") return undefined;
+        given[id] = caption;
+      }
+    }
+    return { type, requestId, noteId, ...(title !== undefined && { title }), ...(body !== undefined && { body }), ...(given !== undefined && { captions: given }) };
+  }
+  if (type === "AddNoteAttachment") {
+    if (typeof name !== "string" || name === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    return { type, requestId, noteId, name, mimeType, data };
+  }
+  if (!isId(attachmentId)) return undefined;
+  if (type === "RemoveNoteAttachment" || type === "ReadNoteAttachment") return { type, requestId, noteId, attachmentId };
   return undefined;
 }
 

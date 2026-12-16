@@ -23,6 +23,12 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantNewAttachment,
+  AssistantNoteAttachment,
+  AssistantNoteChange,
+  AssistantNotesPage,
+  AssistantNotesQuery,
+  AssistantNoteView,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -2159,6 +2165,21 @@ export type ScriptedMcpListing =
  * fails it or reports its Cost, and each heartbeat until the test reports
  * what it found.
  */
+/** The file types an Assistant note takes, each with its kind: a copy of the Assistant's NOTE_ATTACHMENT_TYPES, which a test holds the same. */
+export const ASSISTANT_NOTE_KINDS: Readonly<Record<string, "image" | "audio" | "video">> = {
+  "image/png": "image",
+  "image/jpeg": "image",
+  "image/gif": "image",
+  "image/webp": "image",
+  "audio/mpeg": "audio",
+  "audio/mp4": "audio",
+  "audio/wav": "audio",
+  "audio/ogg": "audio",
+  "video/mp4": "video",
+  "video/webm": "video",
+  "video/quicktime": "video",
+};
+
 export class ScriptedAssistant implements AssistantPort {
   readonly tasks: AssistantTaskRequest[] = [];
   readonly heartbeats: AssistantHeartbeatRequest[] = [];
@@ -2355,6 +2376,92 @@ export class ScriptedAssistant implements AssistantPort {
     if ("forgetEverything" in change) this.memory = [];
     if ("paused" in change) this.memoryPaused = change.paused;
     return { forgotten: before - this.memory.length, paused: this.memoryPaused };
+  }
+
+  /**
+   * The owner's notes, oldest first, and each attachment's bytes by id: tests
+   * may put notes here. Like the Assistant, it refuses a file over 25 MB or of
+   * a type a note doesn't take; it trusts the declared type, where the
+   * Assistant also checks the file's leading bytes.
+   */
+  notes: AssistantNoteView[] = [];
+  readonly noteFiles = new Map<string, Uint8Array>();
+  /** Set to make note requests fail with this reason. */
+  noteFailure: string | undefined;
+  #noteIds = 0;
+  #noteNow(): string {
+    return new Date(Date.parse("2026-12-01T09:00:00Z") + ++this.#noteIds * 60_000).toISOString();
+  }
+  #note(noteId: string): AssistantNoteView {
+    if (this.noteFailure !== undefined) throw new Error(this.noteFailure);
+    const note = this.notes.find((candidate) => candidate.id === noteId);
+    if (note === undefined) throw new Error(`There is no note ${noteId}.`);
+    return note;
+  }
+  #saveNote(note: AssistantNoteView): AssistantNoteView {
+    const changed = { ...note, updatedAt: this.#noteNow() };
+    this.notes = this.notes.map((candidate) => (candidate.id === note.id ? changed : candidate));
+    return changed;
+  }
+  async listNotes(query: AssistantNotesQuery): Promise<AssistantNotesPage> {
+    if (this.noteFailure !== undefined) throw new Error(this.noteFailure);
+    const words = (query.search ?? "").toLowerCase().split(/\s+/).filter((word) => word !== "");
+    const text = (note: AssistantNoteView) => `${note.title} ${note.body} ${note.attachments.map((attachment) => attachment.caption).join(" ")}`.toLowerCase();
+    const matching = this.notes
+      .map((note) => ({ note, score: words.filter((word) => text(note).includes(word)).length }))
+      .filter(({ score }) => words.length === 0 || score > 0)
+      .toSorted((a, b) => b.score - a.score || b.note.createdAt.localeCompare(a.note.createdAt))
+      .map(({ note }) => note);
+    return { notes: matching.slice(0, query.limit), total: matching.length };
+  }
+  async getNote(noteId: string): Promise<AssistantNoteView> {
+    return this.#note(noteId);
+  }
+  async createNote({ title, body }: { readonly title: string; readonly body: string }): Promise<AssistantNoteView> {
+    if (this.noteFailure !== undefined) throw new Error(this.noteFailure);
+    const at = this.#noteNow();
+    const note: AssistantNoteView = { id: `note-${this.#noteIds}`, title, body, createdAt: at, updatedAt: at, attachments: [] };
+    this.notes.push(note);
+    return note;
+  }
+  async updateNote(noteId: string, { title, body, captions = {} }: AssistantNoteChange): Promise<AssistantNoteView> {
+    const note = this.#note(noteId);
+    for (const id of Object.keys(captions)) if (!note.attachments.some((attachment) => attachment.id === id)) throw new Error(`The note has no attachment ${id}.`);
+    return this.#saveNote({
+      ...note,
+      ...(title !== undefined && { title }),
+      ...(body !== undefined && { body }),
+      attachments: note.attachments.map((attachment) => (Object.hasOwn(captions, attachment.id) ? { ...attachment, caption: captions[attachment.id]! } : attachment)),
+    });
+  }
+  async addNoteAttachment(noteId: string, { name, mimeType, bytes }: AssistantNewAttachment): Promise<AssistantNoteView> {
+    const note = this.#note(noteId);
+    const kind = ASSISTANT_NOTE_KINDS[mimeType];
+    if (bytes.length > 25 * 1024 * 1024) throw new Error(`${name} is too large: an attachment can be at most 25 MB.`);
+    if (kind === undefined) throw new Error(`${name} is an unsupported type (${mimeType}). Accepted types: ${Object.keys(ASSISTANT_NOTE_KINDS).join(", ")}.`);
+    const attachment: AssistantNoteAttachment = { id: `attachment-${++this.#noteIds}`, name, kind, mimeType, size: bytes.length, caption: "" };
+    this.noteFiles.set(attachment.id, Uint8Array.from(bytes));
+    return this.#saveNote({ ...note, attachments: [...note.attachments, attachment] });
+  }
+  async removeNoteAttachment(noteId: string, attachmentId: string): Promise<AssistantNoteView> {
+    const note = this.#note(noteId);
+    if (!note.attachments.some((attachment) => attachment.id === attachmentId)) throw new Error(`The note has no attachment ${attachmentId}.`);
+    this.noteFiles.delete(attachmentId);
+    return this.#saveNote({ ...note, attachments: note.attachments.filter((attachment) => attachment.id !== attachmentId) });
+  }
+  async deleteNote(noteId: string): Promise<boolean> {
+    if (this.noteFailure !== undefined) throw new Error(this.noteFailure);
+    const note = this.notes.find((candidate) => candidate.id === noteId);
+    if (note === undefined) return false;
+    this.notes = this.notes.filter((candidate) => candidate.id !== noteId);
+    for (const attachment of note.attachments) this.noteFiles.delete(attachment.id);
+    return true;
+  }
+  async readNoteAttachment(noteId: string, attachmentId: string): Promise<{ readonly attachment: AssistantNoteAttachment; readonly bytes: Uint8Array }> {
+    const attachment = this.#note(noteId).attachments.find((candidate) => candidate.id === attachmentId);
+    const bytes = this.noteFiles.get(attachmentId);
+    if (attachment === undefined || bytes === undefined) throw new Error(`The note has no attachment ${attachmentId}.`);
+    return { attachment, bytes };
   }
 
   /** Every MCP connection set the factory handed the gateway, oldest first. */

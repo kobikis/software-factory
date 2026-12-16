@@ -80,6 +80,25 @@ export interface AssistantPort {
   /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
   changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
   /**
+   * The owner's Assistant notes (GLOSSARY: Assistant note), kept in the
+   * Assistant's trust zone apart from its memory. Only the owner changes
+   * them, through these (ADR-0017); a Task only recalls them. Each crosses
+   * only in answer to the ask, and the factory keeps none of it. Each
+   * rejects with a reason the owner can read: no such note or attachment,
+   * or a refused file (over 25 MB, an unsupported type, or contents that
+   * don't match the type it says it is).
+   */
+  listNotes(query: AssistantNotesQuery): Promise<AssistantNotesPage>;
+  getNote(noteId: string): Promise<AssistantNoteView>;
+  createNote(note: { readonly title: string; readonly body: string }): Promise<AssistantNoteView>;
+  /** Changes the title, body and any attachment's caption; what is left out stays. */
+  updateNote(noteId: string, change: AssistantNoteChange): Promise<AssistantNoteView>;
+  addNoteAttachment(noteId: string, file: AssistantNewAttachment): Promise<AssistantNoteView>;
+  removeNoteAttachment(noteId: string, attachmentId: string): Promise<AssistantNoteView>;
+  /** Deletes the note and its files; resolves false when there was no such note. */
+  deleteNote(noteId: string): Promise<boolean>;
+  readNoteAttachment(noteId: string, attachmentId: string): Promise<{ readonly attachment: AssistantNoteAttachment; readonly bytes: Uint8Array }>;
+  /**
    * The owner's MCP connections (ADR-0017), whole: the Assistant gateway
    * holds them from now on. The factory sends them when it starts and again
    * on every change; the gateway gets them on its start-up line and over its
@@ -270,6 +289,57 @@ export interface AssistantMemoryChangeOutcome {
   readonly paused: boolean;
 }
 
+/** Which notes the owner is viewing: the newest `limit` (1 to 100), or with `search`, the best matches for its words. */
+export interface AssistantNotesQuery {
+  readonly search?: string;
+  readonly limit: number;
+}
+
+/** An image, audio or video file on an Assistant note (GLOSSARY: Attachment). */
+export interface AssistantNoteAttachment {
+  readonly id: string;
+  /** The file's original name. */
+  readonly name: string;
+  readonly kind: "image" | "audio" | "video";
+  readonly mimeType: string;
+  /** In bytes. */
+  readonly size: number;
+  /** The owner's words about it; empty until they write some. */
+  readonly caption: string;
+}
+
+/** One of the owner's Assistant notes, as the factory shows it and keeps none of. */
+export interface AssistantNoteView {
+  readonly id: string;
+  readonly title: string;
+  /** Markdown. */
+  readonly body: string;
+  /** ISO-8601. */
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly attachments: readonly AssistantNoteAttachment[];
+}
+
+export interface AssistantNotesPage {
+  readonly notes: readonly AssistantNoteView[];
+  /** How many notes match in all. */
+  readonly total: number;
+}
+
+export interface AssistantNoteChange {
+  readonly title?: string;
+  readonly body?: string;
+  /** New captions, by attachment id. */
+  readonly captions?: { readonly [attachmentId: string]: string };
+}
+
+/** A file the owner adds to a note, as they gave it: its name, the type it says it is, and its bytes. */
+export interface AssistantNewAttachment {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly bytes: Uint8Array;
+}
+
 /** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
 export interface AssistantMailQuery {
   readonly from?: string;
@@ -286,6 +356,8 @@ export type AssistantLookupTool =
   | "web_fetch"
   | "web_search"
   | "memory_recall"
+  /** The owner's Assistant notes. */
+  | "note_recall"
   /** An Order's status, which the factory told it (spec #175). */
   | "order_status"
   /** A call to one of the owner's MCP connections' tools (ADR-0017): `mcp` names which. */

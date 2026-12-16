@@ -6,6 +6,7 @@ import {
   type FromAssistant,
   type HeartbeatMessage,
   type MemoryRequestMessage,
+  type NoteRequestMessage,
   type StartTaskMessage,
   type TaskCost,
 } from "../protocol.ts";
@@ -14,6 +15,7 @@ import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
+import { InMemoryAssistantNotes, listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
 import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
 import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
@@ -26,6 +28,8 @@ const MAIL_COUNT_LIMIT = 50;
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
   readonly memory: AssistantMemory;
+  /** The owner's Assistant notes, apart from the memory. By default, in memory. */
+  readonly notes?: AssistantNotes;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
   /**
@@ -145,6 +149,7 @@ function mcpProposals(task: StartTaskMessage) {
 export function createAssistant({
   runtime,
   memory,
+  notes,
   github = NO_GITHUB,
   githubNotifications,
   web,
@@ -157,7 +162,15 @@ export function createAssistant({
   orderStatusTimeoutMs = ORDER_STATUS_TIMEOUT_MS,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const lookups: Lookups = { github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
+  const noteStore = notes ?? new InMemoryAssistantNotes(now);
+  const lookups: Lookups = {
+    github,
+    githubNotifications,
+    recall: (query, limit) => recall(memory, query, limit),
+    recallNotes: (query) => recallNotes(noteStore, query),
+    web,
+    callMcp: mcp,
+  };
   const watched = (context: AccessContext, extra: Partial<Lookups> = {}) => watchLookups({ ...lookups, ...extra }, accessLog, context, now);
 
   // The factory's answers to order_status, by request id: text only (protocol.ts, OrderStatusAnswered).
@@ -259,6 +272,46 @@ export function createAssistant({
     }
   }
 
+  /**
+   * The owner works on their notes (ADR-0017): outside any Task, and only from
+   * the factory. Forget and Pause memory never reach here.
+   */
+  async function onNotes(message: NoteRequestMessage): Promise<void> {
+    const { requestId } = message;
+    try {
+      switch (message.type) {
+        case "ListNotes":
+          return send({ type: "NotesListed", requestId, ...(await listNotes(noteStore, message)) });
+        case "GetNote": {
+          const note = await noteStore.get(message.noteId);
+          if (note === undefined) throw new Error(`There is no note ${message.noteId}.`);
+          return send({ type: "NoteAnswered", requestId, note });
+        }
+        case "CreateNote":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.create(message) });
+        case "UpdateNote": {
+          const { title, body, captions } = message;
+          const note = await noteStore.update(message.noteId, { ...(title !== undefined && { title }), ...(body !== undefined && { body }), ...(captions !== undefined && { captions }) });
+          return send({ type: "NoteAnswered", requestId, note });
+        }
+        case "AddNoteAttachment": {
+          const bytes = Buffer.from(message.data, "base64");
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.attach(message.noteId, { name: message.name, mimeType: message.mimeType, bytes }) });
+        }
+        case "RemoveNoteAttachment":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.detach(message.noteId, message.attachmentId) });
+        case "DeleteNote":
+          return send({ type: "NoteDeleted", requestId, deleted: await noteStore.delete(message.noteId) });
+        case "ReadNoteAttachment": {
+          const { attachment, bytes } = await noteStore.readAttachment(message.noteId, message.attachmentId);
+          return send({ type: "NoteAttachmentRead", requestId, attachment, data: Buffer.from(bytes).toString("base64") });
+        }
+      }
+    } catch (error) {
+      send({ type: "NoteRequestFailed", requestId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
   return {
     /** Handles one message from the factory. Messages cross a process boundary, so nothing about them is trusted. */
     async handle(message: unknown): Promise<void> {
@@ -270,6 +323,17 @@ export function createAssistant({
       if (task.type === "RecordApprovedMcpCall") return recordApprovedMcpCall(accessLog, task.taskId, task.call, task.outcome, now);
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
+      if (
+        task.type === "ListNotes" ||
+        task.type === "GetNote" ||
+        task.type === "CreateNote" ||
+        task.type === "UpdateNote" ||
+        task.type === "AddNoteAttachment" ||
+        task.type === "RemoveNoteAttachment" ||
+        task.type === "DeleteNote" ||
+        task.type === "ReadNoteAttachment"
+      )
+        return onNotes(task);
       if (task.type !== "StartTask") return onMemory(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
