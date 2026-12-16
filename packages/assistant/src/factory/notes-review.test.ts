@@ -18,7 +18,7 @@ async function factory() {
   const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-notes-review-"))), "assistant");
   const assistant = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } });
   closers.push(() => assistant.stop());
-  const foreman = createForeman({ ...createFakePorts(), assistant }, { reconcileEveryMs: 0 });
+  const foreman = Object.assign(createForeman({ ...createFakePorts(), assistant }, { reconcileEveryMs: 0 }), { assistant });
   await foreman.ready();
   return foreman;
 }
@@ -46,9 +46,7 @@ describe("the owner's notes, through the factory to the real Assistant", () => {
     );
   });
   it("tells a zone's refusal (no such note) apart from an Assistant that isn't running", async () => {
-    const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-notes-review-"))), "assistant");
-    const assistant = new ProcessAssistant({ dataDir, forbiddenDirs: [], env: { PATH: process.env.PATH ?? "" } });
-    closers.push(() => assistant.stop());
+    const { assistant } = await factory();
     const missing = await assistant.notes({ type: "ReadNoteAttachment", noteId: "gone", attachmentId: "a1" }).catch((error: unknown) => error);
     expect(isNoteRefusal(missing)).toBe(true);
     await assistant.stop();

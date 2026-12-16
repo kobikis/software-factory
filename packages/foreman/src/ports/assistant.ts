@@ -79,11 +79,7 @@ export interface AssistantPort {
   listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage>;
   /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
   changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
-  /**
-   * Does one of the owner's note actions (ADR-0021) in the Assistant's trust
-   * zone, starting it if need be, and resolves with its answer; rejects with
-   * the zone's reason (no such note, a refused file). Nothing is kept here.
-   */
+  /** Does one of the owner's note actions (ADR-0021) in the Assistant's zone, starting it if need be; rejects with the zone's reason. Nothing is kept here. */
   notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
   /**
    * The owner's MCP connections (ADR-0017), whole: the Assistant gateway

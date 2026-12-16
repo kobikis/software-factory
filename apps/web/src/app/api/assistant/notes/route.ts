@@ -4,11 +4,7 @@ import { jsonBody } from "@/server/json-request";
 
 export const dynamic = "force-dynamic";
 
-/**
- * A new Assistant note from the Notes tab (ADR-0021: only the owner saves
- * one): JSON `{title, body}` in, `{ok, note}` out. Files are added to it one
- * by one at its attachments route. Behind the owner's login like every `/api/*` route.
- */
+/** A new note from the Notes tab (ADR-0021: only the owner saves one): JSON `{title, body}` in, `{ok, note}` out; files go to its attachments route. */
 export async function POST(request: Request): Promise<Response> {
   const body = await jsonBody(request);
   if (body instanceof Response) return body;

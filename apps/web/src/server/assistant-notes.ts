@@ -10,11 +10,7 @@ const NO_STORE = { "Cache-Control": "no-store" };
 
 const failed = (error: string, status: number) => Response.json({ ok: false, error }, { status, headers: NO_STORE });
 
-/**
- * A note route's answer, like the memory route's: `{ok: true, …}` with what
- * the zone answered, or `{ok: false, error}` (503) with its reason, such as
- * the Assistant not running or no such note.
- */
+/** A note route's answer, like the memory route's: `{ok: true, …}` with the zone's answer, or `{ok: false, error}` (503) with its reason. */
 export async function noteReply(work: () => Promise<object>): Promise<Response> {
   try {
     return Response.json({ ok: true, ...(await work()) }, { headers: NO_STORE });
@@ -23,12 +19,7 @@ export async function noteReply(work: () => Promise<object>): Promise<Response> 
   }
 }
 
-/**
- * Adds the `file` of a multipart upload to a note, with its `caption` if
- * given. The file is checked here first (at most 25 MB, an accepted type
- * whose contents match it) and refused in the zone's words; the factory
- * keeps no copy, only passing it on.
- */
+/** Adds a multipart upload's `file` (and `caption`) to a note, checked first (25 MB, an accepted type, contents that match it); the factory keeps no copy. */
 export async function addAttachment(request: Request, ask: AskNotes, noteId: string): Promise<Response> {
   let form: FormData;
   try {
@@ -60,17 +51,12 @@ function byteRange(header: string | null, size: number): readonly [number, numbe
   return start < 0 || start > end || start >= size ? null : [start, end];
 }
 
-/**
- * An attachment's bytes, with its MIME type, read from the zone: whole, or
- * with 206 the range a `Range` header asks for, so audio and video can seek.
- * No such note or file is 404; an Assistant that isn't running, 503.
- */
+/** An attachment's bytes and MIME type from the zone: whole, or with 206 the `Range` asked for, so players can seek. 404: no such file; 503: no Assistant. */
 export async function attachmentResponse(request: Request, ask: AskNotes, noteId: string, attachmentId: string): Promise<Response> {
   let read: AssistantNoteAnswer<{ type: "ReadNoteAttachment"; noteId: string; attachmentId: string }>;
   try {
     read = await ask({ type: "ReadNoteAttachment", noteId, attachmentId });
   } catch (error) {
-    // 404 for the zone's "no such note or file"; 503, as the other note routes answer, when the Assistant can't be asked.
     return failed(error instanceof Error ? error.message : String(error), isNoteRefusal(error) ? 404 : 503);
   }
   const bytes = Buffer.from(read.data, "base64");

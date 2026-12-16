@@ -19,12 +19,7 @@ const NOTES = "/api/assistant/notes";
 const notePath = (noteId: string) => `${NOTES}/${encodeURIComponent(noteId)}`;
 const filePath = (noteId: string, attachmentId: string) => `${notePath(noteId)}/attachments/${encodeURIComponent(attachmentId)}`;
 
-/**
- * The Assistant page's Notes: the owner's Assistant notes (ADR-0021: only
- * they save one), newest first, with search; a note's text and files; and
- * creating, editing and deleting one. Each is read from the Assistant's zone
- * when shown, and the factory keeps none of it.
- */
+/** The Assistant page's Notes (ADR-0021: only the owner saves one): newest first, with search; a note's text and files; creating, editing and deleting one. Each is read from the zone when shown; the factory keeps none of it. */
 export function AssistantNotes() {
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState<Loaded>(undefined);
@@ -35,17 +30,9 @@ export function AssistantNotes() {
 
   useEffect(() => {
     let current = true;
-    const timer = setTimeout(
-      () =>
-        void askAssistant<{ notes: AssistantNote[]; total: number }>(`${NOTES}/search`, { search: search.trim() }).then((reply) => {
-          if (current) setLoaded(reply.ok ? { notes: reply.notes, total: reply.total } : { error: reply.error });
-        }),
-      250,
-    );
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
+    const read = () => askAssistant<{ notes: AssistantNote[]; total: number }>(`${NOTES}/search`, { search: search.trim() });
+    const timer = setTimeout(() => void read().then((reply) => current && setLoaded(reply.ok ? { notes: reply.notes, total: reply.total } : { error: reply.error })), 250);
+    return () => void ((current = false), clearTimeout(timer));
   }, [search, reloads]);
 
   /** Closes the form, or a deleted note, onto `note` (focus on its heading) or onto nothing (focus on New note); reloads the list when something `changed`. */
@@ -59,10 +46,7 @@ export function AssistantNotes() {
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
       <section aria-label="Your notes" className="flex min-w-0 flex-col gap-3">
         <form role="search" aria-label="Search notes" className="flex items-end gap-2" onSubmit={(event) => event.preventDefault()}>
-          <Label className="flex-1">
-            Search notes
-            <Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text or caption" />
-          </Label>
+          <Label className="flex-1">Search notes<Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text or caption" /></Label>
           <Button ref={newNote} type="button" onClick={() => setOpen({ edit: undefined })}>New note</Button>
         </form>
         {loaded === undefined ? (
@@ -76,12 +60,7 @@ export function AssistantNotes() {
             <ul aria-label="Notes" className="m-0 flex list-none flex-col gap-1.5 p-0">
               {loaded.notes.map((note) => (
                 <li key={note.id}>
-                  <button
-                    type="button"
-                    aria-current={open && "view" in open && open.view.id === note.id ? "true" : undefined}
-                    onClick={() => setOpen({ view: note })}
-                    className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary"
-                  >
+                  <button type="button" aria-current={open && "view" in open && open.view.id === note.id ? "true" : undefined} onClick={() => setOpen({ view: note })} className="flex w-full flex-col rounded-lg border border-border-subtle bg-card px-3 py-2 text-left text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current]:border-primary">
                     <span className="font-medium">{note.title || "Untitled"}</span>
                     <time dateTime={note.createdAt} className="text-xs text-muted-foreground">{new Date(note.createdAt).toLocaleString()}</time>
                   </button>
@@ -102,14 +81,10 @@ function Attachment({ noteId, attachment }: { noteId: string; attachment: Assist
   const label = attachment.caption || attachment.name;
   return (
     <figure className="m-0 flex flex-col gap-1">
-      {attachment.kind === "image" ? (
-        // A note's own file, served by the factory: never a remote image.
-        <img src={src} alt={label} className="max-h-96 max-w-full rounded-lg object-contain" />
-      ) : attachment.kind === "audio" ? (
-        <audio controls preload="metadata" src={src} aria-label={label} />
-      ) : (
-        <video controls preload="metadata" src={src} aria-label={label} className="max-h-96 max-w-full rounded-lg" />
-      )}
+      {/* A note's own file, served by the factory: never a remote image. */}
+      {attachment.kind === "image" && <img src={src} alt={label} className="max-h-96 max-w-full rounded-lg object-contain" />}
+      {attachment.kind === "audio" && <audio controls preload="metadata" src={src} aria-label={label} />}
+      {attachment.kind === "video" && <video controls preload="metadata" src={src} aria-label={label} className="max-h-96 max-w-full rounded-lg" />}
       <figcaption className="text-xs text-muted-foreground">{attachment.caption ? `${attachment.name} · ${attachment.caption}` : attachment.name}</figcaption>
     </figure>
   );
@@ -139,11 +114,7 @@ function NoteView({ note, focus, onEdit, onDeleted }: { note: AssistantNote; foc
       <Markdown source={note.body} renderLink={webLink} />
       {note.attachments.length > 0 && (
         <ul aria-label="Attachments" className="m-0 flex list-none flex-col gap-3 p-0">
-          {note.attachments.map((attachment) => (
-            <li key={attachment.id}>
-              <Attachment noteId={note.id} attachment={attachment} />
-            </li>
-          ))}
+          {note.attachments.map((attachment) => <li key={attachment.id}><Attachment noteId={note.id} attachment={attachment} /></li>)}
         </ul>
       )}
       {error && <p role="alert" className="m-0 text-sm text-failed">{error}</p>}
@@ -211,34 +182,15 @@ function NoteForm({ note, onSaved, onStored, onCancel }: { note: AssistantNote |
 
   return (
     <form aria-label={base ? `Edit “${base.title || "Untitled"}”` : "New note"} onSubmit={save} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border-subtle bg-card px-4 py-3">
-      <Label>
-        Title
-        <Input value={title} onChange={(event) => setTitle(event.target.value)} required />
-      </Label>
-      <Label>
-        Text (Markdown; links work)
-        <Textarea value={body} onChange={(event) => setBody(event.target.value)} rows={6} />
-      </Label>
+      <Label>Title<Input value={title} onChange={(event) => setTitle(event.target.value)} required /></Label>
+      <Label>Text (Markdown; links work)<Textarea value={body} onChange={(event) => setBody(event.target.value)} rows={6} /></Label>
       {(kept.length > 0 || picked.length > 0) && (
         <ul aria-label="Files" className="m-0 flex list-none flex-col gap-2 p-0">
-          {kept.map((attachment) => (
-            <FileRow key={attachment.id} name={attachment.name} caption={caption(attachment)} onCaption={(text) => setCaptions({ ...captions, [attachment.id]: text })} onRemove={() => setRemoved([...removed, attachment.id])} />
-          ))}
-          {picked.map((entry, index) => (
-            <FileRow
-              key={`${entry.file.name}-${index}`}
-              name={entry.file.name}
-              caption={entry.caption}
-              onCaption={(text) => setPicked(picked.map((other, at) => (at === index ? { ...other, caption: text } : other)))}
-              onRemove={() => setPicked(picked.filter((_, at) => at !== index))}
-            />
-          ))}
+          {kept.map((kept) => <FileRow key={kept.id} name={kept.name} caption={caption(kept)} onCaption={(text) => setCaptions({ ...captions, [kept.id]: text })} onRemove={() => setRemoved([...removed, kept.id])} />)}
+          {picked.map(({ file, caption }, index) => <FileRow key={`${file.name}-${index}`} name={file.name} caption={caption} onCaption={(text) => setPicked(picked.map((other, at) => (at === index ? { ...other, caption: text } : other)))} onRemove={() => setPicked(picked.filter((_, at) => at !== index))} />)}
         </ul>
       )}
-      <Label>
-        Add images, audio or video (up to 25 MB each)
-        <Input type="file" multiple accept="image/*,audio/*,video/*" onChange={(event) => (pick(event.target.files), (event.target.value = ""))} />
-      </Label>
+      <Label>Add images, audio or video (up to 25 MB each)<Input type="file" multiple accept="image/*,audio/*,video/*" onChange={(event) => (pick(event.target.files), (event.target.value = ""))} /></Label>
       {error && <p role="alert" className="m-0 text-sm text-failed">{error}</p>}
       <div className="flex gap-2">
         <Button type="submit" disabled={saving}>{saving ? "Saving…" : "Save note"}</Button>
@@ -252,10 +204,7 @@ function NoteForm({ note, onSaved, onStored, onCancel }: { note: AssistantNote |
 function FileRow({ name, caption, onCaption, onRemove }: { name: string; caption: string; onCaption: (text: string) => void; onRemove: () => void }) {
   return (
     <li className="flex items-end gap-2">
-      <Label className="flex-1">
-        Caption for {name}
-        <Input value={caption} onChange={(event) => onCaption(event.target.value)} />
-      </Label>
+      <Label className="flex-1">Caption for {name}<Input value={caption} onChange={(event) => onCaption(event.target.value)} /></Label>
       <Button type="button" variant="ghost" aria-label={`Remove ${name}`} onClick={onRemove}>Remove</Button>
     </li>
   );

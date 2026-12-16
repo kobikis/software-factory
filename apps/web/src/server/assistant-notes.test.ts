@@ -41,15 +41,11 @@ describe("an attachment's bytes", () => {
     expect(response.status).toBe(416);
     expect(response.headers.get("content-range")).toBe("bytes */100");
   });
-  it("answer 404 when the zone has no such note or file", async () => {
-    const response = await attachmentResponse(get(), async () => { throw new NoteRefusal("There's no note gone."); }, "gone", "a1");
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ ok: false, error: "There's no note gone." });
-  });
-  it("answer 503 when the Assistant isn't running, as the other note routes do", async () => {
-    const response = await attachmentResponse(get(), async () => { throw new Error("The Assistant has been stopped."); }, "n1", "a1");
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ ok: false, error: "The Assistant has been stopped." });
+  it("answer 404 when the zone has no such file, and 503 when the Assistant isn't running", async () => {
+    const missing = await attachmentResponse(get(), async () => { throw new NoteRefusal("There's no note gone."); }, "gone", "a1");
+    expect([missing.status, await missing.json()]).toEqual([404, { ok: false, error: "There's no note gone." }]);
+    const stopped = await attachmentResponse(get(), async () => { throw new Error("The Assistant has been stopped."); }, "n1", "a1");
+    expect([stopped.status, await stopped.json()]).toEqual([503, { ok: false, error: "The Assistant has been stopped." }]);
   });
 });
 

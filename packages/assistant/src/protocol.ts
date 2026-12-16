@@ -538,11 +538,7 @@ export type FromAssistant =
    */
   | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
 
-/**
- * Why the zone didn't do a note request (NoteRequestFailed): no such note or
- * attachment, or a refused file. Unlike an Assistant that isn't running,
- * asking again won't help.
- */
+/** Why the zone didn't do a note request (NoteRequestFailed): no such note or file, or a refused file; unlike an Assistant that isn't running. */
 export class NoteRefusal extends Error {
   override readonly name = "NoteRefusal";
 }
