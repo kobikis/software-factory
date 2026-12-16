@@ -6,6 +6,7 @@ import { PANELS } from "@/lib/panels";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { AssistantActivity } from "./assistant-activity";
 import { AssistantChat } from "./assistant-chat";
+import { AssistantNotes } from "./assistant-notes";
 import { AssistantNotices } from "./assistant-notices";
 import { AssistantReach } from "./assistant-reach";
 import { AssistantSchedules } from "./assistant-schedules";
@@ -38,6 +39,7 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
             </div>
           ),
           activity: <AssistantActivity taskId={typeof task === "string" ? task : undefined} />,
+          notes: <AssistantNotes />,
         }}
       />
     </Page>

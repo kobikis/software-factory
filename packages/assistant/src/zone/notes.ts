@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { NOTE_ATTACHMENT_MAX_BYTES, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type NoteAttachment } from "../protocol.ts";
+import { attachmentRefusal, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type NoteAttachment } from "../protocol.ts";
 import { jsonlStore } from "./jsonl-store.ts";
 import { scoreWords, wordsOf } from "./memory.ts";
 import type { RecalledNote } from "./runtime.ts";
@@ -48,8 +48,8 @@ const isAccepted = (mimeType: string): mimeType is AttachmentMimeType => (ACCEPT
 
 /** Why a note won't take this file, or undefined when it will: too large, a type it doesn't take, or contents that aren't that type. */
 export function attachmentProblem({ name, mimeType, bytes }: NewAttachment): string | undefined {
-  if (bytes.length > NOTE_ATTACHMENT_MAX_BYTES) return `${name} is too large: an attachment can be at most 25 MB.`;
-  if (!isAccepted(mimeType)) return `${name} is an unsupported type (${mimeType}). Accepted types: ${ACCEPTED.join(", ")}.`;
+  const refusal = attachmentRefusal(name, mimeType, bytes.length);
+  if (refusal !== undefined || !isAccepted(mimeType)) return refusal;
   if (!LEADING_BYTES[mimeType](bytes)) return `${name} isn't a ${mimeType} file: its contents don't match that type.`;
   return undefined;
 }

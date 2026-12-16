@@ -31,3 +31,4 @@ export { githubOAuthScopes, githubRequestHeaders } from "../gateway-protocol.ts"
 export function assistantDataDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {
   return env.ASSISTANT_DATA_DIR?.trim() || join(homedir(), ".local", "share", "software-factory", "assistant");
 }
+export { attachmentProblem } from "../zone/notes.ts";
