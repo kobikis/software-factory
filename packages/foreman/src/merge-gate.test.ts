@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
-import { CHECKS_POLL_MS, CHECKS_SETTLE_MS } from "./merge-gate.ts";
+import { CHECKS_POLL_MS, CHECKS_SETTLE_MS, CHECKS_TIMEOUT_MS } from "./merge-gate.ts";
 
 const REPO = "kobikis/example-app";
 const SCENARIOS = [
@@ -297,6 +297,144 @@ describe("The merge Gate", () => {
 
     expect(ports.repoHost.pullRequests[0]).toMatchObject({ state: "closed", closingComment: "The Order was abandoned from the UI." });
     expect(foreman.inbox()).toEqual([]);
+  });
+});
+
+describe("Approving a merge Gate whose PR fell behind main", () => {
+  /** An Order at its open Gate on a repo with CI, its PR now behind main. */
+  async function behindAtGate() {
+    const context = factory();
+    const { ports } = context;
+    const { orderId, order } = await atMergeGate(context);
+    ports.repoHost.setCi(REPO, [{ name: "test", state: "pending" }, { name: "lint", state: "pending" }]);
+    ports.repoHost.fallBehind(REPO, "1");
+    return { ...context, orderId, order, gate: gateOf(context, orderId)! };
+  }
+
+  const passing = [
+    { name: "test", state: "passed" },
+    { name: "lint", state: "passed" },
+  ] as const;
+
+  it("brings the PR up to date with main, then merges it once its Checks pass, and the Order moves on to Retro", async () => {
+    const { ports, foreman, orderId, order, gate } = await behindAtGate();
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "slack" });
+
+    expect(result).toEqual({ ok: true, orderId });
+    expect(ports.repoHost.branchUpdates).toEqual(["1"]);
+    expect(order().phase).toBe("MergeGate");
+    expect(gateOf({ foreman } as Factory, orderId)?.id).toBe(gate.id);
+    expect(order().conversation.at(-1)).toMatchObject({
+      author: "Factory",
+      text: "PR #1 was behind main, so the factory brought it up to date with main; it merges once its Checks pass.",
+      from: "slack",
+    });
+    await ports.clock.advance(CHECKS_POLL_MS);
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+
+    ports.repoHost.setChecks(REPO, "1", passing);
+    await ports.clock.advance(CHECKS_POLL_MS);
+
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+    expect(order().phase).toBe("Retro");
+    expect(foreman.inbox()).toEqual([]);
+    expect(foreman.resolvedInbox().find((resolved) => resolved.id === gate.id)?.resolution).toMatchObject({ outcome: "Approved", from: "slack" });
+    expect(order().conversation.map((message) => message.text)).toContain("PR #1 is merged into main.");
+  });
+
+  it("says which Checks failed after the update and keeps the item open; a later Approve merges once they pass", async () => {
+    const { ports, foreman, orderId, order, gate } = await behindAtGate();
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    ports.repoHost.setChecks(REPO, "1", [{ name: "test", state: "failed" }, { name: "lint", state: "passed" }]);
+    await ports.clock.advance(CHECKS_POLL_MS);
+
+    expect(order().conversation.at(-1)!.text).toBe(
+      "PR #1's Checks failed after it was brought up to date with main: test. It isn't merged: Approve again once they pass, or Reject.",
+    );
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    expect(gateOf({ foreman } as Factory, orderId)?.id).toBe(gate.id);
+
+    ports.repoHost.setChecks(REPO, "1", passing);
+    const again = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    expect(again).toEqual({ ok: true, orderId });
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+    expect(order().phase).toBe("Retro");
+  });
+
+  it("says so when the Checks are still pending at the timeout", async () => {
+    const { ports, foreman, order, gate } = await behindAtGate();
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    ports.repoHost.setChecks(REPO, "1", [{ name: "test", state: "passed" }, { name: "lint", state: "pending" }]);
+    await ports.clock.advance(CHECKS_TIMEOUT_MS + CHECKS_POLL_MS);
+
+    expect(order().conversation.at(-1)!.text).toBe(
+      "PR #1's Checks were still pending 60 minutes after it was brought up to date with main (lint). It isn't merged: Approve again once they pass, or Reject.",
+    );
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    // The wait is over: Approve is no longer refused.
+    ports.repoHost.setChecks(REPO, "1", passing);
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" })).toMatchObject({ ok: true });
+    expect(order().phase).toBe("Retro");
+  });
+
+  it("returns the approval error, keeping the item open, when the PR can't be brought up to date", async () => {
+    const { ports, foreman, orderId, order, gate } = await behindAtGate();
+    ports.repoHost.refuseUpdate(REPO, "1", "merge conflict between base and head");
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    expect(result).toEqual({ ok: false, error: "Couldn't merge PR #1: it is behind main and couldn't be brought up to date with it: merge conflict between base and head" });
+    expect(order().phase).toBe("MergeGate");
+    expect(gateOf({ foreman } as Factory, orderId)?.id).toBe(gate.id);
+  });
+
+  it("refuses Approve while it waits; Reject still sends the Order back and stops the wait", async () => {
+    const { ports, foreman, orderId, order, gate } = await behindAtGate();
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "slack" })).toEqual({
+      ok: false,
+      error: "PR #1 was brought up to date with main and merges once its Checks pass; Reject to stop it.",
+    });
+
+    const rejected = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "reject", comment: "Add a shortcut.", backTo: "Grilling", from: "ui" });
+    expect(rejected).toEqual({ ok: true, orderId });
+    ports.repoHost.setChecks(REPO, "1", passing);
+    await ports.clock.advance(CHECKS_POLL_MS * 3);
+
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    expect(order().phase).toBe("Grilling");
+  });
+
+  it("brings the PR up to date again when main moved again, and gives up after 3 updates", async () => {
+    const { ports, foreman, order, gate } = await behindAtGate();
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    for (const updates of [1, 2, 3]) {
+      expect(ports.repoHost.branchUpdates).toHaveLength(updates);
+      // Main moves again before the Checks finish.
+      ports.repoHost.fallBehind(REPO, "1");
+      ports.repoHost.setChecks(REPO, "1", passing);
+      await ports.clock.advance(CHECKS_POLL_MS);
+    }
+
+    expect(ports.repoHost.branchUpdates).toEqual(["1", "1", "1"]);
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    expect(order().phase).toBe("MergeGate");
+    expect(order().conversation.at(-1)!.text).toBe(
+      "Couldn't merge PR #1: it was behind main again after the factory brought it up to date 3 times, so the factory stopped trying. It isn't merged: Approve again to try once more, or Reject.",
+    );
+
+    // A fresh Approve starts over.
+    const again = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    expect(again).toMatchObject({ ok: true });
+    expect(ports.repoHost.branchUpdates).toHaveLength(4);
+    ports.repoHost.setChecks(REPO, "1", passing);
+    await ports.clock.advance(CHECKS_POLL_MS);
+    expect(order().phase).toBe("Retro");
   });
 });
 

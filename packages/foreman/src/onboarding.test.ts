@@ -12,6 +12,7 @@ import {
   InMemoryEventLog,
   ScriptedAssistant,
 } from "./fakes/index.ts";
+import { CHECKS_POLL_MS, CHECKS_SETTLE_MS } from "./merge-gate.ts";
 
 const NEW_REPO = "kobikis/new-app";
 
@@ -364,6 +365,89 @@ describe("approving an Onboarding", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
     expect(order(orderId).phase).toBe("Grilling");
     expect(await ports.brainStore.read("repos/kobikis/new-app.md")).toContain("## Onboarding");
+  });
+});
+
+describe("approving an Onboarding whose PR fell behind main", () => {
+  it("brings the PR up to date with main, waits for its Checks on the new head, then merges it and goes on to grilling", async () => {
+    const { ports, foreman, item, orderId, order } = await onboardingAwaitingApproval();
+    ports.repoHost.reportHeads(NEW_REPO);
+    ports.repoHost.setCi(NEW_REPO, [{ name: "test", state: "pending" }]);
+    ports.repoHost.fallBehind(NEW_REPO, "1");
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "slack" });
+
+    expect(result).toEqual({ ok: true, orderId });
+    expect(ports.repoHost.branchUpdates).toEqual(["1"]);
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    expect(foreman.inbox().map((open) => open.id)).toEqual([item.id]);
+    expect(order(orderId).conversation.at(-1)).toMatchObject({
+      author: "Factory",
+      text: "PR #1 was behind main, so the factory brought it up to date with main; it merges once its Checks pass.",
+    });
+
+    ports.repoHost.setChecks(NEW_REPO, "1", [{ name: "test", state: "passed" }]);
+    // The new head's Checks pass at once, but a host that registers CI late gets its settle window first.
+    await ports.clock.advance(CHECKS_POLL_MS);
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    await ports.clock.advance(CHECKS_SETTLE_MS);
+
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+    expect(foreman.inbox()).toEqual([]);
+    expect(foreman.resolvedInbox().find((resolved) => resolved.id === item.id)?.resolution).toMatchObject({ outcome: "Approved", from: "slack" });
+    expect(order(orderId).phase).toBe("Grilling");
+    expect(await ports.brainStore.read("repos/kobikis/new-app.md")).toContain("## Onboarding");
+  });
+
+  it("doesn't trust Checks read on the head from before the update", async () => {
+    const { ports, foreman, item, order, orderId } = await onboardingAwaitingApproval();
+    ports.repoHost.reportHeads(NEW_REPO);
+    ports.repoHost.setChecks(NEW_REPO, "1", [{ name: "test", state: "passed" }], "head-before-the-update");
+    ports.repoHost.fallBehind(NEW_REPO, "1");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    // The host hasn't caught up with the update: it still reads passing Checks on the old head.
+    ports.repoHost.setChecks(NEW_REPO, "1", [{ name: "test", state: "passed" }], "head-before-the-update");
+    await ports.clock.advance(CHECKS_SETTLE_MS + CHECKS_POLL_MS);
+    expect(order(orderId).phase).toBe("Onboarding");
+
+    ports.repoHost.setChecks(NEW_REPO, "1", [{ name: "test", state: "passed" }]);
+    await ports.clock.advance(CHECKS_POLL_MS);
+    expect(order(orderId).phase).toBe("Grilling");
+  });
+
+  it("returns the approval error, keeping the item open, when the PR can't be brought up to date", async () => {
+    const { ports, foreman, item, orderId, order } = await onboardingAwaitingApproval();
+    ports.repoHost.fallBehind(NEW_REPO, "1");
+    ports.repoHost.refuseUpdate(NEW_REPO, "1", "merge conflict between base and head");
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "Couldn't merge the Onboarding PR #1: it is behind main and couldn't be brought up to date with it: merge conflict between base and head",
+    });
+    expect(foreman.inbox().map((open) => open.id)).toEqual([item.id]);
+    expect(order(orderId).phase).toBe("Onboarding");
+  });
+
+  it("refuses Approve while it waits for the Checks; Reject still rejects and stops the wait", async () => {
+    const { ports, foreman, item, orderId, order } = await onboardingAwaitingApproval();
+    ports.repoHost.setCi(NEW_REPO, [{ name: "test", state: "pending" }]);
+    ports.repoHost.fallBehind(NEW_REPO, "1");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    const again = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "slack" });
+    expect(again).toEqual({ ok: false, error: "PR #1 was brought up to date with main and merges once its Checks pass; Reject to stop it." });
+    expect(ports.repoHost.branchUpdates).toEqual(["1"]);
+
+    const rejected = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "reject", comment: "Not like this.", from: "ui" });
+    expect(rejected).toEqual({ ok: true, orderId });
+    ports.repoHost.setChecks(NEW_REPO, "1", [{ name: "test", state: "passed" }]);
+    await ports.clock.advance(CHECKS_POLL_MS * 2);
+
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("closed");
+    expect(order(orderId).phase).toBe("Onboarding");
   });
 });
 

@@ -26,10 +26,20 @@ export interface RepoHost {
   proposeBranch(input: ProposedBranch): Promise<RepoPullRequest>;
   /**
    * Merges the pull request into the default branch. One already merged is
-   * left as it is; one that can't merge rejects. A Delivered branch always
-   * rejects: only the owner merges it.
+   * left as it is; one that can't merge rejects. One behind its base branch,
+   * on a host that requires it up to date first (GitHub's "Require branches
+   * to be up to date before merging"), rejects with a PullRequestBehindError.
+   * A Delivered branch always rejects: only the owner merges it.
    */
   mergePullRequest(targetRepo: string, number: string): Promise<void>;
+  /**
+   * Brings the pull request's branch up to date with the default branch, as
+   * GitHub's "Update branch" does: the default branch is merged into it, so
+   * it gets a new head and its Checks run again. Rejects when it can't, e.g.
+   * for a merge conflict. A Delivered branch always rejects: only the owner
+   * merges into it or from it.
+   */
+  updatePullRequestBranch(targetRepo: string, number: string): Promise<void>;
   /**
    * True once the pull request's changes are on the default branch: merged on
    * the host, or, for a Delivered branch, its head reachable from the owner's
@@ -174,3 +184,19 @@ export interface Check {
 }
 
 export type CheckState = "pending" | "passed" | "failed";
+
+/**
+ * The pull request is behind its base branch, and the host requires it up to
+ * date before it merges. `updatePullRequestBranch` brings it up to date.
+ */
+export class PullRequestBehindError extends Error {
+  override readonly name = "PullRequestBehindError";
+  constructor(message = "the head branch is not up to date with the base branch") {
+    super(message);
+  }
+}
+
+/** True for a PullRequestBehindError, also one thrown by another copy of this package. */
+export function isPullRequestBehind(error: unknown): boolean {
+  return error instanceof PullRequestBehindError || (error instanceof Error && error.name === "PullRequestBehindError");
+}

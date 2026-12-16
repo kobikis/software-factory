@@ -1,3 +1,4 @@
+import { PullRequestBehindError } from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
 import { GitHubRepoHost, type GitExec } from "./index.ts";
 import { FakeGitHub } from "./fake-github.ts";
@@ -123,6 +124,58 @@ describe("GitHubRepoHost", () => {
     github.refuseMerge(1, "merge conflicts");
 
     await expect(host.mergePullRequest(REPO, "1")).rejects.toThrow(/merge conflicts/);
+  });
+
+  it("says a PR is behind main, without trying to merge it, when GitHub reports it BEHIND", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    github.fallBehind(1);
+
+    const merging = host.mergePullRequest(REPO, "1");
+
+    await expect(merging).rejects.toBeInstanceOf(PullRequestBehindError);
+    await expect(merging).rejects.toThrow(/not up to date with the base branch/);
+    expect(github.pull(1)?.state).toBe("open");
+  });
+
+  it("says a PR is behind main when gh's merge fails because the head branch is not up to date", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    // GitHub hadn't worked out the merge state yet when asked, so only the merge says.
+    github.refuseMerge(1, "the head branch is not up to date with the base branch.");
+
+    await expect(host.mergePullRequest(REPO, "1")).rejects.toBeInstanceOf(PullRequestBehindError);
+  });
+
+  it("brings a PR up to date with its base branch with gh pr update-branch", async () => {
+    const { github, host } = setup();
+    const calls: (readonly string[])[] = [];
+    const recording = new GitHubRepoHost({
+      gh: (args, options) => {
+        calls.push(args);
+        return github.gh(args, options);
+      },
+      repoDir: async () => CLONE,
+    });
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    github.fallBehind(1);
+    const before = github.pull(1)!.headRefOid;
+
+    await recording.updatePullRequestBranch(REPO, "1");
+
+    expect(calls).toEqual([["pr", "update-branch", "1", "--repo", REPO]]);
+    expect(github.pull(1)!.headRefOid).not.toBe(before);
+    await recording.mergePullRequest(REPO, "1");
+    expect(github.pull(1)?.state).toBe("merged");
+  });
+
+  it("rejects with GitHub's reason when the PR can't be brought up to date", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    github.fallBehind(1);
+    github.refuseUpdate(1, "merge conflict between base and head");
+
+    await expect(host.updatePullRequestBranch(REPO, "1")).rejects.toThrow(/merge conflict between base and head/);
   });
 
   it("reads a PR's Checks from its status rollup, both check runs and commit statuses", async () => {

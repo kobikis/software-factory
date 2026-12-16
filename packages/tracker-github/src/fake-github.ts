@@ -47,6 +47,8 @@ interface FakePull {
   size: { additions: number; deletions: number; changed_files: number };
   /** The commit on the default branch it merged as, once merged (`gh pr view --json mergeCommit`). */
   mergeCommit?: string;
+  /** As `gh pr view --json mergeStateStatus` gives it: BEHIND while main moved past it on a branch that requires it up to date. */
+  mergeStateStatus: string;
 }
 
 /** A commit's Checks as the REST API gives them: its check runs and its commit statuses. */
@@ -66,6 +68,8 @@ export class FakeGitHub {
   readonly #files = new Map<string, string>();
   /** Pull requests GitHub refuses to merge, with why. */
   readonly #unmergeable = new Map<number, string>();
+  /** Pull requests `gh pr update-branch` fails for, with why. */
+  readonly #updateRefusals = new Map<number, string>();
   /** The Checks on each commit, by sha, as the REST API reports them. */
   readonly #commitChecks = new Map<string, FakeCommitChecks>();
   #nextNumber = 1;
@@ -83,6 +87,22 @@ export class FakeGitHub {
   /** Makes GitHub refuse to merge the pull request, e.g. for a conflict. */
   refuseMerge(number: number, reason: string): void {
     this.#unmergeable.set(number, reason);
+  }
+
+  /**
+   * Main moved past the pull request, and main requires branches up to date
+   * before merging: GitHub reports it BEHIND and won't merge it until
+   * `gh pr update-branch` brings it up to date.
+   */
+  fallBehind(number: number): void {
+    const pull = this.#pulls.get(number);
+    if (!pull) throw new Error(`No pull request #${number}`);
+    pull.mergeStateStatus = "BEHIND";
+  }
+
+  /** Makes `gh pr update-branch` fail for the pull request, e.g. for a merge conflict. */
+  refuseUpdate(number: number, reason: string): void {
+    this.#updateRefusals.set(number, reason);
   }
 
   /** Sets the Checks GitHub reports on the pull request's head commit. */
@@ -140,6 +160,7 @@ export class FakeGitHub {
     if (group === "pr" && verb === "list") return this.#prList(command);
     if (group === "pr" && verb === "view") return this.#prView(command);
     if (group === "pr" && verb === "merge") return this.#prMerge(command);
+    if (group === "pr" && verb === "update-branch") return this.#prUpdateBranch(command);
     if (group === "pr" && verb === "close") return this.#prClose(command);
     return fail(`FakeGitHub does not understand: gh ${args.join(" ")}`);
   };
@@ -234,9 +255,24 @@ export class FakeGitHub {
     if (pull.state === "closed") return fail(`X Pull request ${this.#repo}#${number} is closed`);
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
+    if (pull.mergeStateStatus === "BEHIND") {
+      return fail(`X Pull request ${this.#repo}#${number} is not mergeable: the head branch is not up to date with the base branch.`);
+    }
     pull.state = "merged";
     pull.mergeCommit = createHash("sha1").update(`${this.#repo}#${number} merged`).digest("hex");
     return ok(`✓ Merged pull request ${this.#repo}#${number}`, false);
+  }
+
+  /** Merges the base branch into the pull request's branch: a new head commit, no longer behind. */
+  #prUpdateBranch(command: Command): GhResult {
+    const number = Number(command.positional[2]);
+    const pull = this.#pulls.get(number);
+    if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
+    const refusal = this.#updateRefusals.get(number);
+    if (refusal !== undefined) return fail(`X Cannot update PR branch due to conflicts: ${refusal}`);
+    pull.headRefOid = createHash("sha1").update(`${pull.headRefOid} updated`).digest("hex");
+    pull.mergeStateStatus = "CLEAN";
+    return ok(`✓ PR branch updated`, false);
   }
 
   #prClose(command: Command): GhResult {
@@ -304,6 +340,7 @@ export class FakeGitHub {
         state: "open",
         comments: [],
         headRefOid: "0".repeat(40),
+        mergeStateStatus: "CLEAN",
         statusCheckRollup: [],
         size: { additions: 0, deletions: 0, changed_files: 0 },
       };
@@ -438,6 +475,7 @@ export class FakeGitHub {
       headRefOid: pull.headRefOid,
       statusCheckRollup: pull.statusCheckRollup,
       mergeCommit: pull.mergeCommit === undefined ? null : { oid: pull.mergeCommit },
+      mergeStateStatus: pull.mergeStateStatus,
     };
   }
 

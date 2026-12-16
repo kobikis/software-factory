@@ -261,6 +261,7 @@ export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, timeLimitWords, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
+export { isPullRequestBehind, PullRequestBehindError } from "./ports/repo-host.ts";
 export { BASE_IMAGE_REPOSITORY, isShortFormDockerfile, ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_DOCKERFILE_PATH, SANDBOX_BUILD_LOG_LINES, SANDBOX_BUILD_TIMEOUT_MS, shortFormProblem } from "./ports/sandbox-images.ts";
 export {
   assertConnectionSecretName,
