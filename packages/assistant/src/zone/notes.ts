@@ -1,12 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  NOTE_ATTACHMENT_MAX_BYTES,
-  NOTE_ATTACHMENT_TYPES,
-  type AssistantNote,
-  type AttachmentMimeType,
-  type NoteAttachment,
-} from "../protocol.ts";
+import { NOTE_ATTACHMENT_MAX_BYTES, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type NoteAttachment } from "../protocol.ts";
 import { scoreWords, wordsOf } from "./memory.ts";
 
 /** A note's new title, body and captions (by attachment id); what is left out stays. */
@@ -25,7 +19,6 @@ export interface NewAttachment {
 }
 
 const ACCEPTED = Object.keys(NOTE_ATTACHMENT_TYPES) as AttachmentMimeType[];
-
 const startsWith = (bytes: Uint8Array, at: number, expected: readonly number[] | string) => {
   const want = typeof expected === "string" ? [...expected].map((char) => char.charCodeAt(0)) : expected;
   return bytes.length >= at + want.length && want.every((byte, index) => bytes[at + index] === byte);
@@ -49,7 +42,6 @@ const LEADING_BYTES: Record<AttachmentMimeType, (bytes: Uint8Array) => boolean> 
   // Older QuickTime files start straight with a movie atom.
   "video/quicktime": (bytes) => isoMedia(bytes) || ["moov", "mdat", "wide"].some((atom) => startsWith(bytes, 4, atom)),
 };
-
 const isAccepted = (mimeType: string): mimeType is AttachmentMimeType => (ACCEPTED as string[]).includes(mimeType);
 
 /** Why a note won't take this file, or undefined when it will: too large, a type it doesn't take, or contents that aren't that type. */
@@ -62,7 +54,6 @@ export function attachmentProblem({ name, mimeType, bytes }: NewAttachment): str
 
 const noSuchNote = (noteId: string) => new Error(`There is no note ${noteId}.`);
 const noSuchAttachment = (attachmentId: string) => new Error(`The note has no attachment ${attachmentId}.`);
-
 /** The text a note is matched by: its title, body and every caption. */
 const searchable = (note: AssistantNote) => `${note.title} ${note.body} ${note.attachments.map((attachment) => attachment.caption).join(" ")}`;
 
@@ -82,10 +73,7 @@ export async function recallNotes(notes: AssistantNotes, query: string): Promise
 }
 
 /** The page of notes the owner views: newest first, or with search words, best match first. */
-export async function listNotes(
-  notes: AssistantNotes,
-  { search, limit }: { readonly search?: string | undefined; readonly limit: number },
-): Promise<{ notes: readonly AssistantNote[]; total: number }> {
+export async function listNotes(notes: AssistantNotes, { search, limit }: { readonly search?: string | undefined; readonly limit: number }): Promise<{ notes: readonly AssistantNote[]; total: number }> {
   const all = await notes.all();
   const matching = wordsOf(search ?? "").length === 0 ? all.toReversed().sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : matchNotes(all, search!);
   return { notes: matching.slice(0, limit), total: matching.length };
@@ -168,7 +156,7 @@ export class FileAssistantNotes {
       if (note === undefined) throw noSuchNote(noteId);
       const attachment = note.attachments.find((candidate) => candidate.id === attachmentId);
       if (attachment === undefined) throw noSuchAttachment(attachmentId);
-      return { attachment, bytes: await this.#readFile(attachmentId) };
+      return { attachment, bytes: new Uint8Array(await readFile(this.#file(attachmentId))) };
     });
   }
   #changing(noteId: string, change: (note: AssistantNote) => Promise<AssistantNote>): Promise<AssistantNote> {
@@ -207,10 +195,5 @@ export class FileAssistantNotes {
     await mkdir(join(this.#dir, "files"), { recursive: true, mode: 0o700 });
     await writeFile(this.#file(id), bytes, { mode: 0o600 });
   }
-  async #readFile(id: string): Promise<Uint8Array> {
-    return new Uint8Array(await readFile(this.#file(id)));
-  }
-  #removeFile(id: string): Promise<void> {
-    return rm(this.#file(id), { force: true });
-  }
+  #removeFile = (id: string): Promise<void> => rm(this.#file(id), { force: true });
 }

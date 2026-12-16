@@ -49,15 +49,8 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
   it("creates a note, then gets it back with its times and no attachments", async () => {
     const { ask, noteFrom } = zoneWith();
     const created = await noteFrom({ type: "CreateNote", title: "Wi-Fi at the cabin", body: "Network **cabin-5g**, password on the fridge." });
-
-    expect(created).toEqual({
-      id: expect.any(String),
-      title: "Wi-Fi at the cabin",
-      body: "Network **cabin-5g**, password on the fridge.",
-      createdAt: "2026-12-01T09:01:00.000Z",
-      updatedAt: "2026-12-01T09:01:00.000Z",
-      attachments: [],
-    });
+    const at = "2026-12-01T09:01:00.000Z";
+    expect(created).toEqual({ id: expect.any(String), title: "Wi-Fi at the cabin", body: "Network **cabin-5g**, password on the fridge.", createdAt: at, updatedAt: at, attachments: [] });
     expect(await ask({ type: "GetNote", noteId: created.id })).toEqual({ type: "NoteAnswered", requestId: expect.any(String), note: created });
   });
 
@@ -66,7 +59,6 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     await noteFrom({ type: "CreateNote", title: "First", body: "" });
     await noteFrom({ type: "CreateNote", title: "Second", body: "" });
     await noteFrom({ type: "CreateNote", title: "Third", body: "" });
-
     const listed = await ask({ type: "ListNotes", limit: 2 });
     expect(listed).toMatchObject({ type: "NotesListed", total: 3 });
     expect(listed.type === "NotesListed" && listed.notes.map((note) => note.title)).toEqual(["Third", "Second"]);
@@ -77,15 +69,8 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     const note = await noteFrom({ type: "CreateNote", title: "Garden", body: "Tomatoes" });
     const withPhoto = await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "bed.png", mimeType: "image/png", data: base64(PNG) });
     const photo = withPhoto.attachments[0]!;
-
     const updated = await noteFrom({ type: "UpdateNote", noteId: note.id, body: "Tomatoes and basil", captions: { [photo.id]: "The raised bed in June" } });
-
-    expect(updated).toEqual({
-      ...note,
-      body: "Tomatoes and basil",
-      updatedAt: "2026-12-01T09:03:00.000Z",
-      attachments: [{ ...photo, caption: "The raised bed in June" }],
-    });
+    expect(updated).toEqual({ ...note, body: "Tomatoes and basil", updatedAt: "2026-12-01T09:03:00.000Z", attachments: [{ ...photo, caption: "The raised bed in June" }] });
   });
 
   it("adds attachments of each kind, with an empty caption, and reads their bytes back", async () => {
@@ -93,15 +78,11 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     const note = await noteFrom({ type: "CreateNote", title: "Trip", body: "" });
     await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "map.png", mimeType: "image/png", data: base64(PNG) });
     const both = await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "memo.ogg", mimeType: "audio/ogg", data: base64(OGG) });
-
-    expect(both.attachments).toEqual([
-      { id: expect.any(String), name: "map.png", kind: "image", mimeType: "image/png", size: PNG.length, caption: "" },
-      { id: expect.any(String), name: "memo.ogg", kind: "audio", mimeType: "audio/ogg", size: OGG.length, caption: "" },
-    ]);
+    const id = expect.any(String);
+    expect(both.attachments).toEqual([{ id, name: "map.png", kind: "image", mimeType: "image/png", size: PNG.length, caption: "" }, { id, name: "memo.ogg", kind: "audio", mimeType: "audio/ogg", size: OGG.length, caption: "" }]);
     const read = await ask({ type: "ReadNoteAttachment", noteId: note.id, attachmentId: both.attachments[1]!.id });
     expect(read).toEqual({ type: "NoteAttachmentRead", requestId: expect.any(String), attachment: both.attachments[1], data: base64(OGG) });
   });
-
 });
 
 describe("notes kept in the Assistant's data folder", () => {
@@ -117,13 +98,10 @@ describe("notes kept in the Assistant's data folder", () => {
     const goneWith = await noteFrom({ type: "AddNoteAttachment", noteId: gone.id, name: "c.ogg", mimeType: "audio/ogg", data: base64(OGG) });
     const files = () => readdirSync(join(dir, "files")).toSorted();
     expect(files()).toHaveLength(3);
-
     expect(await ask({ type: "DeleteNote", noteId: gone.id })).toMatchObject({ type: "NoteDeleted", deleted: true });
-
     expect(await ask({ type: "GetNote", noteId: gone.id })).toMatchObject({ type: "NoteRequestFailed", reason: `There is no note ${gone.id}.` });
     expect(files()).toEqual([keptWith.attachments[0]!.id]);
     for (const attachment of goneWith.attachments) expect(existsSync(join(dir, "files", attachment.id))).toBe(false);
-
     expect((await noteFrom({ type: "RemoveNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id })).attachments).toEqual([]);
     expect(files()).toEqual([]);
     expect(await ask({ type: "ReadNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id })).toMatchObject({ type: "NoteRequestFailed" });
@@ -142,14 +120,12 @@ describe("files a note refuses", () => {
   it("refuses a file over 25 MB, saying it is too large", async () => {
     const big = Buffer.concat([PNG, Buffer.alloc(NOTE_ATTACHMENT_MAX_BYTES + 1 - PNG.length)]);
     const { answer, attachments } = await attaching("huge.png", "image/png", big);
-
     expect(answer).toEqual({ type: "NoteRequestFailed", requestId: expect.any(String), reason: "huge.png is too large: an attachment can be at most 25 MB." });
     expect(attachments).toEqual([]);
   });
 
   it("refuses an unsupported type, listing the accepted ones", async () => {
     const { answer, attachments } = await attaching("notes.pdf", "application/pdf", Buffer.from("%PDF-1.7"));
-
     expect(answer).toMatchObject({ type: "NoteRequestFailed" });
     const reason = answer.type === "NoteRequestFailed" ? answer.reason : "";
     expect(reason).toMatch(/^notes\.pdf is an unsupported type \(application\/pdf\)\. Accepted types: /);
@@ -159,7 +135,6 @@ describe("files a note refuses", () => {
 
   it("refuses a file whose leading bytes don't match its declared type", async () => {
     const { answer, attachments } = await attaching("photo.png", "image/png", Buffer.from("#!/bin/sh\necho hi\n"));
-
     expect(answer).toEqual({ type: "NoteRequestFailed", requestId: expect.any(String), reason: "photo.png isn't a image/png file: its contents don't match that type." });
     expect(attachments).toEqual([]);
   });
@@ -172,11 +147,9 @@ describe("notes and the owner's memory controls", () => {
     await zone.handle({ type: "StartTask", taskId: "t1", text: "TOML parsers" });
     const note = await noteFrom({ type: "CreateNote", title: "Keep me", body: "Body" });
     const withFile = await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "a.png", mimeType: "image/png", data: base64(PNG) });
-
     expect(await ask({ type: "ForgetMemory", entryId: "task:t1" })).toMatchObject({ type: "MemoryChanged", forgotten: 1 });
     expect(await ask({ type: "ForgetAllMemory" })).toMatchObject({ type: "MemoryChanged" });
     expect(await ask({ type: "PauseMemory", paused: true })).toMatchObject({ type: "MemoryChanged", paused: true });
-
     expect(await noteFrom({ type: "GetNote", noteId: note.id })).toEqual(withFile);
     expect(readdirSync(join(dir, "files"))).toEqual([withFile.attachments[0]!.id]);
     expect(await ask({ type: "ReadNoteAttachment", noteId: note.id, attachmentId: withFile.attachments[0]!.id })).toMatchObject({ data: base64(PNG) });

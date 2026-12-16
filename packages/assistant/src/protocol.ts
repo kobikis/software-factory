@@ -359,17 +359,9 @@ export interface MemoryEntry {
 
 /** The file types an Attachment may be, by MIME type, each with its kind. */
 export const NOTE_ATTACHMENT_TYPES = {
-  "image/png": "image",
-  "image/jpeg": "image",
-  "image/gif": "image",
-  "image/webp": "image",
-  "audio/mpeg": "audio",
-  "audio/mp4": "audio",
-  "audio/wav": "audio",
-  "audio/ogg": "audio",
-  "video/mp4": "video",
-  "video/webm": "video",
-  "video/quicktime": "video",
+  ...{ "image/png": "image", "image/jpeg": "image", "image/gif": "image", "image/webp": "image" },
+  ...{ "audio/mpeg": "audio", "audio/mp4": "audio", "audio/wav": "audio", "audio/ogg": "audio" },
+  ...{ "video/mp4": "video", "video/webm": "video", "video/quicktime": "video" },
 } as const satisfies Record<string, AttachmentKind>;
 export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
 export type AttachmentKind = "image" | "audio" | "video";
@@ -377,7 +369,6 @@ export type AttachmentKind = "image" | "audio" | "video";
 export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 /** The most notes one ListNotes may ask for. */
 export const NOTE_PAGE_LIMIT = 100;
-
 /** An image, audio or video file on an Assistant note. Its bytes cross only in answer to ReadNoteAttachment. */
 export interface NoteAttachment {
   readonly id: string;
@@ -389,7 +380,6 @@ export interface NoteAttachment {
   /** Empty until the owner writes one. */
   readonly caption: string;
 }
-
 /** Something the owner saved for the Assistant to recall (GLOSSARY: Assistant note). */
 export interface AssistantNote {
   readonly id: string;
@@ -400,7 +390,6 @@ export interface AssistantNote {
   readonly updatedAt: string;
   readonly attachments: readonly NoteAttachment[];
 }
-
 /**
  * The owner works on their Assistant notes (ADR-0017: only the owner saves
  * one). The zone handles these outside any Task; no tool a runtime reaches
@@ -412,14 +401,7 @@ export type NoteRequestMessage =
   | { readonly type: "GetNote"; readonly requestId: string; readonly noteId: string }
   | { readonly type: "CreateNote"; readonly requestId: string; readonly title: string; readonly body: string }
   /** Changes the title, the body and any attachment's caption (by attachment id); what is left out stays. */
-  | {
-      readonly type: "UpdateNote";
-      readonly requestId: string;
-      readonly noteId: string;
-      readonly title?: string;
-      readonly body?: string;
-      readonly captions?: { readonly [attachmentId: string]: string };
-    }
+  | { readonly type: "UpdateNote"; readonly requestId: string; readonly noteId: string; readonly title?: string; readonly body?: string; readonly captions?: { readonly [attachmentId: string]: string } }
   | { readonly type: "AddNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly name: string; readonly mimeType: string; readonly data: string }
   | { readonly type: "RemoveNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string }
   | { readonly type: "DeleteNote"; readonly requestId: string; readonly noteId: string }
