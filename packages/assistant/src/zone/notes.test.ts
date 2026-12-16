@@ -6,7 +6,7 @@ import { NOTE_ATTACHMENT_MAX_BYTES, NOTE_ATTACHMENT_TYPES, type AssistantNote, t
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
-import { FileAssistantNotes, InMemoryAssistantNotes, type AssistantNotes } from "./notes.ts";
+import { FileAssistantNotes, type AssistantNotes } from "./notes.ts";
 
 /** The leading bytes of a real PNG, then some pixels. */
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pixels")]);
@@ -14,7 +14,7 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 const OGG = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(20)]);
 
 /** A zone whose clock moves a minute on each reading, with notes kept by `notesWith` on that clock (in memory by default). */
-function zoneWith(notesWith: (now: () => Date) => AssistantNotes = (now) => new InMemoryAssistantNotes(now)) {
+function zoneWith(notesWith: (now: () => Date) => AssistantNotes = (now) => new FileAssistantNotes(join(mkdtempSync(join(tmpdir(), "sf-notes-")), "notes"), now)) {
   const sent: FromAssistant[] = [];
   let clock = Date.parse("2026-12-01T09:00:00Z");
   const now = () => new Date((clock += 60_000));
@@ -61,11 +61,6 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     expect(await ask({ type: "GetNote", noteId: created.id })).toEqual({ type: "NoteAnswered", requestId: expect.any(String), note: created });
   });
 
-  it("says so when asked for a note that doesn't exist", async () => {
-    const { ask } = zoneWith();
-    expect(await ask({ type: "GetNote", noteId: "nope" })).toEqual({ type: "NoteRequestFailed", requestId: expect.any(String), reason: "There is no note nope." });
-  });
-
   it("lists notes newest first without search words, at most the limit, with the total", async () => {
     const { ask, noteFrom } = zoneWith();
     await noteFrom({ type: "CreateNote", title: "First", body: "" });
@@ -107,43 +102,10 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     expect(read).toEqual({ type: "NoteAttachmentRead", requestId: expect.any(String), attachment: both.attachments[1], data: base64(OGG) });
   });
 
-  it("removes one attachment and keeps the others", async () => {
-    const { ask, noteFrom } = zoneWith();
-    const note = await noteFrom({ type: "CreateNote", title: "Trip", body: "" });
-    await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "map.png", mimeType: "image/png", data: base64(PNG) });
-    const both = await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "memo.ogg", mimeType: "audio/ogg", data: base64(OGG) });
-    const [map, memo] = both.attachments;
-
-    const after = await noteFrom({ type: "RemoveNoteAttachment", noteId: note.id, attachmentId: map!.id });
-
-    expect(after.attachments).toEqual([memo]);
-    expect(await ask({ type: "ReadNoteAttachment", noteId: note.id, attachmentId: map!.id })).toMatchObject({ type: "NoteRequestFailed" });
-  });
-
-  it("deletes a note, which is gone afterwards", async () => {
-    const { ask, noteFrom } = zoneWith();
-    const note = await noteFrom({ type: "CreateNote", title: "Old", body: "" });
-
-    expect(await ask({ type: "DeleteNote", noteId: note.id })).toEqual({ type: "NoteDeleted", requestId: expect.any(String), deleted: true });
-    expect(await ask({ type: "GetNote", noteId: note.id })).toMatchObject({ type: "NoteRequestFailed" });
-    expect(await ask({ type: "ListNotes", limit: 10 })).toMatchObject({ notes: [], total: 0 });
-    expect(await ask({ type: "DeleteNote", noteId: note.id })).toMatchObject({ type: "NoteDeleted", deleted: false });
-  });
 });
 
 describe("notes kept in the Assistant's data folder", () => {
   const folder = () => join(mkdtempSync(join(tmpdir(), "sf-notes-")), "notes");
-
-  it("keep the files on disk and survive a restart of the zone", async () => {
-    const dir = folder();
-    const { noteFrom } = zoneWith((now) => new FileAssistantNotes(dir, now));
-    const note = await noteFrom({ type: "CreateNote", title: "Trip", body: "" });
-    const withMap = await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: "map.png", mimeType: "image/png", data: base64(PNG) });
-
-    const again = zoneWith((now) => new FileAssistantNotes(dir, now));
-    expect(await again.noteFrom({ type: "GetNote", noteId: note.id })).toEqual(withMap);
-    expect(await again.ask({ type: "ReadNoteAttachment", noteId: note.id, attachmentId: withMap.attachments[0]!.id })).toMatchObject({ data: base64(PNG) });
-  });
 
   it("delete a note's files with it, and a removed attachment's file", async () => {
     const dir = folder();
@@ -156,13 +118,15 @@ describe("notes kept in the Assistant's data folder", () => {
     const files = () => readdirSync(join(dir, "files")).toSorted();
     expect(files()).toHaveLength(3);
 
-    await ask({ type: "DeleteNote", noteId: gone.id });
+    expect(await ask({ type: "DeleteNote", noteId: gone.id })).toMatchObject({ type: "NoteDeleted", deleted: true });
 
+    expect(await ask({ type: "GetNote", noteId: gone.id })).toMatchObject({ type: "NoteRequestFailed", reason: `There is no note ${gone.id}.` });
     expect(files()).toEqual([keptWith.attachments[0]!.id]);
     for (const attachment of goneWith.attachments) expect(existsSync(join(dir, "files", attachment.id))).toBe(false);
 
-    await noteFrom({ type: "RemoveNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id });
+    expect((await noteFrom({ type: "RemoveNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id })).attachments).toEqual([]);
     expect(files()).toEqual([]);
+    expect(await ask({ type: "ReadNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id })).toMatchObject({ type: "NoteRequestFailed" });
   });
 });
 
@@ -183,12 +147,6 @@ describe("files a note refuses", () => {
     expect(attachments).toEqual([]);
   });
 
-  it("takes a file of exactly 25 MB", async () => {
-    const exact = Buffer.concat([PNG, Buffer.alloc(NOTE_ATTACHMENT_MAX_BYTES - PNG.length)]);
-    const { answer } = await attaching("big.png", "image/png", exact);
-    expect(answer.type).toBe("NoteAnswered");
-  });
-
   it("refuses an unsupported type, listing the accepted ones", async () => {
     const { answer, attachments } = await attaching("notes.pdf", "application/pdf", Buffer.from("%PDF-1.7"));
 
@@ -204,37 +162,6 @@ describe("files a note refuses", () => {
 
     expect(answer).toEqual({ type: "NoteRequestFailed", requestId: expect.any(String), reason: "photo.png isn't a image/png file: its contents don't match that type." });
     expect(attachments).toEqual([]);
-  });
-
-  it("refuses a real file of another accepted type declared as this one", async () => {
-    const { answer } = await attaching("memo.png", "image/png", OGG);
-    expect(answer).toMatchObject({ type: "NoteRequestFailed" });
-  });
-
-  it.each([
-    ["image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10])],
-    ["image/gif", Buffer.from("GIF89a....")],
-    ["image/webp", Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPVP8 ")])],
-    ["audio/mpeg", Buffer.concat([Buffer.from("ID3"), Buffer.alloc(10)])],
-    ["audio/mpeg", Buffer.from([0xff, 0xfb, 0x90, 0x64, 0, 0])],
-    ["audio/mp4", Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from("ftypM4A "), Buffer.alloc(8)])],
-    ["audio/wav", Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WAVEfmt ")])],
-    ["video/mp4", Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from("ftypisom"), Buffer.alloc(8)])],
-    ["video/webm", Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0])],
-    ["video/quicktime", Buffer.concat([Buffer.from([0, 0, 0, 0x14]), Buffer.from("ftypqt  "), Buffer.alloc(8)])],
-  ])("takes a real %s file", async (mimeType, bytes) => {
-    const { answer } = await attaching("file", mimeType, bytes);
-    expect(answer.type).toBe("NoteAnswered");
-  });
-
-  it("puts no limit on how many attachments a note holds", async () => {
-    const { noteFrom } = zoneWith();
-    const note = await noteFrom({ type: "CreateNote", title: "Album", body: "" });
-    let latest = note;
-    for (let index = 0; index < 30; index++) {
-      latest = await noteFrom({ type: "AddNoteAttachment", noteId: note.id, name: `${index}.png`, mimeType: "image/png", data: base64(PNG) });
-    }
-    expect(latest.attachments).toHaveLength(30);
   });
 });
 

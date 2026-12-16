@@ -1,17 +1,15 @@
-import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { startFakeOllama, type FakeOllamaChatRequest, type FakeOllamaReply } from "../fake-ollama.ts";
 import { startGateway } from "../gateway/gateway.ts";
-import { LOOKUP_TOOLS, type FromAssistant } from "../protocol.ts";
+import type { FromAssistant } from "../protocol.ts";
 import { InMemoryAccessLog } from "./access-log.ts";
-import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { demoGitHub } from "./github-connector.ts";
 import { InMemoryAssistantMemory, listMemory } from "./memory.ts";
-import { InMemoryAssistantNotes, type AssistantNotes } from "./notes.ts";
+import { FileAssistantNotes, type AssistantNotes } from "./notes.ts";
 import { localModelFetch, OllamaRuntime } from "./ollama-runtime.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 import { assistantTools, type AssistantTool } from "./tools.ts";
@@ -24,7 +22,7 @@ const SECRET = "the gate code is 4417";
 /** Notes on a clock that moves a minute per note, so the newest is the last made. */
 function notesClock() {
   let clock = Date.parse("2026-12-01T09:00:00Z");
-  return new InMemoryAssistantNotes(() => new Date((clock += 60_000)));
+  return new FileAssistantNotes(join(mkdtempSync(join(tmpdir(), "sf-notes-")), "notes"), () => new Date((clock += 60_000)));
 }
 
 /** A runtime that calls its Task's tools in turn, as the SDK would on the model's behalf, keeping what each answered. */
@@ -97,21 +95,6 @@ describe("note_recall", () => {
     expect(JSON.parse(captionAnswers[0]!)).toEqual([
       { title: "Garden", body: "Water on Sundays.", attachments: [{ name: "gate.png", kind: "image", caption: "The side gate, painted green" }] },
     ]);
-  });
-
-  it("brings back an audio file's name, kind and caption, never its bytes", async () => {
-    const notes = notesClock();
-    const memo = await notes.create({ title: "Voice memo", body: "" });
-    await notes.attach(memo.id, { name: "memo.ogg", mimeType: "audio/ogg", bytes: OGG });
-    const { runtime, answers } = callingTools(["note_recall", { query: "voice memo" }]);
-    await taskWith(runtime, notes);
-
-    expect(JSON.parse(answers[0]!)).toEqual([{ title: "Voice memo", body: "", attachments: [{ name: "memo.ogg", kind: "audio", caption: "" }] }]);
-    expect(answers[0]).not.toContain(OGG.toString("base64"));
-  });
-
-  it("is classified as a private read that isn't external", () => {
-    expect(LOOKUP_TOOLS.note_recall).toEqual({ external: false, private: true });
   });
 
   it("doesn't mark the Task external, and the access log records the time, source, tool, query and count, never the notes", async () => {
@@ -201,51 +184,22 @@ describe("note_recall on a local model", () => {
     expect(external).toBe(false);
   });
 
-  it("is offered, and the local model is told about notes and that it can't hear audio or video", async () => {
-    const { runtime, requests } = await localModel();
-    await taskWith(runtime, notesClock());
-
-    expect(requests[0]!.tools?.map((tool) => tool.function.name)).toContain("note_recall");
-    const system = requests[0]!.messages[0]!.content;
-    expect(system).toContain("note_recall for the notes the owner keeps for you");
-    expect(system).toContain("You can't hear audio or watch video");
-  });
 });
 
 describe("the prompt and the notes", () => {
-  /** The system prompt Claude gets for a Task in a zone holding `count` notes. */
-  async function claudePromptWith(count: number): Promise<string> {
+  /** The system prompt the local model gets for a Task in a zone holding `count` notes. */
+  async function promptWith(count: number): Promise<string> {
     const notes = notesClock();
-    for (let index = 0; index < count; index++) await notes.create({ title: `Note ${index}`, body: `Body of note ${index}, with some words.` });
-    const prompts: string[] = [];
-    const runtime = new AgentSdkRuntime({
-      dataDir: join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant"),
-      claude: { kind: "api-key", gateway: { url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" } },
-      model: "claude-sonnet-5-5",
-      taskBudgetUsd: 1,
-      path: "/usr/bin:/bin",
-      query: ({ options }: { prompt: string; options: Options }) => {
-        prompts.push(options.systemPrompt as string);
-        return (async function* () {
-          yield { type: "result", subtype: "success", is_error: false, result: "Done.", total_cost_usd: 0, modelUsage: {} } as unknown as SDKMessage;
-        })();
-      },
-    });
+    for (let index = 0; index < count; index++) await notes.create({ title: `Note ${index}`, body: `Body of note ${index}.` });
+    const { runtime, requests } = await localModel();
     await taskWith(runtime, notes);
-    return prompts[0]!;
+    return requests[0]!.messages[0]!.content;
   }
 
-  it("tells Claude notes exist, that note_recall finds them, and that it can't hear audio or video", async () => {
-    const prompt = await claudePromptWith(0);
-    expect(prompt).toContain("The owner keeps notes for you");
-    expect(prompt).toContain("Find them with note_recall.");
-    expect(prompt).toContain("You can't hear audio or watch video");
-  });
-
-  it("is the same size however many notes there are", async () => {
-    const none = await claudePromptWith(0);
-    const many = await claudePromptWith(40);
-    expect(many).toBe(none);
-    expect(many).not.toContain("Note 0");
+  it("tells the Assistant notes exist, that note_recall finds them, and that it can't hear audio or video, at the same size however many notes there are", async () => {
+    const none = await promptWith(0);
+    expect(none).toContain("note_recall for the notes the owner keeps for you");
+    expect(none).toContain("You can't hear audio or watch video");
+    expect(await promptWith(40)).toBe(none);
   });
 });

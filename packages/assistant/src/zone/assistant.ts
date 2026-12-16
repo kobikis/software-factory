@@ -1,5 +1,6 @@
 import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
+  isNoteRequest,
   parseToAssistant,
   type AccessLogRequestMessage,
   type CountUnreadMailMessage,
@@ -15,7 +16,7 @@ import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
-import { InMemoryAssistantNotes, listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
+import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
 import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
 import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
@@ -28,7 +29,7 @@ const MAIL_COUNT_LIMIT = 50;
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
   readonly memory: AssistantMemory;
-  /** The owner's Assistant notes, apart from the memory. By default, in memory. */
+  /** The owner's Assistant notes, apart from the memory. Without them, note requests fail and there is no `note_recall`. */
   readonly notes?: AssistantNotes;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
@@ -162,12 +163,11 @@ export function createAssistant({
   orderStatusTimeoutMs = ORDER_STATUS_TIMEOUT_MS,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const noteStore = notes ?? new InMemoryAssistantNotes(now);
   const lookups: Lookups = {
     github,
     githubNotifications,
     recall: (query, limit) => recall(memory, query, limit),
-    recallNotes: (query) => recallNotes(noteStore, query),
+    ...(notes !== undefined && { recallNotes: (query: string) => recallNotes(notes, query) }),
     web,
     callMcp: mcp,
   };
@@ -279,11 +279,13 @@ export function createAssistant({
   async function onNotes(message: NoteRequestMessage): Promise<void> {
     const { requestId } = message;
     try {
+      if (notes === undefined) throw new Error("The Assistant keeps no notes here.");
+      const noteStore = notes;
       switch (message.type) {
         case "ListNotes":
           return send({ type: "NotesListed", requestId, ...(await listNotes(noteStore, message)) });
         case "GetNote": {
-          const note = await noteStore.get(message.noteId);
+          const note = (await noteStore.all()).find((candidate) => candidate.id === message.noteId);
           if (note === undefined) throw new Error(`There is no note ${message.noteId}.`);
           return send({ type: "NoteAnswered", requestId, note });
         }
@@ -323,17 +325,7 @@ export function createAssistant({
       if (task.type === "RecordApprovedMcpCall") return recordApprovedMcpCall(accessLog, task.taskId, task.call, task.outcome, now);
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
-      if (
-        task.type === "ListNotes" ||
-        task.type === "GetNote" ||
-        task.type === "CreateNote" ||
-        task.type === "UpdateNote" ||
-        task.type === "AddNoteAttachment" ||
-        task.type === "RemoveNoteAttachment" ||
-        task.type === "DeleteNote" ||
-        task.type === "ReadNoteAttachment"
-      )
-        return onNotes(task);
+      if (isNoteRequest(task)) return onNotes(task);
       if (task.type !== "StartTask") return onMemory(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;

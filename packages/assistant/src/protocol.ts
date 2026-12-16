@@ -385,9 +385,8 @@ export interface NoteAttachment {
   readonly name: string;
   readonly kind: AttachmentKind;
   readonly mimeType: AttachmentMimeType;
-  /** In bytes. */
   readonly size: number;
-  /** The owner's words about it; empty until they write some. */
+  /** Empty until the owner writes one. */
   readonly caption: string;
 }
 
@@ -397,9 +396,7 @@ export interface AssistantNote {
   readonly title: string;
   /** Markdown. */
   readonly body: string;
-  /** ISO-8601. */
   readonly createdAt: string;
-  /** ISO-8601. */
   readonly updatedAt: string;
   readonly attachments: readonly NoteAttachment[];
 }
@@ -552,6 +549,9 @@ export type FromAssistant =
    * or none for the latest open Order. The factory answers with OrderStatusAnswered; it only reads.
    */
   | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
+
+/** Whether a message is one of the owner's note requests. */
+export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => /Note/.test(message.type);
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {

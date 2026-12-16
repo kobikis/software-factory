@@ -14,12 +14,6 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
-  AssistantNewAttachment,
-  AssistantNoteAttachment,
-  AssistantNoteChange,
-  AssistantNotesPage,
-  AssistantNotesQuery,
-  AssistantNoteView,
   AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
@@ -38,8 +32,6 @@ import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "
 import { ollamaModelProblem } from "../local-model.ts";
 import {
   MEMORY_PAGE_LIMIT,
-  NOTE_ATTACHMENT_TYPES,
-  NOTE_PAGE_LIMIT,
   parseAccessEntry,
   type AssistantRuntimeName,
   type FromAssistant,
@@ -315,8 +307,6 @@ interface Running {
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
-  /** Note requests sent to the process, waiting for its answer: kept only until it comes. */
-  readonly noteRequests: Map<string, { resolve(answer: NoteAnswer): void; reject(error: Error): void }>;
   /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
   github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -350,26 +340,6 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
     ...(failed === true && { failed: true as const }),
     external: external === true,
   };
-}
-
-/** What the process says to a note request, when it did it. */
-type NoteAnswer = Extract<FromAssistant, { type: "NotesListed" | "NoteAnswered" | "NoteDeleted" | "NoteAttachmentRead" }>;
-
-/** An attachment the process sent, taken field by field: anything malformed is dropped. */
-function noteAttachment(value: unknown): AssistantNoteAttachment | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const { id, name, mimeType, size, caption } = value as Record<string, unknown>;
-  const kind = (NOTE_ATTACHMENT_TYPES as Record<string, "image" | "audio" | "video">)[String(mimeType)];
-  if (typeof id !== "string" || typeof name !== "string" || kind === undefined || typeof caption !== "string") return undefined;
-  return { id, name, kind, mimeType: String(mimeType), size: wholeNumber(size), caption };
-}
-
-/** A note the process sent, taken field by field, or undefined when it isn't one. */
-function noteView(value: unknown): AssistantNoteView | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const { id, title, body, createdAt, updatedAt, attachments } = value as Record<string, unknown>;
-  if (typeof id !== "string" || typeof title !== "string" || typeof body !== "string" || typeof createdAt !== "string" || typeof updatedAt !== "string") return undefined;
-  return { id, title, body, createdAt, updatedAt, attachments: (Array.isArray(attachments) ? attachments : []).flatMap((attachment) => noteAttachment(attachment) ?? []) };
 }
 
 /** A count the process sent, if it is one. */
@@ -719,56 +689,6 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#askMemory(message, 0)) as AssistantMemoryChangeOutcome;
   }
 
-  /** A page of the owner's notes, from its process (starting it if need be). Nothing of it is kept here. */
-  async listNotes(query: AssistantNotesQuery): Promise<AssistantNotesPage> {
-    const limit = Math.min(Math.max(1, Math.floor(query.limit) || 1), NOTE_PAGE_LIMIT);
-    const answer = await this.#askNote({ type: "ListNotes", limit, ...(query.search !== undefined && { search: query.search }) });
-    if (answer.type !== "NotesListed") throw new Error("The Assistant didn't answer with its notes.");
-    // Never more than the page asked for.
-    return { notes: (Array.isArray(answer.notes) ? answer.notes : []).slice(0, limit).flatMap((note) => noteView(note) ?? []), total: wholeNumber(answer.total) };
-  }
-  async getNote(noteId: string): Promise<AssistantNoteView> {
-    return this.#noteFrom({ type: "GetNote", noteId });
-  }
-  async createNote({ title, body }: { readonly title: string; readonly body: string }): Promise<AssistantNoteView> {
-    return this.#noteFrom({ type: "CreateNote", title, body });
-  }
-  async updateNote(noteId: string, { title, body, captions }: AssistantNoteChange): Promise<AssistantNoteView> {
-    return this.#noteFrom({ type: "UpdateNote", noteId, ...(title !== undefined && { title }), ...(body !== undefined && { body }), ...(captions !== undefined && { captions }) });
-  }
-  async addNoteAttachment(noteId: string, { name, mimeType, bytes }: AssistantNewAttachment): Promise<AssistantNoteView> {
-    return this.#noteFrom({ type: "AddNoteAttachment", noteId, name, mimeType, data: Buffer.from(bytes).toString("base64") });
-  }
-  async removeNoteAttachment(noteId: string, attachmentId: string): Promise<AssistantNoteView> {
-    return this.#noteFrom({ type: "RemoveNoteAttachment", noteId, attachmentId });
-  }
-  async deleteNote(noteId: string): Promise<boolean> {
-    const answer = await this.#askNote({ type: "DeleteNote", noteId });
-    return answer.type === "NoteDeleted" && answer.deleted === true;
-  }
-  async readNoteAttachment(noteId: string, attachmentId: string): Promise<{ readonly attachment: AssistantNoteAttachment; readonly bytes: Uint8Array }> {
-    const answer = await this.#askNote({ type: "ReadNoteAttachment", noteId, attachmentId });
-    const attachment = answer.type === "NoteAttachmentRead" ? noteAttachment(answer.attachment) : undefined;
-    if (answer.type !== "NoteAttachmentRead" || attachment === undefined || typeof answer.data !== "string") throw new Error("The Assistant didn't answer with the attachment.");
-    return { attachment, bytes: new Uint8Array(Buffer.from(answer.data, "base64")) };
-  }
-
-  async #noteFrom(message: Record<string, unknown>): Promise<AssistantNoteView> {
-    const answer = await this.#askNote(message);
-    const note = answer.type === "NoteAnswered" ? noteView(answer.note) : undefined;
-    if (note === undefined) throw new Error("The Assistant didn't answer with the note.");
-    return note;
-  }
-
-  async #askNote(message: Record<string, unknown>): Promise<NoteAnswer> {
-    const running = await this.#ensureRunning();
-    const requestId = `note-${++this.#memoryRequests}`;
-    return new Promise((resolveAnswer, rejectAnswer) => {
-      running.noteRequests.set(requestId, { resolve: resolveAnswer, reject: rejectAnswer });
-      running.child!.send({ ...message, requestId });
-    });
-  }
-
   async #askMemory(message: Record<string, unknown>, limit: number): Promise<MemoryAnswer> {
     const running = await this.#ensureRunning();
     const requestId = `memory-${++this.#memoryRequests}`;
@@ -958,7 +878,6 @@ export class ProcessAssistant implements AssistantPort {
       accessRequests: new Map(),
       counts: new Map(),
       memoryRequests: new Map(),
-      noteRequests: new Map(),
       githubWrites: new Map(),
       mcpListings: new Map(),
       mcpCalls: new Map(),
@@ -1084,7 +1003,7 @@ export class ProcessAssistant implements AssistantPort {
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
   #follow(running: Running, child: AssistantZone, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
-    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests, noteRequests } = running;
+    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests } = running;
     child.onMessage((message: FromAssistant) => {
       if (message.type === "AccessLogRead" || message.type === "AccessLogCleared" || message.type === "AccessLogFailed") {
         const request = accessRequests.get(message.requestId);
@@ -1145,19 +1064,6 @@ export class ProcessAssistant implements AssistantPort {
         else waiting?.reject(new Error(message.type === "UnreadMailCountFailed" ? String(message.reason) : "The Assistant's count wasn't a number."));
         return;
       }
-      if (
-        message.type === "NotesListed" ||
-        message.type === "NoteAnswered" ||
-        message.type === "NoteDeleted" ||
-        message.type === "NoteAttachmentRead" ||
-        message.type === "NoteRequestFailed"
-      ) {
-        const waiting = noteRequests.get(message.requestId);
-        noteRequests.delete(message.requestId);
-        if (message.type === "NoteRequestFailed") waiting?.reject(new Error(String(message.reason)));
-        else waiting?.resolve(message);
-        return;
-      }
       if (message.type === "MemoryListed" || message.type === "MemoryChanged" || message.type === "MemoryRequestFailed") {
         const waiting = memoryRequests.get(message.requestId);
         memoryRequests.delete(message.requestId);
@@ -1198,9 +1104,6 @@ export class ProcessAssistant implements AssistantPort {
       const unanswered = [...memoryRequests.values()];
       memoryRequests.clear();
       for (const waiting of unanswered) waiting.reject(new Error(reason));
-      const unansweredNotes = [...noteRequests.values()];
-      noteRequests.clear();
-      for (const waiting of unansweredNotes) waiting.reject(new Error(reason));
       for (const request of [...accessRequests.values()]) request.reject(new Error("The Assistant's process stopped before it answered about its access log."));
       const orphans = [...reporters];
       reporters.clear();
