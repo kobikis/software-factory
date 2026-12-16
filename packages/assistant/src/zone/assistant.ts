@@ -273,7 +273,7 @@ export function createAssistant({
   }
 
   /**
-   * The owner works on their notes (ADR-0017): outside any Task, and only from
+   * The owner works on their notes (ADR-0021): outside any Task, and only from
    * the factory. Forget and Pause memory never reach here.
    */
   async function onNotes(message: NoteRequestMessage): Promise<void> {
@@ -284,11 +284,8 @@ export function createAssistant({
       switch (message.type) {
         case "ListNotes":
           return send({ type: "NotesListed", requestId, ...(await listNotes(noteStore, message)) });
-        case "GetNote": {
-          const note = (await noteStore.all()).find((candidate) => candidate.id === message.noteId);
-          if (note === undefined) throw new Error(`There is no note ${message.noteId}.`);
-          return send({ type: "NoteAnswered", requestId, note });
-        }
+        case "GetNote":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.get(message.noteId) });
         case "CreateNote":
           return send({ type: "NoteAnswered", requestId, note: await noteStore.create(message) });
         case "UpdateNote": {

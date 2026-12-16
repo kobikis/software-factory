@@ -22,7 +22,7 @@ export interface Lookups {
    * The owner's Assistant notes that best match some words, in titles, bodies
    * and captions: at most 5, best match first (notes.ts, `recallNotes`). Read
    * only: nothing a Task reaches creates, changes or deletes a note
-   * (ADR-0017). Without it, no `note_recall` tool.
+   * (ADR-0021). Without it, no `note_recall` tool.
    */
   readonly recallNotes?: ((query: string) => Promise<readonly AssistantNote[]>) | undefined;
   /**

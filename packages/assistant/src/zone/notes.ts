@@ -1,6 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NOTE_ATTACHMENT_MAX_BYTES, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type NoteAttachment } from "../protocol.ts";
+import { jsonlStore } from "./jsonl-store.ts";
 import { scoreWords, wordsOf } from "./memory.ts";
 
 /** A note's new title, body and captions (by attachment id); what is left out stays. */
@@ -82,7 +83,7 @@ export async function listNotes(notes: AssistantNotes, { search, limit }: { read
 /**
  * The owner's Assistant notes, in the Assistant's trust zone apart from its
  * memory: Forget and Pause memory never touch them. Only the owner changes
- * them (ADR-0017), through the factory's note requests; a Task only recalls
+ * them (ADR-0021), through the factory's note requests; a Task only recalls
  * them. A change that can't be done throws with a reason the owner can read.
  * One change at a time, so two never lose each other's work.
  */
@@ -90,22 +91,30 @@ export type AssistantNotes = FileAssistantNotes;
 
 /**
  * Notes in the Assistant's data folder (its `notes` folder, beside `memory`),
- * which factory agents can't read (ADR-0004): `notes.json` holds every note,
- * `files/<attachment id>` each attachment's bytes, for the owner's user only.
+ * which factory agents can't read (ADR-0004): `notes.jsonl` holds every note,
+ * one per line, rewritten whole beside itself and renamed over, so a save cut
+ * off part-way leaves the notes as they were; `files/<attachment id>` holds
+ * each attachment's bytes, for the owner's user only. A file is written before
+ * the note that names it, and a deleted note's files are removed after it, so
+ * a save cut off part-way can leave a file nothing names, never a note naming
+ * a missing file.
  */
 export class FileAssistantNotes {
   readonly #dir: string;
   readonly #now: () => Date;
-  #queue: Promise<unknown> = Promise.resolve();
+  readonly #store = jsonlStore();
   constructor(dir: string, now: () => Date = () => new Date()) {
     this.#dir = dir;
     this.#now = now;
   }
   all(): Promise<readonly AssistantNote[]> {
-    return this.#serially(() => this.#readIndex());
+    return this.#store.serially(() => this.#readIndex());
+  }
+  get(noteId: string): Promise<AssistantNote> {
+    return this.#store.serially(async () => this.#find(await this.#readIndex(), noteId));
   }
   create({ title, body }: { readonly title: string; readonly body: string }): Promise<AssistantNote> {
-    return this.#serially(async () => {
+    return this.#store.serially(async () => {
       const at = this.#now().toISOString();
       const note: AssistantNote = { id: crypto.randomUUID(), title, body, createdAt: at, updatedAt: at, attachments: [] };
       await this.#writeIndex([...(await this.#readIndex()), note]);
@@ -141,7 +150,7 @@ export class FileAssistantNotes {
     });
   }
   delete(noteId: string): Promise<boolean> {
-    return this.#serially(async () => {
+    return this.#store.serially(async () => {
       const notes = await this.#readIndex();
       const note = notes.find((candidate) => candidate.id === noteId);
       if (note === undefined) return false;
@@ -151,40 +160,32 @@ export class FileAssistantNotes {
     });
   }
   readAttachment(noteId: string, attachmentId: string): Promise<{ readonly attachment: NoteAttachment; readonly bytes: Uint8Array }> {
-    return this.#serially(async () => {
-      const note = (await this.#readIndex()).find((candidate) => candidate.id === noteId);
-      if (note === undefined) throw noSuchNote(noteId);
+    return this.#store.serially(async () => {
+      const note = this.#find(await this.#readIndex(), noteId);
       const attachment = note.attachments.find((candidate) => candidate.id === attachmentId);
       if (attachment === undefined) throw noSuchAttachment(attachmentId);
       return { attachment, bytes: new Uint8Array(await readFile(this.#file(attachmentId))) };
     });
   }
   #changing(noteId: string, change: (note: AssistantNote) => Promise<AssistantNote>): Promise<AssistantNote> {
-    return this.#serially(async () => {
+    return this.#store.serially(async () => {
       const notes = await this.#readIndex();
-      const note = notes.find((candidate) => candidate.id === noteId);
-      if (note === undefined) throw noSuchNote(noteId);
+      const note = this.#find(notes, noteId);
       const changed = { ...(await change(note)), updatedAt: this.#now().toISOString() };
       await this.#writeIndex(notes.map((candidate) => (candidate.id === noteId ? changed : candidate)));
       return changed;
     });
   }
-  #serially<T>(run: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(run, run);
-    this.#queue = next.catch(() => undefined);
-    return next;
+  #find(notes: readonly AssistantNote[], noteId: string): AssistantNote {
+    const note = notes.find((candidate) => candidate.id === noteId);
+    if (note === undefined) throw noSuchNote(noteId);
+    return note;
   }
-  async #readIndex(): Promise<readonly AssistantNote[]> {
-    try {
-      return JSON.parse(await readFile(join(this.#dir, "notes.json"), "utf8")) as AssistantNote[];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
+  #readIndex(): Promise<readonly AssistantNote[]> {
+    return this.#store.read<AssistantNote>(join(this.#dir, "notes.jsonl"));
   }
-  async #writeIndex(notes: readonly AssistantNote[]): Promise<void> {
-    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    await writeFile(join(this.#dir, "notes.json"), JSON.stringify(notes), { mode: 0o600 });
+  #writeIndex(notes: readonly AssistantNote[]): Promise<void> {
+    return this.#store.rewrite(join(this.#dir, "notes.jsonl"), notes);
   }
   /** Attachment ids are the store's own UUIDs; anything else names no file. */
   #file(id: string): string {

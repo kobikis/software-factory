@@ -189,7 +189,7 @@ export const LOOKUP_TOOLS = {
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
-  // The owner's own Assistant notes (ADR-0017 "only the owner saves an Assistant note"): their words, so not external; but private.
+  // The owner's own Assistant notes (ADR-0021 "only the owner saves an Assistant note"): their words, so not external; but private.
   note_recall: { external: false, private: true },
   // An Order's status, as the factory tells it (spec #175): the factory's own words about the owner's work, which may be on a private repo.
   order_status: { external: false, private: true },
@@ -391,7 +391,7 @@ export interface AssistantNote {
   readonly attachments: readonly NoteAttachment[];
 }
 /**
- * The owner works on their Assistant notes (ADR-0017: only the owner saves
+ * The owner works on their Assistant notes (ADR-0021: only the owner saves
  * one). The zone handles these outside any Task; no tool a runtime reaches
  * sends them. An attachment's bytes cross as base64.
  */
@@ -533,7 +533,9 @@ export type FromAssistant =
   | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
 
 /** Whether a message is one of the owner's note requests. */
-export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => /Note/.test(message.type);
+/** Every note request's type, named one by one: the type checker refuses a new one left out. */
+const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true };
+export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => Object.hasOwn(NOTE_REQUEST_TYPES, message.type);
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {

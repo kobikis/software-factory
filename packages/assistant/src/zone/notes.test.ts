@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,7 @@ const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a
 /** An Ogg stream's first page marker. */
 const OGG = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(20)]);
 
-/** A zone whose clock moves a minute on each reading, with notes kept by `notesWith` on that clock (in memory by default). */
+/** A zone whose clock moves a minute on each reading, with notes kept by `notesWith` on that clock (in a fresh data folder by default). */
 function zoneWith(notesWith: (now: () => Date) => AssistantNotes = (now) => new FileAssistantNotes(join(mkdtempSync(join(tmpdir(), "sf-notes-")), "notes"), now)) {
   const sent: FromAssistant[] = [];
   let clock = Date.parse("2026-12-01T09:00:00Z");
@@ -64,6 +64,19 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     expect(listed.type === "NotesListed" && listed.notes.map((note) => note.title)).toEqual(["Third", "Second"]);
   });
 
+  it("lists notes matching search words in titles, bodies and captions, best match first, with the matching total", async () => {
+    const { ask, noteFrom } = zoneWith();
+    await noteFrom({ type: "CreateNote", title: "Boiler", body: "Service is due in March" });
+    await noteFrom({ type: "CreateNote", title: "Boiler code", body: "The boiler reset code is 4411" });
+    const photo = await noteFrom({ type: "CreateNote", title: "Garage", body: "" });
+    const withPhoto = await noteFrom({ type: "AddNoteAttachment", noteId: photo.id, name: "panel.png", mimeType: "image/png", data: base64(PNG) });
+    await noteFrom({ type: "UpdateNote", noteId: photo.id, captions: { [withPhoto.attachments[0]!.id]: "Boiler fuse panel" } });
+    await noteFrom({ type: "CreateNote", title: "Groceries", body: "Milk" });
+    const listed = await ask({ type: "ListNotes", search: "boiler code", limit: 2 });
+    expect(listed).toMatchObject({ type: "NotesListed", total: 3 });
+    expect(listed.type === "NotesListed" && listed.notes.map((note) => note.title)).toEqual(["Boiler code", "Garage"]);
+  });
+
   it("updates the title, body and an attachment's caption, leaving the rest and moving updatedAt", async () => {
     const { noteFrom } = zoneWith();
     const note = await noteFrom({ type: "CreateNote", title: "Garden", body: "Tomatoes" });
@@ -105,6 +118,20 @@ describe("notes kept in the Assistant's data folder", () => {
     expect((await noteFrom({ type: "RemoveNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id })).attachments).toEqual([]);
     expect(files()).toEqual([]);
     expect(await ask({ type: "ReadNoteAttachment", noteId: kept.id, attachmentId: keptWith.attachments[0]!.id })).toMatchObject({ type: "NoteRequestFailed" });
+  });
+
+  it("a half-written file left by an interrupted save loses no note, and the next save leaves nothing beside the notes", async () => {
+    const dir = folder();
+    const { ask, noteFrom } = zoneWith((now) => new FileAssistantNotes(dir, now));
+    const first = await noteFrom({ type: "CreateNote", title: "First", body: "" });
+    const saved = readdirSync(dir).filter((name) => name !== "files");
+    expect(saved).toHaveLength(1);
+    writeFileSync(join(dir, `${saved[0]}.new`), '{"id":"half-writ');
+    expect(await noteFrom({ type: "GetNote", noteId: first.id })).toEqual(first);
+    const second = await noteFrom({ type: "CreateNote", title: "Second", body: "" });
+    expect(readdirSync(dir)).toEqual(saved);
+    const listed = await ask({ type: "ListNotes", limit: 10 });
+    expect(listed.type === "NotesListed" && listed.notes).toEqual([second, first]);
   });
 });
 
