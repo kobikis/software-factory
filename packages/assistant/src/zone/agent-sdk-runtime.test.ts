@@ -1,4 +1,4 @@
-import type { CanUseTool, Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { CanUseTool, Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import type { TaskCost, TaskSkills } from "../protocol.ts";
 import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./agent-sdk-runtime.ts";
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
-import { claudeTranscripts, type Lookups } from "./runtime.ts";
+import { FileAssistantNotes, recallNotes } from "./notes.ts";
+import { claudeTranscripts, type Lookups, type TaskAttachment } from "./runtime.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
 
@@ -26,10 +27,10 @@ function successResult(result: string, totalCostUsd: number): SDKMessage {
 
 /** An Agent SDK `query` that records the options it got and replays scripted messages. */
 function fakeQuery(messages: SDKMessage[]) {
-  const calls: { prompt: string; options: Options }[] = [];
+  const calls: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }[] = [];
   return {
     calls,
-    query: (params: { prompt: string; options: Options }) => {
+    query: (params: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => {
       calls.push(params);
       return (async function* () {
         yield* messages;
@@ -429,5 +430,69 @@ describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)"
     expect(options.plugins ?? []).toEqual([]);
     expect(options.skills).toBeUndefined();
     expect(await decide("Skill", { skill: "library:trip-planner" })).toBe("deny");
+  });
+});
+
+describe("the Assistant on the Agent SDK, given Attachments", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const photo: TaskAttachment = { name: "gate.png", mimeType: "image/png", kind: "image", caption: "The side gate", bytes: PNG };
+  const memo: TaskAttachment = { name: "memo.ogg", mimeType: "audio/ogg", kind: "audio", caption: "Plumber's quote", bytes: new Uint8Array([0x4f, 0x67, 0x67, 0x53]) };
+  const clip: TaskAttachment = { name: "leak.mp4", mimeType: "video/mp4", kind: "video", caption: "Where it drips", bytes: new Uint8Array([0, 0, 0, 0x18]) };
+
+  /** The user turns the model was sent: the prompt as one message, or each message the prompt stream gave. */
+  async function userTurns(prompt: string | AsyncIterable<SDKUserMessage>): Promise<SDKUserMessage[]> {
+    if (typeof prompt === "string") return [{ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null }];
+    const turns: SDKUserMessage[] = [];
+    for await (const turn of prompt) turns.push(turn);
+    return turns;
+  }
+
+  it("sends a chat image as an image block in the first user turn, beside the request", async () => {
+    const { instance, calls } = runtime();
+
+    await instance.research("Which gate is this?", () => {}, LOOKUPS, [photo]);
+
+    const [first] = await userTurns(calls[0]!.prompt);
+    const content = first!.message.content as { type: string; text?: string; source?: unknown }[];
+    expect(content).toContainEqual({ type: "image", source: { type: "base64", media_type: "image/png", data: Buffer.from(PNG).toString("base64") } });
+    expect(content.find((block) => block.type === "text")?.text).toContain("Which gate is this?");
+  });
+
+  it("describes audio and video by name and caption in text, and never sends their bytes", async () => {
+    const { instance, calls } = runtime();
+
+    await instance.research("What did the plumber say?", () => {}, LOOKUPS, [photo, memo, clip]);
+
+    const turns = await userTurns(calls[0]!.prompt);
+    const content = turns.flatMap((turn) => turn.message.content as { type: string; text?: string; source?: { media_type?: string } }[]);
+    expect(content.filter((block) => block.type !== "text").map((block) => block.source?.media_type)).toEqual(["image/png"]);
+    const text = content.find((block) => block.type === "text")!.text!;
+    expect(text).toContain("memo.ogg (audio): Plumber's quote");
+    expect(text).toContain("leak.mp4 (video): Where it drips");
+    expect(JSON.stringify(turns)).not.toContain(Buffer.from(memo.bytes!).toString("base64"));
+    expect(JSON.stringify(turns)).not.toContain(Buffer.from(clip.bytes!).toString("base64"));
+  });
+
+  it("gets a recalled note's image back from note_recall as image content in the tool result, and its audio by name and caption only", async () => {
+    const notes = new FileAssistantNotes(join(mkdtempSync(join(tmpdir(), "sf-notes-")), "notes"));
+    const note = await notes.create({ title: "Garden gate", body: "Paint it in spring." });
+    await notes.attach(note.id, { name: "gate.png", mimeType: "image/png", bytes: PNG });
+    const withMemo = await notes.attach(note.id, { name: "memo.ogg", mimeType: "audio/ogg", bytes: new Uint8Array([...Buffer.from("OggS"), 9, 9, 9, 9]) });
+    await notes.update(note.id, { captions: { [withMemo.attachments[1]!.id]: "Painter's quote" } });
+    const { instance, calls } = runtime();
+    await instance.research("Which gate?", () => {}, { ...LOOKUPS, recallNotes: (query) => recallNotes(notes, query) });
+
+    // Reached as Claude Code reaches the in-process server: its tools/call (as in mcp-tools.test.ts).
+    const server = (calls[0]!.options.mcpServers as unknown as Record<string, { instance: { server: { _requestHandlers: Map<string, (request: unknown, extra: unknown) => Promise<unknown>> } } }>)
+      .assistant!.instance.server;
+    const result = (await server._requestHandlers.get("tools/call")!({ method: "tools/call", params: { name: "note_recall", arguments: { query: "gate" } } }, {})) as {
+      content: { type: string; text?: string; data?: string; mimeType?: string }[];
+    };
+
+    expect(result.content.filter((part) => part.type === "image")).toEqual([{ type: "image", data: Buffer.from(PNG).toString("base64"), mimeType: "image/png" }]);
+    const text = result.content.find((part) => part.type === "text")!.text!;
+    expect(JSON.parse(text)).toEqual([
+      { title: "Garden gate", body: "Paint it in spring.", attachments: [{ name: "gate.png", kind: "image", caption: "" }, { name: "memo.ogg", kind: "audio", caption: "Painter's quote" }] },
+    ]);
   });
 });

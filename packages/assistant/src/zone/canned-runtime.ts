@@ -4,7 +4,7 @@ import { shortSkillVersion, type TaskCost } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
-import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import type { AssistantRuntime, Lookups, TaskAttachment } from "./runtime.ts";
 import { suggestedRepos } from "./outbound.ts";
 import { mcpResultText } from "./tools.ts";
 
@@ -187,10 +187,18 @@ export class CannedResearchRuntime implements AssistantRuntime {
     return `Loaded the ${name} Skill (version ${shortSkillVersion(skill.version)}):\n${text}`;
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
+  /** Its answer, ending with which Attachments reached it (name, kind, and the bytes that arrived), so a test can tell. */
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = []): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);
+    const answer = await this.#answer(text, lookups);
+    if (attachments.length === 0) return answer;
+    const received = attachments.map(({ name, kind, bytes }) => `${name} (${kind}, ${bytes === undefined ? "no bytes" : `${bytes.length} bytes`})`);
+    return `${answer}\nAttachments received: ${received.join(", ")}.`;
+  }
+
+  async #answer(text: string, lookups: Lookups | undefined): Promise<string> {
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
     const orderStatus = ORDER_STATUS.exec(text);
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);

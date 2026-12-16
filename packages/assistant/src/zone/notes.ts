@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { NOTE_ATTACHMENT_MAX_BYTES, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type NoteAttachment } from "../protocol.ts";
 import { jsonlStore } from "./jsonl-store.ts";
 import { scoreWords, wordsOf } from "./memory.ts";
+import type { RecalledNote } from "./runtime.ts";
 
 /** A note's new title, body and captions (by attachment id); what is left out stays. */
 export interface NoteChange {
@@ -68,9 +69,25 @@ export function matchNotes(notes: readonly AssistantNote[], query: string): Assi
     .map(({ note }) => note);
 }
 
-/** The notes a Task's `note_recall` finds: at most 5, best match first. */
-export async function recallNotes(notes: AssistantNotes, query: string): Promise<readonly AssistantNote[]> {
-  return matchNotes(await notes.all(), query).slice(0, 5);
+/** The notes a Task's `note_recall` finds: at most 5, best match first, each image with its bytes (never audio or video's). */
+export async function recallNotes(notes: AssistantNotes, query: string): Promise<readonly RecalledNote[]> {
+  return Promise.all(
+    matchNotes(await notes.all(), query)
+      .slice(0, 5)
+      .map(async ({ id, title, body, attachments }) => ({
+        title,
+        body,
+        attachments: await Promise.all(
+          attachments.map(async ({ id: attachmentId, name, kind, mimeType, caption }) => ({
+            name,
+            kind,
+            mimeType,
+            caption,
+            ...(kind === "image" && { bytes: (await notes.readAttachment(id, attachmentId)).bytes }),
+          })),
+        ),
+      })),
+  );
 }
 
 /** The page of notes the owner views: newest first, or with search words, best match first. */

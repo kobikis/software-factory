@@ -159,7 +159,7 @@ describe("the access log: one entry per lookup, the shape and never the contents
       model: "claude-sonnet-5-5",
       taskBudgetUsd: 1,
       path: "/usr/bin:/bin",
-      query: (_params: { prompt: string; options: Options }) =>
+      query: (_params: { options: Options }) =>
         (async function* () {
           yield search("s1", "toml parsers");
           yield searched("s1", { query: "toml parsers", results: [{ tool_use_id: "srv1", content: [hit(1), hit(2)] }, "Some commentary", { tool_use_id: "srv2", content: [hit(3)] }], durationSeconds: 1 });
