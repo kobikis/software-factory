@@ -382,7 +382,7 @@ export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
  * The most one chat message's Attachments hold together: 25 MB, so their
  * base64 in the JSON command (about 33.4 MB) fits the web login proxy's 40 MB
  * body cap (apps/web/next.config.ts). A departure from spec #231's "25 MB per
- * file", recorded on #235 and #231.
+ * file": ADR-0022.
  */
 export const CHAT_ATTACHMENTS_MAX_BYTES = NOTE_ATTACHMENT_MAX_BYTES;
 /** The most Attachments one chat message may carry. Twin: CHAT_ATTACHMENTS_MAX_COUNT in the Foreman's chat-attachments.ts. */
