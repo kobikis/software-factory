@@ -569,6 +569,11 @@ export type FromAssistant =
   /** Why a note request wasn't done: no such note or attachment, or a refused file (too large, an unsupported type, or contents that don't match it). */
   | { readonly type: "NoteRequestFailed"; readonly requestId: string; readonly reason: string }
   /**
+   * A message with a `requestId` the zone couldn't read: a type its code doesn't know, or fields it doesn't
+   * take, most likely because the factory is newer than the Assistant's image. `requestType` is the message's type, if it had one.
+   */
+  | { readonly type: "RequestNotUnderstood"; readonly requestId: string; readonly requestType?: string }
+  /**
    * The Task's model asked for an Order's status (`order_status`): the Order's id, or its first characters,
    * or none for the latest open Order. The factory answers with OrderStatusAnswered; it only reads.
    */

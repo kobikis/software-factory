@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
 import { GATEWAY_CONTAINER_HOST, GATEWAY_CONTAINER_PORT } from "../gateway-protocol.ts";
+import { ZONE_CODE_LABEL } from "./zone-code.ts";
 
 /**
  * The Assistant in a Docker container (ADR-0004, amendment): a flaw in the
@@ -264,6 +265,14 @@ export function imageMissing(image: string): string {
   return `The Assistant's image ${image} is missing, so the Assistant can't start in its container. Build it with \`make assistant-image\`. ${OR_PROCESS}`;
 }
 
+/** The owner's words when the Assistant's image holds older zone code than the factory's, or doesn't say which (an image from before the label). It still starts. */
+export const STALE_IMAGE = "The Assistant's image is older than the factory's code. Rebuild it with `make assistant-image`, then restart.";
+
+/** What `prepare` found of the image: which zone code it holds, from its label (zone-code.ts), or undefined when it has no such label. */
+export interface PreparedImage {
+  readonly code: string | undefined;
+}
+
 /** The Assistant's container, started: its stdin and stdout carry JSON lines (channel.ts), its stderr is its log. */
 export interface RunningContainer {
   readonly child: ChildProcess;
@@ -277,8 +286,9 @@ export interface AssistantContainers {
    * Makes ready what the container needs: Docker running, the image there,
    * the internal network, and the relay to the gateway's port (when a gateway
    * runs). Rejects with `ContainerUnavailable` saying what's missing.
+   * Resolves with which zone code the image holds.
    */
-  prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<void>;
+  prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<PreparedImage>;
   /** Starts the container `spec` describes, with `docker run -i`. */
   run(spec: AssistantContainerSpec): RunningContainer;
   /** The uid:gid the container runs as. */
@@ -329,18 +339,20 @@ export class DockerAssistantContainers implements AssistantContainers {
     this.user = options.user ?? factoryUser();
   }
 
-  async prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<void> {
+  async prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<PreparedImage> {
     const docker = this.#docker;
     try {
       await docker(["version", "--format", "{{.Server.Version}}"]);
     } catch {
       throw new ContainerUnavailable(DOCKER_NOT_RUNNING);
     }
+    let labels: string;
     try {
-      await docker(["image", "inspect", "--format", "{{.Id}}", options.image]);
+      labels = await docker(["image", "inspect", "--format", "{{json .Config.Labels}}", options.image]);
     } catch {
       throw new ContainerUnavailable(imageMissing(options.image));
     }
+    const prepared = { code: zoneCodeLabel(labels) };
     try {
       // A container left from before (the factory stopped without stopping it) goes first: one Assistant at a time.
       const names = this.names;
@@ -349,9 +361,10 @@ export class DockerAssistantContainers implements AssistantContainers {
       await this.#ensureNetwork(names.egressNetwork, false);
       // The relay is started afresh for each gateway, since the gateway's port changes.
       await docker(["rm", "-f", names.relay]).catch(() => "");
-      if (options.gatewayPort === undefined) return;
+      if (options.gatewayPort === undefined) return prepared;
       await docker(relayRunArgs(options.gatewayPort, options.image, this.user, names));
       await docker(["network", "connect", "--alias", GATEWAY_CONTAINER_HOST, names.network, names.relay]);
+      return prepared;
     } catch (error) {
       if (error instanceof ContainerUnavailable) throw error;
       throw new ContainerUnavailable(`Docker couldn't make the Assistant's network or its relay to the gateway (${dockerReason(error)}). ${OR_PROCESS}`);
@@ -386,6 +399,17 @@ export class DockerAssistantContainers implements AssistantContainers {
         this.#docker(["rm", "-f", spec.name]).catch(() => "");
       },
     };
+  }
+}
+
+/** The zone code label among an image's labels, as `docker image inspect` gives them in JSON (`null` with none). */
+function zoneCodeLabel(labels: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(labels);
+    const code = typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>)[ZONE_CODE_LABEL] : undefined;
+    return typeof code === "string" && code !== "" ? code : undefined;
+  } catch {
+    return undefined;
   }
 }
 

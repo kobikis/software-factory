@@ -286,12 +286,16 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
     });
   });
 
-  it("refuses requests it doesn't understand, including a page bigger than the owner could view", async () => {
+  it("refuses requests it doesn't understand, including a page bigger than the owner could view, saying only that it didn't understand them", async () => {
     const { zone, sent } = zoneWith();
     await zone.handle({ type: "ListMemory", requestId: "r1", limit: 10_000 });
     await zone.handle({ type: "ForgetMemory", requestId: "r2" });
     await zone.handle({ type: "PauseMemory", requestId: "r3", paused: "yes" });
-    expect(sent).toEqual([]);
+    expect(sent).toEqual([
+      { type: "RequestNotUnderstood", requestId: "r1", requestType: "ListMemory" },
+      { type: "RequestNotUnderstood", requestId: "r2", requestType: "ForgetMemory" },
+      { type: "RequestNotUnderstood", requestId: "r3", requestType: "PauseMemory" },
+    ]);
   });
 });
 

@@ -19,8 +19,9 @@ export {
   DockerAssistantContainers,
   dockerRunArgs,
   imageMissing,
+  STALE_IMAGE,
 } from "./assistant-container.ts";
-export type { AssistantContainerNames, AssistantContainers, AssistantContainerSpec } from "./assistant-container.ts";
+export type { AssistantContainerNames, AssistantContainers, AssistantContainerSpec, PreparedImage } from "./assistant-container.ts";
 export { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv } from "./process-gateway.ts";
 export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";
 export type { AssistantRuntimeName } from "../protocol.ts";

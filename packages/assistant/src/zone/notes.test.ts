@@ -112,6 +112,26 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
   });
 });
 
+describe("a request the zone doesn't understand (from a factory newer than its code)", () => {
+  it("answers it, naming the request's type, instead of leaving the factory waiting", async () => {
+    const { zone, sent } = zoneWith();
+    await zone.handle({ type: "ArchiveNote", requestId: "r-new", noteId: "n1" });
+    await zone.handle({ type: "CreateNote", requestId: "r-odd", title: 42 });
+    expect(sent).toEqual([
+      { type: "RequestNotUnderstood", requestId: "r-new", requestType: "ArchiveNote" },
+      { type: "RequestNotUnderstood", requestId: "r-odd", requestType: "CreateNote" },
+    ]);
+  });
+
+  it("answers nothing to a message with no request id to answer", async () => {
+    const { zone, sent } = zoneWith();
+    await zone.handle({ type: "ArchiveNote", noteId: "n1" });
+    await zone.handle({ type: "ArchiveNote", requestId: "" });
+    await zone.handle("not a message");
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("notes kept in the Assistant's data folder", () => {
   const folder = () => join(mkdtempSync(join(tmpdir(), "sf-notes-")), "notes");
 

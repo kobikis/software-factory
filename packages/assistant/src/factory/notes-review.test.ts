@@ -1,10 +1,11 @@
 import { createForeman } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isNoteRefusal } from "../protocol.ts";
+import { FakeAssistantContainers } from "./fake-containers.ts";
 import { ProcessAssistant } from "./process-assistant.ts";
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -53,5 +54,63 @@ describe("the owner's notes, through the factory to the real Assistant", () => {
     const stopped = await assistant.notes({ type: "GetNote", noteId: "gone" }).catch((error: unknown) => error);
     expect(stopped).toEqual(new Error("The Assistant has been stopped."));
     expect(isNoteRefusal(stopped)).toBe(false);
+  });
+});
+
+/**
+ * An Assistant's image built from other code than the factory's, standing in for the image's entry point: it
+ * says it is ready, then answers each message with `answer` (a JavaScript expression of the message `m`), or never.
+ */
+function imageCode(answer?: string): string {
+  const file = join(mkdtempSync(join(tmpdir(), "sf-other-zone-")), "main.mjs");
+  writeFileSync(
+    file,
+    [
+      "let first = true, buffered = '';",
+      "const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n');",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (chunk) => {",
+      "  buffered += chunk;",
+      "  for (let end; (end = buffered.indexOf('\\n')) !== -1; ) {",
+      "    const line = buffered.slice(0, end);",
+      "    buffered = buffered.slice(end + 1);",
+      "    if (first) { first = false; send({ type: 'Ready', pid: process.pid, cwd: process.cwd(), runtime: 'canned' }); continue; }",
+      "    const m = JSON.parse(line);",
+      answer === undefined ? "" : `    const reply = ${answer}; if (reply) send(reply);`,
+      "  }",
+      "});",
+    ].join("\n"),
+  );
+  return file;
+}
+
+function inContainerRunning(entry: string, options: { noteRequestTimeoutMs?: number } = {}) {
+  const dataDir = join(realpathSync(mkdtempSync(join(tmpdir(), "sf-notes-image-"))), "assistant");
+  const assistant = new ProcessAssistant({
+    dataDir,
+    forbiddenDirs: [],
+    env: { PATH: process.env.PATH ?? "", ASSISTANT_ISOLATION: "docker" },
+    containers: new FakeAssistantContainers({ entry }),
+    ...options,
+  });
+  closers.push(() => assistant.stop());
+  return assistant;
+}
+
+describe("a note request an Assistant's older image can't do", () => {
+  it("fails at once when the Assistant says it didn't understand it, naming the likely cause", async () => {
+    const assistant = inContainerRunning(imageCode("m.requestId && { type: 'RequestNotUnderstood', requestId: m.requestId, requestType: m.type }"));
+    const failure = await assistant.notes({ type: "CreateNote", title: "Alcohol form", body: "" }).catch((error: unknown) => error);
+    expect(failure).toEqual(new Error("The Assistant didn't understand this request (CreateNote): its image is probably older than the factory's code. Rebuild it with `make assistant-image`, then restart."));
+    expect(isNoteRefusal(failure)).toBe(false);
+    // Any request waiting on an answer is failed the same way.
+    await expect(assistant.listMemory({ limit: 5 })).rejects.toThrow("The Assistant didn't understand this request (ListMemory)");
+  });
+
+  it("fails after a bounded wait when no answer comes, as an image from before that answer would", async () => {
+    const assistant = inContainerRunning(imageCode(), { noteRequestTimeoutMs: 200 });
+    const failure = await assistant.notes({ type: "ListNotes", limit: 20 }).catch((error: unknown) => error);
+    expect(failure).toEqual(new Error("The Assistant didn't answer the note request in time."));
+    expect(isNoteRefusal(failure)).toBe(false);
   });
 });
