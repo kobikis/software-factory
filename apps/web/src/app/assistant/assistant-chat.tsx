@@ -64,11 +64,7 @@ export function AssistantChat() {
     setSending(false);
   }
 
-  /**
-   * Takes the files the owner picked, each checked first (its name, 25 MB, an
-   * accepted type) and all of them together (25 MB, what one message's body
-   * carries); the server and the Assistant check them again.
-   */
+  /** Takes the picked files, each checked (name, 25 MB, type) and all together (25 MB a message); the server and the Assistant check again. */
   async function pick(list: FileList | null) {
     const sizes = files.map(({ size }) => size);
     const refusals = new Set<string>();
@@ -152,16 +148,8 @@ export function AssistantChat() {
           </p>
         )}
         <div className="flex items-center gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-label="Attach files"
-            title={`Attach images, audio or video (up to ${NOTE_ATTACHMENT_MAX_BYTES / (1024 * 1024)} MB together)`}
-            // Files picked while a message is sending would be cleared with it: the paperclip waits.
-            disabled={sending}
-            onClick={() => picker.current?.click()}
-          >
+          {/* Files picked while a message is sending would be cleared with it: the paperclip waits. */}
+          <Button type="button" variant="outline" size="icon" aria-label="Attach files" title={`Attach images, audio or video (up to ${NOTE_ATTACHMENT_MAX_BYTES / (1024 * 1024)} MB together)`} disabled={sending} onClick={() => picker.current?.click()}>
             <Paperclip aria-hidden />
           </Button>
           <Button type="submit" disabled={sending}>
@@ -176,10 +164,7 @@ export function AssistantChat() {
 }
 
 /** A file picked for the next message: as the Task takes it, and its size in bytes. */
-interface Picked {
-  readonly attachment: ChatAttachment;
-  readonly size: number;
-}
+type Picked = { readonly attachment: ChatAttachment; readonly size: number };
 
 /** A picked file as the Task takes it: its name, its type and its bytes as base64. */
 async function readChatAttachment(file: File): Promise<ChatAttachment> {

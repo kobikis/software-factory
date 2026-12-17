@@ -378,11 +378,7 @@ export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
 export type AttachmentKind = "image" | "audio" | "video";
 /** The largest Attachment a note takes: 25 MB. */
 export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
-/**
- * The most one chat message's Attachments may hold together: 25 MB, as one
- * file. They cross as base64 in one request, and the web app's login proxy
- * cuts a body at 40 MB (next.config.ts), which 25 MB in base64 fits.
- */
+/** The most one chat message's Attachments hold together: 25 MB, which in base64 fits the web login proxy's 40 MB body cap. */
 export const CHAT_ATTACHMENTS_MAX_BYTES = NOTE_ATTACHMENT_MAX_BYTES;
 /** Why one chat message can't carry Attachments of these sizes together, or undefined. */
 export function chatAttachmentsRefusal(sizes: readonly number[]): string | undefined {
@@ -391,11 +387,7 @@ export function chatAttachmentsRefusal(sizes: readonly number[]): string | undef
 }
 /** The longest name an Attachment may have. Twin: ATTACHMENT_NAME_MAX_LENGTH in the Foreman's chat-attachments.ts. */
 export const ATTACHMENT_NAME_MAX_LENGTH = 255;
-/**
- * Why a note or a Task won't take a file of this name, type and size, in words
- * the owner reads, or undefined (the zone checks its contents too). The name
- * check's twin is the Foreman's `attachmentNameProblem`.
- */
+/** Why a note or Task won't take a file of this name, type and size, or undefined (the zone checks contents too). Name check twin: the Foreman's `attachmentNameProblem`. */
 export function attachmentRefusal(name: string, mimeType: string, size: number): string | undefined {
   if (name.length > ATTACHMENT_NAME_MAX_LENGTH) return `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.`;
   if (size > NOTE_ATTACHMENT_MAX_BYTES) return `${name} is too large: an attachment can be at most 25 MB.`;
@@ -614,12 +606,7 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
 }
 
-/**
- * A Task's chat attachments, or undefined when any isn't one: a name, a type
- * and base64 contents. Only their shape is checked here; what the owner may
- * send (size, type, name length, contents) is the zone's to refuse with a
- * Failed report. Twin: `checkChatAttachments` in the Foreman's chat-attachments.ts.
- */
+/** A Task's chat attachments, or undefined when any isn't one; only their shape: the zone refuses the rest with a Failed report. Twin: the Foreman's `checkChatAttachments`. */
 function parseChatAttachments(value: unknown): ChatAttachment[] | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return undefined;

@@ -29,12 +29,7 @@ export function audioOnlyReply(text: string, files: readonly Pick<ChatAttachment
 /** The longest name an Attachment may have. Twin: ATTACHMENT_NAME_MAX_LENGTH in the assistant package's protocol.ts. */
 export const ATTACHMENT_NAME_MAX_LENGTH = 255;
 
-/**
- * Why the Assistant won't take an Attachment by this name, in words the owner
- * reads, or undefined. Twin: the name check in the assistant package's
- * `attachmentRefusal`, which the zone, the web server and the browser use: the
- * Foreman refuses what the zone would, before a Task starts.
- */
+/** Why the Assistant won't take an Attachment by this name, or undefined, so no Task starts that the zone would fail. Twin: the name check in the assistant protocol's `attachmentRefusal`. */
 export function attachmentNameProblem(name: string): string | undefined {
   if (name.length <= ATTACHMENT_NAME_MAX_LENGTH) return undefined;
   return `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.`;

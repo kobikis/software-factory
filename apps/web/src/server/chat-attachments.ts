@@ -1,12 +1,7 @@
 import { attachmentProblem } from "@software-factory/assistant";
 import { ATTACHMENT_NAME_MAX_LENGTH, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
 
-/**
- * Why the web chat's message can't go to the Assistant because of an
- * Attachment on it (a name too long, too large, an unsupported type, or
- * contents that aren't that type, or too much together), or undefined. Checked
- * here as well as in the browser and in the Assistant's zone.
- */
+/** Why the web chat's message can't go to the Assistant because of its Attachments, or undefined. The browser and the zone check them too. */
 export function chatAttachmentProblem(command: unknown): { error: string; status: number } | undefined {
   const { type, attachments } = (command ?? {}) as { type?: unknown; attachments?: unknown };
   if (type !== "StartAssistantTask" || !Array.isArray(attachments)) return undefined;
