@@ -270,7 +270,8 @@ test("a voice message sent through /api/fake-telegram: with no words the bot say
   await page.getByRole("list", { name: "Notes" }).getByRole("listitem").filter({ hasText: title }).getByRole("button").click();
   const voice = page.getByRole("article", { name: title }).getByLabel("voice.ogg");
   await expect(voice).toHaveJSProperty("tagName", "AUDIO");
-  const played = await page.request.get((await voice.getAttribute("src"))!);
+  // The src is a path on this test's own factory, not on the main e2e server that page.request defaults to.
+  const played = await page.request.get(new URL((await voice.getAttribute("src"))!, factory.url).href);
   expect(played.status()).toBe(200);
   expect(played.headers()["content-type"]).toBe("audio/ogg");
   expect((await played.body()).toString("base64")).toBe(OGG);
