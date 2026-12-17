@@ -33,7 +33,7 @@ async function factory() {
     pair: async () => false,
   });
   bots.push(bot);
-  telegram.message(OWNER, "note down the plan");
+  telegram.message(OWNER, "Write down the plan");
   await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
   const taskId = ports.assistant.tasks[0]!.taskId;
   const item = () => foreman.inbox().find((candidate) => candidate.kind === "AssistantAction") as Extract<InboxItem, { kind: "AssistantAction" }>;

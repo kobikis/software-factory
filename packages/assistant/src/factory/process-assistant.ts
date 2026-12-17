@@ -14,6 +14,8 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantNoteAnswer,
+  AssistantNoteRequest,
   AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
@@ -31,7 +33,9 @@ import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
 import { ollamaModelProblem } from "../local-model.ts";
 import {
+  CHAT_ATTACHMENTS_MAX_COUNT,
   MEMORY_PAGE_LIMIT,
+  NoteRefusal,
   parseAccessEntry,
   type AssistantRuntimeName,
   type FromAssistant,
@@ -307,6 +311,8 @@ interface Running {
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
+  /** The owner's note actions sent to the process, waiting for its answer: kept only until it comes. */
+  readonly noteRequests: Map<string, { resolve(answer: AssistantNoteAnswer): void; reject(error: Error): void }>;
   /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
   github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -328,7 +334,7 @@ type MemoryAnswer = AssistantMemoryPage | AssistantMemoryChangeOutcome;
 /** A memory entry the process sent, taken field by field: anything malformed is dropped, and nothing else it holds is kept. */
 function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
-  const { id, kind, taskId, at, request, content, failed, external } = entry;
+  const { id, kind, taskId, at, request, content, failed, external, attachments } = entry;
   if (typeof id !== "string" || (kind !== "task" && kind !== "digest") || typeof at !== "string" || typeof content !== "string") return undefined;
   return {
     id,
@@ -339,6 +345,8 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
     content,
     ...(failed === true && { failed: true as const }),
     external: external === true,
+    // Names only: strings, as many as a message can carry.
+    ...(Array.isArray(attachments) && attachments.length > 0 && { attachments: attachments.filter((name): name is string => typeof name === "string").slice(0, CHAT_ATTACHMENTS_MAX_COUNT) }),
   };
 }
 
@@ -429,6 +437,8 @@ export class ProcessAssistant implements AssistantPort {
       text: request.text,
       ...(skills !== undefined && { skills }),
       ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
+      // The owner's files for this Task only: the Assistant deletes them when it ends.
+      ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
     });
   }
 
@@ -689,6 +699,16 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#askMemory(message, 0)) as AssistantMemoryChangeOutcome;
   }
 
+  /** One of the owner's note actions, done in its process (starting it if need be); its answer is handed on and not kept. */
+  async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
+    const running = await this.#ensureRunning();
+    const requestId = `note-${++this.#memoryRequests}`;
+    return new Promise((resolveAnswer, rejectAnswer) => {
+      running.noteRequests.set(requestId, { resolve: resolveAnswer as (answer: AssistantNoteAnswer) => void, reject: rejectAnswer });
+      running.child!.send({ ...request, requestId });
+    });
+  }
+
   async #askMemory(message: Record<string, unknown>, limit: number): Promise<MemoryAnswer> {
     const running = await this.#ensureRunning();
     const requestId = `memory-${++this.#memoryRequests}`;
@@ -878,6 +898,7 @@ export class ProcessAssistant implements AssistantPort {
       accessRequests: new Map(),
       counts: new Map(),
       memoryRequests: new Map(),
+      noteRequests: new Map(),
       githubWrites: new Map(),
       mcpListings: new Map(),
       mcpCalls: new Map(),
@@ -1003,7 +1024,7 @@ export class ProcessAssistant implements AssistantPort {
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
   #follow(running: Running, child: AssistantZone, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
-    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests } = running;
+    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests, noteRequests } = running;
     child.onMessage((message: FromAssistant) => {
       if (message.type === "AccessLogRead" || message.type === "AccessLogCleared" || message.type === "AccessLogFailed") {
         const request = accessRequests.get(message.requestId);
@@ -1077,6 +1098,16 @@ export class ProcessAssistant implements AssistantPort {
         }
         return;
       }
+      if (message.type === "NotesListed" || message.type === "NoteAnswered" || message.type === "NoteDeleted" || message.type === "NoteAttachmentRead" || message.type === "NoteRequestFailed") {
+        const waiting = noteRequests.get(message.requestId);
+        noteRequests.delete(message.requestId);
+        if (message.type === "NoteRequestFailed") waiting?.reject(new NoteRefusal(String(message.reason)));
+        else if (message.type === "NotesListed") waiting?.resolve({ notes: message.notes, total: wholeNumber(message.total) });
+        else if (message.type === "NoteAnswered") waiting?.resolve({ note: message.note });
+        else if (message.type === "NoteDeleted") waiting?.resolve({ deleted: message.deleted === true });
+        else waiting?.resolve({ attachment: message.attachment, data: message.data });
+        return;
+      }
       if (message.type === "ActionSettled") {
         const settle = decisions.get(message.actionId);
         decisions.delete(message.actionId);
@@ -1101,8 +1132,9 @@ export class ProcessAssistant implements AssistantPort {
       const uncounted = [...counts.values()];
       counts.clear();
       for (const waiting of uncounted) waiting.reject(new Error(reason));
-      const unanswered = [...memoryRequests.values()];
+      const unanswered = [...memoryRequests.values(), ...noteRequests.values()];
       memoryRequests.clear();
+      noteRequests.clear();
       for (const waiting of unanswered) waiting.reject(new Error(reason));
       for (const request of [...accessRequests.values()]) request.reject(new Error("The Assistant's process stopped before it answered about its access log."));
       const orphans = [...reporters];

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FAKE_SLACK_TOKENS, FakeSlackWorkspace } from "./fakes.ts";
-import { checkSlackTokens, listSlackChannels, slackChannelName, slackUserName, type SlackWebCalls } from "./slack-connection.ts";
+import { checkSlackTokens, listSlackChannels, slackChannelName, slackScopesMissing, slackUserName, type SlackWebCalls } from "./slack-connection.ts";
 
 const { bot, app } = FAKE_SLACK_TOKENS;
 
@@ -107,6 +107,44 @@ describe("the channels the factory can post in", () => {
   it("names a channel by its id", async () => {
     expect(await slackChannelName(new FakeSlackWorkspace(), bot, "GFACTORY")).toBe("factory-private");
     expect(await slackChannelName(new FakeSlackWorkspace(), bot, "CNOPE")).toBeUndefined();
+  });
+});
+
+describe("checking the Slack app's scopes", () => {
+  it("finds nothing missing on an app installed from the current manifest", async () => {
+    expect(await slackScopesMissing(new FakeSlackWorkspace(), bot)).toEqual({ missingScopes: [] });
+  });
+
+  it("reports a missing files:read with a prompt to add it and reinstall the app", async () => {
+    const slack = new FakeSlackWorkspace();
+
+    const check = await slackScopesMissing(slack, FAKE_SLACK_TOKENS.botWithoutFilesScope);
+
+    expect(check).toEqual({
+      missingScopes: ["files:read"],
+      reinstall:
+        "The Slack app lacks files:read, which the factory's manifest gained later, so files sent to the bot can't be read. Add files:read to the app's Bot Token Scopes (or update its manifest), then reinstall the app.",
+    });
+    expect(slack.calls).toContain("files.list");
+  });
+
+  it("reports the channel-list scopes and files:read together on an older install", async () => {
+    const check = await slackScopesMissing(new FakeSlackWorkspace(), FAKE_SLACK_TOKENS.botWithoutChannelScopes);
+
+    expect(check.missingScopes).toEqual(["channels:read", "groups:read", "files:read"]);
+    expect(check.reinstall).toContain("lacks channels:read, groups:read and files:read");
+  });
+
+  it("finds nothing missing when Slack can't be reached or says something else", async () => {
+    const unreachable: SlackWebCalls = {
+      call: async () => {
+        throw new Error("fetch failed");
+      },
+    };
+    const limited: SlackWebCalls = { call: async () => ({ ok: false, error: "ratelimited" }) };
+
+    expect(await slackScopesMissing(unreachable, bot)).toEqual({ missingScopes: [] });
+    expect(await slackScopesMissing(limited, bot)).toEqual({ missingScopes: [] });
   });
 });
 

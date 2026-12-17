@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FAKE_OLLAMA_TOKENS, startFakeOllama, type FakeOllama, type FakeOllamaChatRequest, type FakeOllamaReply } from "../fake-ollama.ts";
+import { FAKE_OLLAMA_TOKENS, startFakeOllama, type FakeOllama, type FakeOllamaChatRequest, type FakeOllamaModel, type FakeOllamaReply } from "../fake-ollama.ts";
 import { startGateway } from "../gateway/gateway.ts";
 import type { TaskCost } from "../protocol.ts";
 import { localModelFetch, OllamaRuntime, type OllamaRuntimeConfig } from "./ollama-runtime.ts";
-import type { Lookups } from "./runtime.ts";
+import type { Lookups, TaskAttachment } from "./runtime.ts";
 
 const KEY = "gateway-key-local-0123456789";
 const PRIVATE_SUBJECT = "Biopsy results from Dr. Levi";
@@ -19,7 +19,7 @@ afterEach(async () => {
 });
 
 /** The fake Ollama behind a real Assistant gateway, as the Assistant's process reaches it. */
-async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeOllamaReply; lookups?: Partial<Lookups> } = {}) {
+async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeOllamaReply; lookups?: Partial<Lookups>; models?: readonly FakeOllamaModel[] } = {}) {
   const ollama: FakeOllama = await startFakeOllama(options);
   closers.push(() => ollama.close());
   const gateway = await startGateway({ key: KEY, ollamaBase: ollama.url });
@@ -38,7 +38,9 @@ async function local(options: { chat?: (request: FakeOllamaChatRequest) => FakeO
       fetch: localModelFetch((url, init) => globalThis.fetch(url, init), gatewayUrl),
       ...config,
     });
-    return { research: (text: string, reportCost: (cost: TaskCost) => void) => local.research(text, reportCost, lookups) };
+    return {
+      research: (text: string, reportCost: (cost: TaskCost) => void, attachments?: readonly TaskAttachment[]) => local.research(text, reportCost, lookups, attachments),
+    };
   };
   return { ollama, gateway, gatewayUrl, web, runtime };
 }
@@ -216,5 +218,52 @@ describe("the Assistant on a local model", () => {
     let clock = 0;
     const slow = runtime({ now: () => (clock += 2 * 60_000) });
     await expect(slow.research("Loop slowly", () => {})).rejects.toThrow("The local model ran out of time: a local Task stops after 5 minutes.");
+  });
+});
+
+describe("the Assistant on a local model, given Attachments", () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const NOTE_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7, 7, 7]);
+  const OGG = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 5, 5, 5, 5]);
+  const photo: TaskAttachment = { name: "gate.png", mimeType: "image/png", kind: "image", caption: "The side gate", bytes: PNG };
+  const memo: TaskAttachment = { name: "memo.ogg", mimeType: "audio/ogg", kind: "audio", caption: "Plumber's quote", bytes: OGG };
+  const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+  /** A note with a photo, as note_recall finds it; its first turn recalls it, then it answers. */
+  const recalling = (models: readonly FakeOllamaModel[]) => {
+    let turn = 0;
+    return local({
+      models,
+      lookups: { recallNotes: async () => [{ title: "Fence", body: "Green.", attachments: [{ name: "fence.png", mimeType: "image/png", kind: "image", caption: "The north fence", bytes: NOTE_PNG }] }] },
+      chat: () => (turn++ === 0 ? { toolCalls: [{ name: "note_recall", arguments: { query: "fence" } }] } : { content: "It's the side gate." }),
+    });
+  };
+
+  it("sends a model that sees images (vision) the chat's images and a recalled note's images, and audio only by name and caption", async () => {
+    const { ollama, runtime } = await recalling([{ name: "llava:7b", tools: true, vision: true }]);
+
+    const answer = await runtime({ model: "llava:7b" }).research("Which gate is this?", () => {}, [photo, memo]);
+
+    expect(answer).toBe("It's the side gate.");
+    const messages = chats(ollama).at(-1)!.messages;
+    const user = messages.find((message) => message.role === "user")!;
+    expect(user.images).toEqual([b64(PNG)]);
+    expect(user.content).toContain("memo.ogg (audio): Plumber's quote");
+    expect(messages.find((message) => message.role === "tool")!.images).toEqual([b64(NOTE_PNG)]);
+    expect(ollama.requests.map((request) => request.body).join("")).not.toContain(b64(OGG));
+  });
+
+  it("tells a model that doesn't see images each image's name and caption instead, and the Task completes", async () => {
+    const { ollama, runtime } = await recalling([{ name: "llama3.2:3b", tools: true }]);
+
+    const answer = await runtime().research("Which gate is this?", () => {}, [photo, memo]);
+
+    expect(answer).toBe("It's the side gate.");
+    const messages = chats(ollama).at(-1)!.messages;
+    expect(messages.every((message) => message.images === undefined)).toBe(true);
+    const user = messages.find((message) => message.role === "user")!;
+    expect(user.content).toContain("gate.png (image): The side gate");
+    expect(user.content).toContain("memo.ogg (audio): Plumber's quote");
+    const tool = messages.find((message) => message.role === "tool")!;
+    expect(JSON.parse(tool.content)).toEqual([{ title: "Fence", body: "Green.", attachments: [{ name: "fence.png", kind: "image", caption: "The north fence" }] }]);
   });
 });

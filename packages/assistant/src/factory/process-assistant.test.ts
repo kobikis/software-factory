@@ -1,5 +1,5 @@
-import type { AssistantHeartbeatReport, AssistantReport } from "@software-factory/foreman";
-import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { attachmentNameProblem, chatAttachmentName as foremanName, CHAT_ATTACHMENTS_MAX_COUNT as FOREMAN_MAX_COUNT, type AssistantHeartbeatReport, type AssistantReport } from "@software-factory/foreman";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant, type ProcessAssistantOptions } from "./process-assistant.ts";
 import { gatewayConfigFromEnv } from "./process-gateway.ts";
+import { attachmentRefusal, chatAttachmentName, CHAT_ATTACHMENTS_MAX_COUNT } from "../protocol.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
 
 const started: ProcessAssistant[] = [];
@@ -51,6 +52,20 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     expect(info.cwd).toBe(join(dataDir, "workspace"));
   });
 
+  it("hands a chat message's image and audio to the runtime, and keeps neither once the Task ends", async () => {
+    const { instance, dataDir } = assistant({}, mode);
+    const { reports, onReport } = collect();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]).toString("base64");
+    const ogg = Buffer.from("OggS\0\u0002").toString("base64");
+    await instance.startTask({ taskId: "t1", text: "What is this?", attachments: [{ name: "boiler.png", mimeType: "image/png", data: png }, { name: "memo.ogg", mimeType: "audio/ogg", data: ogg }] }, onReport);
+    await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
+    expect((reports.at(-1) as { result: string }).result).toContain("Attachments received: boiler.png (image, 10 bytes), memo.ogg (audio, no bytes).");
+    expect(existsSync(join(dataDir, "chat-attachments")) ? readdirSync(join(dataDir, "chat-attachments")) : []).toEqual([]);
+    // The memory review shows the files by name, and holds nothing else of them.
+    const { entries } = await instance.listMemory({ limit: 10 });
+    expect(entries).toMatchObject([{ taskId: "t1", request: "What is this?", attachments: ["boiler.png", "memo.ogg"] }]);
+    expect(JSON.stringify(entries)).not.toContain(png);
+  });
   it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {
     const dataDir = join(tempDir(), "assistant");
     let env: Record<string, string> = { PATH: process.env.PATH ?? "" };
@@ -235,6 +250,19 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
   });
 });
 
+describe("an Attachment's name, checked the same on both sides", () => {
+  // The Foreman refuses a name before a Task starts; the zone would answer Failed for the same name. Twins: they must agree.
+  it.each([1, 255, 256, 1000])("gives a %i-character name the same answer at the Foreman and in the protocol", (length) => {
+    const name = "a".repeat(length);
+    expect(attachmentNameProblem(name)).toBe(attachmentRefusal(name, "image/png", 1));
+  });
+  it.each(["plain.png", "a\r\nb\u0000c\u202ed\u2028e.png"])("makes %j plain the same at the Foreman and in the protocol", (name) => {
+    expect(foremanName(name)).toBe(chatAttachmentName(name));
+  });
+  it("allows as many files on one message at the Foreman as in the protocol", () => {
+    expect(FOREMAN_MAX_COUNT).toBe(CHAT_ATTACHMENTS_MAX_COUNT);
+  });
+});
 describe("the Assistant's process env and gateway config", () => {
 
   it("gets its own settings and the gateway's address and key, but none of its tokens, and nothing of the factory's", () => {

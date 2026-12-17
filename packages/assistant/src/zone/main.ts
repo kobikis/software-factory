@@ -28,7 +28,7 @@
  * Google's own servers (ADR-0017, spec #225). If GitHub refuses its GitHub token or its notifications
  * token while it runs, it tells the factory "refused".
  */
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { assistantSettingsFromEnv } from "../assistant-settings.ts";
 import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
@@ -47,6 +47,7 @@ import {
   type GitHubNotificationsConnector,
 } from "./github-notifications.ts";
 import { FileAssistantMemory } from "./memory.ts";
+import { FileAssistantNotes } from "./notes.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { LocalModelFetchFn } from "./ollama-runtime.ts";
 import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
@@ -65,6 +66,8 @@ if (!dataDir || channel === undefined) {
 }
 const send = (message: FromAssistant) => channel.send(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: claudeTranscripts(dataDir) });
+// The owner's notes and their files, beside the memory and apart from it: Forget and Pause memory never touch them.
+const notes = new FileAssistantNotes(join(dataDir, "notes"));
 
 /**
  * Where the Assistant gateway listens and the key the Assistant carries
@@ -219,9 +222,14 @@ function ownerMcpReads(): McpReads {
 }
 
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
+// A Task the Assistant was working on when it stopped is failed by the factory: its chat attachments go too.
+await rm(join(dataDir, "chat-attachments"), { recursive: true, force: true });
 const assistant = createAssistant({
   runtime: await runtime(),
   memory,
+  notes,
+  // A Task's chat attachments, while it runs: deleted when it ends.
+  chatAttachmentsDir: join(dataDir, "chat-attachments"),
   github: ownedGitHub.github,
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   ...(web !== undefined && { web }),

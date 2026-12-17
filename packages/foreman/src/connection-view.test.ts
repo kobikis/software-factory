@@ -38,6 +38,20 @@ describe("connection views", () => {
     expect(slackReinstallHint({ name: "slack", state: "connected", details: { channel: "#factory" } })).toBeUndefined();
   });
 
+  it("asks to add files:read and reinstall the app when Slack's app lacks it, with what that stops", () => {
+    const slack = {
+      name: "slack",
+      state: "needs-attention",
+      details: { workspace: "Acme", bot: "factory", channel: "#factory", appId: "AFAKEAPP", missingScopes: ["files:read"] },
+    } as const;
+
+    expect(slackReinstallHint(slack)).toEqual({
+      text: "The Slack app lacks files:read, which the factory's manifest gained later, so files sent to the bot can't be read. Add files:read to the app's Bot Token Scopes (or update its manifest), then reinstall the app.",
+      installUrl: "https://api.slack.com/apps/AFAKEAPP/install-on-team",
+    });
+    expect(connectionSummary(slack)).toContain("Slack: Needs attention as @factory in Acme, posting in #factory. The Slack app lacks files:read");
+  });
+
   it("names Slack's owner on the card, and where it was set, but never in the one-line summary anyone in the channel sees", () => {
     const fromCard = { name: "slack", state: "connected", details: { workspace: "Acme", channel: "#factory", owner: "U0OWNER" } } as const;
     expect(connectionDetailRows(fromCard)).toEqual([

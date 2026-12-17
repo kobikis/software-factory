@@ -1,5 +1,8 @@
 import {
+  audioOnlyReply,
   INBOX_OUTCOME_WORDS,
+  parseChatNote,
+  type ChatAttachment,
   isSettledApproval,
   isTelegramDecidable,
   scheduleWords,
@@ -13,7 +16,17 @@ import {
   type ScheduleItem,
   type SurfaceForeman,
 } from "@software-factory/foreman";
-import { TelegramBot, TelegramUnreachable, withoutTokens, type TelegramBotApi, type TelegramCallbackQuery, type TelegramMessage, type TelegramUpdate } from "./bot-api.ts";
+import {
+  TELEGRAM_DOWNLOAD_MAX_BYTES,
+  TelegramBot,
+  TelegramUnreachable,
+  withoutTokens,
+  type TelegramBotApi,
+  type TelegramCallbackQuery,
+  type TelegramFileRef,
+  type TelegramMessage,
+  type TelegramUpdate,
+} from "./bot-api.ts";
 import { startTelegramPolling } from "./polling.ts";
 import {
   proposalKeyboard,
@@ -21,9 +34,11 @@ import {
   renderApprovalSettled,
   renderAssistantRefusal,
   renderDecidedProposal,
+  renderFileTooBig,
   renderNotice,
   renderOrderBlocked,
   renderProposal,
+  renderSavedNote,
   renderScheduleChanged,
   renderScheduleChangeRefusal,
   renderScheduledTaskStarted,
@@ -65,7 +80,20 @@ export interface TelegramBotOptions {
   readonly retryDelayMs?: number;
   /** The factory UI's address, e.g. `https://factory.tail1234.ts.net`, for the link in an Order-blocked notice. */
   readonly uiUrl?: string;
+  /** The Mac's clock, for the title of a `note` with no text; tests pass their own. */
+  readonly now?: () => Date;
+  /** How long to wait for the rest of an album after its last part; tests pass a short one. */
+  readonly albumWaitMs?: number;
 }
+
+/** A file on the owner's message, with the name and type the Assistant gets it by. */
+type SentFile = TelegramFileRef & { readonly name: string; readonly mimeType: string };
+
+/**
+ * How long the bot waits after an album's last part for the next one.
+ * Telegram sends an album's parts one right after another, usually in one poll.
+ */
+const ALBUM_WAIT_MS = 1_500;
 
 /** How long the bot waits before trying a message again. */
 const RETRY_DELAY_MS = 2_000;
@@ -109,6 +137,10 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   /** Which message shows each open proposal, so a decision anywhere takes its buttons away. */
   const proposals = new Map<string, { readonly chatId: string; readonly messageId: number }>();
   let stopped = false;
+  /** Albums still arriving, by `media_group_id`: their parts so far, and the wait for the next. */
+  const albums = new Map<string, { readonly parts: TelegramMessage[]; timer: ReturnType<typeof setTimeout> }>();
+  /** Albums being handled, one at a time, so stop can wait for them. */
+  let handlingAlbums: Promise<void> = Promise.resolve();
 
   const owner = () => {
     const id = options.owner()?.trim();
@@ -156,7 +188,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       return;
     }
     const sender = String(from.id);
-    const text = message.text?.trim() ?? "";
+    const text = (message.text ?? message.caption)?.trim() ?? "";
     const pairing = PAIR.exec(text);
     if (pairing !== null) {
       const code = (pairing[1] ?? "").trim().slice(0, 64);
@@ -178,18 +210,117 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await report(sender, telegramSenderLabel(from));
       return;
     }
-    if (text === "") {
-      await send(message.chat.id, TELEGRAM_WORDS.textOnly, "the text-only reply");
+    const album = message.media_group_id;
+    if (album !== undefined) {
+      gather(album, message);
       return;
     }
-    if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), message.chat.id)) return;
-    if (await onSkillsCommand(text, message.chat.id)) return;
+    await onOwnerMessage(message.chat.id, text, sentFiles([message]));
+  }
+
+  /**
+   * Holds an album's part until the album seems whole: Telegram sends each
+   * file of one message as its own update, sharing a `media_group_id`, with
+   * the caption on one of them. The album is then one message.
+   */
+  function gather(album: string, message: TelegramMessage): void {
+    const waiting = albums.get(album);
+    if (waiting !== undefined) clearTimeout(waiting.timer);
+    const parts = [...(waiting?.parts ?? []), message];
+    albums.set(album, { parts, timer: setTimeout(() => finish(album), options.albumWaitMs ?? ALBUM_WAIT_MS) });
+  }
+
+  function finish(album: string): void {
+    const waiting = albums.get(album);
+    if (waiting === undefined) return;
+    clearTimeout(waiting.timer);
+    albums.delete(album);
+    const { parts } = waiting;
+    const text = parts.map((part) => (part.text ?? part.caption)?.trim() ?? "").find((caption) => caption !== "") ?? "";
+    handlingAlbums = handlingAlbums
+      .then(() => onOwnerMessage(parts[0]!.chat.id, text, sentFiles(parts)))
+      .catch((error: unknown) => log(`The Telegram bot couldn't handle an album: ${withoutTokens(reason(error))}`));
+  }
+
+  /** The owner's message, alone or an album gathered into one: its text, and its files. */
+  async function onOwnerMessage(chatId: number, text: string, files: readonly SentFile[]): Promise<void> {
+    if (text === "" && files.length === 0) {
+      await send(chatId, TELEGRAM_WORDS.textOnly, "the text-only reply");
+      return;
+    }
+    const note = parseChatNote(text, "Telegram", (options.now ?? (() => new Date()))());
+    if (note !== undefined || files.length > 0) {
+      await onNoteOrFile(chatId, text, note, files);
+      return;
+    }
+    if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
+    if (await onSkillsCommand(text, chatId)) return;
     if (COMMAND.test(text)) {
-      await send(message.chat.id, TELEGRAM_WORDS.help, "the help reply");
+      await send(chatId, TELEGRAM_WORDS.help, "the help reply");
       return;
     }
     const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
-    if (!result.ok) await send(message.chat.id, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
+    if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
+  }
+
+  /**
+   * A `note` message saves a note with its files, and starts no Task (the
+   * Surface can only add notes, ADR-0021); any other message with files is a
+   * Task carrying them, unless it is audio alone, which the Assistant can't
+   * hear. A file that can't be read stops the whole message.
+   */
+  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, sent: readonly SentFile[]): Promise<void> {
+    const cantListen = note === undefined ? audioOnlyReply(text, sent) : undefined;
+    if (cantListen !== undefined) {
+      await send(chatId, cantListen, "the can't-listen reply");
+      return;
+    }
+    const files: ChatAttachment[] = [];
+    for (const file of sent) {
+      const read = await download(file);
+      if (typeof read === "string") {
+        await send(chatId, read, "why a file couldn't be read");
+        return;
+      }
+      files.push(read);
+    }
+    if (note === undefined) {
+      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", attachments: files });
+      if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
+      return;
+    }
+    let reply = renderSavedNote(note.title);
+    try {
+      const saved = await foreman.assistantNotes({ type: "CreateNote", title: note.title, body: note.body });
+      for (const { name, mimeType, data } of files) {
+        try {
+          await foreman.assistantNotes({ type: "AddNoteAttachment", noteId: saved.note.id, name, mimeType, data });
+        } catch (error) {
+          reply += `\nIt doesn't hold ${name}: ${reason(error)}`;
+        }
+      }
+    } catch (error) {
+      reply = `Couldn't save the note: ${reason(error)}`;
+    }
+    await send(chatId, reply, "how a note was saved");
+  }
+
+  /** The file's bytes, as the Assistant takes them, or what to tell the owner instead: over 20 MB, or Telegram wouldn't hand it over. */
+  async function download(file: SentFile): Promise<ChatAttachment | string> {
+    if ((file.file_size ?? 0) > TELEGRAM_DOWNLOAD_MAX_BYTES) return renderFileTooBig(options.uiUrl);
+    const found = await bot.getFile(file.file_id);
+    if (!found.ok) {
+      if (/too big/i.test(found.description ?? "")) return renderFileTooBig(options.uiUrl);
+      return `Couldn't read ${file.name} from Telegram: ${withoutTokens(found.description ?? "no reason given")}`;
+    }
+    if ((found.result.file_size ?? 0) > TELEGRAM_DOWNLOAD_MAX_BYTES) return renderFileTooBig(options.uiUrl);
+    if (found.result.file_path === undefined) return `Couldn't read ${file.name} from Telegram: it gave no file to download.`;
+    try {
+      const bytes = await bot.download(found.result.file_path);
+      return { name: file.name, mimeType: file.mimeType, data: Buffer.from(bytes).toString("base64") };
+    } catch (error) {
+      return `Couldn't read ${file.name} from Telegram: ${withoutTokens(reason(error))}`;
+    }
   }
 
   /**
@@ -351,12 +482,40 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
 
   return {
     async stop() {
+      await polling.stop();
+      // An album still arriving is handled as it stands: its updates are already confirmed.
+      for (const album of [...albums.keys()]) finish(album);
+      await handlingAlbums;
       stopped = true;
       unsubscribe();
-      await polling.stop();
       await rendering;
     },
   };
+}
+
+/** The files on messages, in order: one per message, or none. */
+function sentFiles(messages: readonly TelegramMessage[]): SentFile[] {
+  return messages.map(sentFile).filter((file) => file !== undefined);
+}
+
+/** The file on a message, if any: a photo's largest size, a document, audio, a video or a voice message (Telegram sends one per message). */
+function sentFile(message: TelegramMessage): SentFile | undefined {
+  const largest = message.photo?.at(-1);
+  if (largest !== undefined) return { ...largest, name: "photo.jpg", mimeType: "image/jpeg" };
+  const kinds = [
+    [message.document, "document", "application/octet-stream"],
+    [message.audio, "audio.mp3", "audio/mpeg"],
+    [message.video, "video.mp4", "video/mp4"],
+    [message.voice, "voice.ogg", "audio/ogg"],
+  ] as const;
+  for (const [ref, name, mimeType] of kinds) {
+    if (ref !== undefined) return { ...ref, name: ref.file_name ?? name, mimeType: ref.mime_type ?? mimeType };
+  }
+  return undefined;
+}
+
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isProposal(item: InboxItem): item is ProposalItem {

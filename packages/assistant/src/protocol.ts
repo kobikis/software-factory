@@ -42,6 +42,14 @@ export interface StartTaskMessage {
   readonly skills?: TaskSkills;
   /** The owner's MCP connections it may use for this Task, with their pinned tools, when any connection has one On or Ask. */
   readonly mcp?: readonly TaskMcpConnection[];
+  /** Files the owner sent with the message (GLOSSARY: Attachment). The zone checks them, and deletes them when the Task ends. */
+  readonly attachments?: readonly ChatAttachment[];
+}
+/** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
+export interface ChatAttachment {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly data: string;
 }
 
 /**
@@ -189,6 +197,8 @@ export const LOOKUP_TOOLS = {
   web_fetch: { external: true, private: false },
   web_search: { external: true, private: false, runtime: true },
   memory_recall: { external: false, private: true },
+  // The owner's own Assistant notes (ADR-0021 "only the owner saves an Assistant note"): their words, so not external; but private.
+  note_recall: { external: false, private: true },
   // An Order's status, as the factory tells it (spec #175): the factory's own words about the owner's work, which may be on a private repo.
   order_status: { external: false, private: true },
   // A call to one of the owner's MCP connections' On tools (ADR-0017): its answer comes from a third party's server.
@@ -315,7 +325,8 @@ export type ToAssistant =
   | RecordApprovedMcpCallMessage
   | CountUnreadMailMessage
   | AccessLogRequestMessage
-  | MemoryRequestMessage;
+  | MemoryRequestMessage
+  | NoteRequestMessage;
 
 /** The most memory entries one ListMemory may ask for: a page the owner views, never the whole store. */
 export const MEMORY_PAGE_LIMIT = 100;
@@ -352,7 +363,91 @@ export interface MemoryEntry {
   /** The Task failed: `content` is why. */
   readonly failed?: true;
   readonly external: boolean;
+  /** The names of the files the owner sent with the Task: never the files themselves. */
+  readonly attachments?: readonly string[];
 }
+
+/** The file types an Attachment may be, by MIME type, each with its kind. */
+export const NOTE_ATTACHMENT_TYPES = {
+  ...{ "image/png": "image", "image/jpeg": "image", "image/gif": "image", "image/webp": "image" },
+  ...{ "audio/mpeg": "audio", "audio/mp4": "audio", "audio/wav": "audio", "audio/ogg": "audio" },
+  ...{ "video/mp4": "video", "video/webm": "video", "video/quicktime": "video" },
+} as const satisfies Record<string, AttachmentKind>;
+export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
+export type AttachmentKind = "image" | "audio" | "video";
+/** The largest Attachment a note takes: 25 MB. */
+export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/**
+ * The most one chat message's Attachments hold together: 25 MB, so their
+ * base64 in the JSON command (about 33.4 MB) fits the web login proxy's 40 MB
+ * body cap (apps/web/next.config.ts). A departure from spec #231's "25 MB per
+ * file": ADR-0022.
+ */
+export const CHAT_ATTACHMENTS_MAX_BYTES = NOTE_ATTACHMENT_MAX_BYTES;
+/** The most Attachments one chat message may carry. Twin: CHAT_ATTACHMENTS_MAX_COUNT in the Foreman's chat-attachments.ts. */
+export const CHAT_ATTACHMENTS_MAX_COUNT = 10;
+/** Why one chat message can't carry Attachments of these sizes together, or undefined: too many, or too large together. */
+export function chatAttachmentsRefusal(sizes: readonly number[]): string | undefined {
+  if (sizes.length > CHAT_ATTACHMENTS_MAX_COUNT) return `A message can carry at most ${CHAT_ATTACHMENTS_MAX_COUNT} files.`;
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  return sizes.length > 1 && total > CHAT_ATTACHMENTS_MAX_BYTES ? "The files on one message can be at most 25 MB together." : undefined;
+}
+/** A chat Attachment's name with each line break or control character made a space, so a name can't pose as lines of the prompt. Twin: the Foreman's `chatAttachmentName`. */
+export function chatAttachmentName(name: string): string {
+  return name.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+}
+/** The longest name an Attachment may have. Twin: ATTACHMENT_NAME_MAX_LENGTH in the Foreman's chat-attachments.ts. */
+export const ATTACHMENT_NAME_MAX_LENGTH = 255;
+/** Which check refuses a file of this name, type and size, with why, or undefined (the zone checks contents too). Name check twin: the Foreman's `attachmentNameProblem`. */
+export function attachmentCheck(name: string, mimeType: string, size: number): { readonly failed: "name" | "size" | "type"; readonly refusal: string } | undefined {
+  if (name.length > ATTACHMENT_NAME_MAX_LENGTH) return { failed: "name", refusal: `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.` };
+  if (size > NOTE_ATTACHMENT_MAX_BYTES) return { failed: "size", refusal: `${name} is too large: an attachment can be at most 25 MB.` };
+  if (!Object.hasOwn(NOTE_ATTACHMENT_TYPES, mimeType)) return { failed: "type", refusal: `${name} is an unsupported type (${mimeType || "unknown"}). Accepted types: ${Object.keys(NOTE_ATTACHMENT_TYPES).join(", ")}.` };
+  return undefined;
+}
+/** Why a note or Task won't take a file of this name, type and size, or undefined (the zone checks contents too). */
+export function attachmentRefusal(name: string, mimeType: string, size: number): string | undefined {
+  return attachmentCheck(name, mimeType, size)?.refusal;
+}
+/** The most notes one ListNotes may ask for. */
+export const NOTE_PAGE_LIMIT = 100;
+/** An image, audio or video file on an Assistant note. Its bytes cross only in answer to ReadNoteAttachment. */
+export interface NoteAttachment {
+  readonly id: string;
+  /** The file's original name. */
+  readonly name: string;
+  readonly kind: AttachmentKind;
+  readonly mimeType: AttachmentMimeType;
+  readonly size: number;
+  /** Empty until the owner writes one. */
+  readonly caption: string;
+}
+/** Something the owner saved for the Assistant to recall (GLOSSARY: Assistant note). */
+export interface AssistantNote {
+  readonly id: string;
+  readonly title: string;
+  /** Markdown. */
+  readonly body: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly attachments: readonly NoteAttachment[];
+}
+/**
+ * The owner works on their Assistant notes (ADR-0021: only the owner saves
+ * one). The zone handles these outside any Task; no tool a runtime reaches
+ * sends them. An attachment's bytes cross as base64.
+ */
+export type NoteRequestMessage =
+  /** The newest `limit` notes, or with `search`, the best matches for its words. */
+  | { readonly type: "ListNotes"; readonly requestId: string; readonly search?: string; readonly limit: number }
+  | { readonly type: "GetNote"; readonly requestId: string; readonly noteId: string }
+  | { readonly type: "CreateNote"; readonly requestId: string; readonly title: string; readonly body: string }
+  /** Changes the title, the body and any attachment's caption (by attachment id); what is left out stays. */
+  | { readonly type: "UpdateNote"; readonly requestId: string; readonly noteId: string; readonly title?: string; readonly body?: string; readonly captions?: { readonly [attachmentId: string]: string } }
+  | { readonly type: "AddNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly name: string; readonly mimeType: string; readonly data: string }
+  | { readonly type: "RemoveNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string }
+  | { readonly type: "DeleteNote"; readonly requestId: string; readonly noteId: string }
+  | { readonly type: "ReadNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string };
 
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
@@ -463,11 +558,34 @@ export type FromAssistant =
   /** A forget or pause is done: how many entries were forgotten, and whether memory is paused now. */
   | { readonly type: "MemoryChanged"; readonly requestId: string; readonly forgotten: number; readonly paused: boolean }
   | { readonly type: "MemoryRequestFailed"; readonly requestId: string; readonly reason: string }
+  /** A page of the owner's notes: newest first, or best match first for a search; `total` match in all. */
+  | { readonly type: "NotesListed"; readonly requestId: string; readonly notes: readonly AssistantNote[]; readonly total: number }
+  /** The note asked for, or as it is after a create, update, or an attachment added or removed. */
+  | { readonly type: "NoteAnswered"; readonly requestId: string; readonly note: AssistantNote }
+  /** A note and its files are gone; `deleted` is false when there was no such note. */
+  | { readonly type: "NoteDeleted"; readonly requestId: string; readonly deleted: boolean }
+  /** An attachment's bytes, as base64. */
+  | { readonly type: "NoteAttachmentRead"; readonly requestId: string; readonly attachment: NoteAttachment; readonly data: string }
+  /** Why a note request wasn't done: no such note or attachment, or a refused file (too large, an unsupported type, or contents that don't match it). */
+  | { readonly type: "NoteRequestFailed"; readonly requestId: string; readonly reason: string }
   /**
    * The Task's model asked for an Order's status (`order_status`): the Order's id, or its first characters,
    * or none for the latest open Order. The factory answers with OrderStatusAnswered; it only reads.
    */
   | { readonly type: "OrderStatusAsked"; readonly taskId: string; readonly requestId: string; readonly orderId?: string };
+
+/** Why the zone didn't do a note request (NoteRequestFailed): no such note or file, or a refused file; unlike an Assistant that isn't running. */
+export class NoteRefusal extends Error {
+  override readonly name = "NoteRefusal";
+}
+
+/** Whether `error` is the zone's NoteRefusal; by name, so it holds across bundles of this module. */
+export const isNoteRefusal = (error: unknown): error is NoteRefusal => error instanceof Error && error.name === "NoteRefusal";
+
+/** Whether a message is one of the owner's note requests. */
+/** Every note request's type, named one by one: the type checker refuses a new one left out. */
+const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true };
+export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => Object.hasOwn(NOTE_REQUEST_TYPES, message.type);
 
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
@@ -476,6 +594,8 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if ((message as { type?: unknown }).type === "CountUnreadMail") return parseCount(message as Record<string, unknown>);
   const memoryRequest = parseMemoryRequest(message as Record<string, unknown>);
   if (memoryRequest) return memoryRequest;
+  const noteRequest = parseNoteRequest(message as Record<string, unknown>);
+  if (noteRequest) return noteRequest;
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
   if (type === "OrderStatusAnswered") {
     if (typeof requestId !== "string" || requestId === "" || typeof text !== "string") return undefined;
@@ -491,14 +611,28 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills, mcp } = message as Record<string, unknown>;
+  const { skills, mcp, attachments } = message as Record<string, unknown>;
   const connections = parseTaskMcp(mcp);
-  const withMcp = connections.length > 0 ? { mcp: connections } : {};
+  const files = parseChatAttachments(attachments);
+  if (files === undefined) return undefined;
+  const withMcp = { ...(connections.length > 0 && { mcp: connections }), ...(files.length > 0 && { attachments: files }) };
   if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
 }
 
+/** A Task's chat attachments, or undefined when any isn't one; only their shape: the zone refuses the rest with a Failed report. Twin: the Foreman's `checkChatAttachments`. */
+function parseChatAttachments(value: unknown): ChatAttachment[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const files: ChatAttachment[] = [];
+  for (const entry of value as unknown[]) {
+    const { name, mimeType, data } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof name !== "string" || chatAttachmentName(name).trim() === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    files.push({ name: chatAttachmentName(name), mimeType, data });
+  }
+  return files;
+}
 function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, unknown>): RecordApprovedMcpCallMessage | undefined {
   if (typeof taskId !== "string" || taskId === "" || taskId.length > 200 || (outcome !== "succeeded" && outcome !== "failed")) return undefined;
   const checked = checkMcpProposedCall(call);
@@ -554,6 +688,41 @@ function parseMemoryRequest({ type, requestId, search, limit, entryId, paused }:
   if (type === "ForgetMemory") return typeof entryId === "string" && entryId !== "" ? { type, requestId, entryId } : undefined;
   if (type === "ForgetAllMemory") return { type, requestId };
   if (type === "PauseMemory") return typeof paused === "boolean" ? { type, requestId, paused } : undefined;
+  return undefined;
+}
+
+const isId = (value: unknown): value is string => typeof value === "string" && value !== "" && value.length <= 200;
+
+function parseNoteRequest(message: Record<string, unknown>): NoteRequestMessage | undefined {
+  const { type, requestId, search, limit, noteId, attachmentId, title, body, captions, name, mimeType, data } = message;
+  if (!isId(requestId)) return undefined;
+  if (type === "ListNotes") {
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > NOTE_PAGE_LIMIT) return undefined;
+    if (search !== undefined && typeof search !== "string") return undefined;
+    return { type, requestId, limit, ...(search !== undefined && search.trim() !== "" && { search }) };
+  }
+  if (type === "CreateNote") return typeof title === "string" && typeof body === "string" ? { type, requestId, title, body } : undefined;
+  if (!isId(noteId)) return undefined;
+  if (type === "GetNote" || type === "DeleteNote") return { type, requestId, noteId };
+  if (type === "UpdateNote") {
+    if ((title !== undefined && typeof title !== "string") || (body !== undefined && typeof body !== "string")) return undefined;
+    let given: Record<string, string> | undefined;
+    if (captions !== undefined) {
+      if (typeof captions !== "object" || captions === null || Array.isArray(captions)) return undefined;
+      given = {};
+      for (const [id, caption] of Object.entries(captions)) {
+        if (!isId(id) || typeof caption !== "string") return undefined;
+        given[id] = caption;
+      }
+    }
+    return { type, requestId, noteId, ...(title !== undefined && { title }), ...(body !== undefined && { body }), ...(given !== undefined && { captions: given }) };
+  }
+  if (type === "AddNoteAttachment") {
+    if (typeof name !== "string" || name === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    return { type, requestId, noteId, name, mimeType, data };
+  }
+  if (!isId(attachmentId)) return undefined;
+  if (type === "RemoveNoteAttachment" || type === "ReadNoteAttachment") return { type, requestId, noteId, attachmentId };
   return undefined;
 }
 
