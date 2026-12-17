@@ -90,7 +90,6 @@ export function AssistantChat() {
     setFiles((current) => [...current, ...taken]);
     if (taken.length > 0) setAnnouncement(`Attached ${taken.map(({ attachment }) => attachment.name).join(", ")}.`);
   }
-
   /** Takes a file off the next message; focus goes back to the paperclip, since the file's own button is gone. */
   function remove(index: number) {
     const name = files[index]?.attachment.name;
@@ -98,7 +97,6 @@ export function AssistantChat() {
     if (name !== undefined) setAnnouncement(`Removed ${name}.`);
     paperclip.current?.focus();
   }
-
   return (
     <section aria-labelledby="assistant-tasks-heading" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
       <header className="flex items-center justify-between gap-3 pb-2">
@@ -191,7 +189,6 @@ export function AssistantChat() {
 
 /** A file picked for the next message: as the Task takes it, and its size in bytes. */
 type Picked = { readonly attachment: ChatAttachment; readonly size: number };
-
 /** A picked file as the Task takes it: its name, its type and its bytes as base64. */
 async function readChatAttachment(file: File): Promise<ChatAttachment> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -199,7 +196,6 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
   for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
   return { name: file.name, mimeType: file.type, data: btoa(binary) };
 }
-
 /** What the chat shows, in short: it changes whenever a message is added or grows. */
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks

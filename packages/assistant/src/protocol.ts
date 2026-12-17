@@ -45,7 +45,6 @@ export interface StartTaskMessage {
   /** Files the owner sent with the message (GLOSSARY: Attachment). The zone checks them, and deletes them when the Task ends. */
   readonly attachments?: readonly ChatAttachment[];
 }
-
 /** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
 export interface ChatAttachment {
   readonly name: string;
@@ -634,7 +633,6 @@ function parseChatAttachments(value: unknown): ChatAttachment[] | undefined {
   }
   return files;
 }
-
 function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, unknown>): RecordApprovedMcpCallMessage | undefined {
   if (typeof taskId !== "string" || taskId === "" || taskId.length > 200 || (outcome !== "succeeded" && outcome !== "failed")) return undefined;
   const checked = checkMcpProposedCall(call);

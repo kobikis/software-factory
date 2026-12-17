@@ -3,10 +3,8 @@ import { join } from "node:path";
 import { chatAttachmentName, chatAttachmentsRefusal, NOTE_ATTACHMENT_TYPES, type AttachmentMimeType, type ChatAttachment } from "../protocol.ts";
 import { attachmentProblem } from "./notes.ts";
 import type { TaskAttachment } from "./runtime.ts";
-
 /** A Task id that can name a folder: letters, digits, `-` and `_` (the factory sends UUIDs). */
 const PLAIN_ID = /^[A-Za-z0-9_-]{1,200}$/;
-
 /** A Task's chat attachments while it runs: checked, kept, handed to the runtime, then deleted. */
 export interface HeldChatAttachments {
   /** As the runtime takes them: images with their bytes, audio and video by name only. */
@@ -16,7 +14,6 @@ export interface HeldChatAttachments {
   /** Deletes them. Called when the Task ends, however it ends. */
   discard(): Promise<void>;
 }
-
 /**
  * Takes a Task's chat attachments, names made plain. Each is checked as a
  * note's is (25 MB, an accepted type, leading bytes that match it), and all

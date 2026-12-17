@@ -1,9 +1,7 @@
 import { attachmentProblem } from "@software-factory/assistant";
 import { attachmentCheck, chatAttachmentsRefusal } from "@software-factory/assistant/protocol";
-
 /** The status for each check `attachmentCheck` can fail. */
 const STATUS = { name: 422, size: 413, type: 415 } as const;
-
 /** Why the web chat's message can't go to the Assistant because of its Attachments, or undefined. The browser and the zone check them too. */
 export function chatAttachmentProblem(command: unknown): { error: string; status: number } | undefined {
   const { type, attachments } = (command ?? {}) as { type?: unknown; attachments?: unknown };

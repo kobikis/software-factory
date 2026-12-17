@@ -57,9 +57,7 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     const { reports, onReport } = collect();
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]).toString("base64");
     const ogg = Buffer.from("OggS\0\u0002").toString("base64");
-
     await instance.startTask({ taskId: "t1", text: "What is this?", attachments: [{ name: "boiler.png", mimeType: "image/png", data: png }, { name: "memo.ogg", mimeType: "audio/ogg", data: ogg }] }, onReport);
-
     await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
     expect((reports.at(-1) as { result: string }).result).toContain("Attachments received: boiler.png (image, 10 bytes), memo.ogg (audio, no bytes).");
     expect(existsSync(join(dataDir, "chat-attachments")) ? readdirSync(join(dataDir, "chat-attachments")) : []).toEqual([]);
@@ -68,7 +66,6 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     expect(entries).toMatchObject([{ taskId: "t1", request: "What is this?", attachments: ["boiler.png", "memo.ogg"] }]);
     expect(JSON.stringify(entries)).not.toContain(png);
   });
-
   it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {
     const dataDir = join(tempDir(), "assistant");
     let env: Record<string, string> = { PATH: process.env.PATH ?? "" };
@@ -259,16 +256,13 @@ describe("an Attachment's name, checked the same on both sides", () => {
     const name = "a".repeat(length);
     expect(attachmentNameProblem(name)).toBe(attachmentRefusal(name, "image/png", 1));
   });
-
   it.each(["plain.png", "a\r\nb\u0000c\u202ed\u2028e.png"])("makes %j plain the same at the Foreman and in the protocol", (name) => {
     expect(foremanName(name)).toBe(chatAttachmentName(name));
   });
-
   it("allows as many files on one message at the Foreman as in the protocol", () => {
     expect(FOREMAN_MAX_COUNT).toBe(CHAT_ATTACHMENTS_MAX_COUNT);
   });
 });
-
 describe("the Assistant's process env and gateway config", () => {
 
   it("gets its own settings and the gateway's address and key, but none of its tokens, and nothing of the factory's", () => {
