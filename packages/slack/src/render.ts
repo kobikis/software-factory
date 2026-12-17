@@ -148,6 +148,15 @@ export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
 /** What the thread hears when `assistant memory` or `assistant activity` is asked in a channel: the answer itself goes to the owner's DM. */
 export const ANSWERED_BY_DM = "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only.";
 
+/** The reply to a message with files while the Slack app lacks files:read (installed before the manifest gained it): no note is saved and no Task starts. */
+export const SLACK_FILES_SCOPE_MISSING =
+  "I can't read files until the Slack app is reinstalled with the files:read scope. Add files:read to the app's Bot Token Scopes (the factory's Slack card links to it), reinstall the app, then send the files again.";
+
+/** The reply to a `note` message: the factory saved it, without the Assistant. */
+export function renderSavedNote(title: string): string {
+  return `Saved note: ${title}`;
+}
+
 /** What the bot says to whoever claimed the factory from Slack with the Slack card's code. */
 export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
 

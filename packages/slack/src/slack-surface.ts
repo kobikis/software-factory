@@ -1,4 +1,9 @@
 import {
+  audioOnlyReply,
+  CHAT_ATTACHMENTS_MAX_COUNT,
+  chatAttachmentsProblem,
+  parseChatNote,
+  type ChatAttachment,
   isAnswerItem,
   type AssistantTaskView,
   proposedRepoOf,
@@ -67,6 +72,8 @@ import {
   renderStatus,
   unescapeMrkdwn,
   proposedRepoDecision,
+  renderSavedNote,
+  SLACK_FILES_SCOPE_MISSING,
 } from "./render.ts";
 import { type SlackApi, withRichText } from "./slack-api.ts";
 
@@ -102,6 +109,16 @@ export interface SlackSurfaceOptions {
   readonly claimOwnership?: (claim: OwnershipClaim) => Promise<"claimed" | "refused">;
   /** How the factory runs its agents since it started (the server's word), for the `settings` reply. */
   readonly runningAgents?: () => RunningAgentMode;
+  /** The Mac's clock, for the title of a `note` with no text; tests pass their own. */
+  readonly now?: () => Date;
+}
+
+/** A file shared on a message, as the event lists it; the bot reads it with files:read. */
+export interface SharedFile {
+  readonly id: string;
+  readonly name?: string | undefined;
+  readonly mimetype?: string | undefined;
+  readonly size?: number | undefined;
 }
 
 /** Someone sent the bot `claim <code>`; `direct` when it was a DM, not a channel. */
@@ -119,6 +136,7 @@ export interface MentionEvent {
   readonly channel: string;
   readonly ts: string;
   readonly thread_ts?: string | undefined;
+  readonly files?: readonly SharedFile[] | undefined;
 }
 
 /** A `message` event, as much of it as the Surface reads. */
@@ -131,6 +149,8 @@ export interface MessageEvent {
   readonly channel_type?: string | undefined;
   readonly ts: string;
   readonly thread_ts?: string | undefined;
+  /** On a `file_share` message: the files it carries. */
+  readonly files?: readonly SharedFile[] | undefined;
 }
 
 /** A click on a button the Slack Surface posted. */
@@ -223,6 +243,8 @@ const SCHEDULE_CHANGE = /^\s*schedule\s+(pause|resume|delete)\s+#?(\d+)\s*$/i;
 const SKILLS = /^\s*skills\??\s*$/i;
 /** `skills disable trip-planner` and the like: Slack can't change the library, and says where to. */
 const SKILL_CHANGE = new RegExp(String.raw`^\s*skills?\s+(?:${SKILL_CHANGE_VERBS})\b`, "i");
+/** The most one message's files may hold, each and together (ADR-0022). Twin: CHAT_ATTACHMENTS_MAX_BYTES in the assistant package's protocol.ts. */
+const SLACK_FILES_MAX_BYTES = 25 * 1024 * 1024;
 /** `claim 482913`: the one-time code the Slack card shows, to claim the factory. */
 const CLAIM = /^\s*claim\s+#?(\d{4,12})\s*$/i;
 
@@ -235,7 +257,7 @@ interface ReplyPlace {
   readonly threadTs?: string | undefined;
 }
 
-export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents }: SlackSurfaceOptions): SlackSurface {
+export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, messageStore, uiUrl, owner, claimOwnership, runningAgents, now = () => new Date() }: SlackSurfaceOptions): SlackSurface {
   // Every message reads as rich text, as the owner's own messages do.
   const slack = withRichText(slackApi);
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
@@ -516,6 +538,65 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   }
 
   /**
+   * The owner's message to the Assistant, with any files on it. A `note`
+   * message saves a note with its files and starts no Task (Slack only adds
+   * notes, ADR-0021); any other message with files is a Task carrying them,
+   * unless it is audio alone, which the Assistant can't hear. Files are read
+   * with files:read: while the app lacks it, or when a file can't be read,
+   * nothing is saved or started.
+   */
+  async function toAssistant(text: string, shared: readonly SharedFile[], thread: { readonly channel: string; readonly threadTs: string }): Promise<void> {
+    const note = parseChatNote(text, "Slack", now());
+    if (note === undefined && shared.length === 0) return ask(text, thread);
+    const reply = (words: string) => slack.postMessage({ ...thread, text: words });
+    const cantListen = note === undefined ? audioOnlyReply(text, shared.map(({ mimetype }) => ({ mimeType: mimetype ?? "" }))) : undefined;
+    if (cantListen !== undefined) return void (await reply(cantListen));
+    const files = await readFiles(shared);
+    if (typeof files === "string") return void (await reply(files));
+    if (note === undefined) {
+      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "slack", slackThread: thread, attachments: files });
+      if (!result.ok) await reply(renderAssistantRefusal(result.error));
+      return;
+    }
+    let saved = renderSavedNote(note.title);
+    try {
+      const { note: created } = await foreman.assistantNotes({ type: "CreateNote", title: note.title, body: note.body });
+      for (const { name, mimeType, data } of files) {
+        try {
+          await foreman.assistantNotes({ type: "AddNoteAttachment", noteId: created.id, name, mimeType, data });
+        } catch (error) {
+          saved += `\nIt doesn't hold ${name}: ${errorReason(error)}`;
+        }
+      }
+    } catch (error) {
+      saved = `Couldn't save the note: ${errorReason(error)}`;
+    }
+    await reply(saved);
+  }
+
+  /** The files' bytes, as the Assistant takes them, or what to tell the owner instead: files:read missing, too many or too large, or Slack wouldn't hand one over. */
+  async function readFiles(shared: readonly SharedFile[]): Promise<ChatAttachment[] | string> {
+    if (shared.length > CHAT_ATTACHMENTS_MAX_COUNT) return `A message can carry at most ${CHAT_ATTACHMENTS_MAX_COUNT} files.`;
+    const big = shared.find(({ size }) => (size ?? 0) > SLACK_FILES_MAX_BYTES);
+    if (big !== undefined) return `${big.name ?? "That file"} is too large: an attachment can be at most 25 MB.`;
+    const total = shared.reduce((sum, { size }) => sum + (size ?? 0), 0);
+    if (shared.length > 1 && total > SLACK_FILES_MAX_BYTES) return "The files on one message can be at most 25 MB together.";
+    const files: ChatAttachment[] = [];
+    for (const file of shared) {
+      const read = await slack.readFile(file.id, SLACK_FILES_MAX_BYTES);
+      if (!read.ok) {
+        if (read.error === "missing_scope") return SLACK_FILES_SCOPE_MISSING;
+        if (read.error === "too_large") return `${file.name ?? "That file"} is too large: an attachment can be at most 25 MB.`;
+        return `Couldn't read ${file.name ?? "a file"} from Slack (${/^[a-z0-9_]{1,60}$/.test(read.error) ? read.error : "an unknown error"}).`;
+      }
+      files.push({ name: read.name, mimeType: read.mimeType, data: Buffer.from(read.bytes).toString("base64") });
+    }
+    const together = files.reduce((sum, { data }) => sum + Buffer.byteLength(data, "base64"), 0);
+    if (files.length > 1 && together > SLACK_FILES_MAX_BYTES) return "The files on one message can be at most 25 MB together.";
+    return chatAttachmentsProblem(files) ?? files;
+  }
+
+  /**
    * Answers the owner with what only they may see: in the DM they asked in,
    * or, asked in a channel, in a DM (a user ID as the channel), with only a
    * note in the thread, where others read.
@@ -658,8 +739,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         return;
       }
       if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
-      if (ASK.test(text)) {
-        if (await fromOwner(event.user, "assistant", where)) await ask(text.replace(ASK, "").trim(), where);
+      if (ASK.test(text) || parseChatNote(text, "Slack", now()) !== undefined) {
+        if (await fromOwner(event.user, "assistant", where)) await toAssistant(text.replace(ASK, "").trim(), event.files ?? [], where);
         return;
       }
       if (SETTINGS.test(text)) {
@@ -704,36 +785,42 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       if (!result.ok) await slack.postMessage({ channel: event.channel, threadTs, text: renderRefusal(result.error) });
     },
     async onMessage(event, botUserId) {
-      if (event.subtype !== undefined || event.bot_id !== undefined || event.text === undefined) return;
-      if (botUserId !== undefined && event.text.includes(`<@${botUserId}>`)) return;
+      // A message with files is a `file_share`; every other subtype (edits, joins, bots) isn't for the factory.
+      if ((event.subtype !== undefined && event.subtype !== "file_share") || event.bot_id !== undefined) return;
+      const files = event.subtype === "file_share" ? (event.files ?? []) : [];
+      if (event.text === undefined && files.length === 0) return;
+      const said = event.text ?? "";
+      if (botUserId !== undefined && said.includes(`<@${botUserId}>`)) return;
       const direct = event.channel_type === "im";
-      const claim = CLAIM.exec(unescapeMrkdwn(event.text));
+      const claim = CLAIM.exec(unescapeMrkdwn(said));
       if (claim) {
         // Answered plainly in a DM, and in a thread where others read it.
         await onClaim(event.user, claim[1]!, direct, { channel: event.channel, threadTs: direct ? event.thread_ts : (event.thread_ts ?? event.ts) });
         return;
       }
       // In a DM the owner reviews memory, schedules and the Skill Library without mentioning the factory.
-      if (direct && (await onMemoryCommand(unescapeMrkdwn(event.text), true, { channel: event.channel }, event.user))) return;
-      if (direct && (await onSkillsCommand(unescapeMrkdwn(event.text), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
-      if (direct && (await onScheduleCommand(unescapeMrkdwn(event.text), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
+      if (direct && (await onMemoryCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
+      if (direct && (await onSkillsCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
+      if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }
-      if (!STATUS.test(event.text)) {
+      if (!STATUS.test(said)) {
         // Anything else the owner says in an Order's thread answers its grilling.
         const order = orderInThread(event.channel, event.thread_ts);
         if (!order || event.thread_ts === undefined) {
-          if (direct && ACTIVITY.test(unescapeMrkdwn(event.text))) {
+          if (direct && ACTIVITY.test(unescapeMrkdwn(said))) {
             await activity(event.user, true, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) });
             return;
           }
           // A DM is an Assistant request, with or without `ask`; anything else said in a channel isn't for the factory.
           if (!direct || !(await fromOwner(event.user, "assistant", { channel: event.channel }))) return;
-          await ask(unescapeMrkdwn(event.text).replace(ASK, "").trim(), { channel: event.channel, threadTs: event.thread_ts ?? event.ts });
+          await toAssistant(unescapeMrkdwn(said).replace(ASK, "").trim(), files, { channel: event.channel, threadTs: event.thread_ts ?? event.ts });
           return;
         }
+        // Files alone in an Order's thread answer nothing: grilling takes words.
+        if (said.trim() === "") return;
         if (!(await fromOwner(event.user, "change", { channel: event.channel, threadTs: event.thread_ts }))) return;
-        const text = unescapeMrkdwn(event.text);
+        const text = unescapeMrkdwn(said);
         // Only a round proposing a Target Repo reads “accept repo” / “decline repo” as the decision on it.
         const decision = proposedRepoOf(order) === undefined ? undefined : proposedRepoDecision(text);
         const result = await foreman.execute({
@@ -848,4 +935,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     },
     stop: unsubscribe,
   };
+}
+
+function errorReason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

@@ -29,6 +29,7 @@ import {
   type FactoryClaudeCredential,
   type SlackConnectionDetails,
   type TelegramConnectionDetails,
+  SLACK_FILES_SCOPE,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
@@ -347,7 +348,10 @@ export function slackState(resolved: ResolvedConnections, options: SlackStateOpt
   const connection = resolved.slack;
   const channel = connection.values.SLACK_FACTORY_CHANNEL;
   const details = { ...(options.slackDetails ?? (channel === undefined ? {} : { channel })), ...owner };
-  const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
+  const shared = common("slack", connection, details, problem);
+  // An app without files:read can't read the files sent to the bot: its card needs attention, and its hint says to reinstall.
+  const lacksFiles = shared.state === "connected" && details.missingScopes?.includes(SLACK_FILES_SCOPE) === true;
+  const state = { name: "slack" as const, ...shared, ...(lacksFiles && { state: "needs-attention" as const }) };
   // An owner set before Slack is connected still shows on the card.
   return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
 }
