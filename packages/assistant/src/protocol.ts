@@ -42,7 +42,7 @@ export interface StartTaskMessage {
   readonly skills?: TaskSkills;
   /** The owner's MCP connections it may use for this Task, with their pinned tools, when any connection has one On or Ask. */
   readonly mcp?: readonly TaskMcpConnection[];
-  /** Files the owner sent with the message (GLOSSARY: Chat attachment). The zone checks them, and deletes them when the Task ends. */
+  /** Files the owner sent with the message (GLOSSARY: Attachment). The zone checks them, and deletes them when the Task ends. */
   readonly attachments?: readonly ChatAttachment[];
 }
 
