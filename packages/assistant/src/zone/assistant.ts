@@ -1,3 +1,4 @@
+import { holdChatAttachments } from "./chat-attachments.ts";
 import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
   isNoteRequest,
@@ -31,6 +32,8 @@ export interface AssistantOptions {
   readonly memory: AssistantMemory;
   /** The owner's Assistant notes, apart from the memory. Without them, note requests fail and there is no `note_recall`. */
   readonly notes?: AssistantNotes;
+  /** Where a Task's chat attachments are kept while it runs, each Task's in its own folder, deleted when it ends. Without it they are held in memory only. */
+  readonly chatAttachmentsDir?: string;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
   /**
@@ -151,6 +154,7 @@ export function createAssistant({
   runtime,
   memory,
   notes,
+  chatAttachmentsDir,
   github = NO_GITHUB,
   githubNotifications,
   web,
@@ -337,6 +341,16 @@ export function createAssistant({
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
       const proposals = mcpProposals(task);
+      let files: Awaited<ReturnType<typeof holdChatAttachments>>;
+      try {
+        files = await holdChatAttachments(chatAttachmentsDir, task.taskId, task.attachments ?? []);
+      } catch (error) {
+        // The error names the Assistant's data path: it goes to the log, not to the chat.
+        console.error("The Assistant couldn't keep a Task's attached files", error);
+        return send({ type: "Failed", taskId: task.taskId, reason: "Couldn't keep the attached files." });
+      }
+      // A refused file starts no research: the owner is told why, and can send it again.
+      if ("refused" in files) return send({ type: "Failed", taskId: task.taskId, reason: files.refused });
       let outcome: { result: string } | { failure: string };
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
@@ -346,17 +360,20 @@ export function createAssistant({
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
         };
-        const research = await runtime.research(task.text, reportCost, lookups);
+        const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
         // The model was told its calls went to the owner: they still do.
         outbox.propose(task.taskId, "", proposals.calls);
+      } finally {
+        // The files were for the research alone: they go however it ended. Memory keeps only their names.
+        await files.discard();
       }
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}) });
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {
         // The owner still gets the answer.

@@ -7,7 +7,7 @@ export const MEMORY_EXTERNAL_LABEL = "from external content";
 
 /** What a memory entry is about: the owner's request, or the digest. */
 export function memoryEntryTitle(entry: AssistantMemoryEntry): string {
-  return entry.kind === "digest" ? "Morning digest" : (entry.request ?? "A Task");
+  return entry.kind === "digest" ? "Morning digest" : (entry.request || entry.attachments?.join(", ") || "A Task");
 }
 
 /**

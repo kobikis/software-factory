@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
 import { ollamaModelProblem } from "../local-model.ts";
 import {
+  CHAT_ATTACHMENTS_MAX_COUNT,
   MEMORY_PAGE_LIMIT,
   NoteRefusal,
   parseAccessEntry,
@@ -333,7 +334,7 @@ type MemoryAnswer = AssistantMemoryPage | AssistantMemoryChangeOutcome;
 /** A memory entry the process sent, taken field by field: anything malformed is dropped, and nothing else it holds is kept. */
 function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
-  const { id, kind, taskId, at, request, content, failed, external } = entry;
+  const { id, kind, taskId, at, request, content, failed, external, attachments } = entry;
   if (typeof id !== "string" || (kind !== "task" && kind !== "digest") || typeof at !== "string" || typeof content !== "string") return undefined;
   return {
     id,
@@ -344,6 +345,8 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
     content,
     ...(failed === true && { failed: true as const }),
     external: external === true,
+    // Names only: strings, as many as a message can carry.
+    ...(Array.isArray(attachments) && attachments.length > 0 && { attachments: attachments.filter((name): name is string => typeof name === "string").slice(0, CHAT_ATTACHMENTS_MAX_COUNT) }),
   };
 }
 
@@ -434,6 +437,8 @@ export class ProcessAssistant implements AssistantPort {
       text: request.text,
       ...(skills !== undefined && { skills }),
       ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
+      // The owner's files for this Task only: the Assistant deletes them when it ends.
+      ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
     });
   }
 

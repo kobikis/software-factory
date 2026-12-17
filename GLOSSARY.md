@@ -186,7 +186,7 @@ Something the owner saves for the Assistant to recall in any later Task: a title
 _Avoid_: Memory, knowledge base, document
 
 **Attachment**:
-An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption.
+An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption. An Attachment on a message lasts only for that Task: afterwards the Assistant remembers its name and nothing else.
 _Avoid_: Upload, media, file
 
 **Cost**:

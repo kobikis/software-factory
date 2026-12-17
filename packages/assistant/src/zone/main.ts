@@ -28,7 +28,7 @@
  * Google's own servers (ADR-0017, spec #225). If GitHub refuses its GitHub token or its notifications
  * token while it runs, it tells the factory "refused".
  */
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { assistantSettingsFromEnv } from "../assistant-settings.ts";
 import { DEFAULT_OLLAMA_URL, ollamaAddressProblem, ollamaModelProblem } from "../local-model.ts";
@@ -222,10 +222,14 @@ function ownerMcpReads(): McpReads {
 }
 
 await mkdir(join(dataDir, "workspace"), { recursive: true, mode: 0o700 });
+// A Task the Assistant was working on when it stopped is failed by the factory: its chat attachments go too.
+await rm(join(dataDir, "chat-attachments"), { recursive: true, force: true });
 const assistant = createAssistant({
   runtime: await runtime(),
   memory,
   notes,
+  // A Task's chat attachments, while it runs: deleted when it ends.
+  chatAttachmentsDir: join(dataDir, "chat-attachments"),
   github: ownedGitHub.github,
   ...(ownedGitHub.notifications !== undefined && { githubNotifications: ownedGitHub.notifications }),
   ...(web !== undefined && { web }),

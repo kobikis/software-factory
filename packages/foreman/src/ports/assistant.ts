@@ -1,3 +1,4 @@
+import type { ChatAttachment } from "../chat-attachments.ts";
 import type { Cost } from "./agent-runner.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
 
@@ -251,6 +252,8 @@ export interface AssistantMemoryEntry {
   readonly at: string;
   /** The owner's request, for a Task. */
   readonly request?: string;
+  /** The names of the files the owner sent with the Task: never the files. */
+  readonly attachments?: readonly string[];
   /** The answer, the failure's reason, or the digest. */
   readonly content: string;
   readonly failed?: true;
@@ -418,6 +421,8 @@ export interface AssistantTaskRequest {
    * the definitions pinned when the owner did. Missing when no tool is.
    */
   readonly mcp?: readonly AssistantTaskMcpConnection[];
+  /** Files the owner sent with the message, for this Task only: the Assistant deletes them when it ends. Missing when there are none. */
+  readonly attachments?: readonly ChatAttachment[];
 }
 
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
