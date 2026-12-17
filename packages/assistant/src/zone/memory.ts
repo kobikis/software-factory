@@ -14,6 +14,8 @@ export interface RememberedTask {
   readonly cost?: TaskCost;
   /** The Task read untrusted content (mail, the calendar, Drive, the web) before it was remembered. */
   readonly external?: true;
+  /** The names of the files the owner sent with it, which were deleted when it ended. */
+  readonly attachments?: readonly string[];
 }
 
 /** One heartbeat as the Assistant remembers it: the digest it wrote, and what it flagged as urgent. */
@@ -79,7 +81,7 @@ export function scoreWords(text: string, words: readonly string[]): number {
 export async function recall(memory: AssistantMemory, query: string, limit = 5): Promise<readonly RememberedTask[]> {
   const words = wordsOf(query);
   const scored = (await memory.tasks()).map((task, index) => {
-    return { task, index, score: scoreWords(`${task.text} ${task.result ?? ""}`, words) };
+    return { task, index, score: scoreWords(`${task.text} ${task.result ?? ""} ${task.attachments?.join(" ") ?? ""}`, words) };
   });
   return scored
     .filter(({ score }) => score > 0)
@@ -109,6 +111,7 @@ export async function listMemory(
       content: task.result ?? task.failure ?? "",
       ...(task.result === undefined && task.failure !== undefined && { failed: true as const }),
       external: task.external === true,
+      ...(task.attachments !== undefined && task.attachments.length > 0 && { attachments: task.attachments }),
     }),
   );
   const digests = (await memory.heartbeats()).flatMap((heartbeat): MemoryEntry[] =>
@@ -121,7 +124,7 @@ export async function listMemory(
   const matching = [...tasks, ...digests]
     .map((entry, index) => ({ entry, index }))
     .filter(({ entry }) => {
-      const text = `${entry.request ?? ""} ${entry.content}`.toLowerCase();
+      const text = `${entry.request ?? ""} ${entry.content} ${entry.attachments?.join(" ") ?? ""}`.toLowerCase();
       return words.every((word) => text.includes(word));
     })
     .sort((a, b) => b.entry.at.localeCompare(a.entry.at) || b.index - a.index)

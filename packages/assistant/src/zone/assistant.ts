@@ -1,3 +1,4 @@
+import { holdChatAttachments, type HeldChatAttachments } from "./chat-attachments.ts";
 import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
   isNoteRequest,
@@ -31,6 +32,8 @@ export interface AssistantOptions {
   readonly memory: AssistantMemory;
   /** The owner's Assistant notes, apart from the memory. Without them, note requests fail and there is no `note_recall`. */
   readonly notes?: AssistantNotes;
+  /** Where a Task's chat attachments are kept while it runs, each Task's in its own folder, deleted when it ends. Without it they are held in memory only. */
+  readonly chatAttachmentsDir?: string;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
   /**
@@ -151,6 +154,7 @@ export function createAssistant({
   runtime,
   memory,
   notes,
+  chatAttachmentsDir,
   github = NO_GITHUB,
   githubNotifications,
   web,
@@ -324,50 +328,67 @@ export function createAssistant({
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       if (isNoteRequest(task)) return onNotes(task);
       if (task.type !== "StartTask") return onMemory(task);
-      const at = now().toISOString();
-      let cost: TaskCost | undefined;
-      const reportCost = (latest: TaskCost) => {
-        cost = latest;
-        send({ type: "CostReported", taskId: task.taskId, cost: latest });
-      };
-      let external = false;
-      const readExternal = () => {
-        external = true;
-      };
-      // The Task's Skills the model loaded, each once, in the order it first did.
-      const skillsUsed = new Set<string>();
-      const proposals = mcpProposals(task);
-      let outcome: { result: string } | { failure: string };
+      let held: Awaited<ReturnType<typeof holdChatAttachments>>;
       try {
-        // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
-        const lookups = {
-          ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
-          ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
-          // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
-          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
-        };
-        const research = await runtime.research(task.text, reportCost, lookups);
-        outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
+        held = await holdChatAttachments(chatAttachmentsDir, task.taskId, task.attachments ?? []);
       } catch (error) {
-        outcome = { failure: error instanceof Error ? error.message : String(error) };
-        // The model was told its calls went to the owner: they still do.
-        outbox.propose(task.taskId, "", proposals.calls);
+        return send({ type: "Failed", taskId: task.taskId, reason: `Couldn't keep the attached files: ${error instanceof Error ? error.message : String(error)}` });
       }
+      // A refused file starts no research: the owner is told why, and can send it again.
+      if ("refused" in held) return send({ type: "Failed", taskId: task.taskId, reason: held.refused });
+      const files = held;
       try {
-        // While the owner has paused memory, the Task is answered and not remembered.
-        if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}) });
-        }
-      } catch (error) {
-        // The owner still gets the answer.
-        console.error("The Assistant could not write its memory", error);
+        await runTask(task, files);
+      } finally {
+        await files.discard();
       }
-      const used = skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {};
-      send(
-        "result" in outcome
-          ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }
-          : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used },
-      );
     },
   };
+
+  async function runTask(task: StartTaskMessage, files: HeldChatAttachments): Promise<void> {
+    const at = now().toISOString();
+    let cost: TaskCost | undefined;
+    const reportCost = (latest: TaskCost) => {
+      cost = latest;
+      send({ type: "CostReported", taskId: task.taskId, cost: latest });
+    };
+    let external = false;
+    const readExternal = () => {
+      external = true;
+    };
+    // The Task's Skills the model loaded, each once, in the order it first did.
+    const skillsUsed = new Set<string>();
+    const proposals = mcpProposals(task);
+    let outcome: { result: string } | { failure: string };
+    try {
+      // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
+      const lookups = {
+        ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
+        ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
+        // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
+        ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
+      };
+      const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
+      outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
+    } catch (error) {
+      outcome = { failure: error instanceof Error ? error.message : String(error) };
+      // The model was told its calls went to the owner: they still do.
+      outbox.propose(task.taskId, "", proposals.calls);
+    }
+    try {
+      // While the owner has paused memory, the Task is answered and not remembered.
+      if (!(await memory.paused())) {
+        await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
+      }
+    } catch (error) {
+      // The owner still gets the answer.
+      console.error("The Assistant could not write its memory", error);
+    }
+    const used = skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {};
+    send(
+      "result" in outcome
+        ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }
+        : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used },
+    );
+  }
 }

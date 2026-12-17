@@ -42,6 +42,15 @@ export interface StartTaskMessage {
   readonly skills?: TaskSkills;
   /** The owner's MCP connections it may use for this Task, with their pinned tools, when any connection has one On or Ask. */
   readonly mcp?: readonly TaskMcpConnection[];
+  /** Files the owner sent with the message (GLOSSARY: Chat attachment). The zone checks them, and deletes them when the Task ends. */
+  readonly attachments?: readonly ChatAttachment[];
+}
+
+/** A file on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. */
+export interface ChatAttachment {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly data: string;
 }
 
 /**
@@ -355,6 +364,8 @@ export interface MemoryEntry {
   /** The Task failed: `content` is why. */
   readonly failed?: true;
   readonly external: boolean;
+  /** The names of the files the owner sent with the Task: never the files themselves. */
+  readonly attachments?: readonly string[];
 }
 
 /** The file types an Attachment may be, by MIME type, each with its kind. */
@@ -575,12 +586,27 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills, mcp } = message as Record<string, unknown>;
+  const { skills, mcp, attachments } = message as Record<string, unknown>;
   const connections = parseTaskMcp(mcp);
-  const withMcp = connections.length > 0 ? { mcp: connections } : {};
+  const files = parseChatAttachments(attachments);
+  if (files === undefined) return undefined;
+  const withMcp = { ...(connections.length > 0 && { mcp: connections }), ...(files.length > 0 && { attachments: files }) };
   if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
+}
+
+/** A Task's chat attachments, or undefined when any is malformed: a file is never dropped without a word. */
+function parseChatAttachments(value: unknown): ChatAttachment[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const files: ChatAttachment[] = [];
+  for (const entry of value as unknown[]) {
+    const { name, mimeType, data } = (entry ?? {}) as Record<string, unknown>;
+    if (typeof name !== "string" || name.trim() === "" || name.length > 255 || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    files.push({ name, mimeType, data });
+  }
+  return files;
 }
 
 function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, unknown>): RecordApprovedMcpCallMessage | undefined {
