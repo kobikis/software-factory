@@ -50,4 +50,12 @@ describe("the status a refused file gets, from the check itself and not its word
       status: 413,
     });
   });
+
+  it("refuses more than 10 files on one message", () => {
+    const png = (name: string) => ({ name, mimeType: "image/png", data: base64(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) });
+    expect(chatAttachmentProblem({ type: "StartAssistantTask", text: "Look", from: "ui", attachments: Array.from({ length: 11 }, (_, index) => png(`${index}.png`)) })).toEqual({
+      error: "A message can carry at most 10 files.",
+      status: 413,
+    });
+  });
 });

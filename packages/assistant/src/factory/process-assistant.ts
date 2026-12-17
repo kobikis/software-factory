@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
 import { ollamaModelProblem } from "../local-model.ts";
 import {
+  CHAT_ATTACHMENTS_MAX_COUNT,
   MEMORY_PAGE_LIMIT,
   NoteRefusal,
   parseAccessEntry,
@@ -344,8 +345,8 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
     content,
     ...(failed === true && { failed: true as const }),
     external: external === true,
-    // Names only: strings, as many as a Task could carry.
-    ...(Array.isArray(attachments) && attachments.length > 0 && { attachments: attachments.filter((name): name is string => typeof name === "string").slice(0, 100) }),
+    // Names only: strings, as many as a message can carry.
+    ...(Array.isArray(attachments) && attachments.length > 0 && { attachments: attachments.filter((name): name is string => typeof name === "string").slice(0, CHAT_ATTACHMENTS_MAX_COUNT) }),
   };
 }
 

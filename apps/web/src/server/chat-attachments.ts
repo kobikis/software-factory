@@ -1,5 +1,8 @@
 import { attachmentProblem } from "@software-factory/assistant";
-import { ATTACHMENT_NAME_MAX_LENGTH, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
+import { attachmentCheck, chatAttachmentsRefusal } from "@software-factory/assistant/protocol";
+
+/** The status for each check `attachmentCheck` can fail. */
+const STATUS = { name: 422, size: 413, type: 415 } as const;
 
 /** Why the web chat's message can't go to the Assistant because of its Attachments, or undefined. The browser and the zone check them too. */
 export function chatAttachmentProblem(command: unknown): { error: string; status: number } | undefined {
@@ -11,16 +14,13 @@ export function chatAttachmentProblem(command: unknown): { error: string; status
     // A malformed entry is the Foreman's to refuse.
     if (typeof name !== "string" || typeof mimeType !== "string" || typeof data !== "string") continue;
     const bytes = new Uint8Array(Buffer.from(data, "base64"));
+    const check = attachmentCheck(name, mimeType, bytes.length);
+    if (check !== undefined) return { error: check.refusal, status: STATUS[check.failed] };
+    // Only the contents are left to check.
     const problem = attachmentProblem({ name, mimeType, bytes });
-    if (problem !== undefined) return { error: problem, status: refusalStatus(name, bytes.length) };
+    if (problem !== undefined) return { error: problem, status: 415 };
     sizes.push(bytes.length);
   }
   const together = chatAttachmentsRefusal(sizes);
   return together === undefined ? undefined : { error: together, status: 413 };
-}
-
-/** The status of a refused Attachment, from the checks `attachmentProblem` makes in order: its name, its size, then its type and contents. */
-function refusalStatus(name: string, size: number): number {
-  if (name.length > ATTACHMENT_NAME_MAX_LENGTH) return 422;
-  return size > NOTE_ATTACHMENT_MAX_BYTES ? 413 : 415;
 }

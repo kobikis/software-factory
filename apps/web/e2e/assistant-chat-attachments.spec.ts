@@ -86,3 +86,17 @@ test("the chat refuses files that are each under 25 MB but over it together", as
   await expect(page.getByRole("list", { name: "Files for the next message" })).toHaveText("first.png");
   await expect(page.getByRole("form", { name: "New Assistant Task" }).getByRole("alert")).toHaveText("The files on one message can be at most 25 MB together.");
 });
+
+test("removing a file says so and puts focus back on the paperclip", async ({ page }) => {
+  await page.goto("/assistant");
+  const paperclip = page.getByRole("button", { name: "Attach files" });
+  const chooser = page.waitForEvent("filechooser");
+  await paperclip.click();
+  await (await chooser).setFiles({ name: "boiler.png", mimeType: "image/png", buffer: PNG });
+
+  await page.getByRole("button", { name: "Remove boiler.png" }).click();
+
+  await expect(page.getByRole("list", { name: "Files for the next message" })).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Removed boiler.png." })).toBeAttached();
+  await expect(paperclip).toBeFocused();
+});

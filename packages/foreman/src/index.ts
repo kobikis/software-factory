@@ -2,7 +2,7 @@ export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS 
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
-export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
+export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,

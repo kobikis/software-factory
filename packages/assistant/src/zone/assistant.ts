@@ -332,7 +332,9 @@ export function createAssistant({
       try {
         held = await holdChatAttachments(chatAttachmentsDir, task.taskId, task.attachments ?? []);
       } catch (error) {
-        return send({ type: "Failed", taskId: task.taskId, reason: `Couldn't keep the attached files: ${error instanceof Error ? error.message : String(error)}` });
+        // The error names the Assistant's data path: it goes to the log, not to the chat.
+        console.error("The Assistant couldn't keep a Task's attached files", error);
+        return send({ type: "Failed", taskId: task.taskId, reason: "Couldn't keep the attached files." });
       }
       // A refused file starts no research: the owner is told why, and can send it again.
       if ("refused" in held) return send({ type: "Failed", taskId: task.taskId, reason: held.refused });

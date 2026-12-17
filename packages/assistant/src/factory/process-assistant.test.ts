@@ -1,4 +1,4 @@
-import { attachmentNameProblem, type AssistantHeartbeatReport, type AssistantReport } from "@software-factory/foreman";
+import { attachmentNameProblem, chatAttachmentName as foremanName, CHAT_ATTACHMENTS_MAX_COUNT as FOREMAN_MAX_COUNT, type AssistantHeartbeatReport, type AssistantReport } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant, type ProcessAssistantOptions } from "./process-assistant.ts";
 import { gatewayConfigFromEnv } from "./process-gateway.ts";
-import { attachmentRefusal } from "../protocol.ts";
+import { attachmentRefusal, chatAttachmentName, CHAT_ATTACHMENTS_MAX_COUNT } from "../protocol.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
 
 const started: ProcessAssistant[] = [];
@@ -258,6 +258,14 @@ describe("an Attachment's name, checked the same on both sides", () => {
   it.each([1, 255, 256, 1000])("gives a %i-character name the same answer at the Foreman and in the protocol", (length) => {
     const name = "a".repeat(length);
     expect(attachmentNameProblem(name)).toBe(attachmentRefusal(name, "image/png", 1));
+  });
+
+  it.each(["plain.png", "a\r\nb\u0000c\u202ed\u2028e.png"])("makes %j plain the same at the Foreman and in the protocol", (name) => {
+    expect(foremanName(name)).toBe(chatAttachmentName(name));
+  });
+
+  it("allows as many files on one message at the Foreman as in the protocol", () => {
+    expect(FOREMAN_MAX_COUNT).toBe(CHAT_ATTACHMENTS_MAX_COUNT);
   });
 });
 

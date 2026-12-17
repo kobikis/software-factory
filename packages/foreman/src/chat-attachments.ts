@@ -35,15 +35,29 @@ export function attachmentNameProblem(name: string): string | undefined {
   return `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.`;
 }
 
-/** The Attachments as sent, or undefined when any isn't one: a name, a type and base64 contents. Twin: `parseChatAttachments` in the assistant package's protocol.ts. */
+/** The most Attachments one chat message may carry. Twin: CHAT_ATTACHMENTS_MAX_COUNT in the assistant package's protocol.ts. */
+export const CHAT_ATTACHMENTS_MAX_COUNT = 10;
+
+/** Why the Assistant won't take these Attachments on one message, or undefined: too many, or a name too long. */
+export function chatAttachmentsProblem(files: readonly ChatAttachment[]): string | undefined {
+  if (files.length > CHAT_ATTACHMENTS_MAX_COUNT) return `A message can carry at most ${CHAT_ATTACHMENTS_MAX_COUNT} files.`;
+  return files.map(({ name }) => attachmentNameProblem(name)).find((problem) => problem !== undefined);
+}
+
+/** A name with each line break or control character made a space, so a name can't pose as lines of the prompt. Twin: `chatAttachmentName` in the assistant package's protocol.ts. */
+export function chatAttachmentName(name: string): string {
+  return name.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+}
+
+/** The Attachments as sent, names made plain, or undefined when any isn't one: a name, a type and base64 contents. Twin: `parseChatAttachments` in the assistant package's protocol.ts. */
 export function checkChatAttachments(value: unknown): ChatAttachment[] | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return undefined;
   const files: ChatAttachment[] = [];
   for (const entry of value as unknown[]) {
     const { name, mimeType, data } = (entry ?? {}) as Record<string, unknown>;
-    if (typeof name !== "string" || name.trim() === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
-    files.push({ name, mimeType, data });
+    if (typeof name !== "string" || chatAttachmentName(name).trim() === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    files.push({ name: chatAttachmentName(name), mimeType, data });
   }
   return files;
 }

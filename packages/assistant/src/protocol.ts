@@ -378,21 +378,37 @@ export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
 export type AttachmentKind = "image" | "audio" | "video";
 /** The largest Attachment a note takes: 25 MB. */
 export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
-/** The most one chat message's Attachments hold together: 25 MB, which in base64 fits the web login proxy's 40 MB body cap. */
+/**
+ * The most one chat message's Attachments hold together: 25 MB, so their
+ * base64 in the JSON command (about 33.4 MB) fits the web login proxy's 40 MB
+ * body cap (apps/web/next.config.ts). A departure from spec #231's "25 MB per
+ * file", recorded on #235 and #231.
+ */
 export const CHAT_ATTACHMENTS_MAX_BYTES = NOTE_ATTACHMENT_MAX_BYTES;
-/** Why one chat message can't carry Attachments of these sizes together, or undefined. */
+/** The most Attachments one chat message may carry. Twin: CHAT_ATTACHMENTS_MAX_COUNT in the Foreman's chat-attachments.ts. */
+export const CHAT_ATTACHMENTS_MAX_COUNT = 10;
+/** Why one chat message can't carry Attachments of these sizes together, or undefined: too many, or too large together. */
 export function chatAttachmentsRefusal(sizes: readonly number[]): string | undefined {
+  if (sizes.length > CHAT_ATTACHMENTS_MAX_COUNT) return `A message can carry at most ${CHAT_ATTACHMENTS_MAX_COUNT} files.`;
   const total = sizes.reduce((sum, size) => sum + size, 0);
   return sizes.length > 1 && total > CHAT_ATTACHMENTS_MAX_BYTES ? "The files on one message can be at most 25 MB together." : undefined;
 }
+/** A chat Attachment's name with each line break or control character made a space, so a name can't pose as lines of the prompt. Twin: the Foreman's `chatAttachmentName`. */
+export function chatAttachmentName(name: string): string {
+  return name.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+}
 /** The longest name an Attachment may have. Twin: ATTACHMENT_NAME_MAX_LENGTH in the Foreman's chat-attachments.ts. */
 export const ATTACHMENT_NAME_MAX_LENGTH = 255;
-/** Why a note or Task won't take a file of this name, type and size, or undefined (the zone checks contents too). Name check twin: the Foreman's `attachmentNameProblem`. */
-export function attachmentRefusal(name: string, mimeType: string, size: number): string | undefined {
-  if (name.length > ATTACHMENT_NAME_MAX_LENGTH) return `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.`;
-  if (size > NOTE_ATTACHMENT_MAX_BYTES) return `${name} is too large: an attachment can be at most 25 MB.`;
-  if (!Object.hasOwn(NOTE_ATTACHMENT_TYPES, mimeType)) return `${name} is an unsupported type (${mimeType || "unknown"}). Accepted types: ${Object.keys(NOTE_ATTACHMENT_TYPES).join(", ")}.`;
+/** Which check refuses a file of this name, type and size, with why, or undefined (the zone checks contents too). Name check twin: the Foreman's `attachmentNameProblem`. */
+export function attachmentCheck(name: string, mimeType: string, size: number): { readonly failed: "name" | "size" | "type"; readonly refusal: string } | undefined {
+  if (name.length > ATTACHMENT_NAME_MAX_LENGTH) return { failed: "name", refusal: `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.` };
+  if (size > NOTE_ATTACHMENT_MAX_BYTES) return { failed: "size", refusal: `${name} is too large: an attachment can be at most 25 MB.` };
+  if (!Object.hasOwn(NOTE_ATTACHMENT_TYPES, mimeType)) return { failed: "type", refusal: `${name} is an unsupported type (${mimeType || "unknown"}). Accepted types: ${Object.keys(NOTE_ATTACHMENT_TYPES).join(", ")}.` };
   return undefined;
+}
+/** Why a note or Task won't take a file of this name, type and size, or undefined (the zone checks contents too). */
+export function attachmentRefusal(name: string, mimeType: string, size: number): string | undefined {
+  return attachmentCheck(name, mimeType, size)?.refusal;
 }
 /** The most notes one ListNotes may ask for. */
 export const NOTE_PAGE_LIMIT = 100;
@@ -613,8 +629,8 @@ function parseChatAttachments(value: unknown): ChatAttachment[] | undefined {
   const files: ChatAttachment[] = [];
   for (const entry of value as unknown[]) {
     const { name, mimeType, data } = (entry ?? {}) as Record<string, unknown>;
-    if (typeof name !== "string" || name.trim() === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
-    files.push({ name, mimeType, data });
+    if (typeof name !== "string" || chatAttachmentName(name).trim() === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    files.push({ name: chatAttachmentName(name), mimeType, data });
   }
   return files;
 }

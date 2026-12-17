@@ -1,4 +1,4 @@
-import { attachmentNameProblem, audioOnlyReply, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
+import { audioOnlyReply, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
@@ -195,8 +195,8 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       const text = typeof command.text === "string" ? command.text.trim() : "";
       const files = checkChatAttachments(command.attachments);
       if (files === undefined) return { ok: false, error: "Each attached file needs a name, a type and its contents." };
-      const badName = files.map(({ name }) => attachmentNameProblem(name)).find((problem) => problem !== undefined);
-      if (badName !== undefined) return { ok: false, error: badName };
+      const refused = chatAttachmentsProblem(files);
+      if (refused !== undefined) return { ok: false, error: refused };
       const cantListen = audioOnlyReply(text, files);
       if (cantListen !== undefined) return { ok: false, error: cantListen };
       if (text === "" && files.length === 0) return { ok: false, error: "An Assistant Task needs a request." };
