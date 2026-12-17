@@ -183,6 +183,18 @@ test("the owner's message is an Assistant Task, answered in the chat", async ({ 
   ]);
 });
 
+test("a photo captioned with an ordinary question reaches the Assistant's Task as an attachment", async ({ request: api }) => {
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "photo", bytesBase64: JPEG, caption: "What's wrong with this boiler?" } },
+  });
+  expect(sent.ok()).toBe(true);
+
+  // The canned Assistant ends its answer with each Attachment that reached the Task: the photo's 13 bytes, whole.
+  await expect
+    .poll(async () => (await chat(api, OWNER.id)).at(-1))
+    .toMatch(/^Assistant: Canned research on "What's wrong with this boiler\?"[\s\S]*Attachments received: photo\.jpg \(image, 13 bytes\)\.\n/);
+});
+
 test("a captioned photo sent through /api/fake-telegram is a note with the photo, and a file Telegram reports as over 20 MB is refused", async ({ request: api }) => {
   const sent = await api.post(`${factory.url}/api/fake-telegram`, {
     data: { file: { from: OWNER, kind: "photo", bytesBase64: JPEG, caption: "note Lunch receipt\nPaid by card" } },
