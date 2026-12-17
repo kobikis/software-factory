@@ -106,6 +106,54 @@ test("Forget everything leaves the owner's notes in place", async ({ page }) => 
   }
 });
 
+test("after Forget everything and with memory paused, a new Task still recalls the owner's note with the canned cue, and Activity logs the Note recall", async ({ page }) => {
+  test.setTimeout(150_000);
+  const factory = await startOwnFactory({});
+  try {
+    const word = randomUUID();
+    mkdirSync(join(factory.assistantDataDir, "memory"), { recursive: true });
+    writeFileSync(join(factory.assistantDataDir, "memory", "tasks.jsonl"), `${JSON.stringify({ taskId: "t", text: "Where's the spare key?", at: "2026-11-01T10:00:00.000Z", result: "Under the pot." })}\n`);
+    const created = await page.request.post(`${factory.url}/api/assistant/notes`, { data: { title: `Spare key ${word}`, body: "Under the blue pot by the door." } });
+    expect(await created.json()).toMatchObject({ ok: true, note: { title: `Spare key ${word}` } });
+
+    // Wipe the Assistant's memory, then pause it.
+    await page.goto(`${factory.url}/settings/assistant`);
+    await page.getByRole("button", { name: "Forget everything…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Forget everything?" });
+    await dialog.getByLabel("Type forget to confirm").fill("forget");
+    await dialog.getByRole("button", { name: "Forget everything", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const pause = page.getByRole("switch", { name: "Pause memory" });
+    await pause.click();
+    await expect(pause).toHaveAttribute("aria-checked", "true");
+    const memorySummary = page.getByRole("main").getByRole("status", { name: "Memory summary" });
+    await expect(memorySummary).toHaveText("The Assistant remembers nothing yet. Memory is paused: nothing new is remembered.");
+
+    // A new Task still finds the note: notes aren't memory.
+    const request = `recall notes: ${word}`;
+    await page.goto(`${factory.url}/assistant`);
+    await page.getByLabel("Ask the Assistant").fill(request);
+    await page.getByRole("button", { name: "Ask" }).click();
+    const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+    await expect(task).toContainText(`Your notes matching "${word}" (1):`);
+    await expect(task).toContainText(`Spare key ${word}`);
+    await expect(task).toContainText("Under the blue pot by the door.");
+
+    // Through the access-logged path: Activity shows the Note recall, not what the note holds.
+    await task.getByRole("link", { name: "What it looked up" }).click();
+    const activity = page.getByRole("region", { name: "What the Assistant read" });
+    const lookups = activity.getByRole("region", { name: `Task: ${request}`, exact: true }).getByRole("listitem");
+    await expect(lookups).toHaveText([new RegExp(`Note recall “${word}”: 1 result$`)]);
+    await expect(activity).not.toContainText("blue pot");
+
+    // And the Task asked while paused isn't remembered.
+    await page.goto(`${factory.url}/settings/assistant`);
+    await expect(memorySummary).toHaveText("The Assistant remembers nothing yet. Memory is paused: nothing new is remembered.");
+  } finally {
+    factory.stop();
+  }
+});
+
 test("the Notes tab says when the Assistant isn't running, as the memory review does, and keeps its controls", async ({ page }) => {
   // What the notes route answers when the Assistant's process can't be asked.
   const down = (route: Route) => route.fulfill({ status: 503, json: { ok: false, error: "The Assistant has been stopped." } });
