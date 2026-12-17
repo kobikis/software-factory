@@ -189,7 +189,7 @@ Connect it under **General settings → Slack**: the page walks you through maki
 
 ### Telegram
 
-Telegram is mostly for the Assistant. For your Orders it only sends a short notice, with a link, when one has been stopped on you for a minute (a question, a cost cap, a failed Ticket); you answer on the web page or in Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant, and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
+Telegram is mostly for the Assistant. For your Orders it only sends a short notice, with a link, when one has been stopped on you for a minute (a question, a cost cap, a failed Ticket); you answer on the web page or in Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant (a photo, file or video goes with it, up to 20 MB; start a message with `note` to save it as an Assistant note instead), and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 

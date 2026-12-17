@@ -1,5 +1,7 @@
 import type {
   TelegramBotApi,
+  TelegramFileRef,
+  TelegramMessage,
   TelegramButton,
   TelegramChat,
   TelegramKeyboard,
@@ -8,7 +10,7 @@ import type {
   TelegramUpdate,
   TelegramUser,
 } from "./bot-api.ts";
-import { TelegramUnreachable } from "./bot-api.ts";
+import { TELEGRAM_DOWNLOAD_MAX_BYTES, TelegramUnreachable } from "./bot-api.ts";
 
 /**
  * Tokens the fake Telegram knows. They are shaped like real bot tokens, so
@@ -45,6 +47,16 @@ export interface FakeSender {
   readonly id: number;
   readonly username?: string;
   readonly first_name?: string;
+}
+
+/** A file a user sends: `kind` as Telegram tags it, and `size` as Telegram reports it (the bytes' own by default). */
+export interface FakeTelegramFile {
+  readonly kind: "photo" | "document" | "audio" | "video" | "voice";
+  readonly bytes: Uint8Array;
+  readonly caption?: string;
+  readonly name?: string;
+  readonly mimeType?: string;
+  readonly size?: number;
 }
 
 interface Waiter {
@@ -84,6 +96,8 @@ export class FakeTelegram implements TelegramBotApi {
   #nextUpdate = 5000;
   #nextMessage = 100;
   #nextPress = 1;
+  /** Files users sent, by file id, with the size Telegram reports. */
+  readonly #files = new Map<string, { readonly bytes: Uint8Array; readonly size: number }>();
   #polls = 0;
   /** How long a long poll holds at most, whatever timeout it asks for, so a test's stop never waits long. */
   readonly #maxHoldMs: number;
@@ -102,6 +116,31 @@ export class FakeTelegram implements TelegramBotApi {
         from: { is_bot: false, first_name: from.first_name ?? "Someone", ...from } satisfies TelegramUser,
         chat: where,
         ...(text !== undefined && { text }),
+      },
+    });
+  }
+
+  /**
+   * A user sends a file, captioned if given, in their private chat. A photo
+   * comes in three sizes, smallest first, the largest being `bytes`. Returns the update's id.
+   */
+  file(from: FakeSender, file: FakeTelegramFile): number {
+    const ref = (bytes: Uint8Array, size: number): TelegramFileRef => {
+      const file_id = `file-${this.#files.size + 1}`;
+      this.#files.set(file_id, { bytes, size });
+      return { file_id, file_size: size, ...(file.name !== undefined && { file_name: file.name }), ...(file.mimeType !== undefined && { mime_type: file.mimeType }) };
+    };
+    const size = file.size ?? file.bytes.length;
+    const media: Partial<TelegramMessage> =
+      file.kind === "photo" ? { photo: [ref(file.bytes.slice(0, 1), 1), ref(file.bytes.slice(0, 2), 2), ref(file.bytes, size)] } : { [file.kind]: ref(file.bytes, size) };
+    this.#chats.add(from.id);
+    return this.#push({
+      message: {
+        message_id: this.#nextMessage++,
+        from: { is_bot: false, first_name: from.first_name ?? "Someone", ...from },
+        chat: { id: from.id, type: "private" },
+        ...(file.caption !== undefined && { caption: file.caption }),
+        ...media,
       },
     });
   }
@@ -186,7 +225,20 @@ export class FakeTelegram implements TelegramBotApi {
         return this.#editMessageText(params) as TelegramResult<T>;
       case "answerCallbackQuery":
         return this.#answerCallbackQuery(params) as TelegramResult<T>;
+      case "getFile": {
+        const file = this.#files.get(String(params.file_id));
+        if (file === undefined) return badRequest("invalid file_id");
+        // The Bot API serves no download over 20 MB.
+        if (file.size > TELEGRAM_DOWNLOAD_MAX_BYTES) return badRequest("file is too big");
+        return { ok: true, result: { file_id: params.file_id, file_size: file.size, file_path: `documents/${params.file_id}` } as T };
+      }
     }
+  }
+
+  async download(token: string, filePath: string): Promise<Uint8Array> {
+    const file = this.#files.get(filePath.replace(/^documents\//, ""));
+    if (token !== FAKE_TELEGRAM_TOKENS.bot || file === undefined) throw new Error("Telegram wouldn't hand over the file (HTTP 404).");
+    return file.bytes;
   }
 
   async #getUpdates(params: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined): Promise<TelegramResult<TelegramUpdate[]>> {

@@ -27,6 +27,19 @@ describe("the Bot API adapter", () => {
     expect(JSON.parse(String(requests[0]!.init.body))).toEqual({ chat_id: 4242, text: "hello" });
   });
 
+  it("downloads a file from Telegram's file/bot<token>/<path> address, and only a path shaped like Telegram's", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return new Response(Uint8Array.from([0xff, 0xd8, 0xff]));
+    });
+
+    expect(await telegramBotApi().download(PLANTED, "photos/file_3.jpg")).toEqual(Uint8Array.from([0xff, 0xd8, 0xff]));
+    await expect(telegramBotApi().download(PLANTED, "../getMe")).rejects.toThrow("Telegram gave no file to download.");
+    await expect(telegramBotApi().download(PLANTED, "photos/../../x")).rejects.toThrow("Telegram gave no file to download.");
+    expect(urls).toEqual([`https://api.telegram.org/file/bot${PLANTED}/photos/file_3.jpg`]);
+  });
+
   it("never puts anything but a bot token's shape into the address", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -105,6 +118,7 @@ describe("checking a bot token with getMe", () => {
   it("says when Telegram can't be reached", async () => {
     const down: TelegramBotApi = {
       call: () => Promise.reject(new TelegramUnreachable("timeout")),
+      download: () => Promise.reject(new TelegramUnreachable("timeout")),
     };
     expect(await checkTelegramToken(down, PLANTED)).toEqual({
       ok: false,
@@ -127,6 +141,7 @@ describe("long polling", () => {
         if (next instanceof Error) throw next;
         return next as TelegramResult<T>;
       },
+      download: () => Promise.reject(new Error("Long polling downloads nothing.")),
     };
     return { api, polls };
   }

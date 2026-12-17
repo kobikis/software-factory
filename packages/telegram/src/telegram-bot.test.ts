@@ -88,7 +88,7 @@ describe("the owner talks to the Assistant from Telegram", () => {
     telegram.message(OWNER, "/start");
 
     await vi.waitFor(() => expect(toOwner()).toHaveLength(2));
-    expect(toOwner()[0]).toBe("I read text messages only. Send your request as text.");
+    expect(toOwner()[0]).toBe("I read text, photos, files, audio and video only. Send your request as one of those.");
     expect(toOwner()[1]).toContain("Send me a message and the Assistant works on it");
     expect(ports.assistant.tasks).toEqual([]);
   });

@@ -4,10 +4,29 @@ import { isTelegramBotToken, TELEGRAM_TOKEN_PATTERN } from "@software-factory/fo
 // (https://core.telegram.org/bots/api): `getMe` to check a token,
 // `getUpdates` long polling (never a webhook, so the factory needs no public
 // address), `sendMessage` and `editMessageText` with inline keyboards, and
-// `answerCallbackQuery` for button presses.
+// `answerCallbackQuery` for button presses, and `getFile` with the file
+// download for what the owner sends.
 
 /** The methods the factory calls. Nothing else is ever put into an address. */
-export type TelegramMethod = "getMe" | "getUpdates" | "sendMessage" | "editMessageText" | "answerCallbackQuery";
+export type TelegramMethod = "getMe" | "getUpdates" | "sendMessage" | "editMessageText" | "answerCallbackQuery" | "getFile";
+
+/** The largest file the Bot API lets a bot download: 20 MB. */
+export const TELEGRAM_DOWNLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+/** A file on a message (`PhotoSize`, `Document`, `Audio`, `Video`, `Voice`), as much of it as the factory reads. */
+export interface TelegramFileRef {
+  readonly file_id: string;
+  readonly file_size?: number;
+  readonly file_name?: string;
+  readonly mime_type?: string;
+}
+
+/** `File`: what `getFile` answers; `file_path` is where to download it from. */
+export interface TelegramFile {
+  readonly file_id: string;
+  readonly file_size?: number;
+  readonly file_path?: string;
+}
 
 /**
  * Telegram's answer to a method: "a JSON object, which always has a Boolean
@@ -45,6 +64,14 @@ export interface TelegramMessage {
   readonly from?: TelegramUser;
   readonly chat: TelegramChat;
   readonly text?: string;
+  /** A file's caption, which Telegram sends instead of text. */
+  readonly caption?: string;
+  /** A photo in each size Telegram made of it, smallest first. */
+  readonly photo?: readonly TelegramFileRef[];
+  readonly document?: TelegramFileRef;
+  readonly audio?: TelegramFileRef;
+  readonly video?: TelegramFileRef;
+  readonly voice?: TelegramFileRef;
 }
 
 /** A press on an inline keyboard button (`CallbackQuery`). */
@@ -86,6 +113,8 @@ export interface TelegramBotApi {
     params?: Readonly<Record<string, unknown>>,
     options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ): Promise<TelegramResult<T>>;
+  /** The bytes of a file at the `file_path` that `getFile` gave; rejects with TelegramUnreachable, or an Error saying why Telegram wouldn't. */
+  download(token: string, filePath: string, options?: { readonly signal?: AbortSignal }): Promise<Uint8Array>;
 }
 
 /**
@@ -149,6 +178,21 @@ export function telegramBotApi(apiBase = "https://api.telegram.org"): TelegramBo
       }
       return resultFrom(body, response.status) as TelegramResult<T>;
     },
+    async download(token: string, filePath: string, { signal }: { readonly signal?: AbortSignal } = {}): Promise<Uint8Array> {
+      // A path is Telegram's own, e.g. `photos/file_3.jpg`; anything else never reaches the address.
+      if (!isTelegramBotToken(token) || !/^[\w-]+(?:\/[\w.-]+)*$/.test(filePath) || filePath.includes("..")) throw new Error("Telegram gave no file to download.");
+      const timeout = AbortSignal.timeout(60_000);
+      let response: Response;
+      try {
+        response = await fetch(`${apiBase}/file/bot${token}/${filePath}`, { signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]), redirect: "error" });
+      } catch {
+        throw new TelegramUnreachable(signal?.aborted ? "stopped" : timeout.aborted ? "timeout" : "network");
+      }
+      if (!response.ok) throw new Error(`Telegram wouldn't hand over the file (HTTP ${response.status}).`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.length > TELEGRAM_DOWNLOAD_MAX_BYTES) throw new Error("The file is over 20 MB.");
+      return bytes;
+    },
   };
 }
 
@@ -195,6 +239,16 @@ export class TelegramBot {
   /** Ends the button's progress bar, with a short notice if given (at most 200 characters). */
   async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<TelegramResult<unknown>> {
     return this.call("answerCallbackQuery", { callback_query_id: callbackQueryId, ...(text !== undefined && { text: text.slice(0, 200) }) });
+  }
+
+  /** Where to download a file from, or why not (a file over 20 MB is `file is too big`). */
+  async getFile(fileId: string): Promise<TelegramResult<TelegramFile>> {
+    return this.call<TelegramFile>("getFile", { file_id: fileId });
+  }
+
+  /** A file's bytes, from the path `getFile` gave. */
+  download(filePath: string): Promise<Uint8Array> {
+    return this.#api.download(this.#token, filePath);
   }
 }
 
