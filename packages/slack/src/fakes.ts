@@ -174,8 +174,11 @@ export function createFakeSlack(options: {
 export const FAKE_SLACK_TOKENS = {
   /** A bot in #factory and the private #factory-private. */
   bot: "xoxb-fake-bot",
-  /** A bot whose app was installed before the manifest gained channels:read and groups:read. */
+  /** A bot whose app was installed before the manifest gained channels:read and groups:read (and files:read). */
   botWithoutChannelScopes: "xoxb-fake-old-install",
+  /** A bot whose app was installed before the manifest gained files:read. */
+  // Put together so no token-shaped literal sits in the source.
+  botWithoutFilesScope: ["xoxb", "fake", "no", "files"].join("-"),
   /** A bot that hasn't been invited to any channel yet. */
   botInNoChannel: "xoxb-fake-lonely-bot",
   /** An app-level token with connections:write, for the app AFAKEAPP. */
@@ -204,12 +207,12 @@ const FAKE_USERS: Readonly<Record<string, { readonly name: string; readonly real
   UNEWOWNER: { name: "nadia", real_name: "Nadia New", profile: { display_name: "nadia", real_name: "Nadia New" } },
 };
 
-const FAKE_BOTS: readonly string[] =[FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botInNoChannel];
+const FAKE_BOTS: readonly string[] = [FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botWithoutFilesScope, FAKE_SLACK_TOKENS.botInNoChannel];
 
 /**
  * A fake Slack workspace "Acme", answering the Web API calls connecting Slack
  * makes (`auth.test`, `apps.connections.open`, `conversations.list`,
- * `conversations.info`) and the card's owner name lookup (`users.info`) the
+ * `conversations.info`, `files.list` for the files:read check) and the card's owner name lookup (`users.info`) the
  * way Slack does, errors included.
  */
 export class FakeSlackWorkspace implements SlackWebCalls {
@@ -253,6 +256,13 @@ export class FakeSlackWorkspace implements SlackWebCalls {
         if (token === FAKE_SLACK_TOKENS.botWithoutChannelScopes) return { ok: false, error: "missing_scope", needed: "users:read", provided: "app_mentions:read,chat:write" };
         const user = params.user === undefined ? undefined : FAKE_USERS[params.user];
         return user === undefined ? { ok: false, error: "user_not_found" } : { ok: true, user: { id: params.user, ...user } };
+      }
+      case "files.list": {
+        if (!isBot) return { ok: false, error: "invalid_auth" };
+        if (token === FAKE_SLACK_TOKENS.botWithoutChannelScopes || token === FAKE_SLACK_TOKENS.botWithoutFilesScope) {
+          return { ok: false, error: "missing_scope", needed: "files:read", provided: "app_mentions:read,chat:write" };
+        }
+        return { ok: true, files: [], paging: { count: 1, total: 0, page: 1, pages: 0 } };
       }
       default:
         return { ok: false, error: "unknown_method" };

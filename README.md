@@ -183,7 +183,7 @@ Connect it under **General settings → Slack**: the page walks you through maki
 
 - **Mention the bot** with a request and `repo:owner/name` to start an Order. Repeat `repo:` for an Order that changes several repos. Each Order gets its own thread.
 - **Answer and approve** in the thread, with buttons.
-- `status?` shows what's going on. `ask …` or a direct message goes to the Assistant.
+- `status?` shows what's going on. `ask …` or a direct message goes to the Assistant, with any images, audio or video on it (up to 25 MB); start it with `note` to save an Assistant note instead. An app made before the manifest gained `files:read` needs it added and the app reinstalled first: the Slack card says so.
 - **The Assistant talks to you in your DM** with the bot: its morning digest, urgent news, and approvals for things you asked it elsewhere. The factory channel keeps only factory work.
 - **Only you** can change anything. Set yourself as the owner with **Claim from Slack** on the Slack card: it shows a code to send the bot in a direct message. Anyone else who tries gets a polite no, and you get told who it was.
 

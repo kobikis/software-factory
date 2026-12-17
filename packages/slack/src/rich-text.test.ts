@@ -94,6 +94,9 @@ describe("posting as rich text", () => {
       },
       async updateMessage() {},
       async openModal() {},
+      async readFile() {
+        return { ok: false, error: "file_not_found" };
+      },
     };
     return { posted, api: withRichText(api) };
   }
