@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,6 +38,35 @@ function watchingRuntime(dir: string, fail = false) {
 }
 
 describe("a chat message's files on a Task", () => {
+  it("answers Failed, saying why, when a file's name is longer than the Assistant takes", async () => {
+    const { zone, sent, filesLeft } = zoneWith();
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "Look", attachments: [{ ...photo, name: `${"a".repeat(252)}.png` }] });
+
+    expect(sent).toEqual([{ type: "Failed", taskId: "t1", reason: `${"a".repeat(40)}… has too long a name: an attachment's name can be at most 255 characters.` }]);
+    expect(filesLeft()).toEqual([]);
+  });
+
+  it("leaves everything outside its folder alone for a Task with no files, whatever its id", async () => {
+    const { zone, sent, dir } = zoneWith();
+    mkdirSync(dir, { recursive: true });
+
+    await zone.handle({ type: "StartTask", taskId: "..", text: "Look" });
+
+    expect(sent.at(-1)).toMatchObject({ type: "Answered", taskId: ".." });
+    expect(existsSync(dir)).toBe(true);
+  });
+
+  it.each(["..", "a/b", "a\\b"])("refuses to keep files for a Task whose id %s isn't a plain id, and touches nothing outside its folder", async (taskId) => {
+    const { zone, sent, dir } = zoneWith();
+    const parent = join(dir, "..");
+
+    await zone.handle({ type: "StartTask", taskId, text: "Look", attachments: [photo] });
+
+    expect(sent).toEqual([{ type: "Failed", taskId, reason: expect.stringMatching(/^Couldn't keep the attached files: /) }]);
+    expect(existsSync(parent)).toBe(true);
+  });
+
   it("hands a chat image to the runtime as an image and an audio file by name", async () => {
     const { zone, sent } = zoneWith();
 

@@ -46,7 +46,7 @@ export interface StartTaskMessage {
   readonly attachments?: readonly ChatAttachment[];
 }
 
-/** A file on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. */
+/** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
 export interface ChatAttachment {
   readonly name: string;
   readonly mimeType: string;
@@ -378,8 +378,26 @@ export type AttachmentMimeType = keyof typeof NOTE_ATTACHMENT_TYPES;
 export type AttachmentKind = "image" | "audio" | "video";
 /** The largest Attachment a note takes: 25 MB. */
 export const NOTE_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
-/** Why a note won't take a file of this name, type and size, in words the owner reads, or undefined (the zone checks its contents too). */
+/**
+ * The most one chat message's Attachments may hold together: 25 MB, as one
+ * file. They cross as base64 in one request, and the web app's login proxy
+ * cuts a body at 40 MB (next.config.ts), which 25 MB in base64 fits.
+ */
+export const CHAT_ATTACHMENTS_MAX_BYTES = NOTE_ATTACHMENT_MAX_BYTES;
+/** Why one chat message can't carry Attachments of these sizes together, or undefined. */
+export function chatAttachmentsRefusal(sizes: readonly number[]): string | undefined {
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  return sizes.length > 1 && total > CHAT_ATTACHMENTS_MAX_BYTES ? "The files on one message can be at most 25 MB together." : undefined;
+}
+/** The longest name an Attachment may have. Twin: ATTACHMENT_NAME_MAX_LENGTH in the Foreman's chat-attachments.ts. */
+export const ATTACHMENT_NAME_MAX_LENGTH = 255;
+/**
+ * Why a note or a Task won't take a file of this name, type and size, in words
+ * the owner reads, or undefined (the zone checks its contents too). The name
+ * check's twin is the Foreman's `attachmentNameProblem`.
+ */
 export function attachmentRefusal(name: string, mimeType: string, size: number): string | undefined {
+  if (name.length > ATTACHMENT_NAME_MAX_LENGTH) return `${name.slice(0, 40)}… has too long a name: an attachment's name can be at most ${ATTACHMENT_NAME_MAX_LENGTH} characters.`;
   if (size > NOTE_ATTACHMENT_MAX_BYTES) return `${name} is too large: an attachment can be at most 25 MB.`;
   if (!Object.hasOwn(NOTE_ATTACHMENT_TYPES, mimeType)) return `${name} is an unsupported type (${mimeType || "unknown"}). Accepted types: ${Object.keys(NOTE_ATTACHMENT_TYPES).join(", ")}.`;
   return undefined;
@@ -596,14 +614,19 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
 }
 
-/** A Task's chat attachments, or undefined when any is malformed: a file is never dropped without a word. */
+/**
+ * A Task's chat attachments, or undefined when any isn't one: a name, a type
+ * and base64 contents. Only their shape is checked here; what the owner may
+ * send (size, type, name length, contents) is the zone's to refuse with a
+ * Failed report. Twin: `checkChatAttachments` in the Foreman's chat-attachments.ts.
+ */
 function parseChatAttachments(value: unknown): ChatAttachment[] | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return undefined;
   const files: ChatAttachment[] = [];
   for (const entry of value as unknown[]) {
     const { name, mimeType, data } = (entry ?? {}) as Record<string, unknown>;
-    if (typeof name !== "string" || name.trim() === "" || name.length > 255 || typeof mimeType !== "string" || typeof data !== "string") return undefined;
+    if (typeof name !== "string" || name.trim() === "" || typeof mimeType !== "string" || typeof data !== "string") return undefined;
     files.push({ name, mimeType, data });
   }
   return files;

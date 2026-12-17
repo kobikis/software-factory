@@ -1,4 +1,4 @@
-import type { AssistantHeartbeatReport, AssistantReport } from "@software-factory/foreman";
+import { attachmentNameProblem, type AssistantHeartbeatReport, type AssistantReport } from "@software-factory/foreman";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assistantProcessEnv, checkAssistantDataDir, ProcessAssistant, type ProcessAssistantOptions } from "./process-assistant.ts";
 import { gatewayConfigFromEnv } from "./process-gateway.ts";
+import { attachmentRefusal } from "../protocol.ts";
 import { inMode, MODES, type Mode } from "./test-modes.ts";
 
 const started: ProcessAssistant[] = [];
@@ -249,6 +250,14 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     await instance.restart();
 
     expect(instance.processInfo()).toBeUndefined();
+  });
+});
+
+describe("an Attachment's name, checked the same on both sides", () => {
+  // The Foreman refuses a name before a Task starts; the zone would answer Failed for the same name. Twins: they must agree.
+  it.each([1, 255, 256, 1000])("gives a %i-character name the same answer at the Foreman and in the protocol", (length) => {
+    const name = "a".repeat(length);
+    expect(attachmentNameProblem(name)).toBe(attachmentRefusal(name, "image/png", 1));
   });
 });
 

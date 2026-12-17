@@ -4,6 +4,9 @@ import { NOTE_ATTACHMENT_TYPES, type AttachmentMimeType, type ChatAttachment } f
 import { attachmentProblem } from "./notes.ts";
 import type { TaskAttachment } from "./runtime.ts";
 
+/** A Task id that can name a folder: letters, digits, `-` and `_` (the factory sends UUIDs). */
+const PLAIN_ID = /^[A-Za-z0-9_-]{1,200}$/;
+
 /** A Task's chat attachments while it runs: checked, kept, handed to the runtime, then deleted. */
 export interface HeldChatAttachments {
   /** As the runtime takes them: images with their bytes, audio and video by name only. */
@@ -24,7 +27,9 @@ export async function holdChatAttachments(dir: string | undefined, taskId: strin
   const decoded = files.map(({ name, mimeType, data }) => ({ name, mimeType, bytes: new Uint8Array(Buffer.from(data, "base64")) }));
   const problems = decoded.map(attachmentProblem).filter((problem) => problem !== undefined);
   if (problems.length > 0) return { refused: problems.join(" ") };
-  const folder = dir === undefined ? undefined : join(dir, encodeURIComponent(taskId));
+  // The id names the Task's folder, which `discard` deletes: only a plain id may, never `..` or a path.
+  if (dir !== undefined && files.length > 0 && !PLAIN_ID.test(taskId)) throw new Error(`${JSON.stringify(taskId.slice(0, 80))} isn't a plain Task id.`);
+  const folder = dir === undefined || files.length === 0 ? undefined : join(dir, taskId);
   const discard = async () => {
     if (folder !== undefined) await rm(folder, { recursive: true, force: true });
   };

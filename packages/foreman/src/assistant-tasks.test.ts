@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Cost, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
-import { audioOnlyReply, CANT_LISTEN_REPLY } from "./chat-files.ts";
+import { audioOnlyReply, CANT_LISTEN_REPLY } from "./chat-attachments.ts";
 
 function usd(estimatedUsd: number): Cost {
   const tokens = Math.round(estimatedUsd * 1000);
@@ -175,6 +175,17 @@ describe("files on an Assistant Task's message", () => {
     const result = await foreman.execute({ type: "StartAssistantTask", text: "Look", from: "ui", attachments: [{ name: "", mimeType: "image/png", data: 1 }] as never });
 
     expect(result).toEqual({ ok: false, error: "Each attached file needs a name, a type and its contents." });
+  });
+
+  it("starts no Task for a file whose name is longer than the Assistant takes, and says why", async () => {
+    const { foreman, ports } = factory();
+    const name = `${"a".repeat(252)}.png`;
+
+    const result = await foreman.execute({ type: "StartAssistantTask", text: "Look", from: "ui", attachments: [{ name, mimeType: "image/png", data: "iVBORw0KGgo=" }] });
+
+    expect(result).toEqual({ ok: false, error: `${"a".repeat(40)}… has too long a name: an attachment's name can be at most 255 characters.` });
+    expect(ports.assistant.tasks).toEqual([]);
+    expect(foreman.assistantTasks()).toEqual([]);
   });
 });
 

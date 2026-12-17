@@ -1,4 +1,4 @@
-import { audioOnlyReply, checkChatFiles, type ChatFile } from "./chat-files.ts";
+import { attachmentNameProblem, audioOnlyReply, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
@@ -154,7 +154,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Hands the Assistant a checked Task, with its Skills (read already, or read
    * now), and tells every Surface. Returns the Task's id.
    */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatFile[] = []): Promise<string> {
+  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatAttachment[] = []): Promise<string> {
     const skills = read ?? (await readSkills());
     const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
     const names = files.length > 0 ? { attachments: files.map(({ name }) => name) } : {};
@@ -193,8 +193,10 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         return { ok: false, error: "An Assistant Task must say which Surface it came from." };
       }
       const text = typeof command.text === "string" ? command.text.trim() : "";
-      const files = checkChatFiles(command.attachments);
+      const files = checkChatAttachments(command.attachments);
       if (files === undefined) return { ok: false, error: "Each attached file needs a name, a type and its contents." };
+      const badName = files.map(({ name }) => attachmentNameProblem(name)).find((problem) => problem !== undefined);
+      if (badName !== undefined) return { ok: false, error: badName };
       const cantListen = audioOnlyReply(text, files);
       if (cantListen !== undefined) return { ok: false, error: cantListen };
       if (text === "" && files.length === 0) return { ok: false, error: "An Assistant Task needs a request." };
