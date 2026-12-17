@@ -77,8 +77,9 @@ function badRequest(description: string): TelegramResult<never> {
  * once get 409; a bot can't message a chat that never wrote to it (403);
  * texts are 1-4096 characters, `callback_data` 1-64 bytes, a callback answer's
  * text at most 200 characters, and each press is answered once.
- * Tests (and the test-only `/api/fake-telegram` route) write as users and
- * press buttons with `message` and `press`, and read what the bot sent.
+ * Tests (and the test-only `/api/fake-telegram` route) write as users, send
+ * files and press buttons with `message`, `file`, `album` and `press`, and
+ * read what the bot sent.
  */
 export class FakeTelegram implements TelegramBotApi {
   /** Every method called, in order, without its token. */
