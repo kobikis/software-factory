@@ -31,6 +31,12 @@ before starting.
 None. The UI starts empty; start Orders from the UI (press N, any request, a repo such as `you/demo`)
 and the pretend agents move them along.
 
+The Assistant runs on canned answers here; it looks things up only on cue (the list is in
+`docs/reference.md`, "By default the Assistant is canned"). To check a note lookup, create a note on
+`/assistant?tab=notes`, ask the Assistant `recall notes: <a word from it>`, and see the note's title,
+text and attachment names in the answer; its "What it looked up" link shows the lookup in Activity as
+`Note recall “<words>”: N results`.
+
 ## Health check
 
 ```sh

@@ -124,3 +124,31 @@ test("the Notes tab says when the Assistant isn't running, as the memory review 
   await expect(notes.getByRole("alert")).toHaveCount(0);
   await expect(form.getByLabel("Title")).toHaveValue("Half typed");
 });
+
+test("a Task asked with the canned `recall notes:` cue finds the owner's note, and Activity shows the lookup without the note", async ({ page }) => {
+  const word = randomUUID();
+  const created = await page.request.post("/api/assistant/notes", { data: { title: `Gate code ${word}`, body: "It's 4512, then the hash key." } });
+  const { note } = (await created.json()) as { note: { id: string } };
+  const attached = await page.request.post(`/api/assistant/notes/${note.id}/attachments`, {
+    multipart: { file: { name: "keypad.png", mimeType: "image/png", buffer: PNG }, caption: "the keypad" },
+  });
+  expect(attached.ok()).toBe(true);
+
+  const request = `recall notes: ${word}`;
+  await page.goto("/assistant");
+  await page.getByLabel("Ask the Assistant").fill(request);
+  await page.getByRole("button", { name: "Ask" }).click();
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+  await expect(task).toContainText(`Your notes matching "${word}" (1):`);
+  await expect(task).toContainText(`Gate code ${word}`);
+  await expect(task).toContainText("It's 4512, then the hash key.");
+  await expect(task).toContainText("Attachments: keypad.png (image, the keypad)");
+
+  await task.getByRole("link", { name: "What it looked up" }).click();
+  const activity = page.getByRole("region", { name: "What the Assistant read" });
+  const lookups = activity.getByRole("region", { name: `Task: ${request}`, exact: true }).getByRole("listitem");
+  await expect(lookups).toHaveText([new RegExp(`Note recall “${word}”: 1 result$`)]);
+  // The query and the count only: nothing the note holds.
+  await expect(activity).not.toContainText("4512");
+  await expect(activity).not.toContainText("keypad");
+});
