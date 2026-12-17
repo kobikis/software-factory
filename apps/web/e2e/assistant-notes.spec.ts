@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -225,4 +225,61 @@ test("a Task asked with the canned `note_recall:` cue finds a note holding links
   const lookups = activity.getByRole("region", { name: `Task: ${request}`, exact: true }).getByRole("listitem");
   await expect(lookups).toHaveText([new RegExp(`Note recall “lunch ${word}”: 1 result$`)]);
   await expect(activity).not.toContainText("example.com");
+});
+
+test("a Task asked with the canned `recall notes:` cue sees a note's latest title, text and files after an edit, and no longer finds it once deleted", async ({ page }) => {
+  const word = randomUUID();
+  const ask = async (request: string) => {
+    await page.goto("/assistant");
+    await page.getByLabel("Ask the Assistant").fill(request);
+    await page.getByRole("button", { name: "Ask" }).click();
+    return page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+  };
+  // Through the access-logged path: the Task's Activity shows the Note recall and its count, not what the note holds.
+  const expectLogged = async (task: Locator, request: string, found: string) => {
+    await task.getByRole("link", { name: "What it looked up" }).click();
+    const activity = page.getByRole("region", { name: "What the Assistant read" });
+    await expect(activity.getByRole("region", { name: `Task: ${request}`, exact: true }).getByRole("listitem")).toHaveText([new RegExp(`Note recall “${word}”: ${found}$`)]);
+    await expect(activity).not.toContainText("9876");
+  };
+  const created = await page.request.post("/api/assistant/notes", { data: { title: `Bike lock ${word}`, body: "The code is 1234." } });
+  const { note } = (await created.json()) as { note: { id: string } };
+  const old = await page.request.post(`/api/assistant/notes/${note.id}/attachments`, {
+    multipart: { file: { name: "old-lock.png", mimeType: "image/png", buffer: PNG }, caption: "the old lock" },
+  });
+  const { note: withOld } = (await old.json()) as { note: { attachments: { id: string }[] } };
+
+  // Edit everything a recall answers with: the title, the text and the files (one removed, one added, a caption changed).
+  const edited = await page.request.patch(`/api/assistant/notes/${note.id}`, { data: { title: `Shed lock ${word}`, body: "The code is now 9876." } });
+  expect(edited.ok()).toBe(true);
+  const added = await page.request.post(`/api/assistant/notes/${note.id}/attachments`, {
+    multipart: { file: { name: "new-lock.png", mimeType: "image/png", buffer: PNG }, caption: "the new lock" },
+  });
+  const { note: withNew } = (await added.json()) as { note: { attachments: { id: string; name: string }[] } };
+  const removed = await page.request.delete(`/api/assistant/notes/${note.id}/attachments/${withOld.attachments[0]!.id}`);
+  expect(removed.ok()).toBe(true);
+  const newId = withNew.attachments.find((attachment) => attachment.name === "new-lock.png")!.id;
+  const recaptioned = await page.request.patch(`/api/assistant/notes/${note.id}`, { data: { captions: { [newId]: "the shed's new lock" } } });
+  expect(recaptioned.ok()).toBe(true);
+
+  const afterEdit = `recall notes: ${word}`;
+  const task = await ask(afterEdit);
+  await expect(task).toContainText(`Your notes matching "${word}" (1):`);
+  await expect(task).toContainText(`Shed lock ${word}`);
+  await expect(task).toContainText("The code is now 9876.");
+  await expect(task).toContainText("Attachments: new-lock.png (image, the shed's new lock)");
+  await expect(task).not.toContainText("Bike lock");
+  await expect(task).not.toContainText("1234");
+  await expect(task).not.toContainText("old-lock.png");
+  await expectLogged(task, afterEdit, "1 result");
+
+  // Once deleted, a new Task no longer finds it.
+  const deleted = await page.request.delete(`/api/assistant/notes/${note.id}`);
+  expect(deleted.ok()).toBe(true);
+  const afterDelete = `note_recall: ${word}`;
+  const gone = await ask(afterDelete);
+  await expect(gone).toContainText(`Your notes matching "${word}": none.`);
+  await expect(gone).not.toContainText("Shed lock");
+
+  await expectLogged(gone, afterDelete, "no results");
 });
