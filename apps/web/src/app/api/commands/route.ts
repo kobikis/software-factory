@@ -1,5 +1,5 @@
 import type { ForemanCommand } from "@software-factory/foreman";
-import { chatFileProblem } from "@/server/chat-files";
+import { chatAttachmentProblem } from "@/server/chat-attachments";
 import { getForeman } from "@/server/foreman";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +22,7 @@ export async function POST(request: Request): Promise<Response> {
   if (changesAgentMode(command)) {
     return Response.json({ ok: false, error: "Change the agent mode on Factory settings → Agents." }, { status: 403 });
   }
-  const refused = chatFileProblem(command);
+  const refused = chatAttachmentProblem(command);
   if (refused !== undefined) return Response.json({ ok: false, error: refused.error }, { status: refused.status });
   const result = await getForeman().execute(command as ForemanCommand);
   return Response.json(result, { status: result.ok ? 200 : 422 });

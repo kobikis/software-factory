@@ -17,8 +17,10 @@ const config: NextConfig = {
     "@software-factory/supervisor-agent-sdk",
   ],
   // Bolt (and the Socket Mode client under it), Sandcastle and the Agent SDK (the Supervisor's) run as plain Node, unbundled.
-  // A note's Attachment may be 25 MB, and the owner's login proxy would cut a larger body at 10 MB.
-  experimental: { proxyClientMaxBodySize: "30mb" },
+  // A note's Attachment may be 25 MB, and so may a chat message's together (CHAT_ATTACHMENTS_MAX_BYTES), which crosses
+  // as base64 in the JSON command, about 33.4 MB. The owner's login proxy would cut a larger body at 10 MB, and a cut
+  // body fails as "Commands must be JSON.", so this leaves room for both.
+  experimental: { proxyClientMaxBodySize: "40mb" },
   serverExternalPackages: ["@slack/bolt", "@ai-hero/sandcastle", "@anthropic-ai/claude-agent-sdk"],
 };
 
