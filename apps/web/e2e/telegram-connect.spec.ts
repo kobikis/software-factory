@@ -217,6 +217,21 @@ test("a captioned photo sent through /api/fake-telegram is a note with the photo
   await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toMatch(/^That file is over 20 MB/);
 });
 
+test("a video Telegram reports as over 20 MB is refused, with a pointer to adding it on the Notes tab", async ({ request: api }) => {
+  // Telegram says the video is 50 MB though only a few bytes are sent: the bot must refuse it without downloading.
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "video", bytesBase64: JPEG, mimeType: "video/mp4", size: 50 * 1024 * 1024, caption: "note Holiday video" } },
+  });
+  expect(sent.ok()).toBe(true);
+  expect(((await sent.json()) as { updateIds: number[] }).updateIds).toHaveLength(1);
+
+  await expect
+    .poll(async () => (await chat(api, OWNER.id)).at(-1))
+    .toMatch(/^That file is over 20 MB, more than Telegram lets the factory download\. Add it on the Notes tab in the factory UI: \S*\/assistant\?tab=notes$/);
+  // Refused, not saved: no "Saved note" reply follows.
+  expect(await chat(api, OWNER.id)).not.toContain("Saved note: Holiday video");
+});
+
 test("an album sent through /api/fake-telegram is one note holding every file", async ({ request: api }) => {
   const sent = await api.post(`${factory.url}/api/fake-telegram`, {
     data: {
