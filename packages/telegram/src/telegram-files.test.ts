@@ -7,6 +7,7 @@ import { startTelegramBot, type TelegramBotHandle } from "./telegram-bot.ts";
 // `note` messages save an Assistant note; photos and files reach the Assistant (#236).
 
 const OWNER = { id: 4242, username: "kobi_owner", first_name: "Kobi" };
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 4, 5]);
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
 const OGG = Uint8Array.from([0x4f, 0x67, 0x67, 0x53, 9, 9]);
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
@@ -42,6 +43,7 @@ async function factory() {
       pair: async () => false,
       uiUrl: "https://factory.tail1234.ts.net",
       now: () => new Date(2026, 11, 16, 14, 5),
+      albumWaitMs: 20,
     }),
   );
   const toOwner = () => telegram.messages(OWNER.id).map((message) => message.text);
@@ -131,6 +133,56 @@ describe("files sent to the bot", () => {
     await vi.waitFor(() =>
       expect(ports.assistant.tasks).toEqual([
         { taskId: expect.any(String), text: "When is this due?", attachments: [{ name: "photo.jpg", mimeType: "image/jpeg", data: base64(JPEG) }] },
+      ]),
+    );
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it."]));
+    expect(saved).toEqual([]);
+  });
+
+  it("refuses a file whose size only getFile tells, when Telegram says it is too big", async () => {
+    const { ports, telegram, saved, toOwner } = await factory();
+
+    telegram.file(OWNER, { kind: "document", bytes: JPEG, name: "scan.pdf", size: 25 * MB, sizeUnreported: true, caption: "note Passport scan" });
+
+    await vi.waitFor(() => expect(toOwner()).toEqual([expect.stringContaining("over 20 MB")]));
+    expect(toOwner()[0]).toContain("https://factory.tail1234.ts.net/assistant?tab=notes");
+    expect(telegram.calls).toContain("getFile");
+    expect(saved).toEqual([]);
+    expect(ports.assistant.tasks).toEqual([]);
+  });
+});
+
+describe("several files sent as one message (a Telegram album)", () => {
+  it("saves one note holding every file of a note album, and starts no Task", async () => {
+    const { ports, telegram, saved, toOwner } = await factory();
+
+    telegram.album(OWNER, [{ kind: "photo", bytes: JPEG }, { kind: "photo", bytes: PNG }, { kind: "document", bytes: OGG, name: "receipt.pdf", mimeType: "application/pdf" }], "note Receipts");
+
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Saved note: Receipts"]));
+    expect(saved).toEqual([
+      { type: "CreateNote", title: "Receipts", body: "Receipts" },
+      { type: "AddNoteAttachment", noteId: "note-1", name: "photo.jpg", mimeType: "image/jpeg", data: base64(JPEG) },
+      { type: "AddNoteAttachment", noteId: "note-1", name: "photo.jpg", mimeType: "image/jpeg", data: base64(PNG) },
+      { type: "AddNoteAttachment", noteId: "note-1", name: "receipt.pdf", mimeType: "application/pdf", data: base64(OGG) },
+    ]);
+    expect(ports.assistant.tasks).toEqual([]);
+  });
+
+  it("starts one Task carrying every file of an album asked a question", async () => {
+    const { ports, telegram, saved, toOwner } = await factory();
+
+    telegram.album(OWNER, [{ kind: "photo", bytes: JPEG }, { kind: "photo", bytes: PNG }], "Which of these is cheaper?");
+
+    await vi.waitFor(() =>
+      expect(ports.assistant.tasks).toEqual([
+        {
+          taskId: expect.any(String),
+          text: "Which of these is cheaper?",
+          attachments: [
+            { name: "photo.jpg", mimeType: "image/jpeg", data: base64(JPEG) },
+            { name: "photo.jpg", mimeType: "image/jpeg", data: base64(PNG) },
+          ],
+        },
       ]),
     );
     await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it."]));

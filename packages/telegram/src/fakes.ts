@@ -57,6 +57,8 @@ export interface FakeTelegramFile {
   readonly name?: string;
   readonly mimeType?: string;
   readonly size?: number;
+  /** The message leaves the size out, as Telegram may: only `getFile` then tells it. */
+  readonly sizeUnreported?: boolean;
 }
 
 interface Waiter {
@@ -124,11 +126,11 @@ export class FakeTelegram implements TelegramBotApi {
    * A user sends a file, captioned if given, in their private chat. A photo
    * comes in three sizes, smallest first, the largest being `bytes`. Returns the update's id.
    */
-  file(from: FakeSender, file: FakeTelegramFile): number {
+  file(from: FakeSender, file: FakeTelegramFile, album?: string): number {
     const ref = (bytes: Uint8Array, size: number): TelegramFileRef => {
       const file_id = `file-${this.#files.size + 1}`;
       this.#files.set(file_id, { bytes, size });
-      return { file_id, file_size: size, ...(file.name !== undefined && { file_name: file.name }), ...(file.mimeType !== undefined && { mime_type: file.mimeType }) };
+      return { file_id, ...(file.sizeUnreported !== true && { file_size: size }), ...(file.name !== undefined && { file_name: file.name }), ...(file.mimeType !== undefined && { mime_type: file.mimeType }) };
     };
     const size = file.size ?? file.bytes.length;
     const media: Partial<TelegramMessage> =
@@ -140,8 +142,22 @@ export class FakeTelegram implements TelegramBotApi {
         from: { is_bot: false, first_name: from.first_name ?? "Someone", ...from },
         chat: { id: from.id, type: "private" },
         ...(file.caption !== undefined && { caption: file.caption }),
+        ...(album !== undefined && { media_group_id: album }),
         ...media,
       },
+    });
+  }
+
+  /**
+   * A user sends several files as one message, as Telegram sends an album:
+   * one update per file, sharing a `media_group_id`, the caption on the first
+   * only. Returns the updates' ids.
+   */
+  album(from: FakeSender, files: readonly FakeTelegramFile[], caption?: string): number[] {
+    const album = `album-${this.#nextMessage}`;
+    return files.map((file, index) => {
+      const { caption: _ignored, ...rest } = file;
+      return this.file(from, index === 0 && caption !== undefined ? { ...rest, caption } : rest, album);
     });
   }
 

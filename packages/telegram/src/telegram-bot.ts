@@ -82,10 +82,18 @@ export interface TelegramBotOptions {
   readonly uiUrl?: string;
   /** The Mac's clock, for the title of a `note` with no text; tests pass their own. */
   readonly now?: () => Date;
+  /** How long to wait for the rest of an album after its last part; tests pass a short one. */
+  readonly albumWaitMs?: number;
 }
 
 /** A file on the owner's message, with the name and type the Assistant gets it by. */
 type SentFile = TelegramFileRef & { readonly name: string; readonly mimeType: string };
+
+/**
+ * How long the bot waits after an album's last part for the next one.
+ * Telegram sends an album's parts one right after another, usually in one poll.
+ */
+const ALBUM_WAIT_MS = 1_500;
 
 /** How long the bot waits before trying a message again. */
 const RETRY_DELAY_MS = 2_000;
@@ -129,6 +137,10 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   /** Which message shows each open proposal, so a decision anywhere takes its buttons away. */
   const proposals = new Map<string, { readonly chatId: string; readonly messageId: number }>();
   let stopped = false;
+  /** Albums still arriving, by `media_group_id`: their parts so far, and the wait for the next. */
+  const albums = new Map<string, { readonly parts: TelegramMessage[]; timer: ReturnType<typeof setTimeout> }>();
+  /** Albums being handled, one at a time, so stop can wait for them. */
+  let handlingAlbums: Promise<void> = Promise.resolve();
 
   const owner = () => {
     const id = options.owner()?.trim();
@@ -198,43 +210,80 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await report(sender, telegramSenderLabel(from));
       return;
     }
-    const file = sentFile(message);
-    if (text === "" && file === undefined) {
-      await send(message.chat.id, TELEGRAM_WORDS.textOnly, "the text-only reply");
+    const album = message.media_group_id;
+    if (album !== undefined) {
+      gather(album, message);
       return;
     }
-    const note = parseChatNote(text, "Telegram", (options.now ?? (() => new Date()))());
-    if (note !== undefined || file !== undefined) {
-      await onNoteOrFile(message.chat.id, text, note, file);
-      return;
-    }
-    if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), message.chat.id)) return;
-    if (await onSkillsCommand(text, message.chat.id)) return;
-    if (COMMAND.test(text)) {
-      await send(message.chat.id, TELEGRAM_WORDS.help, "the help reply");
-      return;
-    }
-    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
-    if (!result.ok) await send(message.chat.id, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
+    await onOwnerMessage(message.chat.id, text, sentFiles([message]));
   }
 
   /**
-   * A `note` message saves a note with its file, and starts no Task (the
-   * Surface can only add notes, ADR-0021); any other message with a file is a
-   * Task carrying it, unless it is audio alone, which the Assistant can't hear.
+   * Holds an album's part until the album seems whole: Telegram sends each
+   * file of one message as its own update, sharing a `media_group_id`, with
+   * the caption on one of them. The album is then one message.
    */
-  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, file: SentFile | undefined): Promise<void> {
-    const cantListen = note === undefined && file !== undefined ? audioOnlyReply(text, [file]) : undefined;
+  function gather(album: string, message: TelegramMessage): void {
+    const waiting = albums.get(album);
+    if (waiting !== undefined) clearTimeout(waiting.timer);
+    const parts = [...(waiting?.parts ?? []), message];
+    albums.set(album, { parts, timer: setTimeout(() => finish(album), options.albumWaitMs ?? ALBUM_WAIT_MS) });
+  }
+
+  function finish(album: string): void {
+    const waiting = albums.get(album);
+    if (waiting === undefined) return;
+    clearTimeout(waiting.timer);
+    albums.delete(album);
+    const { parts } = waiting;
+    const text = parts.map((part) => (part.text ?? part.caption)?.trim() ?? "").find((caption) => caption !== "") ?? "";
+    handlingAlbums = handlingAlbums
+      .then(() => onOwnerMessage(parts[0]!.chat.id, text, sentFiles(parts)))
+      .catch((error: unknown) => log(`The Telegram bot couldn't handle an album: ${withoutTokens(reason(error))}`));
+  }
+
+  /** The owner's message, alone or an album gathered into one: its text, and its files. */
+  async function onOwnerMessage(chatId: number, text: string, files: readonly SentFile[]): Promise<void> {
+    if (text === "" && files.length === 0) {
+      await send(chatId, TELEGRAM_WORDS.textOnly, "the text-only reply");
+      return;
+    }
+    const note = parseChatNote(text, "Telegram", (options.now ?? (() => new Date()))());
+    if (note !== undefined || files.length > 0) {
+      await onNoteOrFile(chatId, text, note, files);
+      return;
+    }
+    if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
+    if (await onSkillsCommand(text, chatId)) return;
+    if (COMMAND.test(text)) {
+      await send(chatId, TELEGRAM_WORDS.help, "the help reply");
+      return;
+    }
+    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
+    if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
+  }
+
+  /**
+   * A `note` message saves a note with its files, and starts no Task (the
+   * Surface can only add notes, ADR-0021); any other message with files is a
+   * Task carrying them, unless it is audio alone, which the Assistant can't
+   * hear. A file that can't be read stops the whole message.
+   */
+  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, sent: readonly SentFile[]): Promise<void> {
+    const cantListen = note === undefined ? audioOnlyReply(text, sent) : undefined;
     if (cantListen !== undefined) {
       await send(chatId, cantListen, "the can't-listen reply");
       return;
     }
-    const read = file === undefined ? undefined : await download(file);
-    if (typeof read === "string") {
-      await send(chatId, read, "why a file couldn't be read");
-      return;
+    const files: ChatAttachment[] = [];
+    for (const file of sent) {
+      const read = await download(file);
+      if (typeof read === "string") {
+        await send(chatId, read, "why a file couldn't be read");
+        return;
+      }
+      files.push(read);
     }
-    const files = read === undefined ? [] : [read];
     if (note === undefined) {
       const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", attachments: files });
       if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
@@ -433,12 +482,20 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
 
   return {
     async stop() {
+      await polling.stop();
+      // An album still arriving is handled as it stands: its updates are already confirmed.
+      for (const album of [...albums.keys()]) finish(album);
+      await handlingAlbums;
       stopped = true;
       unsubscribe();
-      await polling.stop();
       await rendering;
     },
   };
+}
+
+/** The files on messages, in order: one per message, or none. */
+function sentFiles(messages: readonly TelegramMessage[]): SentFile[] {
+  return messages.map(sentFile).filter((file) => file !== undefined);
 }
 
 /** The file on a message, if any: a photo's largest size, a document, audio, a video or a voice message (Telegram sends one per message). */

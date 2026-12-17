@@ -72,6 +72,8 @@ export interface TelegramMessage {
   readonly audio?: TelegramFileRef;
   readonly video?: TelegramFileRef;
   readonly voice?: TelegramFileRef;
+  /** Shared by the updates of one album: several files sent as one message, the caption on the first. */
+  readonly media_group_id?: string;
 }
 
 /** A press on an inline keyboard button (`CallbackQuery`). */
@@ -189,9 +191,7 @@ export function telegramBotApi(apiBase = "https://api.telegram.org"): TelegramBo
         throw new TelegramUnreachable(signal?.aborted ? "stopped" : timeout.aborted ? "timeout" : "network");
       }
       if (!response.ok) throw new Error(`Telegram wouldn't hand over the file (HTTP ${response.status}).`);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.length > TELEGRAM_DOWNLOAD_MAX_BYTES) throw new Error("The file is over 20 MB.");
-      return bytes;
+      return await capped(response);
     },
   };
 }
@@ -259,4 +259,31 @@ function fitted(text: string): string {
   const characters = [...text];
   if (characters.length <= MAX_MESSAGE_LENGTH) return text === "" ? "…" : text;
   return `${characters.slice(0, MAX_MESSAGE_LENGTH - 1).join("")}…`;
+}
+
+/** A download's bytes, refused once it declares or reaches more than 20 MB, so an odd answer can't fill the memory. */
+async function capped(response: Response): Promise<Uint8Array> {
+  const tooBig = () => new Error("The file is over 20 MB.");
+  if (Number(response.headers.get("content-length") ?? 0) > TELEGRAM_DOWNLOAD_MAX_BYTES) {
+    await response.body?.cancel();
+    throw tooBig();
+  }
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  const reader = response.body?.getReader();
+  for (let read = await reader?.read(); read !== undefined && !read.done; read = await reader!.read()) {
+    length += read.value.length;
+    if (length > TELEGRAM_DOWNLOAD_MAX_BYTES) {
+      await reader!.cancel();
+      throw tooBig();
+    }
+    chunks.push(read.value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
 }

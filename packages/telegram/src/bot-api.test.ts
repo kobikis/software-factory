@@ -40,6 +40,25 @@ describe("the Bot API adapter", () => {
     expect(urls).toEqual([`https://api.telegram.org/file/bot${PLANTED}/photos/file_3.jpg`]);
   });
 
+  it("stops a download at 20 MB, by the length Telegram declares or, without one, as the bytes arrive", async () => {
+    const MB = 1024 * 1024;
+    let pulled = 0;
+    const endless = () =>
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(new Uint8Array(MB));
+        },
+      });
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("declared.bin") ? new Response("", { headers: { "content-length": String(21 * MB) } }) : new Response(endless()),
+    );
+
+    await expect(telegramBotApi().download(PLANTED, "documents/declared.bin")).rejects.toThrow("The file is over 20 MB.");
+    await expect(telegramBotApi().download(PLANTED, "documents/endless.bin")).rejects.toThrow("The file is over 20 MB.");
+    expect(pulled).toBeLessThanOrEqual(25);
+  });
+
   it("never puts anything but a bot token's shape into the address", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
