@@ -109,6 +109,19 @@ describe("the canned Assistant, asked to recall the owner's notes (Ticket #241)"
     expect(await recall("Recall notes: passport", async () => [])).toBe('Your notes matching "passport": none.');
   });
 
+  it.each(["note_recall: lunch menu", "recall notes lunch menu", "recall note: lunch menu", "Note recall: lunch menu"])(
+    "takes the cue however the owner words it: %s (Ticket #246)",
+    async (text) => {
+      const asked: string[] = [];
+      const answer = await recall(text, async (query) => {
+        asked.push(query);
+        return [{ title: "Lunch place", body: "Menu: [Luigi's](https://example.com/menu)", attachments: [] }];
+      });
+      expect(asked).toEqual(["lunch menu"]);
+      expect(answer).toBe(['Your notes matching "lunch menu" (1):', "• Lunch place", "Menu: [Luigi's](https://example.com/menu)"].join("\n"));
+    },
+  );
+
   it("says it can't read notes when the Task wasn't given them", async () => {
     expect(await recall("recall notes: passport")).toBe("I can't read your notes here.");
   });

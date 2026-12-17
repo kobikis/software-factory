@@ -152,3 +152,29 @@ test("a Task asked with the canned `recall notes:` cue finds the owner's note, a
   await expect(activity).not.toContainText("4512");
   await expect(activity).not.toContainText("keypad");
 });
+
+test("a Task asked with the canned `note_recall:` cue finds a note holding links, answers with them as links, and Activity logs the Note recall", async ({ page }) => {
+  const word = randomUUID();
+  const body = `The menu is at [Luigi's menu](https://example.com/menu/${word}), and bookings at https://example.com/book/${word}`;
+  const created = await page.request.post("/api/assistant/notes", { data: { title: `Lunch place ${word}`, body } });
+  expect(created.ok()).toBe(true);
+
+  const request = `note_recall: lunch ${word}`; // the tool's own name works as the cue too
+  await page.goto("/assistant");
+  await page.getByLabel("Ask the Assistant").fill(request);
+  await page.getByRole("button", { name: "Ask" }).click();
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+  await expect(task).toContainText(`Your notes matching "lunch ${word}" (1):`);
+  await expect(task).toContainText(`Lunch place ${word}`);
+  await expect(task).toContainText("The menu is at Luigi's menu, and bookings at");
+  // The note's links come through as links the owner can follow: its Markdown one and its bare one.
+  const answer = task.getByTestId("assistant-answer");
+  await expect(answer.getByRole("link", { name: "Luigi's menu" })).toHaveAttribute("href", `https://example.com/menu/${word}`);
+  await expect(answer.getByRole("link", { name: `https://example.com/book/${word}` })).toHaveAttribute("href", `https://example.com/book/${word}`);
+
+  await task.getByRole("link", { name: "What it looked up" }).click();
+  const activity = page.getByRole("region", { name: "What the Assistant read" });
+  const lookups = activity.getByRole("region", { name: `Task: ${request}`, exact: true }).getByRole("listitem");
+  await expect(lookups).toHaveText([new RegExp(`Note recall “lunch ${word}”: 1 result$`)]);
+  await expect(activity).not.toContainText("example.com");
+});

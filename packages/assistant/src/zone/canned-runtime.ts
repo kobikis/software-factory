@@ -75,8 +75,11 @@ const ORDER_STATUS = /^\s*order status\s*(?::?\s*(\S+))?\s*$/i;
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
 
-/** "recall notes: <words>" makes the canned Assistant look through the owner's notes, as the model would with note_recall. */
-const RECALL_NOTES = /^\s*recall notes\s*:\s*([\s\S]*)$/i;
+/**
+ * "recall notes: <words>" makes the canned Assistant look through the owner's notes, as the model would with note_recall.
+ * "recall note", "note recall" or the tool's own name `note_recall` work too, and the colon may be left out.
+ */
+const RECALL_NOTES = /^\s*(?:recall notes?|note[_ ]recall)(?:\s*:\s*|\s+|$)([\s\S]*)$/i;
 
 /** One recalled note: its title, its text, and each attachment's name (with its kind and caption). */
 function noteText({ title, body, attachments }: RecalledNote): string {
