@@ -217,6 +217,24 @@ test("a captioned photo sent through /api/fake-telegram is a note with the photo
   await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toMatch(/^That file is over 20 MB/);
 });
 
+test("a video Telegram reports as over 20 MB is refused, with a pointer to adding it on the Notes tab", async ({ request: api }) => {
+  // Telegram says the video is 50 MB though only a few bytes are sent: the bot must refuse it without downloading.
+  // Only replies to this video count: the test before this one also ends on the same refusal.
+  const before = (await chat(api, OWNER.id)).length;
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "video", bytesBase64: JPEG, mimeType: "video/mp4", size: 50 * 1024 * 1024, caption: "note Holiday video" } },
+  });
+  expect(sent.ok()).toBe(true);
+  expect(((await sent.json()) as { updateIds: number[] }).updateIds).toHaveLength(1);
+
+  // Exactly one new reply, the refusal: refused, and not saved as a note.
+  await expect
+    .poll(async () => (await chat(api, OWNER.id)).slice(before))
+    .toEqual([
+      expect.stringMatching(/^That file is over 20 MB, more than Telegram lets the factory download\. Add it on the Notes tab in the factory UI: \S*\/assistant\?tab=notes$/),
+    ]);
+});
+
 test("an album sent through /api/fake-telegram is one note holding every file", async ({ request: api }) => {
   const sent = await api.post(`${factory.url}/api/fake-telegram`, {
     data: {
@@ -255,7 +273,8 @@ test("a voice message sent through /api/fake-telegram: with no words the bot say
   await page.getByRole("list", { name: "Notes" }).getByRole("listitem").filter({ hasText: title }).getByRole("button").click();
   const voice = page.getByRole("article", { name: title }).getByLabel("voice.ogg");
   await expect(voice).toHaveJSProperty("tagName", "AUDIO");
-  const played = await page.request.get((await voice.getAttribute("src"))!);
+  // The src is a path on this test's own factory, not on the main e2e server that page.request defaults to.
+  const played = await page.request.get(new URL((await voice.getAttribute("src"))!, factory.url).href);
   expect(played.status()).toBe(200);
   expect(played.headers()["content-type"]).toBe("audio/ogg");
   expect((await played.body()).toString("base64")).toBe(OGG);
