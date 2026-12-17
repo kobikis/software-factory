@@ -46,7 +46,7 @@ export function AssistantNotes() {
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
       <section aria-label="Your notes" className="flex min-w-0 flex-col gap-3">
         <form role="search" aria-label="Search notes" className="flex items-end gap-2" onSubmit={(event) => event.preventDefault()}>
-          <Label className="flex-1">Search notes<Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text or caption" /></Label>
+          <Label className="flex-1">Search notes<Input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Words in a title, text, caption or file name" /></Label>
           <Button ref={newNote} type="button" onClick={() => setOpen({ edit: undefined })}>New note</Button>
         </form>
         {loaded === undefined ? (

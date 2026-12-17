@@ -76,6 +76,21 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     expect(listed.type === "NotesListed" && [listed.total, listed.notes.map((note) => note.title)]).toEqual([3, ["Boiler code", "Garage"]]);
   });
 
+  it("finds a note by words in its attachments' file names, split at _ - and ., never by the extension", async () => {
+    const { ask, noteFrom } = zoneWith();
+    const form = await noteFrom({ type: "CreateNote", title: "", body: "" });
+    await noteFrom({ type: "AddNoteAttachment", noteId: form.id, name: "שאלון אלכוהול.png", mimeType: "image/png", data: base64(PNG) });
+    const scan = await noteFrom({ type: "CreateNote", title: "Scan", body: "" });
+    await noteFrom({ type: "AddNoteAttachment", noteId: scan.id, name: "tax_return-2026.final.png", mimeType: "image/png", data: base64(PNG) });
+    const found = async (search: string) => {
+      const listed = await ask({ type: "ListNotes", search, limit: 10 });
+      return listed.type === "NotesListed" && listed.notes.map((note) => note.id);
+    };
+    expect(await found("שאלון")).toEqual([form.id]);
+    expect(await found("return final")).toEqual([scan.id]);
+    expect(await found("png")).toEqual([]);
+  });
+
   it("updates the title, body and an attachment's caption, leaving the rest and moving updatedAt", async () => {
     const { noteFrom } = zoneWith();
     const note = await noteFrom({ type: "CreateNote", title: "Garden", body: "Tomatoes" });

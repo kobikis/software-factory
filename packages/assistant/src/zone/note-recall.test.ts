@@ -89,6 +89,16 @@ describe("note_recall", () => {
     expect(JSON.parse(captionAnswers[0]!)).toEqual([{ title: "Garden", body: "Water on Sundays.", attachments: [{ name: "gate.png", kind: "image", caption: "The side gate, painted green" }] }]);
   });
 
+  it("finds a note whose only words are in an attachment's file name", async () => {
+    const notes = notesClock();
+    const form = await notes.create({ title: "", body: "" });
+    await notes.attach(form.id, { name: "שאלון אלכוהול.png", mimeType: "image/png", bytes: PNG });
+    await notes.create({ title: "Unrelated", body: "Nothing here." });
+    const { runtime, answers } = callingTools(["note_recall", { query: "שאלון" }]);
+    await taskWith(runtime, notes);
+    expect(JSON.parse(answers[0]!)).toEqual([{ title: "", body: "", attachments: [{ name: "שאלון אלכוהול.png", kind: "image", caption: "" }] }]);
+  });
+
   it("doesn't mark the Task external, and the access log records the time, source, tool, query and count, never the notes", async () => {
     const notes = notesClock();
     await notes.create({ title: "Gate code", body: SECRET });

@@ -56,10 +56,12 @@ export function attachmentProblem({ name, mimeType, bytes }: NewAttachment): str
 
 const noSuchNote = (noteId: string): never => { throw new Error(`There is no note ${noteId}.`); };
 const noSuchAttachment = (attachmentId: string) => new Error(`The note has no attachment ${attachmentId}.`);
-/** The text a note is matched by: its title, body and every caption. */
-const searchable = (note: AssistantNote) => `${note.title} ${note.body} ${note.attachments.map((attachment) => attachment.caption).join(" ")}`;
+/** An attachment's file name as words: without its extension, `_`, `-` and `.` between words. */
+const nameWords = (name: string) => name.replace(/\.[^.]*$/, "").replace(/[_.-]+/g, " ");
+/** The text a note is matched by: its title, body, and every attachment's caption and file name. */
+const searchable = (note: AssistantNote) => [note.title, note.body, ...note.attachments.flatMap((attachment) => [attachment.caption, nameWords(attachment.name)])].join(" ");
 
-/** The notes matching the query's words in titles, bodies and captions, best first, as `recall` does for memory. */
+/** The notes matching the query's words in titles, bodies, captions and attachment names, best first, as `recall` does for memory. */
 export function matchNotes(notes: readonly AssistantNote[], query: string): AssistantNote[] {
   const words = wordsOf(query);
   return notes

@@ -19,8 +19,8 @@ export interface Lookups {
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
   /**
-   * The owner's Assistant notes that best match some words, in titles, bodies
-   * and captions: at most 5, best match first (notes.ts, `recallNotes`). Read
+   * The owner's Assistant notes that best match some words, in titles, bodies,
+   * captions and attachment file names: at most 5, best match first (notes.ts, `recallNotes`). Read
    * only: nothing a Task reaches creates, changes or deletes a note
    * (ADR-0021). Without it, no `note_recall` tool.
    */
