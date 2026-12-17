@@ -1,0 +1,59 @@
+import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { expectAccessibleInBothThemes } from "./axe";
+
+// The server runs the Assistant in its own process with the canned runtime,
+// whose answer ends by naming the files that reached it.
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+
+test("the owner attaches an image with the paperclip, sends it, and sees its name in the chat", async ({ page }) => {
+  const request = `What is on this boiler? ${randomUUID()}`;
+  await page.goto("/assistant");
+
+  // The paperclip is a labelled button the keyboard reaches.
+  const paperclip = page.getByRole("button", { name: "Attach files" });
+  await paperclip.focus();
+  await expect(paperclip).toBeFocused();
+  const chooser = page.waitForEvent("filechooser");
+  await page.keyboard.press("Enter");
+  await (await chooser).setFiles({ name: "boiler.png", mimeType: "image/png", buffer: PNG });
+
+  const attached = page.getByRole("list", { name: "Files for the next message" });
+  await expect(attached).toContainText("boiler.png");
+  await expectAccessibleInBothThemes(page);
+
+  await page.getByLabel("Ask the Assistant").fill(request);
+  await page.getByRole("button", { name: "Ask" }).click();
+
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+  await expect(task.getByRole("list", { name: "Attached files" })).toHaveText("boiler.png");
+  await expect(task).toContainText("Attachments received: boiler.png (image, 12 bytes).");
+  await expect(attached).toHaveCount(0);
+  await expectAccessibleInBothThemes(page);
+});
+
+test("the chat refuses a file over 25 MB or of a type it doesn't take, before sending", async ({ page }) => {
+  await page.goto("/assistant");
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await (await chooser).setFiles([
+    { name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF") },
+    { name: "long.mp3", mimeType: "audio/mpeg", buffer: Buffer.alloc(25 * 1024 * 1024 + 1) },
+  ]);
+
+  const alert = page.getByRole("form", { name: "New Assistant Task" }).getByRole("alert");
+  await expect(alert).toContainText("notes.pdf is an unsupported type (application/pdf).");
+  await expect(alert).toContainText("long.mp3 is too large: an attachment can be at most 25 MB.");
+  await expect(page.getByRole("list", { name: "Files for the next message" })).toHaveCount(0);
+});
+
+test("a message with no words and only an audio file gets the can't-listen reply and starts no Task", async ({ page }) => {
+  await page.goto("/assistant");
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await (await chooser).setFiles({ name: `memo-${randomUUID()}.ogg`, mimeType: "audio/ogg", buffer: Buffer.from("OggS\0\u0002") });
+  await page.getByRole("button", { name: "Ask" }).click();
+
+  await expect(page.getByRole("form", { name: "New Assistant Task" }).getByRole("alert")).toHaveText("I can't listen to audio yet, so send it as text, or save it with `note`.");
+});

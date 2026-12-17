@@ -333,7 +333,7 @@ type MemoryAnswer = AssistantMemoryPage | AssistantMemoryChangeOutcome;
 /** A memory entry the process sent, taken field by field: anything malformed is dropped, and nothing else it holds is kept. */
 function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
-  const { id, kind, taskId, at, request, content, failed, external } = entry;
+  const { id, kind, taskId, at, request, content, failed, external, attachments } = entry;
   if (typeof id !== "string" || (kind !== "task" && kind !== "digest") || typeof at !== "string" || typeof content !== "string") return undefined;
   return {
     id,
@@ -344,6 +344,8 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
     content,
     ...(failed === true && { failed: true as const }),
     external: external === true,
+    // Names only: strings, as many as a Task could carry.
+    ...(Array.isArray(attachments) && attachments.length > 0 && { attachments: attachments.filter((name): name is string => typeof name === "string").slice(0, 100) }),
   };
 }
 

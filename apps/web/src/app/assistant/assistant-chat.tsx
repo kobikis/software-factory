@@ -1,8 +1,9 @@
 "use client";
 
-import type { AssistantApprovalView, AssistantTaskView } from "@software-factory/foreman";
+import { attachmentRefusal } from "@software-factory/assistant/protocol";
+import type { AssistantApprovalView, AssistantTaskView, ChatFile } from "@software-factory/foreman";
 import { isGitHubLink, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
-import { CircleAlert, LoaderCircle, Sparkles, User } from "lucide-react";
+import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
@@ -27,6 +28,9 @@ export function AssistantChat() {
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // Files for the next message, already read and checked: each goes with the Task and only its name is kept.
+  const [files, setFiles] = useState<readonly ChatFile[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLDivElement>(null);
 
   // The chat always shows its latest message, as a chat does: on opening, and
@@ -45,10 +49,23 @@ export function AssistantChat() {
     setError(null);
     // `schedule every monday 8:00 …` is the owner asking for a schedule, which waits for their approval in the Inbox; the Assistant never sees it.
     const words = scheduleWords(text);
-    const result = await sendCommand(words === undefined ? { type: "StartAssistantTask", text, from: "ui" } : { type: "ScheduleFromChat", words, from: "ui" });
-    if (result.ok) setText("");
-    else setError(result.error);
+    const result = await sendCommand(
+      words === undefined ? { type: "StartAssistantTask", text, from: "ui", ...(files.length > 0 && { attachments: files }) } : { type: "ScheduleFromChat", words, from: "ui" },
+    );
+    if (result.ok) {
+      setText("");
+      if (words === undefined) setFiles([]);
+    } else setError(result.error);
     setSending(false);
+  }
+
+  /** Takes the files the owner picked, each checked first (25 MB, an accepted type); the server and the Assistant check them again. */
+  async function pick(list: FileList | null) {
+    const picked = [...(list ?? [])];
+    const refusals = picked.map((file) => attachmentRefusal(file.name, file.type, file.size)).filter((refusal) => refusal !== undefined);
+    setError(refusals.length > 0 ? refusals.join(" ") : null);
+    const taken = await Promise.all(picked.filter((file) => attachmentRefusal(file.name, file.type, file.size) === undefined).map(readChatFile));
+    setFiles((current) => [...current, ...taken]);
   }
 
   return (
@@ -92,6 +109,20 @@ export function AssistantChat() {
           aria-describedby="assistant-ask-hint"
           className="resize-y"
         />
+        <input ref={picker} type="file" multiple accept="image/*,audio/*,video/*" hidden onChange={(event) => void pick(event.target.files).finally(() => (event.target.value = ""))} />
+        {files.length > 0 && (
+          <ul aria-label="Files for the next message" className="m-0 flex list-none flex-wrap gap-2 p-0">
+            {files.map((file, index) => (
+              <li key={`${index}:${file.name}`} className="flex items-center gap-1 rounded-md border border-border-subtle bg-card py-0.5 pr-0.5 pl-2 text-sm">
+                <FileIcon aria-hidden className="size-3.5 shrink-0" />
+                {file.name}
+                <Button type="button" variant="ghost" size="icon-xs" aria-label={`Remove ${file.name}`} onClick={() => setFiles((current) => current.filter((_, at) => at !== index))}>
+                  <X aria-hidden />
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
         {error && (
           <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
             <CircleAlert aria-hidden className="size-4 shrink-0" />
@@ -99,6 +130,9 @@ export function AssistantChat() {
           </p>
         )}
         <div className="flex items-center gap-3">
+          <Button type="button" variant="outline" size="icon" aria-label="Attach files" title="Attach images, audio or video (up to 25 MB each)" onClick={() => picker.current?.click()}>
+            <Paperclip aria-hidden />
+          </Button>
           <Button type="submit" disabled={sending}>
             Ask
           </Button>
@@ -108,6 +142,14 @@ export function AssistantChat() {
       <div ref={end} aria-hidden />
     </section>
   );
+}
+
+/** A picked file as the Task takes it: its name, its type and its bytes as base64. */
+async function readChatFile(file: File): Promise<ChatFile> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return { name: file.name, mimeType: file.type, data: btoa(binary) };
 }
 
 /** What the chat shows, in short: it changes whenever a message is added or grows. */
@@ -135,7 +177,17 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </>
         }
       >
-        <p className="m-0 text-sm whitespace-pre-wrap">{task.text}</p>
+        {task.text !== "" && <p className="m-0 text-sm whitespace-pre-wrap">{task.text}</p>}
+        {task.attachments && task.attachments.length > 0 && (
+          <ul aria-label="Attached files" className="m-0 flex list-none flex-wrap gap-2 p-0">
+            {task.attachments.map((name, index) => (
+              <li key={`${index}:${name}`} className="flex items-center gap-1 rounded-md border border-border-subtle px-2 py-0.5 text-sm">
+                <FileIcon aria-hidden className="size-3.5 shrink-0" />
+                {name}
+              </li>
+            ))}
+          </ul>
+        )}
       </Message>
       <Message
         avatar={<Sparkles aria-hidden className="size-3.5" />}

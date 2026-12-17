@@ -252,6 +252,8 @@ export interface AssistantMemoryEntry {
   readonly at: string;
   /** The owner's request, for a Task. */
   readonly request?: string;
+  /** The names of the files the owner sent with the Task: never the files. */
+  readonly attachments?: readonly string[];
   /** The answer, the failure's reason, or the digest. */
   readonly content: string;
   readonly failed?: true;

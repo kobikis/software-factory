@@ -62,6 +62,10 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
     expect((reports.at(-1) as { result: string }).result).toContain("Attachments received: boiler.png (image, 10 bytes), memo.ogg (audio, no bytes).");
     expect(existsSync(join(dataDir, "chat-attachments")) ? readdirSync(join(dataDir, "chat-attachments")) : []).toEqual([]);
+    // The memory review shows the files by name, and holds nothing else of them.
+    const { entries } = await instance.listMemory({ limit: 10 });
+    expect(entries).toMatchObject([{ taskId: "t1", request: "What is this?", attachments: ["boiler.png", "memo.ogg"] }]);
+    expect(JSON.stringify(entries)).not.toContain(png);
   });
 
   it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {

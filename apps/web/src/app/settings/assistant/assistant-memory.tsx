@@ -175,6 +175,9 @@ function MemoryRow({ entry, tasks, onForget }: { entry: AssistantMemoryEntry; ta
         )}
       </span>
       <p className="m-0 font-medium">{title}</p>
+      {entry.attachments && entry.attachments.length > 0 && (
+        <p className="m-0 text-xs text-muted-foreground">Attached: {entry.attachments.join(", ")}</p>
+      )}
       <Markdown
         source={entry.failed ? `Failed: ${entry.content}` : entry.content}
         renderLink={webLink}
