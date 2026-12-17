@@ -1,3 +1,4 @@
+import type { ChatFile } from "./chat-files.ts";
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
 import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./ports/assistant.ts";
@@ -246,6 +247,8 @@ export interface StartAssistantTask {
   readonly from: Surface;
   /** Set when the owner asked in Slack: the thread the answer goes to. */
   readonly slackThread?: SlackThread;
+  /** Files sent with the message. Only their names are kept; a message with no words and only audio starts no Task (`audioOnlyReply`). */
+  readonly attachments?: readonly ChatFile[];
 }
 
 /** The owner's reply to an agent's Question in the Inbox. It resumes the waiting Run in its same session. */

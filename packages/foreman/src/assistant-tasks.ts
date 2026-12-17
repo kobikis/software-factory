@@ -1,3 +1,4 @@
+import { audioOnlyReply, checkChatFiles, type ChatFile } from "./chat-files.ts";
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
@@ -19,6 +20,8 @@ export interface AssistantTaskView {
   readonly text: string;
   /** The Surface the owner asked on. */
   readonly from: Surface;
+  /** The names of the files the owner sent with it. The files themselves went to the Assistant and were never kept. */
+  readonly attachments?: readonly string[];
   /** Set when the Task was asked in Slack: the thread its answer goes to. */
   readonly slackThread?: SlackThread;
   /** A scheduled run's: also sent, as a new message, to the owner's Slack DM or Telegram chat (the schedule's Send to). */
@@ -151,10 +154,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Hands the Assistant a checked Task, with its Skills (read already, or read
    * now), and tells every Surface. Returns the Task's id.
    */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead): Promise<string> {
+  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatFile[] = []): Promise<string> {
     const skills = read ?? (await readSkills());
     const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
-    const task = save({ id: randomUUID(), ...fields, status: "Working", startedAt: host.now(), ...(given && { skills: given }) });
+    const names = files.length > 0 ? { attachments: files.map(({ name }) => name) } : {};
+    const task = save({ id: randomUUID(), ...fields, ...names, status: "Working", startedAt: host.now(), ...(given && { skills: given }) });
     await host.emit({ type: "AssistantTaskStarted", at: task.startedAt, task });
     if (skills instanceof Error) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
@@ -163,7 +167,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     const mcp = host.mcpTools();
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }) },
+        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }) },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {
@@ -189,7 +193,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         return { ok: false, error: "An Assistant Task must say which Surface it came from." };
       }
       const text = typeof command.text === "string" ? command.text.trim() : "";
-      if (text === "") return { ok: false, error: "An Assistant Task needs a request." };
+      const files = checkChatFiles(command.attachments);
+      if (files === undefined) return { ok: false, error: "Each attached file needs a name, a type and its contents." };
+      const cantListen = audioOnlyReply(text, files);
+      if (cantListen !== undefined) return { ok: false, error: cantListen };
+      if (text === "" && files.length === 0) return { ok: false, error: "An Assistant Task needs a request." };
       if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
         return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
       }
@@ -202,6 +210,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
           }),
         },
         skills,
+        files,
       );
       return { ok: true, taskId };
     },

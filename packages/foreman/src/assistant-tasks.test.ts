@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Cost, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { audioOnlyReply, CANT_LISTEN_REPLY } from "./chat-files.ts";
 
 function usd(estimatedUsd: number): Cost {
   const tokens = Math.round(estimatedUsd * 1000);
@@ -128,5 +129,64 @@ describe("Assistant Tasks", () => {
     await ports.assistant.fail(taskId, "late");
 
     expect(task(taskId)).toMatchObject({ status: "Done", result: "Done." });
+  });
+});
+
+describe("files on an Assistant Task's message", () => {
+  const photo = { name: "boiler.png", mimeType: "image/png", data: "iVBORw0KGgo=" };
+  const memo = { name: "memo.ogg", mimeType: "audio/ogg", data: "T2dnUw==" };
+
+  it("hands the files to the Assistant and keeps only their names on the Task", async () => {
+    const { ports, startTask, task } = factory();
+    const taskId = await startTask("What is this?", { attachments: [photo, memo] });
+
+    expect(ports.assistant.tasks).toEqual([{ taskId, text: "What is this?", attachments: [photo, memo] }]);
+    expect(task(taskId).attachments).toEqual(["boiler.png", "memo.ogg"]);
+    expect(JSON.stringify(task(taskId))).not.toContain(photo.data);
+  });
+
+  it("starts a Task on an image alone, with no words", async () => {
+    const { ports, startTask } = factory();
+    await startTask("  ", { attachments: [photo] });
+
+    expect(ports.assistant.tasks).toMatchObject([{ text: "", attachments: [photo] }]);
+  });
+
+  it("starts no Task for a message with no words whose only file is audio, and says why", async () => {
+    const { ports, foreman } = factory();
+
+    const result = await foreman.execute({ type: "StartAssistantTask", text: "", from: "ui", attachments: [memo] });
+
+    expect(result).toEqual({ ok: false, error: "I can't listen to audio yet, so send it as text, or save it with `note`." });
+    expect(ports.assistant.tasks).toEqual([]);
+    expect(foreman.assistantTasks()).toEqual([]);
+  });
+
+  it("starts a Task for audio that comes with words", async () => {
+    const { ports, startTask } = factory();
+    await startTask("Who is speaking?", { attachments: [memo] });
+
+    expect(ports.assistant.tasks).toHaveLength(1);
+  });
+
+  it("refuses a file that isn't one", async () => {
+    const { foreman } = factory();
+
+    const result = await foreman.execute({ type: "StartAssistantTask", text: "Look", from: "ui", attachments: [{ name: "", mimeType: "image/png", data: 1 }] as never });
+
+    expect(result).toEqual({ ok: false, error: "Each attached file needs a name, a type and its contents." });
+  });
+});
+
+describe("the rule for a message that is only audio", () => {
+  it.each([
+    ["", [{ mimeType: "audio/ogg" }], CANT_LISTEN_REPLY],
+    ["  ", [{ mimeType: "audio/mpeg" }], CANT_LISTEN_REPLY],
+    ["Who is this?", [{ mimeType: "audio/ogg" }], undefined],
+    ["", [{ mimeType: "image/png" }], undefined],
+    ["", [{ mimeType: "audio/ogg" }, { mimeType: "image/png" }], undefined],
+    ["", [], undefined],
+  ])("text %j with %o: %s", (text, files, reply) => {
+    expect(audioOnlyReply(text, files)).toBe(reply);
   });
 });

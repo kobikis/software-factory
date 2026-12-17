@@ -1,3 +1,4 @@
+import type { ChatFile } from "../chat-files.ts";
 import type { Cost } from "./agent-runner.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
 
@@ -418,6 +419,8 @@ export interface AssistantTaskRequest {
    * the definitions pinned when the owner did. Missing when no tool is.
    */
   readonly mcp?: readonly AssistantTaskMcpConnection[];
+  /** Files the owner sent with the message, for this Task only: the Assistant deletes them when it ends. Missing when there are none. */
+  readonly attachments?: readonly ChatFile[];
 }
 
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */

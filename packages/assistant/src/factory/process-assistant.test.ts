@@ -1,5 +1,5 @@
 import type { AssistantHeartbeatReport, AssistantReport } from "@software-factory/foreman";
-import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -49,6 +49,19 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     const info = instance.processInfo()!;
     expect(info.pid).not.toBe(process.pid);
     expect(info.cwd).toBe(join(dataDir, "workspace"));
+  });
+
+  it("hands a chat message's image and audio to the runtime, and keeps neither once the Task ends", async () => {
+    const { instance, dataDir } = assistant({}, mode);
+    const { reports, onReport } = collect();
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]).toString("base64");
+    const ogg = Buffer.from("OggS\0\u0002").toString("base64");
+
+    await instance.startTask({ taskId: "t1", text: "What is this?", attachments: [{ name: "boiler.png", mimeType: "image/png", data: png }, { name: "memo.ogg", mimeType: "audio/ogg", data: ogg }] }, onReport);
+
+    await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
+    expect((reports.at(-1) as { result: string }).result).toContain("Attachments received: boiler.png (image, 10 bytes), memo.ogg (audio, no bytes).");
+    expect(existsSync(join(dataDir, "chat-attachments")) ? readdirSync(join(dataDir, "chat-attachments")) : []).toEqual([]);
   });
 
   it("reads the factory's env when its process starts, so values connected since the factory started reach it", async () => {
