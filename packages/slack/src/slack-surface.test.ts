@@ -955,6 +955,23 @@ describe("Onboarding in the Order's Slack thread", () => {
     await vi.waitFor(() => expect(itemMessage()?.text).toContain("*Approved* via UI"));
     expect(foreman.orders()[0]?.phase).toBe("Grilling");
   });
+
+  it("says in the thread when Approve brought a PR behind main up to date, and why a second Approve is refused", async () => {
+    const { ports, slack, thread, item, itemMessage } = await awaitingOnboarding();
+    ports.repoHost.setCi("kobikis/new-app", [{ name: "test", state: "pending" }]);
+    ports.repoHost.fallBehind("kobikis/new-app", "1");
+
+    await slack.receive(buttonClick("inbox_approve", item.id, thread, itemMessage()!.ts));
+    await vi.waitFor(() =>
+      expect(slack.messages().some((message) => message.text?.includes("PR #1 was behind main, so the factory brought it up to date with main"))).toBe(true),
+    );
+
+    await slack.receive(buttonClick("inbox_approve", item.id, thread, itemMessage()!.ts));
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toMatchObject({ ...thread, text: "Couldn't approve: PR #1 was brought up to date with main and merges once its Checks pass; Reject to stop it." }),
+    );
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+  });
 });
 
 describe("a devops Run's request for real credentials in the Order's Slack thread", () => {

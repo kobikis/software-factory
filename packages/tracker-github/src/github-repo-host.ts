@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ChangeSize, Check, CheckState, NewRepo, ProposedBranch, PullRequestChecks, RepoFileEntry, RepoHost, RepoPullRequest } from "@software-factory/foreman";
+import { PullRequestBehindError, type ChangeSize, type Check, type CheckState, type NewRepo, type ProposedBranch, type PullRequestChecks, type RepoFileEntry, type RepoHost, type RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -121,11 +121,36 @@ export class GitHubRepoHost implements RepoHost {
     return { number: pullRequest.id, url: pullRequest.url };
   }
 
+  /**
+   * A PR GitHub reports BEHIND (main moved past it, and main requires
+   * branches up to date before merging) rejects with PullRequestBehindError
+   * without trying; so does a merge gh refuses because the head branch is not
+   * up to date, for when GitHub hadn't worked the merge state out yet.
+   */
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {
     const repo = checkRepo(targetRepo);
-    const { state } = await this.#json<{ state: string }>(["pr", "view", prNumber(number), "--repo", repo, "--json", "state"]);
+    const { state, mergeStateStatus } = await this.#json<{ state: string; mergeStateStatus?: string }>([
+      "pr",
+      "view",
+      prNumber(number),
+      "--repo",
+      repo,
+      "--json",
+      "state,mergeStateStatus",
+    ]);
     if (state === "MERGED") return;
-    await this.#run(["pr", "merge", prNumber(number), "--repo", repo, "--merge"]);
+    if (mergeStateStatus === "BEHIND") throw new PullRequestBehindError(`PR #${number} of ${repo} is not up to date with the base branch`);
+    const args = ["pr", "merge", prNumber(number), "--repo", repo, "--merge"];
+    const result = await this.#gh(args);
+    if (result.code === 0) return;
+    const error = new GhError(args, result);
+    if (/not up to date with the base branch/i.test(error.message)) throw new PullRequestBehindError(error.message);
+    throw error;
+  }
+
+  /** GitHub's "Update branch": merges the base branch into the PR's branch (`gh pr update-branch`). */
+  async updatePullRequestBranch(targetRepo: string, number: string): Promise<void> {
+    await this.#run(["pr", "update-branch", prNumber(number), "--repo", checkRepo(targetRepo)]);
   }
 
   async isMerged(targetRepo: string, number: string): Promise<boolean> {

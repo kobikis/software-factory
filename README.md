@@ -55,6 +55,9 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
                  that one merged and its checks on main passed. The
                  Order's page shows each repo's branch, pull request,
                  checks and Gate side by side, and what a Gate waits for.
+                 If main moved while the approval waited, Approve
+                 brings the pull request up to date with main and
+                 merges it once its checks pass.
  7. Retro        The factory notes what it learned, for next time.
                  On several repos, each lesson goes to the repo it's
                  about; one about the contract between them is kept

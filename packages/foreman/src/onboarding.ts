@@ -8,6 +8,7 @@ import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
 import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunEvent, SandboxImageBuild, TestRunResult } from "./ports/index.ts";
 import { SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
 import { duration } from "./retries.ts";
+import { createBehindMerges } from "./behind-merges.ts";
 import { testCommand } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
@@ -387,6 +388,8 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
   const infrastructureFailures = new Map<string, number>();
 
   const isOnboarded = (targetRepo: string) => repoIsOnboarded(ports, targetRepo);
+  /** Approved Onboarding PRs that were behind main, brought up to date and waiting for their Checks. */
+  const behindMerges = createBehindMerges({ ...context, ports, order: (id) => context.order(id) });
 
   /** The first of the Order's Target Repos that isn't onboarded yet, if any. One that can't be told is onboarded again. */
   async function notOnboarded(order: OrderView): Promise<string | undefined> {
@@ -708,6 +711,84 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     await say(context.order(order.id)!, `The Onboarding's check before its PR failed: ${sentence(failure.what)} The Onboarding Run goes on to fix it (${retry} of ${MAX_ONBOARDING_CHECK_RETRIES}).`);
   }
 
+  /**
+   * Approving an Onboarding: its PR is merged (one behind main is brought up
+   * to date first and merges once its Checks pass, the item open meanwhile),
+   * the repo recorded on the Brain, and every Order waiting on it goes on.
+   */
+  async function approved(item: OnboardingItem, from?: Surface): Promise<{ error?: string }> {
+    const order = context.order(item.orderId)!;
+    // A Delivered branch is the owner's to merge: approving it (Done, or the merge seen) only closes the item.
+    if (item.pullRequest && !isDelivered(item.pullRequest)) {
+      const { number } = item.pullRequest;
+      const refusal = behindMerges.refusal(item.id);
+      if (refusal !== undefined) return { error: refusal };
+      const outcome = await behindMerges.merge({
+        itemId: item.id,
+        orderId: order.id,
+        targetRepo: item.targetRepo,
+        number,
+        ...(from && { from }),
+        approveAgain: async () => {
+          const latest = context.inbox().find((open): open is OnboardingItem => open.id === item.id && open.kind === "Onboarding");
+          return latest && (await approved(latest, from)).error;
+        },
+      });
+      if ("error" in outcome) return { error: `Couldn't merge the Onboarding PR #${number}: ${outcome.error}` };
+      if ("waiting" in outcome) return {};
+    }
+    pullRequests.delete(order.id);
+    const approval = await context.closeInboxItem(item, { outcome: "Approved", ...(from && { from }) });
+    // A Local repo's clone fetches the owner's main again, so what follows sees the merged Onboarding files.
+    if (isLocalRepo(item.targetRepo)) {
+      try {
+        await ports.localRepos.refresh(item.targetRepo);
+      } catch (error) {
+        await context.post(context.order(order.id)!, {
+          author: "Factory",
+          text: `Couldn't refresh the factory's clone of ${item.targetRepo}: ${errorText(error)}`,
+        });
+      }
+    }
+    try {
+      const page = recordOnboarding(await ports.brainStore.read(repoPagePath(item.targetRepo)), {
+        targetRepo: item.targetRepo,
+        approval,
+        ...(item.pullRequest && { pullRequest: item.pullRequest }),
+        sandboxImage: await hasSandboxDockerfile(item.targetRepo),
+      });
+      await ports.brainStore.commit({ message: `Record the Onboarding of ${item.targetRepo}`, pages: [page] });
+    } catch (error) {
+      await context.post(context.order(order.id)!, {
+        author: "Factory",
+        text: `Couldn't record the Onboarding on the Brain: ${errorText(error)}`,
+      });
+    }
+    const waiting = context
+      .orders()
+      .filter((candidate) => repoOf(candidate) === item.targetRepo && candidate.phase === "Onboarding");
+    for (const { id } of waiting) {
+      // A failed Onboarding Run's Retry is moot once the repo is onboarded.
+      for (const failed of context.inbox().filter((candidate) => candidate.kind === "RunFailed" && candidate.orderId === id && candidate.step === "onboarding")) {
+        await context.closeInboxItem(failed, { outcome: "Withdrawn", comment: `${item.targetRepo} is onboarded.` });
+      }
+      const posted = await context.post(context.order(id)!, {
+        author: "Factory",
+        text: `${item.targetRepo} is onboarded.`,
+        ...(from && { from }),
+      });
+      // A multi-repo Order onboards its next repo that needs it, and grills once none does.
+      const next = await notOnboarded(posted);
+      if (next !== undefined) {
+        await onboard(posted, next);
+        continue;
+      }
+      const { onboardingRepo: _, ...onboarded } = posted;
+      await context.startGrilling(posted.onboardingRepo === undefined ? posted : context.save(onboarded));
+    }
+    return {};
+  }
+
   return {
     async admit(order) {
       const targetRepo = await notOnboarded(order);
@@ -746,6 +827,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     async resolve(item, { approve, from, comment }) {
       const order = context.order(item.orderId)!;
       if (!approve) {
+        behindMerges.stop(item.id);
         await context.closeInboxItem(item, { outcome: "Rejected", ...(from && { from }), comment });
         if (item.pullRequest) {
           pullRequests.delete(order.id);
@@ -759,65 +841,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         await startOnboardingRunWhenAllowed(commented, { comment, ...(item.pullRequest && { pullRequest: item.pullRequest }) });
         return {};
       }
-
-      // A Delivered branch is the owner's to merge: approving it (Done, or the merge seen) only closes the item.
-      if (item.pullRequest && !isDelivered(item.pullRequest)) {
-        try {
-          await ports.repoHost.mergePullRequest(item.targetRepo, item.pullRequest.number);
-        } catch (error) {
-          return { error: `Couldn't merge the Onboarding PR #${item.pullRequest.number}: ${errorText(error)}` };
-        }
-      }
-      pullRequests.delete(order.id);
-      const approval = await context.closeInboxItem(item, { outcome: "Approved", ...(from && { from }) });
-      // A Local repo's clone fetches the owner's main again, so what follows sees the merged Onboarding files.
-      if (isLocalRepo(item.targetRepo)) {
-        try {
-          await ports.localRepos.refresh(item.targetRepo);
-        } catch (error) {
-          await context.post(context.order(order.id)!, {
-            author: "Factory",
-            text: `Couldn't refresh the factory's clone of ${item.targetRepo}: ${errorText(error)}`,
-          });
-        }
-      }
-      try {
-        const page = recordOnboarding(await ports.brainStore.read(repoPagePath(item.targetRepo)), {
-          targetRepo: item.targetRepo,
-          approval,
-          ...(item.pullRequest && { pullRequest: item.pullRequest }),
-          sandboxImage: await hasSandboxDockerfile(item.targetRepo),
-        });
-        await ports.brainStore.commit({ message: `Record the Onboarding of ${item.targetRepo}`, pages: [page] });
-      } catch (error) {
-        await context.post(context.order(order.id)!, {
-          author: "Factory",
-          text: `Couldn't record the Onboarding on the Brain: ${errorText(error)}`,
-        });
-      }
-      const waiting = context
-        .orders()
-        .filter((candidate) => repoOf(candidate) === item.targetRepo && candidate.phase === "Onboarding");
-      for (const { id } of waiting) {
-        // A failed Onboarding Run's Retry is moot once the repo is onboarded.
-        for (const failed of context.inbox().filter((candidate) => candidate.kind === "RunFailed" && candidate.orderId === id && candidate.step === "onboarding")) {
-          await context.closeInboxItem(failed, { outcome: "Withdrawn", comment: `${item.targetRepo} is onboarded.` });
-        }
-        const posted = await context.post(context.order(id)!, {
-          author: "Factory",
-          text: `${item.targetRepo} is onboarded.`,
-          ...(from && { from }),
-        });
-        // A multi-repo Order onboards its next repo that needs it, and grills once none does.
-        const next = await notOnboarded(posted);
-        if (next !== undefined) {
-          await onboard(posted, next);
-          continue;
-        }
-        const { onboardingRepo: _, ...onboarded } = posted;
-        await context.startGrilling(posted.onboardingRepo === undefined ? posted : context.save(onboarded));
-      }
-      return {};
+      return approved(item, from);
     },
 
     async recover(order) {

@@ -8,6 +8,7 @@ import { readTestCommand } from "./finish-checks.ts";
 import { MERGE_GATE_RETURNS, type DeliveryRefusedItem, type InboxItem, type MergeGateItem, type PostMergeChecksItem } from "./inbox.ts";
 import { LOCAL_TESTS, localTestsBlock, localTestsCheck, localTestsPhrase, localTestsText, PENDING_LOCAL_TESTS, unrunnableLocalTests } from "./local-tests.ts";
 import { duration } from "./retries.ts";
+import { CHECKS_POLL_MS, CHECKS_SETTLE_MS, CHECKS_TIMEOUT_MS, createBehindMerges } from "./behind-merges.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import type { MergeGateView, OrderView, RepoMergeGateView, Surface, TicketView } from "./orders.ts";
 import type { ChangeSize, Check, FinishCheckRequest, ForemanPorts, PullRequestChecks, RepoPullRequest, TestRunResult } from "./ports/index.ts";
@@ -53,17 +54,7 @@ export interface MergeGateDeps extends Pick<ForemanContext, "now" | "order" | "s
   abandon(order: OrderView, from: Surface): Promise<void>;
 }
 
-/** How often the Foreman reads a PR's pending Checks. */
-export const CHECKS_POLL_MS = 30_000;
-/** After this long the Gate opens anyway, showing the Checks still pending. */
-export const CHECKS_TIMEOUT_MS = 60 * 60_000;
-/**
- * How long after a push the Gate waits, on a host that registers CI late
- * (GitHub), before it trusts the pushed commit's Checks as the whole set: an
- * empty rollup, or one holding only a status that doesn't depend on the
- * commit, isn't a pass.
- */
-export const CHECKS_SETTLE_MS = 90_000;
+export { CHECKS_POLL_MS, CHECKS_SETTLE_MS, CHECKS_TIMEOUT_MS };
 
 /** How long a refused delivery waits before each next try: 1, 2 and 5 minutes, then every 15. */
 export const DELIVERY_RETRY_MINUTES: readonly number[] = [1, 2, 5, 15];
@@ -175,6 +166,8 @@ export function createMergeGate(deps: MergeGateDeps) {
   const testSandboxFailures = new Map<string, number>();
   /** The image each local tests run is running in, by Gate and generation, until it ends: old images in use aren't cleaned up. */
   const testImages = new Map<string, string>();
+  /** Approved PRs that were behind main, brought up to date and waiting for their Checks before they merge. */
+  const behindMerges = createBehindMerges({ ...deps, ports, order: (id) => deps.order(id) });
 
   /** A Gate's key in the maps above: a one-repo Order's id, as always; `<order> <repo>` for a multi-repo Order's. */
   function keyOf(orderId: string, targetRepo: string): string {
@@ -707,6 +700,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     if (backTo === undefined) {
       return { ok: false, error: "Rejecting the merge Gate needs a choice: back to Building or back to Grilling." };
     }
+    behindMerges.stop(item.id);
     await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from, comment, backTo });
     // A rejected Delivered branch is deleted from the owner's folder; the reworked Integration Branch is delivered afresh.
     if (isDelivered(item.pullRequest)) {
@@ -734,11 +728,25 @@ export function createMergeGate(deps: MergeGateDeps) {
     const targetRepo = item.targetRepo ?? order.targetRepo;
     const delivered = isDelivered(item.pullRequest);
     if (!delivered) {
-      try {
-        await ports.repoHost.mergePullRequest(targetRepo, item.pullRequest.number);
-      } catch (error) {
-        return { ok: false, error: `Couldn't merge PR #${item.pullRequest.number}: ${errorText(error)}` };
-      }
+      // One behind main is brought up to date first and merges once its Checks pass; the item stays open meanwhile.
+      const { number } = item.pullRequest;
+      const refusal = behindMerges.refusal(item.id);
+      if (refusal !== undefined) return { ok: false, error: refusal };
+      const outcome = await behindMerges.merge({
+        itemId: item.id,
+        orderId: order.id,
+        targetRepo,
+        number,
+        ...(from && { from }),
+        approveAgain: async () => {
+          const latest = deps.inbox().find((open): open is MergeGateItem => open.id === item.id && open.kind === "MergeGate");
+          if (latest === undefined) return undefined;
+          const result = await approved(latest, from);
+          return result.ok ? undefined : result.error;
+        },
+      });
+      if ("error" in outcome) return { ok: false, error: `Couldn't merge PR #${number}: ${outcome.error}` };
+      if ("waiting" in outcome) return { ok: true, orderId: order.id };
     }
     const surface = from === undefined ? {} : { from };
     await deps.closeInboxItem(item, { outcome: "Approved", ...surface });
