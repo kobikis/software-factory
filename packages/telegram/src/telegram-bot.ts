@@ -1,7 +1,9 @@
 import {
   audioOnlyReply,
+  factCommandReply,
   INBOX_OUTCOME_WORDS,
   parseChatNote,
+  parseFactCommand,
   type ChatAttachment,
   isSettledApproval,
   isTelegramDecidable,
@@ -28,6 +30,7 @@ import {
   type TelegramUpdate,
 } from "./bot-api.ts";
 import { startTelegramPolling } from "./polling.ts";
+import { parseRememberData, rememberKeyboard, renderRememberProposal } from "./remember-proposals.ts";
 import {
   proposalKeyboard,
   parseDecisionData,
@@ -136,6 +139,8 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   const bot = new TelegramBot(options.api, options.token);
   /** Which message shows each open proposal, so a decision anywhere takes its buttons away. */
   const proposals = new Map<string, { readonly chatId: string; readonly messageId: number }>();
+  /** Which message shows each fact the Assistant proposed, by `taskId:proposalId`, so a decision anywhere takes its buttons away. */
+  const rememberMessages = new Map<string, { readonly chatId: string; readonly messageId: number }>();
   let stopped = false;
   /** Albums still arriving, by `media_group_id`: their parts so far, and the wait for the next. */
   const albums = new Map<string, { readonly parts: TelegramMessage[]; timer: ReturnType<typeof setTimeout> }>();
@@ -251,6 +256,12 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const note = parseChatNote(text, "Telegram", (options.now ?? (() => new Date()))());
     if (note !== undefined || files.length > 0) {
       await onNoteOrFile(chatId, text, note, files);
+      return;
+    }
+    const facts = parseFactCommand(text);
+    if (facts !== undefined) {
+      // The owner's facts, changed in the Assistant's zone with no Task (spec #266, #260).
+      await send(chatId, await factCommandReply((request) => foreman.assistantFacts(request), facts), "a reply about the owner's facts");
       return;
     }
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
@@ -379,6 +390,12 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await report(sender, telegramSenderLabel(press.from));
       return;
     }
+    const remembering = parseRememberData(press.data);
+    if (remembering !== undefined) {
+      const result = await foreman.execute({ type: "DecideRememberProposal", ...remembering, from: "telegram" });
+      await answer(!result.ok ? result.error : remembering.remember ? `Remembered${result.factNumber === undefined ? "" : ` as fact ${result.factNumber}`}.` : "Not remembered.");
+      return;
+    }
     const choice = parseDecisionData(press.data);
     if (choice === undefined) {
       await answer("That button isn't one of the factory's.");
@@ -421,6 +438,22 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
               : renderScheduledTaskStarted(event.task.text, scheduled, event.task.late === true),
           event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
         );
+        // Each fact it proposed, as its own message under the answer, with Remember and No.
+        for (const proposal of event.type === "AssistantTaskFinished" ? (event.task.rememberProposals ?? []) : []) {
+          if (proposal.status !== "Waiting") continue;
+          const messageId = await send(ownerId, renderRememberProposal(proposal), "a fact the Assistant proposed", rememberKeyboard(event.task, proposal));
+          if (messageId !== undefined) rememberMessages.set(`${event.task.id}:${proposal.id}`, { chatId: ownerId, messageId });
+        }
+        return;
+      }
+      case "AssistantRememberDecided": {
+        const key = `${event.task.id}:${event.proposalId}`;
+        const posted = rememberMessages.get(key);
+        const proposal = event.task.rememberProposals?.find((candidate) => candidate.id === event.proposalId);
+        if (posted === undefined || proposal === undefined || stopped) return;
+        rememberMessages.delete(key);
+        const edited = await bot.editMessageText(posted.chatId, posted.messageId, renderRememberProposal(proposal));
+        if (!edited.ok) log(`Telegram didn't update a proposed fact's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
         return;
       }
       case "AssistantNoticePosted":

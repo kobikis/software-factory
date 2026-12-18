@@ -23,6 +23,7 @@ import {
   type TaskMcpSwitch,
   type TaskSkills,
 } from "../protocol.ts";
+import { factsPrompt, REMEMBER_INSTRUCTIONS } from "./facts.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { privateReads } from "./private-reads.ts";
@@ -424,11 +425,12 @@ export class AgentSdkRuntime implements AssistantRuntime {
     mcp?: readonly TaskMcpConnection[],
     ask?: McpAskTools,
     closed?: (toolName: string) => string | undefined,
+    facts?: readonly string[],
   ): Options {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}\n${REMEMBER_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}${facts === undefined || facts.length === 0 ? "" : `\n${factsPrompt(facts)}`}`,
       tools: [...RESEARCH_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",
@@ -494,7 +496,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       const skills = lookups?.skills !== undefined && lookups.skills.skills.length > 0 ? lookups.skills : undefined;
       const mcp = offered.length === 0 ? undefined : lookups?.mcpTools;
       const ask = mcp === undefined || reads === undefined ? undefined : mcpAskTools(reads.lookups);
-      for await (const message of query({ prompt: firstTurn(text, attachments), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed) })) {
+      for await (const message of query({ prompt: firstTurn(text, attachments), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed, lookups?.facts) })) {
         if (message.type === "result") result = message;
         searches.see(message);
         seeSkillLoads(message, lookups);

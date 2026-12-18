@@ -1,8 +1,8 @@
 "use client";
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
-import type { AssistantApprovalView, AssistantTaskView, ChatAttachment } from "@software-factory/foreman";
-import { isGitHubLink, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
+import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView } from "@software-factory/foreman";
+import { isGitHubLink, ORIGIN_NAMES, parseFactCommand, REMEMBER_BUTTONS, rememberProposalLine, scheduleWords } from "@software-factory/foreman/client";
 import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -17,6 +17,7 @@ import { submitOnEnter } from "@/lib/field-submit";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
+import { askAssistant } from "./assistant-request";
 import { taskActivityHref } from "./assistant-tab";
 
 /**
@@ -27,6 +28,8 @@ export function AssistantChat() {
   const { assistantTasks, schedules, status } = useForemanOrders();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The reply to a fact command (`remember …`, `facts`, `forget fact 3`), which starts no Task.
+  const [factReply, setFactReply] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   // Attachments for the next message, already read and checked, each with its size: each goes with the Task and only its name is kept.
   const [files, setFiles] = useState<readonly Picked[]>([]);
@@ -52,6 +55,17 @@ export function AssistantChat() {
     if (sending) return;
     setSending(true);
     setError(null);
+    setFactReply(null);
+    // `remember …`, `facts` and `forget fact 3` change the owner's facts, as in Slack and Telegram: no Task, no model.
+    if (files.length === 0 && parseFactCommand(text) !== undefined) {
+      const reply = await askAssistant<{ reply: string }>("/api/assistant/facts/chat", { text });
+      if (reply.ok) {
+        setFactReply(reply.reply);
+        setText("");
+      } else setError(reply.error);
+      setSending(false);
+      return;
+    }
     // `schedule every monday 8:00 …` is the owner asking for a schedule, which waits for their approval in the Inbox; the Assistant never sees it.
     const words = scheduleWords(text);
     const result = await sendCommand(
@@ -155,6 +169,11 @@ export function AssistantChat() {
         <p role="status" className="sr-only">
           {announcement}
         </p>
+        {factReply && (
+          <p role="status" aria-label="Facts reply" className="m-0 rounded-lg border border-border-subtle bg-card px-3 py-2 text-sm whitespace-pre-wrap">
+            {factReply}
+          </p>
+        )}
         {error && (
           <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
             <CircleAlert aria-hidden className="size-4 shrink-0" />
@@ -200,7 +219,7 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status)].join(":"),
     )
     .join("|");
 }
@@ -275,6 +294,13 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </p>
         ))}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
+        {task.rememberProposals && task.rememberProposals.length > 0 && (
+          <ul aria-label="Facts it proposed" className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {task.rememberProposals.map((proposal) => (
+              <RememberProposal key={proposal.id} taskId={task.id} proposal={proposal} />
+            ))}
+          </ul>
+        )}
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.approvals.map((approval) => (
@@ -299,6 +325,41 @@ function Message({ avatar, avatarClass, meta, children }: { avatar: ReactNode; a
         <div className="flex flex-col gap-2 leading-relaxed">{children}</div>
       </div>
     </div>
+  );
+}
+
+/** A fact the Assistant proposed (`<remember>`): the model's words as text, with Remember and No until the owner decides. */
+function RememberProposal({ taskId, proposal }: { taskId: string; proposal: RememberProposalView }) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function decide(remember: boolean) {
+    setSending(true);
+    const result = await sendCommand({ type: "DecideRememberProposal", taskId, proposalId: proposal.id, remember, from: "ui" });
+    setSending(false);
+    setError(result.ok ? null : result.error);
+  }
+  return (
+    <li
+      aria-label={rememberProposalLine(proposal)}
+      className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-background px-3 py-2 text-sm", proposal.status === "Waiting" && "border-needs-you/40")}
+    >
+      <span className="min-w-0 flex-1 break-words">{rememberProposalLine(proposal)}</span>
+      {proposal.status === "Waiting" && (
+        <span className="flex items-center gap-2">
+          <Button size="xs" disabled={sending} onClick={() => void decide(true)}>
+            {REMEMBER_BUTTONS.yes}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={sending} onClick={() => void decide(false)}>
+            {REMEMBER_BUTTONS.no}
+          </Button>
+        </span>
+      )}
+      {error && (
+        <span role="alert" className="w-full text-failed">
+          {error}
+        </span>
+      )}
+    </li>
   );
 }
 

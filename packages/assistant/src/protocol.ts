@@ -326,7 +326,48 @@ export type ToAssistant =
   | CountUnreadMailMessage
   | AccessLogRequestMessage
   | MemoryRequestMessage
-  | NoteRequestMessage;
+  | NoteRequestMessage
+  | FactRequestMessage;
+
+/** The most facts the owner can keep: every one goes with every Task. */
+export const FACTS_MAX = 50;
+/** The longest a fact can be, in characters. */
+export const FACT_MAX_LENGTH = 300;
+
+/**
+ * A fact or standing instruction the owner wrote ("my manager is Dana",
+ * "answer in Hebrew"), sent with every Task (spec #266, #260). One line of
+ * text; its place in the list is its number.
+ */
+export interface AssistantFact {
+  readonly id: string;
+  readonly text: string;
+}
+
+/**
+ * The owner works on their facts: list them, add one at the end, change one's
+ * words, move one to a place in the list (0 is the first), or delete one.
+ * Every request is answered with the whole list (FactsAnswered).
+ */
+export type FactRequestMessage =
+  | { readonly type: "ListFacts"; readonly requestId: string }
+  | { readonly type: "AddFact"; readonly requestId: string; readonly text: string }
+  | { readonly type: "UpdateFact"; readonly requestId: string; readonly factId: string; readonly text: string }
+  | { readonly type: "MoveFact"; readonly requestId: string; readonly factId: string; readonly to: number }
+  | { readonly type: "DeleteFact"; readonly requestId: string; readonly factId: string };
+
+/** A fact as the zone keeps it: whitespace folded to single spaces, trimmed. */
+export function factText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Why a fact's words won't do (empty, or over FACT_MAX_LENGTH characters), or undefined. */
+export function factProblem(text: string): string | undefined {
+  const folded = factText(text);
+  if (folded === "") return "A fact needs some words.";
+  if ([...folded].length > FACT_MAX_LENGTH) return `A fact can be at most ${FACT_MAX_LENGTH} characters.`;
+  return undefined;
+}
 
 /** The most memory entries one ListMemory may ask for: a page the owner views, never the whole store. */
 export const MEMORY_PAGE_LIMIT = 100;
@@ -568,6 +609,10 @@ export type FromAssistant =
   | { readonly type: "NoteAttachmentRead"; readonly requestId: string; readonly attachment: NoteAttachment; readonly data: string }
   /** Why a note request wasn't done: no such note or attachment, or a refused file (too large, an unsupported type, or contents that don't match it). */
   | { readonly type: "NoteRequestFailed"; readonly requestId: string; readonly reason: string }
+  /** The owner's facts, in order, after a fact request; `factId` names the fact it added, changed, moved or deleted. */
+  | { readonly type: "FactsAnswered"; readonly requestId: string; readonly facts: readonly AssistantFact[]; readonly factId?: string }
+  /** Why a fact request wasn't done: no such fact, words that won't do, or the list is full. */
+  | { readonly type: "FactRequestFailed"; readonly requestId: string; readonly reason: string }
   /**
    * A message with a `requestId` the zone couldn't read: a type its code doesn't know, or fields it doesn't
    * take, most likely because the factory is newer than the Assistant's image. `requestType` is the message's type, if it had one.
@@ -592,6 +637,10 @@ export const isNoteRefusal = (error: unknown): error is NoteRefusal => error ins
 const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true };
 export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => Object.hasOwn(NOTE_REQUEST_TYPES, message.type);
 
+const FACT_REQUEST_TYPES: Record<FactRequestMessage["type"], true> = { ListFacts: true, AddFact: true, UpdateFact: true, MoveFact: true, DeleteFact: true };
+/** Whether a message is one of the owner's fact requests. */
+export const isFactRequest = (message: ToAssistant): message is FactRequestMessage => Object.hasOwn(FACT_REQUEST_TYPES, message.type);
+
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
@@ -601,6 +650,8 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (memoryRequest) return memoryRequest;
   const noteRequest = parseNoteRequest(message as Record<string, unknown>);
   if (noteRequest) return noteRequest;
+  const factRequest = parseFactRequest(message as Record<string, unknown>);
+  if (factRequest) return factRequest;
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
   if (type === "OrderStatusAnswered") {
     if (typeof requestId !== "string" || requestId === "" || typeof text !== "string") return undefined;
@@ -728,6 +779,17 @@ function parseNoteRequest(message: Record<string, unknown>): NoteRequestMessage 
   }
   if (!isId(attachmentId)) return undefined;
   if (type === "RemoveNoteAttachment" || type === "ReadNoteAttachment") return { type, requestId, noteId, attachmentId };
+  return undefined;
+}
+
+function parseFactRequest({ type, requestId, factId, text, to }: Record<string, unknown>): FactRequestMessage | undefined {
+  if (!isId(requestId)) return undefined;
+  if (type === "ListFacts") return { type, requestId };
+  if (type === "AddFact") return typeof text === "string" ? { type, requestId, text } : undefined;
+  if (!isId(factId)) return undefined;
+  if (type === "UpdateFact") return typeof text === "string" ? { type, requestId, factId, text } : undefined;
+  if (type === "MoveFact") return typeof to === "number" && Number.isSafeInteger(to) && to >= 0 ? { type, requestId, factId, to } : undefined;
+  if (type === "DeleteFact") return { type, requestId, factId };
   return undefined;
 }
 

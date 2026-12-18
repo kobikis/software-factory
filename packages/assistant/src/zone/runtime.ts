@@ -78,6 +78,12 @@ export interface Lookups {
    * tool: the Task's Skills used. A runtime calls it for each load.
    */
   readonly loadedSkill?: ((name: string) => void) | undefined;
+  /**
+   * The owner's facts and standing instructions, in their order (facts.ts):
+   * not a lookup but the end of the system prompt, after the factory's own
+   * rules (`factsPrompt`). Not a private read (ADR-0017).
+   */
+  readonly facts?: readonly string[] | undefined;
 }
 
 /**

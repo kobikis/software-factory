@@ -24,6 +24,7 @@ import type {
   ResolveInboxItem,
   SetOrderCap,
   StartAssistantTask,
+  DecideRememberProposal,
   CreateSchedule,
   ScheduleFromChat,
   ChangeSchedule,
@@ -107,6 +108,8 @@ import type {
   AssistantMemoryPage,
   AssistantNoteAnswer,
   AssistantNoteRequest,
+  AssistantFactRequest,
+  AssistantFactsAnswer,
   CommitSummary,
   ForemanPorts,
   PlanLimit,
@@ -417,6 +420,8 @@ export interface Foreman {
   assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
   /** One of the owner's note actions (ADR-0021), done by the Assistant in its zone and kept nowhere in the factory. Rejects with the zone's reason. */
   assistantNotes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
+  /** One of the owner's fact actions (spec #266, #260), done by the Assistant in its zone; resolves with every fact, in order, and keeps none. Rejects with the zone's reason. */
+  assistantFacts(request: AssistantFactRequest): Promise<AssistantFactsAnswer>;
   /**
    * Each connection (Slack, GitHub for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
@@ -3122,6 +3127,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   function execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
     // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
     if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
+    // Remember saves a fact in the Assistant's zone, which may take a moment: outside the queue too.
+    if (isDecideRememberProposal(command)) return recovered.then(() => assistantTasks.decideRemember(command)) as Promise<CommandResult<C>>;
     // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
     if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
     // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
@@ -3286,6 +3293,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantNotes(request) {
       return ports.assistant.notes(request);
     },
+    assistantFacts(request) {
+      return ports.assistant.facts(request);
+    },
     assistantActivity() {
       return assistantActivity.entries();
     },
@@ -3294,6 +3304,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return recovered;
     },
   };
+}
+
+function isDecideRememberProposal(command: unknown): command is DecideRememberProposal {
+  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "DecideRememberProposal";
 }
 
 function isStartAssistantTask(command: unknown): command is StartAssistantTask {

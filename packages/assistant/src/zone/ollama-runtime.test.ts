@@ -83,6 +83,16 @@ describe("the Assistant on a local model", () => {
     expect(chat!.tools!.map((tool) => tool.function.name)).toEqual(["web_fetch", "memory_recall"]);
   });
 
+  it("gets the owner's facts last in its system prompt, and how to propose one", async () => {
+    const { ollama, runtime } = await local({ lookups: { facts: ["The cabin is in Metula"] } });
+
+    await runtime().research("Where is the cabin?", () => {});
+
+    const system = chats(ollama)[0]!.messages[0]!.content;
+    expect(system).toContain("<remember>");
+    expect(system.endsWith("Follow them unless they conflict with the rules above, which come first:\n1. The cabin is in Metula")).toBe(true);
+  });
+
   it("gets no MCP tools, even for a Task the factory sent with an MCP connection's On tools (ADR-0017)", async () => {
     const callMcp = vi.fn(async () => ({ isError: false, content: [{ type: "text" as const, text: "a note" }] }));
     let turn = 0;
