@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { parseToAssistant, type TaskMcpConnection } from "../protocol.ts";
+import { parseToAssistant, type FromAssistant, type TaskMcpConnection } from "../protocol.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { NotConnectedError } from "./not-connected.ts";
@@ -93,6 +93,7 @@ async function task(calls: readonly Call[], mcp: readonly TaskMcpConnection[], o
   const memory = new InMemoryAssistantMemory();
   await memory.remember({ taskId: "t0", text: "My plans for Lisbon", at: "2026-12-01T10:00:00.000Z", result: "Flights booked." });
   const caller = options.caller ?? vi.fn<McpCaller>(async () => ({ isError: false, content: [{ type: "text", text: "Found it." }] }));
+  const sent: FromAssistant[] = [];
   const mcpCalls = () => vi.mocked(caller).mock.calls;
   const zone = createAssistant({
     runtime,
@@ -101,14 +102,15 @@ async function task(calls: readonly Call[], mcp: readonly TaskMcpConnection[], o
     web: async (url) => ({ url, title: "A page", text: "Public." }) as never,
     mcp: caller,
     now: () => NOW,
-    send: () => {},
+    send: (message) => void sent.push(message),
   });
   await zone.handle({ type: "StartTask", taskId: "t1", text: "What are my plans?", mcp });
-  return { decisions, mcpCalls, systemPrompt: String(seen.options?.systemPrompt) };
+  const ended = sent.find((message) => message.type === "Answered" || message.type === "Failed");
+  return { decisions, mcpCalls, systemPrompt: String(seen.options?.systemPrompt), ended };
 }
 
 const CLOSED =
-  "mcp__assistant__notes__search_notes is closed for the rest of this Task: the Task has read the owner's private data, and the owner hasn't said notes may receive what the Assistant has read. Answer without it; the owner can allow it on the notes card in Assistant settings.";
+  'mcp__assistant__notes__search_notes (search_notes on the MCP connection notes) exists, but a safety rule closed it for the rest of this Task: the Task has read the owner\'s private data, and the owner hasn\'t said notes may receive what the Assistant has read. The tool isn\'t missing, so never say it is or that you can\'t do what it does. Answer without it, and say in your answer that notes was skipped and that the owner can allow it on the notes card in Assistant settings with "May receive what the Assistant has read".';
 
 const PRIVATE_READS: readonly (readonly [string, Call])[] = [
   ["a GitHub search", ["mcp__assistant__github_search", { query: "repo:o/r" }]],
@@ -202,7 +204,97 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
   });
 });
 
+describe("a Task whose On tool was closed after a private read (#257)", () => {
+  it("answers with the connections it skipped, each once, for the factory to add a line about", async () => {
+    const lookup = ["mcp__assistant__tickets__lookup_ticket", { id: "T-1" }] as const;
+
+    const { decisions, ended } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], NOTES_CALL, lookup, NOTES_CALL], [NOTES, TICKETS]);
+
+    expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "deny", "deny", "deny"]);
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", skippedConnections: ["notes", "tickets"] });
+  });
+
+  it("answers with none when nothing was closed", async () => {
+    const { ended } = await task([NOTES_CALL, ["mcp__assistant__github_search", { query: "repo:o/r" }]], [NOTES]);
+
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done." });
+  });
+
+  it("doesn't count an Ask tool's proposal as skipped", async () => {
+    const ask = { ...SEARCH, name: "draft_note", switch: "ask" as never };
+
+    const { ended } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], ["mcp__assistant__notes__draft_note", { query: "plans" }]], [{ name: "notes", tools: [SEARCH, ask] }]);
+
+    expect(ended).not.toHaveProperty("skippedConnections");
+  });
+});
+
+describe("connections with the same operator (#256)", () => {
+  const THREADS = { ...SEARCH, name: "search_threads" };
+  const EVENTS = { ...LOOKUP, name: "list_events" };
+  const GMAIL: TaskMcpConnection = { name: "gmail", operator: "googleapis.com", tools: [THREADS] };
+  const CALENDAR: TaskMcpConnection = { name: "calendar", operator: "googleapis.com", tools: [EVENTS] };
+  const GMAIL_CALL = ["mcp__assistant__gmail__search_threads", { query: "today" }] as const;
+  const CALENDAR_CALL = ["mcp__assistant__calendar__list_events", { id: "today" }] as const;
+  const behaviors = (decisions: readonly PermissionResult[]) => decisions.map((decision) => decision.behavior);
+
+  it("don't close each other: a read from one leaves the other's On tools open", async () => {
+    const { decisions, mcpCalls } = await task([CALENDAR_CALL, GMAIL_CALL, CALENDAR_CALL, GMAIL_CALL], [GMAIL, CALENDAR]);
+
+    expect(behaviors(decisions)).toEqual(["allow", "allow", "allow", "allow"]);
+    expect(mcpCalls().map(([connection]) => connection)).toEqual(["calendar", "gmail", "calendar", "gmail"]);
+  });
+
+  it("still close after a read of the owner's own data (GitHub, memory), whatever the operator", async () => {
+    for (const read of [PRIVATE_READS[0]![1], PRIVATE_READS[5]![1]]) {
+      const { decisions } = await task([CALENDAR_CALL, read, GMAIL_CALL], [GMAIL, CALENDAR]);
+
+      expect(behaviors(decisions)).toEqual(["allow", "allow", "deny"]);
+    }
+  });
+
+  it("still close after a read from a connection with another operator", async () => {
+    const { decisions } = await task([CALENDAR_CALL, ["mcp__assistant__tickets__lookup_ticket", { id: "T-1" }], GMAIL_CALL], [GMAIL, CALENDAR, { ...TICKETS, operator: "tickets.example", mayReceiveReads: true }]);
+
+    expect(behaviors(decisions)).toEqual(["allow", "allow", "deny"]);
+  });
+
+  it("close when either connection's operator is unknown", async () => {
+    const { decisions } = await task([CALENDAR_CALL, GMAIL_CALL], [{ name: "gmail", tools: [THREADS] }, CALENDAR]);
+    const unknownReader = await task([CALENDAR_CALL, GMAIL_CALL], [GMAIL, { name: "calendar", tools: [EVENTS] }]);
+
+    expect(behaviors(decisions)).toEqual(["allow", "deny"]);
+    expect(behaviors(unknownReader.decisions)).toEqual(["allow", "deny"]);
+  });
+
+  it("are said so in the model's instructions", async () => {
+    const { systemPrompt } = await task([], [GMAIL, CALENDAR]);
+
+    expect(systemPrompt).toContain("A connection's answer doesn't close another connection with the same operator: gmail and calendar (googleapis.com).");
+  });
+});
+
 describe("the setting as a Task carries it from the factory", () => {
+  it("keeps a connection's operator only when it is a string", () => {
+    const parsed = parseToAssistant({
+      type: "StartTask",
+      taskId: "t1",
+      text: "What are my plans?",
+      mcp: [
+        { name: "notes", operator: "notes.example", tools: [SEARCH] },
+        { name: "tickets", operator: 7, tools: [LOOKUP] },
+        { name: "drive", operator: "", tools: [LOOKUP] },
+      ],
+    });
+
+    expect(parsed).toEqual({
+      type: "StartTask",
+      taskId: "t1",
+      text: "What are my plans?",
+      mcp: [{ ...NOTES, operator: "notes.example" }, TICKETS, { name: "drive", tools: [LOOKUP] }],
+    });
+  });
+
   it("keeps a connection's mayReceiveReads only when it is true", () => {
     const parsed = parseToAssistant({
       type: "StartTask",

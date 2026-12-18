@@ -348,6 +348,8 @@ export function createAssistant({
       };
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
+      // The MCP connections whose On tools were refused after a private read, each once.
+      const skipped = new Set<string>();
       const proposals = mcpProposals(task);
       let files: Awaited<ReturnType<typeof holdChatAttachments>>;
       try {
@@ -366,7 +368,7 @@ export function createAssistant({
           ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
-          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
+          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose, skippedMcp: (connection: string) => void skipped.add(connection) }),
         };
         const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
@@ -387,7 +389,7 @@ export function createAssistant({
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);
       }
-      const used = skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {};
+      const used = { ...(skillsUsed.size > 0 && { skillsUsed: [...skillsUsed] }), ...(skipped.size > 0 && { skippedConnections: [...skipped] }) };
       send(
         "result" in outcome
           ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }

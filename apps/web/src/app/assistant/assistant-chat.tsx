@@ -2,7 +2,7 @@
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
 import type { AssistantApprovalView, AssistantTaskView, ChatAttachment } from "@software-factory/foreman";
-import { isGitHubLink, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
+import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
 import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -267,6 +267,13 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
             <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
             <Markdown source={`Couldn't do that: ${task.failure}`} renderLink={webLink} compact />
           </div>
+        )}
+        {task.skippedConnections && task.skippedConnections.length > 0 && (
+          <ul aria-label="Skipped MCP connections" className="m-0 flex list-none flex-col gap-1 p-0 text-xs leading-relaxed text-muted-foreground italic">
+            {task.skippedConnections.map((connection) => (
+              <li key={connection}>{mcpSkippedText(connection)}</li>
+            ))}
+          </ul>
         )}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.approvals && task.approvals.length > 0 && (

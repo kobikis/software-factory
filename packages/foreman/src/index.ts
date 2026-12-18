@@ -446,6 +446,8 @@ export {
   MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   mcpOAuthText,
+  mcpSameOperatorNote,
+  mcpSkippedText,
   mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,
