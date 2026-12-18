@@ -26,6 +26,9 @@ import {
   SANDBOX_IMAGES_DOCS_URL,
   SHORT_FORM_DOCKERFILE_EXAMPLE,
   scheduleWhen,
+  describeWatchSource,
+  describeWatchThen,
+  ORIGIN_NAMES,
   usd,
   SETTINGS_PAGES,
   ticketName,
@@ -381,6 +384,17 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           <Para>
             Asked for in {item.from === "ui" ? "the UI" : "Slack"}. It never runs until you approve; nothing the Assistant reads can make a
             schedule.
+          </Para>
+        </div>
+      );
+    case "Watch":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para>Looks at {describeWatchSource(item.source)}</Para>
+          <TextCard>Then: {describeWatchThen(item.then)}</TextCard>
+          <Para>
+            Asked for in {ORIGIN_NAMES[item.from]}. It&apos;s never checked until you approve, and its first check only records what&apos;s already
+            there; nothing the Assistant reads can make a watch.
           </Para>
         </div>
       );

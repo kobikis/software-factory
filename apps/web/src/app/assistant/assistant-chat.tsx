@@ -2,7 +2,7 @@
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
 import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, TodoView } from "@software-factory/foreman";
-import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, scheduleWords, todoWords } from "@software-factory/foreman/client";
+import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, scheduleWords, todoWords, watchChatCommand } from "@software-factory/foreman/client";
 import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -19,6 +19,7 @@ import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { taskActivityHref, taskAnchor } from "./assistant-tab";
 import { AssistantTaskProgress } from "./assistant-task-progress";
+import { WATCHES_HEADING } from "./assistant-watches";
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
@@ -64,6 +65,22 @@ export function AssistantChat() {
         setText("");
         setAddedTodo(added.todoId);
       } else if (!added.ok) setError(added.error);
+      setSending(false);
+      return;
+    }
+    // `watch …`, `watches` and `watch pause 2` (spec #262): the owner's watches, read by the factory with no model; the Assistant never sees them.
+    const watch = files.length === 0 ? watchChatCommand(text) : undefined;
+    if (watch !== undefined) {
+      if (watch.kind === "list") {
+        setText("");
+        document.getElementById(WATCHES_HEADING)?.scrollIntoView({ block: "start" });
+      } else {
+        const done = await sendCommand(
+          watch.kind === "create" ? { type: "WatchFromChat", words: watch.words, from: "ui" } : { type: "ChangeWatch", watchId: watch.watchId, change: watch.change, from: "ui" },
+        );
+        if (done.ok) setText("");
+        else setError(done.error);
+      }
       setSending(false);
       return;
     }
@@ -244,6 +261,7 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           <>
             <strong className="font-semibold text-foreground">Owner</strong> · via {ORIGIN_NAMES[task.from]}
             {task.scheduleId !== undefined && <> · scheduled{scheduleNumber !== undefined && ` (#${scheduleNumber})`}</>}
+            {task.watchId !== undefined && <> · from a watch</>}
             {task.late && <> · late: missed while the factory was off</>}
             <time dateTime={task.startedAt}> · {new Date(task.startedAt).toLocaleString()}</time>
           </>

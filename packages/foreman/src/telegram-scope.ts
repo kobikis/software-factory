@@ -4,9 +4,9 @@ import type { InboxItem } from "./inbox.ts";
 /** Why the Foreman refuses a command from Telegram that isn't the Assistant's. */
 export const TELEGRAM_ASSISTANT_ONLY = "Telegram reaches the Assistant only. Decide the factory's Orders and Gates in the UI or Slack.";
 
-/** The Inbox items Telegram may decide: what the Assistant proposed, and the owner's schedules for it. */
+/** The Inbox items Telegram may decide: what the Assistant proposed, and the owner's schedules and watches for it. */
 export function isTelegramDecidable(item: InboxItem): boolean {
-  return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule";
+  return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule" || item.kind === "Watch";
 }
 
 /**
@@ -21,6 +21,8 @@ export function isTelegramDecidable(item: InboxItem): boolean {
 export function telegramRefusal(command: ForemanCommand, inbox: (itemId: string) => InboxItem | undefined): string | undefined {
   if (typeof command !== "object" || command === null || !("from" in command) || command.from !== "telegram") return undefined;
   if (command.type === "StartAssistantTask" || command.type === "ScheduleFromChat" || command.type === "ChangeSchedule") return undefined;
+  // The owner's watches (spec #262), like their schedules.
+  if (command.type === "WatchFromChat" || command.type === "ChangeWatch") return undefined;
   if (command.type === "AddTodo" || command.type === "ChangeTodo") return undefined;
   if (command.type === "ResolveInboxItem") {
     const item = typeof command.itemId === "string" ? inbox(command.itemId) : undefined;

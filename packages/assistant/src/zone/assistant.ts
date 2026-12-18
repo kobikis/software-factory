@@ -13,6 +13,7 @@ import {
   type TaskCost,
   type TaskProgress,
 } from "../protocol.ts";
+import { checkWatches } from "./watch-checks.ts";
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
@@ -214,15 +215,21 @@ export function createAssistant({
     try {
       const forHeartbeat = watched({ source: "heartbeat", sourceId: message.heartbeatId });
       const forDigest = watched({ source: "digest", sourceId: message.heartbeatId });
+      // Mail and the calendar through the owner's MCP connections to Google (spec #225).
+      const connectors = watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now);
       const outcome = await heartbeat(message, {
-        // Mail and the calendar through the owner's MCP connections to Google (spec #225).
-        connectors: watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now),
+        connectors,
         digestConnectors: watchMcpReads(mcpReads, accessLog, { source: "digest", sourceId: message.heartbeatId }, now),
         githubNotifications: forHeartbeat.githubNotifications,
         digestGitHubNotifications: forDigest.githubNotifications,
         memory,
       });
-      send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome });
+      // The owner's watches (spec #262): checked with no model, through the same reads as the heartbeat.
+      const watchFindings =
+        message.watches === undefined || message.watches.length === 0
+          ? undefined
+          : await checkWatches(message.watches, { ...connectors, githubNotifications: forHeartbeat.githubNotifications }, new Date(message.at));
+      send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome, ...(watchFindings && { watched: watchFindings }) });
     } catch (error) {
       send({ type: "HeartbeatFailed", heartbeatId: message.heartbeatId, reason: error instanceof Error ? error.message : String(error) });
     }

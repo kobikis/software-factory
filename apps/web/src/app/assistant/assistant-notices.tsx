@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Eyebrow } from "@/components/eyebrow";
 import { Markdown, webLink } from "@/components/markdown";
 
-const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent", Notice: "Notice" };
+const KIND_LABELS: Record<AssistantNotice["kind"], string> = { Digest: "Digest", Urgent: "Urgent", Notice: "Notice", Watch: "Watch" };
 
 /** The Assistant's weekday digests and urgent news, newest first. Slack's factory channel gets the same. */
 export function AssistantNotices() {

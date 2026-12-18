@@ -60,6 +60,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   AssistantAction: "assistant",
   OrderSuggestion: "assistant",
   Schedule: "assistant",
+  Watch: "assistant",
   UnknownSender: "shared",
 };
 
@@ -96,6 +97,8 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
       return "The Assistant";
     case "Schedule":
       return "An Assistant schedule";
+    case "Watch":
+      return "An Assistant watch";
     case "UnknownSender":
       return `${item.senderLabel} on ${SENDER_CHANNEL_TITLES[item.channel]}`;
     case "SandboxBuildFailed":

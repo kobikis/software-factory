@@ -249,6 +249,7 @@ function waitingOn(item: InboxItem, order: OrderView): string {
     case "AssistantAction":
     case "OrderSuggestion":
     case "Schedule":
+    case "Watch":
     case "UnknownSender":
       return `${INBOX_KIND_LABELS[item.kind]} · waiting on you`;
   }

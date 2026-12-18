@@ -8,6 +8,7 @@ import type {
   ClaudeAccountCheck,
   ClaudeAccountCheckResult,
   AssistantHeartbeatReport,
+  AssistantWatched,
   AssistantHeartbeatRequest,
   AssistantActionDecision,
   AssistantActionOutcome,
@@ -2234,12 +2235,13 @@ export class ScriptedAssistant implements AssistantPort {
     this.#heartbeatReporters.set(request.heartbeatId, onReport);
   }
   /** Reports what the latest heartbeat (or the given one) found. */
-  reportHeartbeat(found: { digest?: string; urgent?: readonly string[] }, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
+  reportHeartbeat(found: { digest?: string; urgent?: readonly string[]; watched?: readonly AssistantWatched[] }, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
     return this.#reportHeartbeat({
       type: "HeartbeatReported",
       heartbeatId: heartbeatId ?? "",
       ...(found.digest !== undefined && { digest: found.digest }),
       urgent: found.urgent ?? [],
+      ...(found.watched !== undefined && { watched: found.watched }),
     });
   }
   failHeartbeat(reason: string, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {

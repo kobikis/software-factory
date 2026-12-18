@@ -89,6 +89,12 @@ import {
   scheduleWhen,
   type ScheduleView,
   type ScheduleChange,
+  describeWatchSource,
+  describeWatchThen,
+  watchChangedText,
+  watchesText,
+  type WatchChange,
+  type WatchView,
 } from "@software-factory/foreman";
 import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
@@ -360,6 +366,25 @@ export function renderScheduleChanged(change: ScheduleChange, schedule: Schedule
   return `${SCHEDULE_CHANGED[change]} schedule #${schedule.number}: ${escapeMrkdwn(schedule.text)}`;
 }
 
+/** `watches`: every watch, where it looks, what it does and where it stands (spec #262). Item titles are untrusted: escaped, as text. */
+export function renderWatches(watches: readonly WatchView[]): string {
+  return escapeMrkdwn(watchesText(watches));
+}
+
+/** A watch the owner paused, resumed or deleted from Slack. */
+export function renderWatchChanged(change: WatchChange, watch: WatchView): string {
+  return escapeMrkdwn(watchChangedText(change, watch));
+}
+
+/** Why a watch couldn't be made or changed: the expected forms, for words the factory couldn't read. */
+export function renderWatchRefusal(error: string): string {
+  return `Couldn't make that watch: ${escapeMrkdwn(error)}`;
+}
+
+export function renderWatchChangeRefusal(name: string, error: string): string {
+  return `Couldn't change watch #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
+}
+
 export function renderScheduleChangeRefusal(name: string, error: string): string {
   return `Couldn't change schedule #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
 }
@@ -535,6 +560,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
     case "Schedule":
+    case "Watch":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -648,6 +674,15 @@ function inboxDetail(item: InboxItem): string {
           `*Task:* ${escapeMrkdwn(item.text)}`,
           `*When:* ${escapeMrkdwn(scheduleWhen(item))}`,
           `_Asked for in ${ORIGIN_NAMES[item.from]}. It never runs until you approve; nothing the Assistant reads can make a schedule._`,
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
+    case "Watch":
+      return truncate(
+        [
+          `*Looks at:* ${escapeMrkdwn(describeWatchSource(item.source))}`,
+          `*Then:* ${escapeMrkdwn(describeWatchThen(item.then))}`,
+          `_Asked for in ${ORIGIN_NAMES[item.from]}. It's never checked until you approve, and its first check only records what's already there; nothing the Assistant reads can make a watch._`,
         ].join("\n"),
         SECTION_LIMIT,
       );
