@@ -283,7 +283,7 @@ test("when the env file sets Slack, the card is read-only and the server refuses
   expect(await claim.json()).toEqual({ ok: false, error: expect.stringContaining("The env file sets Slack's owner (SLACK_OWNER_USER_ID)") });
 });
 
-test("an app installed before the factory asked for channels:read and groups:read still runs, and its card says to reinstall it", async ({ page }) => {
+test("an app installed before the factory asked for channels:read, groups:read and files:read still runs, and its card says to reinstall it", async ({ page }) => {
   test.setTimeout(90_000);
   // Slack set in the env file, with an app installed from the old manifest.
   const old = await startOwnFactory({
@@ -298,7 +298,7 @@ test("an app installed before the factory asked for channels:read and groups:rea
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
     const note = card.getByRole("note", { name: "Slack app scopes" });
-    await expect(note).toContainText("The Slack app lacks channels:read and groups:read");
+    await expect(note).toContainText("The Slack app lacks channels:read, groups:read and files:read");
     await expect(note.getByRole("link", { name: "Reinstall the app" })).toHaveAttribute("href", "https://api.slack.com/apps/AFAKEAPP/install-on-team");
     // The Surface runs all the same.
     expect((await page.request.get(`${old.url}/api/fake-slack`)).ok()).toBe(true);

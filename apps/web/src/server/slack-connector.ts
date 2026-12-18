@@ -1,4 +1,5 @@
 import {
+  SLACK_FILES_SCOPE,
   slackAppIdFromToken,
   slackAppInstallUrl,
   type ConnectionChangeReason,
@@ -8,7 +9,7 @@ import {
   type Foreman,
   type SlackConnectionDetails,
 } from "@software-factory/foreman";
-import { checkSlackTokens, listSlackChannels, slackChannelName, type SlackChannel, type SlackWebCalls } from "@software-factory/slack";
+import { checkSlackTokens, listSlackChannels, slackChannelName, slackScopesMissing, type SlackChannel, type SlackWebCalls } from "@software-factory/slack";
 import { recordConnection, serialQueue } from "./connection-changes";
 import type { SlackOwnerDetails } from "./connections";
 
@@ -114,13 +115,13 @@ export function createSlackConnector(options: SlackConnectorOptions) {
     return { ...who, channelsProblem: list.reason, ...(list.missingScopes !== undefined && { installUrl: slackAppInstallUrl(appId) }) };
   }
 
-  /** The channel-list scopes the installed app lacks, if Slack says it lacks any. Anything else Slack says leaves the card as it is. */
+  /** The scopes the installed app lacks that the manifest gained later (the channel list's, files:read), if Slack says it lacks any. Anything else Slack says leaves the card as it is. */
   async function scopesMissing(botToken: string): Promise<readonly string[] | undefined> {
     try {
-      const list = await listSlackChannels(web, botToken);
-      return !list.ok && list.missingScopes !== undefined && list.missingScopes.length > 0 ? list.missingScopes : undefined;
+      const { missingScopes } = await slackScopesMissing(web, botToken);
+      return missingScopes.length > 0 ? missingScopes : undefined;
     } catch (error) {
-      console.error(`Couldn't ask Slack which channels the bot is in: ${errorWords(error)}`);
+      console.error(`Couldn't ask Slack which scopes the app has: ${errorWords(error)}`);
       return undefined;
     }
   }
@@ -162,8 +163,15 @@ export function createSlackConnector(options: SlackConnectorOptions) {
           return { ok: false, error: problem };
         }
         options.onValues?.(values);
-        const details: SlackConnectionDetails = { workspace: checked.workspace, bot: checked.bot, channel: `#${channel.name}` };
-        await report("connected", { state: "connected", details });
+        const missingScopes = await scopesMissing(values.botToken);
+        const details: SlackConnectionDetails = {
+          workspace: checked.workspace,
+          bot: checked.bot,
+          channel: `#${channel.name}`,
+          ...(missingScopes !== undefined && { missingScopes, ...(checked.appId !== undefined && { appId: checked.appId }) }),
+        };
+        // Without files:read the bot can't read files sent to it: the card needs attention, and says to reinstall.
+        await report("connected", { state: missingScopes?.includes(SLACK_FILES_SCOPE) ? "needs-attention" : "connected", details });
         return { ok: true };
       });
     },
@@ -190,8 +198,9 @@ export function createSlackConnector(options: SlackConnectorOptions) {
      * Starts the Surface at server start, on values the env file or the
      * Keychain hold. With `describe`, it also asks Slack who the bot is and
      * the channel's name, for the card. Either way it asks Slack whether the
-     * app may list channels: an app installed before the factory asked for
-     * channels:read and groups:read still runs, but its card says to reinstall it.
+     * app may list channels and read files: an app installed before the
+     * factory asked for channels:read and groups:read, or files:read, still
+     * runs, but its card says to reinstall it.
      */
     attach(values: SlackValues, { describe = false } = {}): Promise<{ details?: SlackConnectionDetails; problem?: string }> {
       return inTurn(async () => {

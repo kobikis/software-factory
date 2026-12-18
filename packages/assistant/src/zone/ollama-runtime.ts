@@ -5,7 +5,7 @@ import { lookupsWhere, type AssistantConnectorState, type TaskCost } from "../pr
 import { GITHUB_NOTIFICATIONS_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
-import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import { imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
 
 /**
@@ -33,8 +33,9 @@ const SYSTEM_PROMPT = [
 ].join("\n");
 
 const WITH_TOOLS = [
-  "Use the tools you're given to look things up, memory_recall for earlier Tasks, and order_status for a factory Order's status. There is no web search.",
-  "You can read a public web page with web_fetch only until you read anything private (GitHub, your memory or an Order's status):",
+  "Use the tools you're given to look things up, memory_recall for earlier Tasks, note_recall for the notes the owner keeps for you, and order_status for a factory Order's status. There is no web search.",
+  "You can't hear audio or watch video: of a note's audio or video files you know only the name and the owner's caption.",
+  "You can read a public web page with web_fetch only until you read anything private (GitHub, your memory, the owner's notes or an Order's status):",
   "after that the web is closed for the rest of the Task, so nothing private leaves this machine.",
 ].join(" ");
 
@@ -69,6 +70,8 @@ interface ChatMessage {
   readonly content: string;
   readonly tool_calls?: readonly ToolCall[];
   readonly tool_name?: string;
+  /** Images for a model that sees them, as base64. */
+  readonly images?: readonly string[];
 }
 
 interface ToolCall {
@@ -108,15 +111,19 @@ export interface OllamaRuntimeConfig {
  */
 export class OllamaRuntime implements AssistantRuntime {
   readonly #config: OllamaRuntimeConfig;
-  /** Whether the model can use tools, once Ollama has said. */
-  #toolUse: boolean | undefined;
+  /** Whether the model can use tools, and whether it sees images, once Ollama has said. */
+  #capabilities: { readonly tools: boolean; readonly vision: boolean } | undefined;
 
   constructor(config: OllamaRuntimeConfig) {
     this.#config = config;
   }
 
-  /** Researches with the Task's own lookups as its tools, the same as on Claude; without them, or on a model that can't use tools, none. */
-  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
+  /**
+   * Researches with the Task's own lookups as its tools, the same as on Claude; without them, or on a model that can't use tools, none.
+   * A model that sees images (Ollama's `vision`) gets the chat's and recalled notes' images; any other model, and every model for
+   * audio and video, gets only each file's name and caption.
+   */
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = []): Promise<string> {
     const { address, model, gateway } = this.#config;
     const addressProblem = ollamaAddressProblem(address);
     if (addressProblem !== undefined) throw new Error(addressProblem);
@@ -128,20 +135,23 @@ export class OllamaRuntime implements AssistantRuntime {
     const deadline = now() + LOCAL_TASK_LIMITS.minutes * 60_000;
     const call = this.#caller(`${gatewayBase(gateway.url)}${GATEWAY_OLLAMA_PATH}`, gateway.key, () => deadline - now());
 
-    this.#toolUse ??= await this.#canUseTools(call, model);
-    const tools = this.#toolUse && lookups !== undefined ? assistantTools(lookups) : [];
+    this.#capabilities ??= await this.#capabilitiesOf(call, model);
+    const { tools: toolUse, vision } = this.#capabilities;
+    // Images (base64) go only to a model that sees them; any other gets each one's name and caption alone.
+    const images = (seen: readonly string[]) => (vision && seen.length > 0 ? { images: seen } : {});
+    const tools = toolUse && lookups !== undefined ? assistantTools(lookups) : [];
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const guard = researchOnly(tools.map((tool) => tool.name));
     const messages: ChatMessage[] = [
       {
         role: "system",
-        content: [SYSTEM_PROMPT, this.#toolUse ? WITH_TOOLS : WITHOUT_TOOLS, this.#toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "",
-          this.#toolUse ? GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"] : "",
+        content: [SYSTEM_PROMPT, toolUse ? WITH_TOOLS : WITHOUT_TOOLS, toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "",
+          toolUse ? GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"] : "",
           OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
           .filter(Boolean)
           .join("\n"),
       },
-      { role: "user", content: text },
+      { role: "user", content: withAttachments(text, attachments), ...images(imagesOf(attachments).map(({ bytes }) => Buffer.from(bytes).toString("base64"))) },
     ];
     const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 };
     let readPrivate = false;
@@ -163,7 +173,7 @@ export class OllamaRuntime implements AssistantRuntime {
       for (const { function: { name, arguments: given } } of calls) {
         const result = await this.#run(name, given, { guard, byName, readPrivate });
         if (result.readPrivate) readPrivate = true;
-        messages.push({ role: "tool", tool_name: name, content: result.text });
+        messages.push({ role: "tool", tool_name: name, content: result.text, ...images(result.images ?? []) });
       }
       if (now() >= deadline) break;
     }
@@ -176,7 +186,7 @@ export class OllamaRuntime implements AssistantRuntime {
     name: string,
     given: unknown,
     { guard, byName, readPrivate }: { guard: ReturnType<typeof researchOnly>; byName: Map<string, AssistantTool>; readPrivate: boolean },
-  ): Promise<{ text: string; readPrivate?: boolean }> {
+  ): Promise<{ text: string; readPrivate?: boolean; images?: readonly string[] }> {
     const tool = byName.get(name);
     const input = (typeof given === "object" && given !== null ? given : {}) as Record<string, unknown>;
     // The guard knows the Assistant's tools by the names Claude sees them by.
@@ -191,14 +201,17 @@ export class OllamaRuntime implements AssistantRuntime {
     const parsed = z.object(tool.inputSchema).safeParse(input);
     if (!parsed.success) return { text: `${name} doesn't take those arguments: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"} ${issue.message}`).join("; ")}` };
     const result = await tool.handler(parsed.data as never, undefined);
-    const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-    return { text, ...(PRIVATE_LOOKUPS.has(name) && { readPrivate: true }) };
+    const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+    // A tool's images (note_recall's), as base64: the text already names each one with its caption.
+    const images = result.content.flatMap((part) => (part.type === "image" ? [part.data] : []));
+    return { text, images, ...(PRIVATE_LOOKUPS.has(name) && { readPrivate: true }) };
   }
 
-  /** Asks Ollama, through the gateway, whether the model can use tools; says plainly if Ollama doesn't have it. */
-  async #canUseTools(call: (path: string, body: object) => Promise<unknown>, model: string): Promise<boolean> {
+  /** Asks Ollama, through the gateway, whether the model can use tools and sees images; says plainly if Ollama doesn't have it. */
+  async #capabilitiesOf(call: (path: string, body: object) => Promise<unknown>, model: string): Promise<{ tools: boolean; vision: boolean }> {
     const details = (await call("/api/show", { model })) as { capabilities?: unknown };
-    return Array.isArray(details.capabilities) && details.capabilities.includes("tools");
+    const capabilities: unknown[] = Array.isArray(details.capabilities) ? details.capabilities : [];
+    return { tools: capabilities.includes("tools"), vision: capabilities.includes("vision") };
   }
 
   /** POSTs JSON to Ollama through the gateway, within the Task's time, and reads the answer, or throws with a reason the owner can read. */

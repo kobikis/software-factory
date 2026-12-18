@@ -1,8 +1,11 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ASSISTANT_IMAGE, ASSISTANT_IMAGE_ENTRY } from "./assistant-container.ts";
+import { ZONE_CODE_LABEL, zoneCode, zoneCodeFiles } from "./zone-code.ts";
 
 const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REPO = resolve(PACKAGE, "..", "..");
@@ -114,6 +117,44 @@ describe("the Assistant's container image (make assistant-image)", () => {
   it("is built by make assistant-image under the name the factory runs, from the repo root", () => {
     expect(MAKEFILE).toMatch(/^assistant-image: ## /m);
     expect(MAKEFILE).toContain(`ASSISTANT_IMAGE := ${ASSISTANT_IMAGE}`);
-    expect(MAKEFILE).toContain("DOCKER_BUILDKIT=1 docker build -t $(ASSISTANT_IMAGE) -f packages/assistant/Dockerfile .");
+    expect(MAKEFILE).toContain(`DOCKER_BUILDKIT=1 docker build --label ${ZONE_CODE_LABEL}=$$code -t $(ASSISTANT_IMAGE) -f packages/assistant/Dockerfile .`);
+  });
+});
+
+describe("which zone code the image holds (its label)", () => {
+  /** A copy of the Assistant's package.json and src, to change one file of. */
+  function copyOfPackage(): string {
+    const copy = join(mkdtempSync(join(tmpdir(), "sf-zone-code-")), "assistant");
+    mkdirSync(copy);
+    cpSync(join(PACKAGE, "package.json"), join(copy, "package.json"));
+    cpSync(join(PACKAGE, "src"), join(copy, "src"), { recursive: true });
+    return copy;
+  }
+
+  it("is a hash of exactly the files the build copies in: the package.json, and the zone without the factory's side, the gateway, the fakes or the tests", () => {
+    const inImage = ["packages/assistant/package.json", ...filesUnder(join(PACKAGE, "src")).filter(inBuild)].toSorted();
+
+    expect(zoneCodeFiles(PACKAGE).map((file) => `packages/assistant/${file}`)).toEqual(inImage);
+    expect(zoneCode(PACKAGE)).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("changes with the zone's code or the package.json, and not with the factory's side or a test", () => {
+    const copy = copyOfPackage();
+    const before = zoneCode(copy);
+    writeFileSync(join(copy, "src", "factory", "process-assistant.ts"), "// changed\n", { flag: "a" });
+    writeFileSync(join(copy, "src", "zone", "notes.test.ts"), "// changed\n", { flag: "a" });
+    expect(zoneCode(copy)).toBe(before);
+    writeFileSync(join(copy, "src", "zone", "notes.ts"), "// changed\n", { flag: "a" });
+    const changed = zoneCode(copy);
+    expect(changed).not.toBe(before);
+    writeFileSync(join(copy, "package.json"), "\n", { flag: "a" });
+    expect(zoneCode(copy)).not.toBe(changed);
+  });
+
+  it("is what the build's script prints, so the factory compares like with like", () => {
+    const printed = execFileSync(process.execPath, [join(REPO, "scripts", "assistant-zone-code.ts")], { cwd: REPO, encoding: "utf8" });
+
+    expect(printed).toBe(`${zoneCode(PACKAGE)}\n`);
+    expect(MAKEFILE).toContain("code=$$(node scripts/assistant-zone-code.ts)");
   });
 });

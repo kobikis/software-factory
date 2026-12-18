@@ -153,6 +153,21 @@ describe("the Assistant in its Docker container", () => {
     expect(instance.isolation()).toEqual({ mode: "docker", problem });
   });
 
+  it("with an image older than the factory's code, or with no label saying, still starts, and says so on the card and in the log", async () => {
+    const stale = "The Assistant's image is older than the factory's code. Rebuild it with `make assistant-image`, then restart.";
+    for (const imageCode of [() => "an-older-hash", () => undefined]) {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { instance } = inContainer({ ASSISTANT_CONNECTORS: "demo" }, new FakeAssistantContainers({ imageCode }));
+      const { reports, onReport } = collect();
+      await instance.startTask({ taskId: "t1", text: "hello" }, onReport);
+
+      await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
+      expect(instance.isolation()).toEqual({ mode: "docker", problem: stale });
+      expect(logged).toHaveBeenCalledWith(stale);
+      logged.mockRestore();
+    }
+  });
+
   it("tries its container again on a restart after it couldn't start, saying again why not while it still can't", async () => {
     let problem: string | undefined = "Docker isn't running, so the Assistant can't start in its container. Start Docker Desktop.";
     const { instance, containers } = inContainer({}, new FakeAssistantContainers({ problem: () => problem }));

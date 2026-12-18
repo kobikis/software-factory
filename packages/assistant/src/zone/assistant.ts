@@ -1,11 +1,14 @@
+import { holdChatAttachments } from "./chat-attachments.ts";
 import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
+  isNoteRequest,
   parseToAssistant,
   type AccessLogRequestMessage,
   type CountUnreadMailMessage,
   type FromAssistant,
   type HeartbeatMessage,
   type MemoryRequestMessage,
+  type NoteRequestMessage,
   type StartTaskMessage,
   type TaskCost,
 } from "../protocol.ts";
@@ -14,6 +17,7 @@ import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
+import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
 import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
 import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
@@ -26,6 +30,10 @@ const MAIL_COUNT_LIMIT = 50;
 export interface AssistantOptions {
   readonly runtime: AssistantRuntime;
   readonly memory: AssistantMemory;
+  /** The owner's Assistant notes, apart from the memory. Without them, note requests fail and there is no `note_recall`. */
+  readonly notes?: AssistantNotes;
+  /** Where a Task's chat attachments are kept while it runs, each Task's in its own folder, deleted when it ends. Without it they are held in memory only. */
+  readonly chatAttachmentsDir?: string;
   /** The owner's GitHub, read-only. By default it isn't connected. */
   readonly github?: GitHubConnector;
   /**
@@ -145,6 +153,8 @@ function mcpProposals(task: StartTaskMessage) {
 export function createAssistant({
   runtime,
   memory,
+  notes,
+  chatAttachmentsDir,
   github = NO_GITHUB,
   githubNotifications,
   web,
@@ -157,7 +167,14 @@ export function createAssistant({
   orderStatusTimeoutMs = ORDER_STATUS_TIMEOUT_MS,
 }: AssistantOptions) {
   const outbox = createOutbox(send, performer);
-  const lookups: Lookups = { github, githubNotifications, recall: (query, limit) => recall(memory, query, limit), web, callMcp: mcp };
+  const lookups: Lookups = {
+    github,
+    githubNotifications,
+    recall: (query, limit) => recall(memory, query, limit),
+    ...(notes !== undefined && { recallNotes: (query: string) => recallNotes(notes, query) }),
+    web,
+    callMcp: mcp,
+  };
   const watched = (context: AccessContext, extra: Partial<Lookups> = {}) => watchLookups({ ...lookups, ...extra }, accessLog, context, now);
 
   // The factory's answers to order_status, by request id: text only (protocol.ts, OrderStatusAnswered).
@@ -259,17 +276,65 @@ export function createAssistant({
     }
   }
 
+  /**
+   * The owner works on their notes (ADR-0021): outside any Task, and only from
+   * the factory. Forget and Pause memory never reach here.
+   */
+  async function onNotes(message: NoteRequestMessage): Promise<void> {
+    const { requestId } = message;
+    try {
+      if (notes === undefined) throw new Error("The Assistant keeps no notes here.");
+      const noteStore = notes;
+      switch (message.type) {
+        case "ListNotes":
+          return send({ type: "NotesListed", requestId, ...(await listNotes(noteStore, message)) });
+        case "GetNote":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.get(message.noteId) });
+        case "CreateNote":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.create(message) });
+        case "UpdateNote": {
+          const { title, body, captions } = message;
+          const note = await noteStore.update(message.noteId, { ...(title !== undefined && { title }), ...(body !== undefined && { body }), ...(captions !== undefined && { captions }) });
+          return send({ type: "NoteAnswered", requestId, note });
+        }
+        case "AddNoteAttachment": {
+          const bytes = Buffer.from(message.data, "base64");
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.attach(message.noteId, { name: message.name, mimeType: message.mimeType, bytes }) });
+        }
+        case "RemoveNoteAttachment":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.detach(message.noteId, message.attachmentId) });
+        case "DeleteNote":
+          return send({ type: "NoteDeleted", requestId, deleted: await noteStore.delete(message.noteId) });
+        case "ReadNoteAttachment": {
+          const { attachment, bytes } = await noteStore.readAttachment(message.noteId, message.attachmentId);
+          return send({ type: "NoteAttachmentRead", requestId, attachment, data: Buffer.from(bytes).toString("base64") });
+        }
+      }
+    } catch (error) {
+      send({ type: "NoteRequestFailed", requestId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /** Says so to a message the zone couldn't read that waits for an answer, so the factory doesn't wait for one forever. */
+  function notUnderstood(message: unknown): void {
+    if (typeof message !== "object" || message === null) return;
+    const { requestId, type } = message as Record<string, unknown>;
+    if (typeof requestId !== "string" || requestId === "") return;
+    send({ type: "RequestNotUnderstood", requestId, ...(typeof type === "string" && { requestType: type.slice(0, 100) }) });
+  }
+
   return {
     /** Handles one message from the factory. Messages cross a process boundary, so nothing about them is trusted. */
     async handle(message: unknown): Promise<void> {
       const task = parseToAssistant(message);
-      if (!task) return;
+      if (!task) return notUnderstood(message);
       if (task.type === "OrderStatusAnswered") return void statusAsks.get(task.requestId)?.(task.text);
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);
       if (task.type === "RecordApprovedMcpCall") return recordApprovedMcpCall(accessLog, task.taskId, task.call, task.outcome, now);
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
+      if (isNoteRequest(task)) return onNotes(task);
       if (task.type !== "StartTask") return onMemory(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
@@ -284,6 +349,16 @@ export function createAssistant({
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
       const proposals = mcpProposals(task);
+      let files: Awaited<ReturnType<typeof holdChatAttachments>>;
+      try {
+        files = await holdChatAttachments(chatAttachmentsDir, task.taskId, task.attachments ?? []);
+      } catch (error) {
+        // The error names the Assistant's data path: it goes to the log, not to the chat.
+        console.error("The Assistant couldn't keep a Task's attached files", error);
+        return send({ type: "Failed", taskId: task.taskId, reason: "Couldn't keep the attached files." });
+      }
+      // A refused file starts no research: the owner is told why, and can send it again.
+      if ("refused" in files) return send({ type: "Failed", taskId: task.taskId, reason: files.refused });
       let outcome: { result: string } | { failure: string };
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
@@ -293,17 +368,20 @@ export function createAssistant({
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
         };
-        const research = await runtime.research(task.text, reportCost, lookups);
+        const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
         // The model was told its calls went to the owner: they still do.
         outbox.propose(task.taskId, "", proposals.calls);
+      } finally {
+        // The files were for the research alone: they go however it ended. Memory keeps only their names.
+        await files.discard();
       }
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}) });
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {
         // The owner still gets the answer.

@@ -1,4 +1,4 @@
-import { assistantProcessEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, gatewayConfigFromEnv, STALE_IMAGE } from "@software-factory/assistant";
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -118,6 +118,19 @@ describe("where each connection's values come from", () => {
     // An owner set before Slack is connected still shows on the card.
     const ownerOnly = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-owner-user-id": "UKEYCHAIN" }));
     expect(slackState(ownerOnly)).toEqual({ name: "slack", state: "not-connected", details: { owner: "UKEYCHAIN" } });
+  });
+
+  it("needs attention while Slack's app lacks files:read, but not for the channel-list scopes alone", async () => {
+    // Made-up values, put together so no token-shaped literal sits in the source.
+    const fake = (kind: string) => [kind, "keychain", "test"].join("-");
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ "slack-bot": fake("xoxb"), "slack-app": fake("xapp"), "slack-channel": "CKEYCHAIN" }));
+
+    expect(slackState(resolved, { slackDetails: { channel: "#factory", missingScopes: ["files:read"] } })).toEqual({
+      name: "slack",
+      state: "needs-attention",
+      details: { channel: "#factory", missingScopes: ["files:read"] },
+    });
+    expect(slackState(resolved, { slackDetails: { channel: "#factory", missingScopes: ["channels:read", "groups:read"] } }).state).toBe("connected");
   });
 
   it("takes Slack's owner per field: the env file's SLACK_OWNER_USER_ID wins, else the card's, even when the env file sets the tokens", async () => {
@@ -397,6 +410,14 @@ describe("where the Assistant runs (Run the Assistant in)", () => {
     const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: reason } });
 
     expect(state).toMatchObject({ name: "assistant-model", state: "needs-attention", problem: reason, details: { runtime: "canned", isolation: "docker" } });
+  });
+
+  it("needs attention, saying to rebuild it, while the Assistant runs from an image older than the factory's code", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" }));
+
+    const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: STALE_IMAGE } });
+
+    expect(state).toMatchObject({ state: "needs-attention", problem: "The Assistant's image is older than the factory's code. Rebuild it with `make assistant-image`, then restart." });
   });
 
   it("needs attention when the Assistant runs somewhere other than where it is set", async () => {

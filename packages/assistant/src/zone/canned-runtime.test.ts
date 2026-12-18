@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
+import type { RecalledNote } from "./runtime.ts";
 
 async function ask(text: string) {
   return new CannedResearchRuntime().research(text, () => {});
@@ -52,5 +53,76 @@ describe("the canned Assistant, held by a test (ASSISTANT_CANNED_HOLD_FILE)", ()
     writeFileSync(holdFile, "");
     await asked;
     expect(answer).toContain("the canned Assistant looks nothing up");
+  });
+});
+
+describe("the canned Assistant, given Attachments", () => {
+  it("says which reached it: each one's name and kind, and whether its bytes arrived, so a test can tell", async () => {
+    const answer = await new CannedResearchRuntime().research("What is this?", () => {}, undefined, [
+      { name: "gate.png", mimeType: "image/png", kind: "image", caption: "The side gate", bytes: new Uint8Array([0x89, 0x50]) },
+      { name: "memo.ogg", mimeType: "audio/ogg", kind: "audio", caption: "" },
+    ]);
+
+    expect(answer).toContain("the canned Assistant looks nothing up");
+    expect(answer).toContain("Attachments received: gate.png (image, 2 bytes), memo.ogg (audio, no bytes).");
+  });
+
+  it("says nothing of Attachments when there are none", async () => {
+    expect(await ask("TOML parsers")).not.toContain("Attachments received");
+  });
+});
+
+describe("the canned Assistant, asked to recall the owner's notes (Ticket #241)", () => {
+  const recall = (text: string, recallNotes?: (query: string) => Promise<readonly RecalledNote[]>) =>
+    new CannedResearchRuntime().research(text, () => {}, { recall: async () => [], ...(recallNotes !== undefined && { recallNotes }) });
+
+  it("looks the words up through the Task's recallNotes and answers with each note's title, text and attachment names", async () => {
+    const asked: string[] = [];
+    const answer = await recall("recall notes: gate code", async (query) => {
+      asked.push(query);
+      return [
+        {
+          title: "Gate code",
+          body: "It's 4512, then #.",
+          attachments: [
+            { name: "keypad.png", kind: "image", mimeType: "image/png", caption: "the keypad", bytes: new Uint8Array([1]) },
+            { name: "how.mp3", kind: "audio", mimeType: "audio/mpeg", caption: "" },
+          ],
+        },
+        { title: "Old gate", body: "Was 1111.", attachments: [] },
+      ];
+    });
+    expect(asked).toEqual(["gate code"]);
+    expect(answer).toBe(
+      [
+        "Your notes matching \"gate code\" (2):",
+        "• Gate code",
+        "It's 4512, then #.",
+        "Attachments: keypad.png (image, the keypad), how.mp3 (audio)",
+        "• Old gate",
+        "Was 1111.",
+      ].join("\n"),
+    );
+  });
+
+  it("says when no note matches", async () => {
+    expect(await recall("Recall notes: passport", async () => [])).toBe('Your notes matching "passport": none.');
+  });
+
+  it.each(["note_recall: lunch menu", "recall notes lunch menu", "recall note: lunch menu", "Note recall: lunch menu"])(
+    "takes the cue however the owner words it: %s (Ticket #246)",
+    async (text) => {
+      const asked: string[] = [];
+      const answer = await recall(text, async (query) => {
+        asked.push(query);
+        return [{ title: "Lunch place", body: "Menu: [Luigi's](https://example.com/menu)", attachments: [] }];
+      });
+      expect(asked).toEqual(["lunch menu"]);
+      expect(answer).toBe(['Your notes matching "lunch menu" (1):', "• Lunch place", "Menu: [Luigi's](https://example.com/menu)"].join("\n"));
+    },
+  );
+
+  it("says it can't read notes when the Task wasn't given them", async () => {
+    expect(await recall("recall notes: passport")).toBe("I can't read your notes here.");
   });
 });

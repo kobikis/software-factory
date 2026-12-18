@@ -21,7 +21,19 @@ export interface SlackApi {
   updateMessage(update: SlackMessageUpdate): Promise<void>;
   /** Opens a modal in answer to a click; `triggerId` comes from the click and expires after 3 s. */
   openModal(modal: { readonly triggerId: string; readonly view: SlackModal }): Promise<void>;
+  /**
+   * A file shared on a message, by its id: its name, type and bytes, read
+   * with `files:read` (`files.info`, then its private download URL). A file
+   * Slack says is over `maxBytes` isn't downloaded. `missing_scope` means
+   * the app lacks files:read; any other error is Slack's code or the reason.
+   */
+  readFile(fileId: string, maxBytes: number): Promise<SlackFileRead>;
 }
+
+/** A file the bot read, or why it couldn't. */
+export type SlackFileRead =
+  | { readonly ok: true; readonly name: string; readonly mimeType: string; readonly bytes: Uint8Array }
+  | { readonly ok: false; readonly error: "missing_scope" | "too_large" | (string & {}) };
 
 /** Where a posted message is: the channel Slack put it in and its `ts`. */
 export interface PostedAt {
@@ -63,6 +75,28 @@ export function webClientSlackApi(client: WebClient): SlackApi {
     async openModal({ triggerId, view }) {
       await client.views.open({ trigger_id: triggerId, view });
     },
+    async readFile(fileId, maxBytes) {
+      let file: { name?: string; mimetype?: string; size?: number; url_private_download?: string } | undefined;
+      try {
+        file = (await client.files.info({ file: fileId })).file;
+      } catch (error) {
+        const code = (error as { data?: { error?: unknown } } | undefined)?.data?.error;
+        return { ok: false, error: typeof code === "string" ? code : "unreachable" };
+      }
+      if (file?.url_private_download === undefined) return { ok: false, error: "no_download" };
+      if ((file.size ?? 0) > maxBytes) return { ok: false, error: "too_large" };
+      // Slack's file URLs take the bot token in the Authorization header, never the URL.
+      let bytes: Uint8Array;
+      try {
+        const response = await fetch(file.url_private_download, { headers: { Authorization: `Bearer ${client.token ?? ""}` }, signal: AbortSignal.timeout(60_000) });
+        if (!response.ok) return { ok: false, error: `http_${response.status}` };
+        bytes = new Uint8Array(await response.arrayBuffer());
+      } catch {
+        return { ok: false, error: "unreachable" };
+      }
+      if (bytes.length > maxBytes) return { ok: false, error: "too_large" };
+      return { ok: true, name: file.name ?? fileId, mimeType: file.mimetype ?? "application/octet-stream", bytes };
+    },
   };
 }
 
@@ -101,5 +135,6 @@ export function withRichText(api: SlackApi): SlackApi {
     postMessage: (message) => send(message, (sent) => api.postMessage(sent)),
     updateMessage: (update) => send(update, (sent) => api.updateMessage(sent)),
     openModal: (modal) => api.openModal(modal),
+    readFile: (fileId, maxBytes) => api.readFile(fileId, maxBytes),
   };
 }
