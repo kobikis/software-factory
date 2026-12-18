@@ -29,7 +29,8 @@ export function AssistantTaskProgress({ task }: { task: AssistantTaskView }) {
   if (task.steps === undefined || task.steps.length === 0) return null;
   return (
     <details data-testid="assistant-steps" className="text-xs text-muted-foreground">
-      <summary className="cursor-pointer select-none">{assistantTaskStepsSummary(task)}</summary>
+      {/* py-1: a 24px target, apart from the "What it looked up" link just above (WCAG 2.2 target size). */}
+      <summary className="cursor-pointer py-1 select-none">{assistantTaskStepsSummary(task)}</summary>
       <ol className="mt-1 mb-0 flex list-decimal flex-col gap-0.5 pl-5">
         {task.steps.map((step, index) => (
           <li key={`${index}:${step.at}`}>{step.text}</li>
