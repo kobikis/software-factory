@@ -212,6 +212,12 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).toContain("never more often than daily");
     });
 
+    it("is told to write the owner's action items as <todo> lines, which the factory adds to their to-do list", async () => {
+      const prompt = (await optionsFor()).systemPrompt as string;
+      expect(prompt).toContain('<todo due="YYYY-MM-DD">what to do</todo>');
+      expect(prompt).toContain("at most 10 per answer");
+    });
+
     it("works in its own empty folder, with its own config, reaching Claude only through its Assistant gateway with the gateway's key in place of its API key", async () => {
       const options = await optionsFor();
 

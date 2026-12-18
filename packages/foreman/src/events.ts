@@ -12,6 +12,7 @@ import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
 import type { McpConnectionView } from "./mcp-connections.ts";
 import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
 import type { SkillVersion } from "./skill-library.ts";
+import type { TodoChangeKind, TodoView } from "./todos.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
@@ -51,6 +52,7 @@ export type ForemanEvent =
   | ScheduleChanged
   | ScheduleRan
   | ScheduleSkipped
+  | TodoChanged
   | AssistantMemoryChanged
   | AssistantActivityCleared
   | McpConnectionChanged
@@ -201,6 +203,21 @@ export interface ScheduleRan extends ScheduleEvent {
   readonly type: "ScheduleRan";
   readonly taskId: string;
   readonly late: boolean;
+}
+
+/**
+ * A to-do was added (by the owner, or from an Assistant answer), marked
+ * done, snoozed or deleted. `todo` is its view then; a deleted one is gone.
+ */
+export interface TodoChanged {
+  readonly type: "TodoChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly change: TodoChangeKind;
+  readonly todo: TodoView;
+  /** Who changed it; none when an Assistant answer added it. */
+  readonly from?: Surface;
+  readonly order?: undefined;
 }
 
 /** A schedule's skip check found nothing, so the run was skipped at no Cost: `reason` says what it looked for. */

@@ -1,3 +1,4 @@
+import { withFactoryLine } from "./assistant-factory-lines.ts";
 import { audioOnlyReply, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
@@ -99,6 +100,11 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
   serially(task: () => Promise<void>): Promise<void>;
+  /**
+   * Takes the to-dos out of a Task's answer and adds them to the owner's list
+   * (spec #263): the answer without them, and the factory line saying how many.
+   */
+  takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -142,9 +148,13 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         // Spend is real even when it is reported after the answer.
         await host.onCost(save({ ...task, cost: report.cost }), task.cost);
         return;
-      case "Answered":
-        if (task.status === "Working") await end(task, { status: "Done", result: report.result, ...skillsUsedOf(task, report.skillsUsed) });
+      case "Answered": {
+        if (task.status !== "Working") return;
+        const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        const lined = taken.line === undefined ? task : withFactoryLine(task, taken.line);
+        await end(lined, { status: "Done", result: taken.answer, ...skillsUsedOf(task, report.skillsUsed) });
         return;
+      }
       case "Failed":
         if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed) });
         return;

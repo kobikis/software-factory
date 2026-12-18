@@ -10,6 +10,9 @@ import {
   isSettledApproval,
   rejectionComment,
   scheduleWords,
+  isTodoList,
+  todoWords,
+  type TodoChange,
   SKILL_CHANGE_VERBS,
   type ScheduleChange,
   type ConversationMessage,
@@ -76,6 +79,7 @@ import {
   SLACK_FILES_SCOPE_MISSING,
 } from "./render.ts";
 import { type SlackApi, withRichText } from "./slack-api.ts";
+import { renderTodoAdded, renderTodoChanged, renderTodoChangeRefusal, renderTodoRefusal, renderTodos, TODO_ACTIONS } from "./render-todos.ts";
 
 export interface SlackSurfaceOptions {
   readonly foreman: SurfaceForeman;
@@ -707,6 +711,40 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     return true;
   }
 
+  /**
+   * `todo <text>` adds a to-do in the owner's words, with no model; `todos`
+   * lists the open ones with Done and Snooze buttons (spec #263). From a
+   * mention or a DM; replies go to `where`. False when the text is neither.
+   * The owner's alone: anyone else is refused, listing included.
+   */
+  async function onTodoCommand(text: string, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+    const listing = isTodoList(text);
+    const words = listing ? undefined : todoWords(text);
+    if (!listing && words === undefined) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    const place = { channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }) };
+    if (listing) {
+      await slack.postMessage({ ...place, ...renderTodos(foreman.todos(), foreman.todayForTodos()) });
+      return true;
+    }
+    const result = await foreman.execute({ type: "AddTodo", text: words!.text, ...(words!.due !== undefined && { due: words!.due }), from: "slack" });
+    const added = result.ok ? foreman.todos().find((todo) => todo.id === result.todoId) : undefined;
+    await slack.postMessage({ ...place, text: added !== undefined ? renderTodoAdded(added) : renderTodoRefusal(result.ok ? "" : result.error) });
+    return true;
+  }
+
+  /** A to-do's Done, Tomorrow or Next week button: the owner's decision, answered where the list is. */
+  async function onTodoButton(change: TodoChange, todoId: string, where: ReplyPlace): Promise<void> {
+    const result = await foreman.execute({ type: "ChangeTodo", todoId, change, from: "slack" });
+    if (where.channel === undefined) return;
+    const todo = result.ok ? foreman.todos().find((candidate) => candidate.id === todoId) : undefined;
+    await slack.postMessage({
+      channel: where.channel,
+      ...(where.threadTs !== undefined && { threadTs: where.threadTs }),
+      text: todo !== undefined ? renderTodoChanged(todo) : renderTodoChangeRefusal(result.ok ? "It's gone." : result.error),
+    });
+  }
+
   // Events render one at a time, in the order the Foreman emitted them, so the thread reads in order.
   let rendering: Promise<void> = Promise.resolve();
   const unsubscribe = foreman.subscribe((event) => {
@@ -739,6 +777,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         return;
       }
       if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
+      if (await onTodoCommand(text.replace(ASK, ""), where, event.user)) return;
       if (ASK.test(text) || parseChatNote(text, "Slack", now()) !== undefined) {
         if (await fromOwner(event.user, "assistant", where)) await toAssistant(text.replace(ASK, "").trim(), event.files ?? [], where);
         return;
@@ -804,6 +843,9 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }
+      if (direct && (await onTodoCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) {
+        return;
+      }
       if (!STATUS.test(said)) {
         // Anything else the owner says in an Order's thread answers its grilling.
         const order = orderInThread(event.channel, event.thread_ts);
@@ -851,6 +893,11 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     async onButtonClick(click) {
       // Every button decides an item, or opens a modal showing what one holds.
       if (!(await fromOwner(click.userId, "change", click))) return;
+      const todoChange = TODO_ACTIONS[click.actionId];
+      if (todoChange !== undefined) {
+        await onTodoButton(todoChange, click.value, click);
+        return;
+      }
       if (click.actionId === APPROVE_ACTION) {
         await decide("approve", click.value, click);
         return;
