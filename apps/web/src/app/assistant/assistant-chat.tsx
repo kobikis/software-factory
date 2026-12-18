@@ -268,6 +268,12 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
             <Markdown source={`Couldn't do that: ${task.failure}`} renderLink={webLink} compact />
           </div>
         )}
+        {task.factoryLines?.map((line, index) => (
+          // The factory's own lines under the answer (assistant-factory-lines.ts): text, never Markdown.
+          <p key={`${index}:${line}`} data-testid="assistant-factory-line" className="m-0 text-xs text-muted-foreground italic">
+            {line}
+          </p>
+        ))}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
