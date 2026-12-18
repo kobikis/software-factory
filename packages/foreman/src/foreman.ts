@@ -33,6 +33,7 @@ import type {
   CreateSchedule,
   ScheduleFromChat,
   ChangeSchedule,
+  EditSchedule,
   DeleteTrackedSeries,
   WatchFromChat,
   ChangeWatch,
@@ -3241,6 +3242,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.fromChat(command as ScheduleFromChat);
           case "ChangeSchedule":
             return schedules.change(command as ChangeSchedule);
+          case "EditSchedule":
+            return schedules.edit(command as EditSchedule);
           case "DeleteTrackedSeries":
             return schedules.deleteTracked(command as DeleteTrackedSeries);
           case "SaveAsSkill":

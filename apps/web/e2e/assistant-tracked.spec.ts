@@ -1,21 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
+import { nextMinute } from "./next-minute";
 
 // Tracked values on schedules (spec #261). Schedules run on the server's real
 // clock, so this test schedules a one-off run for the coming minute and waits
 // for it; the canned Assistant tracks a value on cue (`track: name = n unit`).
 // How values build up from run to run, and the change line, are unit-tested
 // on the fake clock.
-
-/** The next whole minute at least 15 s away, in this machine's time zone (the server's too). */
-function nextMinute(): { date: string; time: string } {
-  const at = new Date(Date.now() + 15_000);
-  at.setSeconds(0, 0);
-  at.setMinutes(at.getMinutes() + 1);
-  const two = (value: number) => String(value).padStart(2, "0");
-  return { date: `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`, time: `${two(at.getHours())}:${two(at.getMinutes())}` };
-}
 
 async function openAssistant(page: Page) {
   await page.goto("/assistant");
