@@ -1,5 +1,5 @@
 import type { types, webApi } from "@slack/bolt";
-import { richText } from "./rich-text.ts";
+import { richTextBlocks, TABLE_MAX_CHARACTERS, tableAsMonospace, tableCharacters, type TableBlock } from "./rich-text.ts";
 
 type WebClient = webApi.WebClient;
 
@@ -56,6 +56,9 @@ export interface SlackMessageUpdate {
   readonly blocks?: readonly SlackBlock[];
 }
 
+/** No link or media previews under the factory's messages: its links are references, not things to show. */
+const NO_PREVIEWS = { unfurl_links: false, unfurl_media: false } as const;
+
 /** The real Slack Web API, through Bolt's client. */
 export function webClientSlackApi(client: WebClient): SlackApi {
   return {
@@ -65,12 +68,15 @@ export function webClientSlackApi(client: WebClient): SlackApi {
         text,
         ...(threadTs !== undefined && { thread_ts: threadTs }),
         ...(blocks !== undefined && { blocks: [...blocks] }),
+        ...NO_PREVIEWS,
       });
       if (!result.ts) throw new Error(`Slack did not return a ts for a message to ${channel}`);
       return { channel: result.channel ?? channel, ts: result.ts };
     },
     async updateMessage({ channel, ts, text, blocks }) {
-      await client.chat.update({ channel, ts, text, ...(blocks !== undefined && { blocks: [...blocks] }) });
+      // Bolt's types leave the unfurl flags off chat.update; they go there too, so an edit adds no preview.
+      const update = { channel, ts, text, ...(blocks !== undefined && { blocks: [...blocks] }), ...NO_PREVIEWS };
+      await client.chat.update(update);
     },
     async openModal({ triggerId, view }) {
       await client.views.open({ trigger_id: triggerId, view });
@@ -110,23 +116,53 @@ function refusedBlocks(error: unknown): boolean {
 
 /** Blocks that are only words, so the text alone says all they do: no buttons lost without them. */
 function onlyWords(blocks: readonly SlackBlock[]): boolean {
-  return blocks.every((block) => block.type === "rich_text");
+  return blocks.every((block) => block.type === "rich_text" || block.type === "table");
+}
+
+/**
+ * A message's tables as Slack takes them: the first a table block while it
+ * fits in 10,000 characters, the rest (or all, when `tables` is false) as
+ * monospace columns.
+ */
+function fitTables(blocks: readonly SlackBlock[], tables: boolean): SlackBlock[] {
+  let tabled = !tables;
+  return blocks.map((block) => {
+    if (block.type !== "table") return block;
+    if (!tabled && tableCharacters(block as TableBlock) <= TABLE_MAX_CHARACTERS) {
+      tabled = true;
+      return block;
+    }
+    return tableAsMonospace(block as TableBlock);
+  });
 }
 
 /**
  * Posts every message as rich text, as Slack's own composer does: a message
- * with only `text` gets that text's rich text block, and keeps the text as
- * its notification and accessibility fallback. Should Slack refuse a
- * message's rich text (too long, say), the text alone is posted instead; a
+ * with only `text` gets that text's rich text blocks, a Markdown table among
+ * them as a table block, and keeps the text as its notification and
+ * accessibility fallback. Should Slack refuse a message's blocks (too long,
+ * say), a table in them is posted as monospace columns instead, and should
+ * it refuse those too, a message of words alone is posted as its text; a
  * message with buttons is never posted without them.
  */
 export function withRichText(api: SlackApi): SlackApi {
   async function send<T>(message: SlackMessage | SlackMessageUpdate, write: (message: SlackMessage & SlackMessageUpdate) => Promise<T>): Promise<T> {
-    const blocks = message.blocks ?? [richText(message.text)];
+    const blocks = fitTables(message.blocks ?? richTextBlocks(message.text), true);
+    const withBlocks = (sent: readonly SlackBlock[]) => write({ ...(message as SlackMessage & SlackMessageUpdate), blocks: sent });
     try {
-      return await write({ ...(message as SlackMessage & SlackMessageUpdate), blocks });
+      return await withBlocks(blocks);
     } catch (error) {
-      if (!refusedBlocks(error) || !onlyWords(blocks)) throw error;
+      if (!refusedBlocks(error)) throw error;
+      let refusal = error;
+      if (blocks.some((block) => block.type === "table")) {
+        try {
+          return await withBlocks(fitTables(blocks, false));
+        } catch (again) {
+          if (!refusedBlocks(again)) throw again;
+          refusal = again;
+        }
+      }
+      if (!onlyWords(blocks)) throw refusal;
       const { blocks: _refused, ...text } = message;
       return write(text as SlackMessage & SlackMessageUpdate);
     }
