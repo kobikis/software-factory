@@ -420,3 +420,154 @@ describe("managing schedules", () => {
     expect((schedule(foreman, id) as ScheduleView).status).toBe("Paused");
   });
 });
+
+describe("editing a schedule on the Assistant page (#269)", () => {
+  it("changes its text and rule in place, keeps its number, works its next run out again at once, and records the old values", async () => {
+    const { ports, foreman, events } = await factory();
+    const id = await fromForm(foreman, { skipIf: { kind: "unread-mail", from: "dana@example.com" }, sendTo: "slack" });
+    const before = schedule(foreman, id)!;
+
+    const edited = await foreman.execute({
+      type: "EditSchedule",
+      scheduleId: id,
+      text: "Summarise my unread mail",
+      rule: { kind: "weekly", days: ["sat"], time: "09:30" },
+      from: "ui",
+    });
+
+    expect(edited).toEqual({ ok: true, scheduleId: id });
+    // Thursday 07:00 now: the next Saturday 09:30 in Jerusalem.
+    expect(schedule(foreman, id)).toEqual({
+      id,
+      number: 1,
+      text: "Summarise my unread mail",
+      rule: { kind: "weekly", days: ["sat"], time: "09:30" },
+      timeZone: TZ,
+      from: "ui",
+      status: "Active",
+      createdAt: before.createdAt,
+      nextRunAt: "2026-12-05T07:30:00.000Z",
+    });
+    expect(events.at(-1)).toEqual({
+      type: "ScheduleChanged",
+      at: "2026-12-03T05:00:00.000Z",
+      schedule: schedule(foreman, id),
+      change: "edited",
+      before: { text: "What's on my calendar today?", rule: { kind: "daily", time: "08:00" }, skipIf: { kind: "unread-mail", from: "dana@example.com" }, sendTo: "slack" },
+    });
+
+    // The old 08:00 run is gone; the new one runs on Saturday.
+    await ports.clock.advance(HOUR);
+    expect(ports.assistant.tasks).toEqual([]);
+    await ports.clock.advance(2 * DAY + 1.5 * HOUR - 1);
+    expect(ports.assistant.tasks).toEqual([]);
+    await ports.clock.advance(1);
+    expect(ports.assistant.tasks).toEqual([{ taskId: expect.any(String), text: "Summarise my unread mail", tracked: [] }]);
+  });
+
+  it("keeps a schedule from Slack in its thread, paused if it was, with its tracked values and last run", async () => {
+    const { ports, foreman } = await factory();
+    const id = await fromChat(foreman, "every day at 8 fares");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: scheduleItem(foreman)!.id, decision: "approve", from: "slack" });
+    await ports.clock.advance(HOUR);
+    const { taskId } = ports.assistant.tasks[0]!;
+    await ports.assistant.answer(taskId, 'Cheapest: $612.\n<tracked name="TLV–BKK June" unit="$">612</tracked>');
+    await foreman.execute({ type: "ChangeSchedule", scheduleId: id, change: "pause", from: "ui" });
+    const before = schedule(foreman, id)!;
+    expect(before.tracked).toHaveLength(1);
+
+    const edited = await foreman.execute({ type: "EditSchedule", scheduleId: "#1", text: "fares, cheapest first", rule: { kind: "weekdays", time: "07:15" }, from: "ui" });
+
+    expect(edited).toEqual({ ok: true, scheduleId: id });
+    expect(schedule(foreman, id)).toEqual({ ...before, text: "fares, cheapest first", rule: { kind: "weekdays", time: "07:15" } });
+    expect(schedule(foreman, id)).not.toHaveProperty("nextRunAt");
+    await ports.clock.advance(3 * DAY);
+    expect(ports.assistant.tasks).toHaveLength(1);
+  });
+
+  it("clears the skip check and Send to when the form leaves them out", async () => {
+    const { foreman } = await factory();
+    const id = await fromForm(foreman, { skipIf: { kind: "unread-mail", matching: "invoice" }, sendTo: "telegram" });
+
+    await foreman.execute({ type: "EditSchedule", scheduleId: id, text: "x", rule: { kind: "daily", time: "08:00" }, from: "ui" });
+
+    expect(schedule(foreman, id)).not.toHaveProperty("skipIf");
+    expect(schedule(foreman, id)).not.toHaveProperty("sendTo");
+  });
+
+  it("refuses what CreateSchedule refuses, in its words, and leaves the schedule as it was", async () => {
+    const { foreman, events } = await factory();
+    const id = await fromForm(foreman);
+    const slack = await fromChat(foreman, "every day at 8 fares");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: scheduleItem(foreman)!.id, decision: "approve", from: "slack" });
+    const before = foreman.schedules();
+    const eventCount = events.length;
+    const edit = (fields: Record<string, unknown>) =>
+      foreman.execute({ type: "EditSchedule", scheduleId: id, text: "x", rule: { kind: "daily", time: "08:00" }, from: "ui", ...fields } as never);
+
+    await expect(edit({ text: "  " })).resolves.toEqual({ ok: false, error: "A schedule needs the Task's text." });
+    await expect(edit({ rule: { kind: "once", date: "2020-01-01", time: "08:00" } })).resolves.toEqual({ ok: false, error: "That time has already passed." });
+    await expect(edit({ sendTo: "email" })).resolves.toEqual({ ok: false, error: "A schedule sends its runs to Slack or Telegram, or only to the Assistant page." });
+    await expect(edit({ scheduleId: slack, sendTo: "telegram" })).resolves.toEqual({
+      ok: false,
+      error: "Only a schedule made on the Assistant page chooses where its runs go: one asked for in chat answers there.",
+    });
+    await expect(edit({ scheduleId: "nope" })).resolves.toEqual({ ok: false, error: "There is no such schedule." });
+
+    expect(foreman.schedules()).toEqual(before);
+    expect(events).toHaveLength(eventCount);
+  });
+
+  it("isn't offered on a schedule waiting for approval, or on a one-off that has run", async () => {
+    const { ports, foreman } = await factory();
+    const waiting = await fromChat(foreman, "every day at 9 summarise");
+    const once = await fromForm(foreman, { rule: { kind: "once", date: "2026-12-03", time: "08:00" } });
+    await ports.clock.advance(HOUR);
+    const edit = (scheduleId: string) => foreman.execute({ type: "EditSchedule", scheduleId, text: "x", rule: { kind: "daily", time: "08:00" }, from: "ui" });
+
+    await expect(edit(waiting)).resolves.toEqual({ ok: false, error: "That schedule waits for your approval in the Inbox." });
+    await expect(edit(once)).resolves.toEqual({ ok: false, error: "That schedule was a one-off, and it has run." });
+  });
+
+  it("comes only from the Assistant page: Slack and Telegram can't edit one", async () => {
+    const { foreman } = await factory();
+    const id = await fromForm(foreman);
+    const edit = (from: "slack" | "telegram") => foreman.execute({ type: "EditSchedule", scheduleId: id, text: "x", rule: { kind: "daily", time: "08:00" }, from });
+
+    await expect(edit("slack")).resolves.toEqual({ ok: false, error: "A schedule is edited on the Assistant page." });
+    await expect(edit("telegram")).resolves.toMatchObject({ ok: false });
+    expect(schedule(foreman, id)!.text).toBe("What's on my calendar today?");
+  });
+
+  it("is restored as edited after a restart", async () => {
+    const { ports, foreman } = await factory();
+    const id = await fromForm(foreman);
+    await foreman.execute({ type: "EditSchedule", scheduleId: id, text: "Edited", rule: { kind: "daily", time: "10:00" }, from: "ui" });
+
+    const restarted = await restart(ports, ports.clock.now());
+
+    expect(schedule(restarted.foreman, id)).toMatchObject({ number: 1, text: "Edited", rule: { kind: "daily", time: "10:00" }, nextRunAt: "2026-12-03T08:00:00.000Z" });
+    await restarted.ports.clock.advance(3 * HOUR - 1);
+    expect(restarted.ports.assistant.tasks).toEqual([]);
+    await restarted.ports.clock.advance(1);
+    expect(restarted.ports.assistant.tasks).toEqual([{ taskId: expect.any(String), text: "Edited", tracked: [] }]);
+  });
+
+  it("lets a run already in flight finish under the old settings", async () => {
+    const { ports, foreman } = await factory();
+    const id = await fromForm(foreman, { skipIf: { kind: "unread-mail", from: "dana@example.com" } });
+    let count: (() => void) | undefined;
+    ports.assistant.countUnreadMail = () => new Promise<number>((resolve) => (count = () => resolve(1)));
+
+    // The run's skip check is out at the Assistant while the owner edits.
+    const running = ports.clock.advance(HOUR);
+    while (count === undefined) await new Promise((resolve) => setImmediate(resolve));
+    await foreman.execute({ type: "EditSchedule", scheduleId: id, text: "New words", rule: { kind: "daily", time: "09:00" }, from: "ui", sendTo: "slack" });
+    count();
+    await running;
+
+    expect(ports.assistant.tasks.map((task) => task.text)).toEqual(["What's on my calendar today?"]);
+    expect(foreman.assistantTasks()[0]).not.toHaveProperty("sendTo");
+    expect(schedule(foreman, id)).toMatchObject({ text: "New words", nextRunAt: "2026-12-03T07:00:00.000Z", lastRun: { outcome: "Ran" } });
+  });
+});

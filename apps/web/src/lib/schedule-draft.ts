@@ -1,4 +1,4 @@
-import type { CreateSchedule, ScheduleRule, ScheduleSendTo, Weekday } from "@software-factory/foreman";
+import type { CreateSchedule, EditSchedule, ScheduleRule, ScheduleSendTo, ScheduleView, Weekday } from "@software-factory/foreman";
 
 /** What the Assistant page's Schedules form holds while the owner fills it in. */
 export interface ScheduleDraft {
@@ -60,4 +60,27 @@ export function scheduleCommand(draft: ScheduleDraft): CreateSchedule {
     ...(draft.sendTo !== "" && { sendTo: draft.sendTo }),
     from: "ui",
   };
+}
+
+/** The form filled in with a schedule's values, to edit it (#269); fields its rule doesn't use stay as a new form has them. */
+export function scheduleDraft(schedule: ScheduleView): ScheduleDraft {
+  const { rule } = schedule;
+  return {
+    ...EMPTY_SCHEDULE_DRAFT,
+    text: schedule.text,
+    repeat: rule.kind,
+    time: rule.time,
+    ...(rule.kind === "once" && { date: rule.date }),
+    ...(rule.kind === "weekly" && { days: rule.days }),
+    ...(rule.kind === "monthly" && { day: String(rule.day) }),
+    skipFrom: schedule.skipIf?.from ?? "",
+    skipMatching: schedule.skipIf?.matching ?? "",
+    sendTo: schedule.sendTo ?? "",
+  };
+}
+
+/** The edit the form sends for schedule `scheduleId`: the same fields as a new one, which replace the schedule's. */
+export function editScheduleCommand(scheduleId: string, draft: ScheduleDraft): EditSchedule {
+  const { type: _create, ...fields } = scheduleCommand(draft);
+  return { ...fields, type: "EditSchedule", scheduleId };
 }

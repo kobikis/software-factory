@@ -29,6 +29,7 @@ export type ForemanCommand =
   | CreateSchedule
   | ScheduleFromChat
   | ChangeSchedule
+  | EditSchedule
   | DeleteTrackedSeries
   | AddTodo
   | ChangeTodo
@@ -286,6 +287,26 @@ export interface ChangeSchedule {
 
 export type ScheduleChange = "pause" | "resume" | "delete";
 
+/**
+ * The owner edits a schedule on the Assistant page's form (#269): its text,
+ * rule, skip check and Send to are replaced in place, checked as
+ * CreateSchedule checks them. Its id, number, time zone, Surface, Slack
+ * thread, tracked values and last run stay, and a paused one stays paused.
+ * Only the UI sends it, for the owner: nothing the Assistant says or reads can.
+ */
+export interface EditSchedule {
+  readonly type: "EditSchedule";
+  /** The schedule's id, or its number as Surfaces show it ("3"). */
+  readonly scheduleId: string;
+  readonly text: string;
+  readonly rule: ScheduleRule;
+  /** Missing clears the skip check. */
+  readonly skipIf?: ScheduleSkipCheck;
+  /** Missing sends runs to where the schedule was made alone. */
+  readonly sendTo?: ScheduleSendTo;
+  readonly from: Surface;
+}
+
 /** The owner deletes one value a schedule tracks (spec #261), with all its points. */
 export interface DeleteTrackedSeries {
   readonly type: "DeleteTrackedSeries";
@@ -542,7 +563,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
         ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string; readonly queued?: true }
-          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule | DeleteTrackedSeries
+          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule | EditSchedule | DeleteTrackedSeries
             ? { readonly ok: true; readonly scheduleId: string }
           : C extends AddTodo | ChangeTodo
             ? { readonly ok: true; readonly todoId: string }

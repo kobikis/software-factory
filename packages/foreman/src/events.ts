@@ -8,7 +8,7 @@ import type { Settings } from "./settings.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantGitHubState } from "./ports/assistant.ts";
-import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
+import type { ScheduleChangeKind, ScheduleEditable, ScheduleView } from "./schedules.ts";
 import type { WatchChangeKind, WatchView } from "./watches.ts";
 import type { McpConnectionView } from "./mcp-connections.ts";
 import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
@@ -200,10 +200,15 @@ export interface ScheduleCreated extends ScheduleEvent {
   readonly type: "ScheduleCreated";
 }
 
-/** The owner approved, rejected, paused, resumed or deleted a schedule. A rejected or deleted one is gone. */
+/**
+ * The owner approved, rejected, paused, resumed, deleted or edited a
+ * schedule, or switched it to a Skill. A rejected or deleted one is gone.
+ */
 export interface ScheduleChanged extends ScheduleEvent {
   readonly type: "ScheduleChanged";
   readonly change: ScheduleChangeKind;
+  /** An edit's old values (#269); `schedule` holds the new ones. */
+  readonly before?: ScheduleEditable;
 }
 
 /** A schedule's run started its Assistant Task, `taskId`. `late` when the run was missed while the factory was off. */

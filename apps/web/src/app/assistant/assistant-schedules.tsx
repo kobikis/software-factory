@@ -1,6 +1,6 @@
 "use client";
 
-import type { ScheduleChange, ScheduleRule, ScheduleSendTo, ScheduleView, Weekday } from "@software-factory/foreman";
+import type { CommandResult, ScheduleChange, ScheduleRule, ScheduleSendTo, ScheduleView, Weekday } from "@software-factory/foreman";
 import { scheduleLastResult, scheduleNextRun, scheduleWhen, WEEKDAYS } from "@software-factory/foreman/client";
 import { CalendarClock, CircleAlert } from "lucide-react";
 import Link from "next/link";
@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { submitOnEnter } from "@/lib/field-submit";
 import { inboxItemHref } from "@/lib/inbox-href";
-import { EMPTY_SCHEDULE_DRAFT, scheduleCommand, type ScheduleDraft } from "@/lib/schedule-draft";
+import { EMPTY_SCHEDULE_DRAFT, editScheduleCommand, scheduleCommand, scheduleDraft, type ScheduleDraft } from "@/lib/schedule-draft";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 import { TrackedValues } from "./assistant-tracked";
@@ -49,8 +49,8 @@ const SELECT_CLASSES =
 
 /**
  * The owner's schedules: each with when it runs, its next run and its last
- * result, to pause, resume or delete; and the form to add one, active at
- * once. A schedule typed in the chat (`schedule every monday 8:00 …`) shows
+ * result, to edit, pause, resume or delete; and the form to add one, active
+ * at once. A schedule typed in the chat (`schedule every monday 8:00 …`) shows
  * here too, waiting for approval in the Inbox.
  */
 export function AssistantSchedules() {
@@ -83,7 +83,10 @@ export function AssistantSchedules() {
 
 function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleView; lastResult: string; approvalId: string | undefined }) {
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
   const name = `schedule #${schedule.number}`;
+  // Waiting for approval, or a one-off that ran, isn't edited (#269).
+  const editable = schedule.status === "Active" || schedule.status === "Paused";
   const change = (verb: ScheduleChange) => sendCommand({ type: "ChangeSchedule", scheduleId: schedule.id, change: verb, from: "ui" });
 
   return (
@@ -100,15 +103,35 @@ function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleV
         {schedule.from === "slack" && <span>· from Slack</span>}
         {schedule.sendTo !== undefined && <span>· {SEND_TO.find((option) => option.value === schedule.sendTo)?.shown}</span>}
       </span>
-      <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
-      <p className="m-0 text-xs text-muted-foreground">{scheduleWhen(schedule)}</p>
-      <Markdown source={`${scheduleNextRun(schedule)} · ${lastResult}`} renderLink={webLink} compact className="text-xs text-muted-foreground" />
+      {editing && editable ? (
+        <ScheduleForm
+          label={`Edit ${name}`}
+          initial={scheduleDraft(schedule)}
+          submitLabel="Save"
+          // One asked for in chat answers where it was asked: only the form's own schedules choose Send to.
+          offerSendTo={schedule.from === "ui"}
+          send={(draft) => sendCommand(editScheduleCommand(schedule.id, draft))}
+          onSaved={() => setEditing(false)}
+          onCancel={() => setEditing(false)}
+        />
+      ) : (
+        <>
+          <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
+          <p className="m-0 text-xs text-muted-foreground">{scheduleWhen(schedule)}</p>
+          <Markdown source={`${scheduleNextRun(schedule)} · ${lastResult}`} renderLink={webLink} compact className="text-xs text-muted-foreground" />
+        </>
+      )}
       <TrackedValues scheduleNumber={schedule.number} scheduleId={schedule.id} tracked={schedule.tracked} />
-      <div className="flex flex-wrap items-center gap-2 pt-1">
+      <div className={cn("flex flex-wrap items-center gap-2 pt-1", editing && editable && "hidden")}>
         {schedule.status === "Waiting" && (
           <Link href={approvalId ? inboxItemHref(approvalId) : "/inbox"} className="text-xs text-link underline underline-offset-2">
             Approve in the Inbox
           </Link>
+        )}
+        {editable && (
+          <Button size="xs" variant="outline" aria-label={`Edit ${name}`} onClick={() => setEditing(true)}>
+            Edit
+          </Button>
         )}
         {schedule.status === "Active" && (
           <Button size="xs" variant="outline" aria-label={`Pause ${name}`} onClick={() => void change("pause")}>
@@ -141,7 +164,45 @@ function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleV
 }
 
 function NewScheduleForm() {
-  const [draft, setDraft] = useState<ScheduleDraft>(EMPTY_SCHEDULE_DRAFT);
+  return (
+    <ScheduleForm
+      label="New schedule"
+      initial={EMPTY_SCHEDULE_DRAFT}
+      submitLabel="Add schedule"
+      offerSendTo
+      send={(draft) => sendCommand(scheduleCommand(draft))}
+      framed
+    />
+  );
+}
+
+/**
+ * The schedule form: New schedule's, and a schedule's own when it is edited
+ * (#269), filled in with its values. The Foreman checks every field; what it
+ * refuses shows here, and the schedule stays as it was.
+ */
+function ScheduleForm({
+  label,
+  initial,
+  submitLabel,
+  offerSendTo,
+  send,
+  onSaved,
+  onCancel,
+  framed = false,
+}: {
+  label: string;
+  initial: ScheduleDraft;
+  submitLabel: string;
+  offerSendTo: boolean;
+  send: (draft: ScheduleDraft) => Promise<CommandResult>;
+  /** After a save; without it the form starts again from `initial`. */
+  onSaved?: () => void;
+  onCancel?: () => void;
+  /** A card of its own, as New schedule is; an edit sits in its schedule's card. */
+  framed?: boolean;
+}) {
+  const [draft, setDraft] = useState<ScheduleDraft>(initial);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const edit = (change: Partial<ScheduleDraft>) => setDraft((current) => ({ ...current, ...change }));
@@ -152,17 +213,22 @@ function NewScheduleForm() {
     if (sending) return;
     setSending(true);
     setError(null);
-    const result = await sendCommand(scheduleCommand(draft));
-    if (result.ok) setDraft(EMPTY_SCHEDULE_DRAFT);
-    else setError(result.error);
+    const result = await send(draft);
     setSending(false);
+    if (!result.ok) setError(result.error);
+    else if (onSaved) onSaved();
+    else setDraft(initial);
   }
 
   const toggleDay = (day: Weekday, on: boolean) =>
     edit({ days: on ? WEEKDAYS.filter((candidate) => candidate === day || draft.days.includes(candidate)) : draft.days.filter((d) => d !== day) });
 
   return (
-    <form onSubmit={submit} aria-label="New schedule" className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-card px-3.5 py-3">
+    <form
+      onSubmit={submit}
+      aria-label={label}
+      className={cn("flex flex-col gap-2.5", framed && "rounded-xl border border-border-subtle bg-card px-3.5 py-3")}
+    >
       <Label>
         Task
         <Textarea
@@ -217,16 +283,18 @@ function NewScheduleForm() {
           <Input type="number" min={1} max={31} required value={draft.day} onChange={(e) => edit({ day: e.target.value })} />
         </Label>
       )}
-      <Label>
-        Send to
-        <select value={draft.sendTo} onChange={(e) => edit({ sendTo: e.target.value as ScheduleSendTo | "" })} className={SELECT_CLASSES}>
-          {SEND_TO.map((option) => (
-            <option key={option.value} value={option.value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      </Label>
+      {offerSendTo && (
+        <Label>
+          Send to
+          <select value={draft.sendTo} onChange={(e) => edit({ sendTo: e.target.value as ScheduleSendTo | "" })} className={SELECT_CLASSES}>
+            {SEND_TO.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </Label>
+      )}
       <Label>
         Only if there&apos;s unread mail from
         <Input value={draft.skipFrom} onChange={(e) => edit({ skipFrom: e.target.value })} placeholder="optional, e.g. dana@example.com" />
@@ -244,9 +312,16 @@ function NewScheduleForm() {
           {error}
         </p>
       )}
-      <Button type="submit" size="sm" disabled={sending} className="self-start">
-        Add schedule
-      </Button>
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={sending}>
+          {submitLabel}
+        </Button>
+        {onCancel && (
+          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
     </form>
   );
 }
