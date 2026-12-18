@@ -10,3 +10,7 @@ An Assistant note is made only by the owner: on the Assistant page's Notes tab, 
 ## Consequences
 
 Files attached to an ordinary chat message (not a `note`) are used in that Task only and then deleted, and memory keeps only their names. Anything worth keeping goes into a note, so there is one place files are kept and one set of rules for them.
+
+## Amendment (spec #273): the Assistant adds to the owner's lists
+
+A list is an Assistant note with items. The owner makes a list and changes it, but the Assistant may now add items to one, or make one, with `<list>` lines in its answer: its first write to a note, done by the factory. So an item it added no longer counts as the owner's words: it carries `by: "assistant"`, and a Task whose `note_recall` finds a list holding one is marked as having read external content. The rest of a list, and every other note, stays the owner's words, and an item becomes the owner's when they edit it. The Assistant still can't tick, remove or delete anything, nor change a value without the owner's Yes.

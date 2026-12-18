@@ -136,6 +136,8 @@ export interface RecalledNote {
   readonly title: string;
   readonly body: string;
   readonly attachments: readonly TaskAttachment[];
+  /** A list holding an item a Task added (spec #273): its words may come from untrusted content, so the Task that recalls it reads external content. Never shown to the model. */
+  readonly external?: true;
 }
 
 /** One line per Attachment, as the model reads them: its name, kind and caption. */

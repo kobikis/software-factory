@@ -1,4 +1,4 @@
-import { REMEMBER_BUTTONS, rememberProposalLine, type AssistantTaskView, type RememberProposalView } from "@software-factory/foreman";
+import { rememberButtons, rememberProposalLine, type AssistantTaskView, type RememberProposalView } from "@software-factory/foreman";
 import type { SlackBlock } from "./slack-api.ts";
 
 /** The action ids of a proposed fact's two buttons (spec #266, #260). */
@@ -15,7 +15,7 @@ export function rememberValue(taskId: string, proposalId: string): string {
 
 /** A button's value read back; undefined for one the Surface didn't make. */
 export function parseRememberValue(value: string): { readonly taskId: string; readonly proposalId: string } | undefined {
-  const match = /^([\w-]{1,100}):(r\d{1,2})$/.exec(value);
+  const match = /^([\w-]{1,100}):([rv]\d{1,2})$/.exec(value);
   return match === null ? undefined : { taskId: match[1]!, proposalId: match[2]! };
 }
 
@@ -33,6 +33,6 @@ export function renderRememberProposal(task: AssistantTaskView, proposal: Rememb
     ({ type: "button", action_id, value, text: { type: "plain_text", text }, ...(style && { style }) }) as const;
   return {
     text: escape(line),
-    blocks: [words, { type: "actions", block_id: `remember:${proposal.id}`, elements: [button(REMEMBER_YES_ACTION, REMEMBER_BUTTONS.yes, "primary"), button(REMEMBER_NO_ACTION, REMEMBER_BUTTONS.no)] }],
+    blocks: [words, { type: "actions", block_id: `remember:${proposal.id}`, elements: [button(REMEMBER_YES_ACTION, rememberButtons(proposal).yes, "primary"), button(REMEMBER_NO_ACTION, rememberButtons(proposal).no)] }],
   };
 }

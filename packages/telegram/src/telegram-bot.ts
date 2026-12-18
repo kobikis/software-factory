@@ -3,7 +3,12 @@ import {
   audioOnlyReply,
   factCommandReply,
   INBOX_OUTCOME_WORDS,
+  listCommandReply,
+  listDeleted,
+  listKept,
   parseChatNote,
+  parseListCommand,
+  rememberProposalLine,
   parseFactCommand,
   type ChatAttachment,
   isSettledApproval,
@@ -48,6 +53,7 @@ import {
   skillFitsTelegram,
   skillOfferKeyboard,
 } from "./skill-offers.ts";
+import { parseListData, renderList, renderListReply } from "./render-lists.ts";
 import { parseTodoData, renderTodoAdded, renderTodoChanged, renderTodoRefusal, renderTodos } from "./render-todos.ts";
 import {
   proposalKeyboard,
@@ -332,6 +338,13 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await send(chatId, await factCommandReply((request) => foreman.assistantFacts(request), facts), "a reply about the owner's facts");
       return;
     }
+    const listCommand = parseListCommand(text);
+    if (listCommand !== undefined) {
+      // The owner's lists, changed in the Assistant's zone with no Task (spec #273).
+      const reply = renderListReply(await listCommandReply(foreman.assistantLists, listCommand));
+      await send(chatId, reply.text, "a reply about the owner's lists", reply.keyboard);
+      return;
+    }
     if (await onSaveAsSkill(text, chatId, replyTo)) return;
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
     if (await onWatchCommand(text, chatId)) return;
@@ -531,7 +544,10 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const remembering = parseRememberData(press.data);
     if (remembering !== undefined) {
       const result = await foreman.execute({ type: "DecideRememberProposal", ...remembering, from: "telegram" });
-      await answer(!result.ok ? result.error : remembering.remember ? `Remembered${result.factNumber === undefined ? "" : ` as fact ${result.factNumber}`}.` : "Not remembered.");
+      const decided = foreman.assistantTasks().find((task) => task.id === remembering.taskId)?.rememberProposals?.find((proposal) => proposal.id === remembering.proposalId);
+      // A list's value change says what came of it (spec #273); a fact, which fact it became.
+      const said = decided?.change !== undefined ? rememberProposalLine(decided) : remembering.remember ? `Remembered${result.ok && result.factNumber !== undefined ? ` as fact ${result.factNumber}` : ""}.` : "Not remembered.";
+      await answer(!result.ok ? result.error : said);
       return;
     }
     const offered = parseSkillOfferData(press.data);
@@ -539,6 +555,11 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       const result = await foreman.execute({ type: "DecideSkillOffer", ...offered, from: "telegram" });
       const offer = foreman.assistantTasks().find((task) => task.id === offered.taskId)?.skillOffer;
       await answer(!result.ok ? result.error : offer === undefined ? "Done." : skillOfferLine(offer));
+      return;
+    }
+    const list = parseListData(press.data);
+    if (list !== undefined) {
+      await onListPress(list, press.message, answer);
       return;
     }
     const todo = parseTodoData(press.data);
@@ -560,6 +581,40 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       return;
     }
     await answer(item === undefined || !isProposal(item) ? "Done." : INBOX_OUTCOME_WORDS[item.kind][choice.decision === "approve" ? "Approved" : "Rejected"]);
+  }
+
+  /** A list's tick button, which ticks or unticks the item and redraws the list in place, or Delete / Keep under `list delete` (spec #273). */
+  async function onListPress(
+    press: NonNullable<ReturnType<typeof parseListData>>,
+    message: TelegramCallbackQuery["message"],
+    answer: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const edit = async (text: string, keyboard?: Parameters<TelegramBot["editMessageText"]>[3]) => {
+      if (message === undefined || stopped) return;
+      const edited = await bot.editMessageText(message.chat.id, message.message_id, text, keyboard);
+      if (!edited.ok) log(`Telegram didn't update a list's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
+    };
+    try {
+      if ("remove" in press) {
+        const list = (await foreman.assistantLists.all()).find((candidate) => candidate.id === press.listId);
+        if (list === undefined) {
+          await answer("That list is gone already.");
+          return;
+        }
+        const words = press.remove ? listDeleted(list.title) : listKept(list.title);
+        if (press.remove) await foreman.assistantLists.delete(list.id);
+        await answer(words);
+        await edit(words);
+        return;
+      }
+      const list = await foreman.assistantLists.change(press.listId, { type: "toggle", itemId: press.itemId });
+      const item = list.items.find((candidate) => candidate.id === press.itemId);
+      await answer(item !== undefined && "done" in item ? `${item.done ? "Ticked" : "Unticked"} ${item.text}.` : "Done.");
+      const shown = renderList(list);
+      await edit(shown.text, shown.keyboard);
+    } catch (error) {
+      await answer(reason(error));
+    }
   }
 
   async function onUpdate(update: TelegramUpdate): Promise<void> {

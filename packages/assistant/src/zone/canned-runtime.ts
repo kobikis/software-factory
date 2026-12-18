@@ -113,6 +113,30 @@ const SHOW_FACTS = /^\s*show my facts\s*$/i;
 const PROPOSE_REMEMBERING = /^\s*propose remembering\s*:\s*([\s\S]+)$/i;
 
 /**
+ * "add to lists: <name>: <item>, <key>: <value> | <name>: …" makes the canned Assistant end its answer with a
+ * `<list>` line for each item (spec #273, LIST_INSTRUCTIONS): the factory adds them, and proposes any changed value.
+ */
+const ADD_TO_LISTS = /^\s*add to lists\s*:\s*([\s\S]+)$/i;
+
+/** The `<list>` lines for "add to lists: …": each group's name before its first ": ", its items split on commas, a key before an item's first colon. */
+function cannedListLines(groups: string): string[] {
+  return groups.split("|").flatMap((group) => {
+    const colon = group.indexOf(": ");
+    if (colon === -1) return [];
+    const name = group.slice(0, colon).trim();
+    return group
+      .slice(colon + 2)
+      .split(",")
+      .flatMap((raw) => {
+        const item = raw.trim();
+        const at = item.indexOf(":");
+        if (item === "") return [];
+        return at === -1 ? [`<list name="${name}">${item}</list>`] : [`<list name="${name}" key="${item.slice(0, at).trim()}">${item.slice(at + 1).trim()}</list>`];
+      });
+  });
+}
+
+/**
  * The factory's request to draft a Skill (spec #264, the foreman's skill-drafts.ts): the canned Assistant
  * answers with one `<skill>` block, named as asked or from the request's words.
  */
@@ -323,6 +347,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
       const blocks = remembering[1]!.split("|").map((fact) => `<remember>${fact.trim()}</remember>`);
       return `Noted.\n${blocks.join("\n")}`;
     }
+    const addToLists = ADD_TO_LISTS.exec(text);
+    if (addToLists) return ["I've put those on your lists.", ...cannedListLines(addToLists[1]!)].join("\n");
     const orderStatus = ORDER_STATUS.exec(text);
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
     const recallNotes = RECALL_NOTES.exec(text);

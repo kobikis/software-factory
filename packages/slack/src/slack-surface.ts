@@ -4,7 +4,11 @@ import {
   CHAT_ATTACHMENTS_MAX_COUNT,
   chatAttachmentsProblem,
   factCommandReply,
+  listCommandReply,
+  listDeleted,
+  listKept,
   parseChatNote,
+  parseListCommand,
   parseFactCommand,
   type ChatAttachment,
   isAnswerItem,
@@ -98,7 +102,8 @@ import {
   SLACK_FILES_SCOPE_MISSING,
 } from "./render.ts";
 import { taskStatusMessages } from "./assistant-progress.ts";
-import { type SlackApi, withRichText } from "./slack-api.ts";
+import { type SlackApi, type SlackBlock, withRichText } from "./slack-api.ts";
+import { LIST_DELETE_NO_ACTION, LIST_DELETE_YES_ACTION, LIST_TICK_ACTION, parseListTickValue, renderList, renderListReply } from "./render-lists.ts";
 import { renderTodoAdded, renderTodoChanged, renderTodoChangeRefusal, renderTodoRefusal, renderTodos, TODO_ACTIONS } from "./render-todos.ts";
 
 export interface SlackSurfaceOptions {
@@ -186,6 +191,8 @@ export interface ButtonClick {
   /** Where the clicked message is. */
   readonly channel?: string | undefined;
   readonly threadTs?: string | undefined;
+  /** The clicked message's own `ts`, to update it in place. */
+  readonly messageTs?: string | undefined;
   /** Who clicked. */
   readonly userId?: string | undefined;
 }
@@ -760,6 +767,47 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   }
 
   /**
+   * `list …` and `lists` (spec #273): the owner's lists, changed in the
+   * Assistant's zone with no Task, answered for the owner only (by DM when
+   * asked in a channel: a list may hold phone numbers). False when the text
+   * is none of them.
+   */
+  async function onListCommand(text: string, direct: boolean, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+    const command = parseListCommand(text);
+    if (command === undefined) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    const reply = renderListReply(await listCommandReply(foreman.assistantLists, command, escapeMrkdwn));
+    if (direct) await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), ...reply });
+    else {
+      await slack.postMessage({ channel: userId!, ...reply });
+      await slack.postMessage({ channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }), text: ANSWERED_BY_DM });
+    }
+    return true;
+  }
+
+  /** A list's tick button, or Delete / Keep under `list delete`: the message it is on changes in place. */
+  async function onListClick(click: ButtonClick): Promise<void> {
+    const update = async (message: { text: string; blocks?: SlackBlock[] }) => {
+      if (click.channel !== undefined && click.messageTs !== undefined) await slack.updateMessage({ channel: click.channel, ts: click.messageTs, blocks: [], ...message });
+    };
+    try {
+      if (click.actionId === LIST_TICK_ACTION) {
+        const which = parseListTickValue(click.value);
+        if (which === undefined) throw new Error("That button isn't one of the factory's.");
+        await update(renderList(await foreman.assistantLists.change(which.listId, { type: "toggle", itemId: which.itemId })));
+        return;
+      }
+      const list = (await foreman.assistantLists.all()).find((candidate) => candidate.id === click.value);
+      if (list === undefined) throw new Error("That list is gone already.");
+      if (click.actionId === LIST_DELETE_YES_ACTION) await foreman.assistantLists.delete(list.id);
+      await update({ text: escapeMrkdwn(click.actionId === LIST_DELETE_YES_ACTION ? listDeleted(list.title) : listKept(list.title)) });
+    } catch (error) {
+      if (click.channel === undefined) return;
+      await slack.postMessage({ channel: click.channel, ...(click.threadTs !== undefined && { threadTs: click.threadTs }), text: escapeMrkdwn(error instanceof Error ? error.message : String(error)) });
+    }
+  }
+
+  /**
    * `save as skill [name]` (spec #264): a Task drafts a Skill from the
    * latest answer in this thread (under an answer posted on its own, the
    * latest of its conversation), or at a DM's top level the latest one in
@@ -992,6 +1040,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       }
       if (await onMemoryCommand(text, false, where, event.user)) return;
       if (await onFactCommand(text, false, where, event.user)) return;
+      // `ask list …` is for the Assistant.
+      if (await onListCommand(text, false, where, event.user)) return;
       if (await onSaveAsSkill(text, where, event.thread_ts !== undefined, event.user)) return;
       if (await onSkillsCommand(text, where, event.user)) return;
       if (ACTIVITY.test(text)) {
@@ -1063,6 +1113,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       // In a DM the owner reviews memory, schedules and the Skill Library without mentioning the factory.
       if (direct && (await onMemoryCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
       if (direct && files.length === 0 && (await onFactCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
+      if (direct && files.length === 0 && (await onListCommand(unescapeMrkdwn(said), true, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
       if (direct && (await onSaveAsSkill(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.thread_ts !== undefined, event.user))) return;
       if (direct && (await onSkillsCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
@@ -1127,6 +1178,10 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       }
       if (click.actionId === SKILL_OFFER_YES_ACTION || click.actionId === SKILL_OFFER_NO_ACTION) {
         await onSkillOfferClick(click);
+        return;
+      }
+      if (click.actionId === LIST_TICK_ACTION || click.actionId === LIST_DELETE_YES_ACTION || click.actionId === LIST_DELETE_NO_ACTION) {
+        await onListClick(click);
         return;
       }
       const todoChange = TODO_ACTIONS[click.actionId];

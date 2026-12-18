@@ -90,7 +90,7 @@ const ORDER_STATUS_TIMEOUT_MS = 15_000;
  * still goes through `lookups`, so the access log watches it as before.
  */
 function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
-  const { web, recall, searchedWeb, github, githubNotifications, callMcp } = lookups;
+  const { web, recall, recallNotes, searchedWeb, github, githubNotifications, callMcp } = lookups;
   const reading =
     <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
@@ -121,6 +121,14 @@ function readingExternal(lookups: Lookups, readExternal: () => void): Lookups {
       if (tasks.some((task) => task.external === true)) readExternal();
       return tasks;
     },
+    // A note is the owner's own words (ADR-0021), but a list item a Task added may have come from mail or a web page (spec #273).
+    ...(recallNotes !== undefined && {
+      async recallNotes(query: string) {
+        const notes = await recallNotes(query);
+        if (notes.some((note) => note.external === true)) readExternal();
+        return notes;
+      },
+    }),
     readExternal,
   };
 }
@@ -323,6 +331,12 @@ export function createAssistant({
           return send({ type: "NoteAnswered", requestId, note: await noteStore.detach(message.noteId, message.attachmentId) });
         case "DeleteNote":
           return send({ type: "NoteDeleted", requestId, deleted: await noteStore.delete(message.noteId) });
+        case "ListLists": {
+          const lists = await noteStore.lists();
+          return send({ type: "NotesListed", requestId, notes: lists, total: lists.length });
+        }
+        case "SaveList":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.saveList(message) });
         case "ReadNoteAttachment": {
           const { attachment, bytes } = await noteStore.readAttachment(message.noteId, message.attachmentId);
           return send({ type: "NoteAttachmentRead", requestId, attachment, data: Buffer.from(bytes).toString("base64") });

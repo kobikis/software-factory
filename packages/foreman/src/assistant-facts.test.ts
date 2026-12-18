@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createFakePorts } from "./fakes/index.ts";
 import { createForeman } from "./foreman.ts";
 import type { ForemanEvent } from "./events.ts";
-import { FACT_MAX_LENGTH, takeRememberProposals } from "./assistant-facts.ts";
+import { FACT_MAX_LENGTH, rememberButtons, rememberProposalLine, takeRememberProposals } from "./assistant-facts.ts";
 
 async function setup() {
   const ports = createFakePorts();
@@ -108,5 +108,65 @@ describe("taking `<remember>` blocks out of an answer", () => {
   it("keeps a fact of exactly the longest length", () => {
     const most = "y".repeat(FACT_MAX_LENGTH);
     expect(takeRememberProposals(`<remember>${most}</remember>`).proposals).toEqual([most]);
+  });
+});
+
+describe("items the Assistant adds to the owner's lists (`<list>`, spec #273)", () => {
+  it("are added by the factory, out of the answer, with a factory line per list", async () => {
+    const { answered, task, foreman } = await setup();
+    await foreman.assistantLists.add("groceries", [{ text: "milk" }], { changeValues: true });
+
+    const taskId = await answered('Added.\n<list name="groceries">eggs</list>\n<list name="groceries">bread</list>\n<list name="packing">passport</list>');
+
+    expect(task(taskId).result).toBe("Added.");
+    expect(task(taskId).factoryLines).toEqual(["Added 2 items to groceries.", "Added 1 item to packing."]);
+    expect((await foreman.assistantLists.all()).map((list) => [list.title, list.items.length])).toEqual([["groceries", 3], ["packing", 1]]);
+    expect(task(taskId).rememberProposals).toBeUndefined();
+  });
+
+  it("never change a value: a changed one waits for the owner's Yes, beside any fact proposed", async () => {
+    const { answered, task, foreman, events } = await setup();
+    await foreman.assistantLists.add("phones", [{ key: "bub", value: "1234" }], { changeValues: true });
+
+    const taskId = await answered('Found it.\n<remember>Bub moved</remember>\n<list name="phones" key="bub">0521112233</list>');
+
+    expect(task(taskId).factoryLines).toBeUndefined();
+    expect(task(taskId).rememberProposals).toEqual([
+      { id: "r1", text: "Bub moved", status: "Waiting" },
+      { id: "v1", text: "bub: 0521112233", status: "Waiting", change: { list: "phones", key: "bub", from: "1234", to: "0521112233" } },
+    ]);
+    expect(rememberProposalLine(task(taskId).rememberProposals![1]!)).toBe("Change bub from 1234 to 0521112233 in phones?");
+    expect(rememberButtons(task(taskId).rememberProposals![1]!)).toEqual({ yes: "Yes", no: "No" });
+    const value = async () => (await foreman.assistantLists.all())[0]!.items[0];
+    expect(await value()).toMatchObject({ value: "1234" });
+
+    expect(await foreman.execute({ type: "DecideRememberProposal", taskId, proposalId: "v1", remember: true, from: "telegram" })).toEqual({ ok: true });
+
+    expect(await value()).toMatchObject({ key: "bub", value: "0521112233" });
+    const decided = task(taskId).rememberProposals![1]!;
+    expect(decided.status).toBe("Remembered");
+    expect(rememberProposalLine(decided)).toBe("Changed bub from 1234 to 0521112233 in phones.");
+    expect(events.filter((event) => event.type === "AssistantRememberDecided")).toHaveLength(1);
+  });
+
+  it("keep the value on No", async () => {
+    const { answered, task, foreman } = await setup();
+    await foreman.assistantLists.add("phones", [{ key: "bub", value: "1234" }], { changeValues: true });
+    const taskId = await answered('<list name="phones" key="bub">0521112233</list>');
+
+    expect(await foreman.execute({ type: "DecideRememberProposal", taskId, proposalId: "v1", remember: false, from: "ui" })).toEqual({ ok: true });
+
+    expect((await foreman.assistantLists.all())[0]!.items[0]).toMatchObject({ value: "1234" });
+    expect(rememberProposalLine(task(taskId).rememberProposals![0]!)).toBe("Kept bub as 1234 in phones.");
+  });
+
+  it("say why they couldn't be added", async () => {
+    const { answered, task, ports } = await setup();
+    ports.assistant.notesFailure = "The Assistant's process stopped.";
+
+    const taskId = await answered('Sure.\n<list name="packing">passport</list>');
+
+    expect(task(taskId).result).toBe("Sure.");
+    expect(task(taskId).factoryLines).toEqual(["Couldn't add to packing: The Assistant's process stopped."]);
   });
 });

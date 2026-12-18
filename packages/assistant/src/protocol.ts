@@ -580,6 +580,50 @@ export interface AssistantNote {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly attachments: readonly NoteAttachment[];
+  /** Set on a list (spec #273): its items in the owner's order; its body is then empty. Missing on any other note. */
+  readonly items?: readonly ListItem[];
+}
+
+/** The most lists the owner can keep. Twin: LISTS_MAX and the rest in the foreman package's lists.ts. */
+export const LISTS_MAX = 50;
+/** The most items one list holds. */
+export const LIST_ITEMS_MAX = 200;
+/** The longest an item's text, or an entry's value, can be. */
+export const LIST_ITEM_MAX_LENGTH = 200;
+/** The longest an entry's key, or a list's name, can be. */
+export const LIST_KEY_MAX_LENGTH = 40;
+export const LIST_NAME_MAX_LENGTH = 40;
+
+/**
+ * One item of a list: plain text the owner ticks, or a `key: value` entry (a key once per list, whatever its case).
+ * `by: "assistant"` marks one a Task added: its words may come from mail or a web page, so recalling it marks a Task external.
+ */
+export type ListItem = ({ readonly id: string; readonly text: string; readonly done: boolean } | { readonly id: string; readonly key: string; readonly value: string }) & { readonly by?: "assistant" };
+
+const characters = (text: string) => [...text].length;
+/** A list's name, or a key, as the zone matches it: case and spacing aside. */
+export const listWords = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+
+/** Why a list can't be saved with this name and these items, or undefined when it can: which limit it hits. */
+export function listProblem(title: string, items: readonly ListItem[]): string | undefined {
+  if (title.trim() === "") return "A list needs a name.";
+  if (characters(title) > LIST_NAME_MAX_LENGTH) return `A list's name can be at most ${LIST_NAME_MAX_LENGTH} characters.`;
+  if (items.length > LIST_ITEMS_MAX) return `A list holds at most ${LIST_ITEMS_MAX} items (this one has ${items.length}).`;
+  const keys = new Set<string>();
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (ids.has(item.id)) return "Each item on a list needs its own id.";
+    ids.add(item.id);
+    if ("text" in item) {
+      if (characters(item.text) > LIST_ITEM_MAX_LENGTH) return `An item can be at most ${LIST_ITEM_MAX_LENGTH} characters (one has ${characters(item.text)}).`;
+      continue;
+    }
+    if (characters(item.key) > LIST_KEY_MAX_LENGTH) return `A key can be at most ${LIST_KEY_MAX_LENGTH} characters (one has ${characters(item.key)}).`;
+    if (characters(item.value) > LIST_ITEM_MAX_LENGTH) return `A value can be at most ${LIST_ITEM_MAX_LENGTH} characters (${item.key}'s has ${characters(item.value)}).`;
+    if (keys.has(listWords(item.key))) return `A key appears once in a list: ${item.key} is there twice.`;
+    keys.add(listWords(item.key));
+  }
+  return undefined;
 }
 /**
  * The owner works on their Assistant notes (ADR-0021: only the owner saves
@@ -596,7 +640,11 @@ export type NoteRequestMessage =
   | { readonly type: "AddNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly name: string; readonly mimeType: string; readonly data: string }
   | { readonly type: "RemoveNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string }
   | { readonly type: "DeleteNote"; readonly requestId: string; readonly noteId: string }
-  | { readonly type: "ReadNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string };
+  | { readonly type: "ReadNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string }
+  /** Every list (spec #273), oldest first, answered with NotesListed. */
+  | { readonly type: "ListLists"; readonly requestId: string }
+  /** Saves a list whole: a new one with no `noteId`, else that list's name and items; answered with NoteAnswered. */
+  | { readonly type: "SaveList"; readonly requestId: string; readonly noteId?: string; readonly title: string; readonly items: readonly ListItem[] };
 
 /** The longest step a Task reports: what it is doing, in one line. Twin: ASSISTANT_STEP_LIMIT in the foreman package's assistant-task-progress.ts. */
 export const TASK_STEP_LIMIT = 80;
@@ -795,7 +843,7 @@ export const isNoteRefusal = (error: unknown): error is NoteRefusal => error ins
 
 /** Whether a message is one of the owner's note requests. */
 /** Every note request's type, named one by one: the type checker refuses a new one left out. */
-const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true };
+const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true, ListLists: true, SaveList: true };
 export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => Object.hasOwn(NOTE_REQUEST_TYPES, message.type);
 
 const FACT_REQUEST_TYPES: Record<FactRequestMessage["type"], true> = { ListFacts: true, AddFact: true, UpdateFact: true, MoveFact: true, DeleteFact: true };
@@ -972,8 +1020,14 @@ function parseMemoryRequest({ type, requestId, search, limit, entryId, paused }:
 const isId = (value: unknown): value is string => typeof value === "string" && value !== "" && value.length <= 200;
 
 function parseNoteRequest(message: Record<string, unknown>): NoteRequestMessage | undefined {
-  const { type, requestId, search, limit, noteId, attachmentId, title, body, captions, name, mimeType, data } = message;
+  const { type, requestId, search, limit, noteId, attachmentId, title, body, captions, name, mimeType, data, items } = message;
   if (!isId(requestId)) return undefined;
+  if (type === "ListLists") return { type, requestId };
+  if (type === "SaveList") {
+    const listItems = listItemsOf(items);
+    if (typeof title !== "string" || listItems === undefined || (noteId !== undefined && !isId(noteId))) return undefined;
+    return { type, requestId, ...(noteId !== undefined && { noteId }), title, items: listItems };
+  }
   if (type === "ListNotes") {
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > NOTE_PAGE_LIMIT) return undefined;
     if (search !== undefined && typeof search !== "string") return undefined;
@@ -1002,6 +1056,22 @@ function parseNoteRequest(message: Record<string, unknown>): NoteRequestMessage 
   if (!isId(attachmentId)) return undefined;
   if (type === "RemoveNoteAttachment" || type === "ReadNoteAttachment") return { type, requestId, noteId, attachmentId };
   return undefined;
+}
+
+/** A list's items, field by field: each an id with plain text and whether it is ticked, or a key and its value; undefined when any isn't. */
+function listItemsOf(items: unknown): ListItem[] | undefined {
+  if (!Array.isArray(items)) return undefined;
+  const checked: ListItem[] = [];
+  for (const item of items as unknown[]) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { id, text, done, key, value, by } = item as Record<string, unknown>;
+    if (!isId(id) || (by !== undefined && by !== "assistant")) return undefined;
+    const added = by === "assistant" ? { by: "assistant" as const } : {};
+    if (typeof text === "string" && typeof done === "boolean" && key === undefined && value === undefined) checked.push({ id, text, done, ...added });
+    else if (typeof key === "string" && key.trim() !== "" && typeof value === "string" && text === undefined && done === undefined) checked.push({ id, key, value, ...added });
+    else return undefined;
+  }
+  return checked;
 }
 
 function parseFactRequest({ type, requestId, factId, text, to }: Record<string, unknown>): FactRequestMessage | undefined {

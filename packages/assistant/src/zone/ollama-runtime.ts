@@ -8,6 +8,7 @@ import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { trackedSystemPrompt } from "./tracked.ts";
 import { factsPrompt, REMEMBER_INSTRUCTIONS } from "./facts.ts";
+import { LIST_INSTRUCTIONS } from "./list-instructions.ts";
 import { TODO_INSTRUCTIONS } from "./todo-instructions.ts";
 import { imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { loopStop, stepOf } from "./task-steps.ts";
@@ -153,7 +154,7 @@ export class OllamaRuntime implements AssistantRuntime {
         role: "system",
         content: [SYSTEM_PROMPT, toolUse ? WITH_TOOLS : WITHOUT_TOOLS, toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "",
           toolUse ? GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"] : "",
-          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS, TODO_INSTRUCTIONS, REMEMBER_INSTRUCTIONS, trackedSystemPrompt(lookups?.tracked), factsPrompt(lookups?.facts)]
+          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS, TODO_INSTRUCTIONS, LIST_INSTRUCTIONS, REMEMBER_INSTRUCTIONS, trackedSystemPrompt(lookups?.tracked), factsPrompt(lookups?.facts)]
           .filter(Boolean)
           .join("\n"),
       },

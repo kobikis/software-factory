@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { attachmentRefusal, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type NoteAttachment } from "../protocol.ts";
+import { attachmentRefusal, LISTS_MAX, listProblem, listWords, NOTE_ATTACHMENT_TYPES, type AssistantNote, type AttachmentMimeType, type ListItem, type NoteAttachment } from "../protocol.ts";
 import { jsonlStore } from "./jsonl-store.ts";
 import { scoreWords, wordsOf } from "./memory.ts";
 import type { RecalledNote } from "./runtime.ts";
@@ -58,8 +58,17 @@ const noSuchNote = (noteId: string): never => { throw new Error(`There is no not
 const noSuchAttachment = (attachmentId: string) => new Error(`The note has no attachment ${attachmentId}.`);
 /** An attachment's file name as words: without its extension, `_`, `-` and `.` between words. */
 const nameWords = (name: string) => name.replace(/\.[^.]*$/, "").replace(/[_.-]+/g, " ");
-/** The text a note is matched by: its title, body, and every attachment's caption and file name. */
-const searchable = (note: AssistantNote) => [note.title, note.body, ...note.attachments.flatMap((attachment) => [attachment.caption, nameWords(attachment.name)])].join(" ");
+/** The text a note is matched by: its title, body, every attachment's caption and file name, and a list's items, keys and values. */
+const searchable = (note: AssistantNote) =>
+  [note.title, note.body, ...note.attachments.flatMap((attachment) => [attachment.caption, nameWords(attachment.name)]), ...(note.items ?? []).map((item) => ("text" in item ? item.text : `${item.key} ${item.value}`))].join(" ");
+
+/** A list as a recalled note's text: its entries as `key: value` lines, then its items, a ticked one marked done. */
+export function listText(items: readonly ListItem[]): string {
+  const entries = items.flatMap((item) => ("key" in item ? [`${item.key}: ${item.value}`] : []));
+  const plain = items.flatMap((item) => ("text" in item ? [`- [${item.done ? "x" : " "}] ${item.text}`] : []));
+  if (entries.length === 0 && plain.length === 0) return "(an empty list)";
+  return [...entries, ...plain].join("\n");
+}
 
 /** The notes matching the query's words in titles, bodies, captions and attachment names, best first, as `recall` does for memory. */
 export function matchNotes(notes: readonly AssistantNote[], query: string): AssistantNote[] {
@@ -76,9 +85,10 @@ export async function recallNotes(notes: AssistantNotes, query: string): Promise
   return Promise.all(
     matchNotes(await notes.all(), query)
       .slice(0, 5)
-      .map(async ({ id, title, body, attachments }) => ({
-        title,
-        body,
+      .map(async ({ id, title, body, attachments, items }) => ({
+        title: items === undefined ? title : `${title} (a list)`,
+        body: items === undefined ? body : listText(items),
+        ...(items?.some((item) => item.by === "assistant") && { external: true as const }),
         attachments: await Promise.all(
           attachments.map(async ({ id: attachmentId, name, kind, mimeType, caption }) => ({
             name,
@@ -162,6 +172,38 @@ export class FileAssistantNotes {
       if (!note.attachments.some((attachment) => attachment.id === attachmentId)) throw noSuchAttachment(attachmentId);
       await this.#removeFile(attachmentId);
       return { ...note, attachments: note.attachments.filter((attachment) => attachment.id !== attachmentId) };
+    });
+  }
+  /** Every list, oldest first. */
+  lists(): Promise<readonly AssistantNote[]> {
+    return this.#store.serially(async () => (await this.#readIndex()).filter((note) => note.items !== undefined));
+  }
+  /**
+   * Saves a list whole (spec #273): a new one with no `noteId` (at most 50, each
+   * name once whatever its case), else that list's name and items. Throws
+   * with the limit it hits.
+   */
+  saveList({ noteId, title, items }: { readonly noteId?: string | undefined; readonly title: string; readonly items: readonly ListItem[] }): Promise<AssistantNote> {
+    return this.#store.serially(async () => {
+      const name = title.trim();
+      const problem = listProblem(name, items);
+      if (problem !== undefined) throw new Error(problem);
+      const notes = await this.#readIndex();
+      const lists = notes.filter((note) => note.items !== undefined && note.id !== noteId);
+      const named = lists.find((note) => listWords(note.title) === listWords(name));
+      if (named !== undefined) throw new Error(`There's a list named ${named.title} already.`);
+      const at = this.#now().toISOString();
+      if (noteId === undefined) {
+        if (lists.length >= LISTS_MAX) throw new Error(`There are ${LISTS_MAX} lists already, the most there can be: delete one first.`);
+        const list: AssistantNote = { id: crypto.randomUUID(), title: name, body: "", createdAt: at, updatedAt: at, attachments: [], items };
+        await this.#writeIndex([...notes, list]);
+        return list;
+      }
+      const before = this.#find(notes, noteId);
+      if (before.items === undefined) throw new Error(`${before.title || "That note"} isn't a list.`);
+      const list = { ...before, title: name, items, updatedAt: at };
+      await this.#writeIndex(notes.map((note) => (note.id === noteId ? list : note)));
+      return list;
     });
   }
   delete(noteId: string): Promise<boolean> {

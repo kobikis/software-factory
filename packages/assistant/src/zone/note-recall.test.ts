@@ -89,6 +89,30 @@ describe("note_recall", () => {
     expect(JSON.parse(captionAnswers[0]!)).toEqual([{ title: "Garden", body: "Water on Sundays.", attachments: [{ name: "gate.png", kind: "image", caption: "The side gate, painted green" }] }]);
   });
 
+  it("finds a list by a key or an item, and reads it as its entries and items (spec #273)", async () => {
+    const notes = notesClock();
+    await notes.saveList({ title: "phones", items: [{ id: "a", key: "bub", value: "0521112233" }, { id: "b", key: "dana", value: "0549998877" }] });
+    await notes.saveList({ title: "packing", items: [{ id: "c", text: "passport", done: false }, { id: "d", text: "charger", done: true }] });
+    const { runtime, answers } = callingTools(["note_recall", { query: "bub" }], ["note_recall", { query: "packing" }]);
+    await taskWith(runtime, notes);
+    expect(JSON.parse(answers[0]!)).toEqual([{ title: "phones (a list)", body: "bub: 0521112233\ndana: 0549998877", attachments: [] }]);
+    expect(JSON.parse(answers[1]!)).toEqual([{ title: "packing (a list)", body: "- [ ] passport\n- [x] charger", attachments: [] }]);
+  });
+
+  it("marks the Task external when a list it recalls holds an item a Task added, never telling the model so (spec #273)", async () => {
+    const owners = notesClock();
+    await owners.saveList({ title: "phones", items: [{ id: "a", key: "bub", value: "0521112233" }] });
+    const { runtime: own, answers: ownAnswers } = callingTools(["note_recall", { query: "bub" }]);
+    expect((await taskWith(own, owners)).external).toBe(false);
+    expect(ownAnswers[0]).not.toContain("external");
+
+    const added = notesClock();
+    await added.saveList({ title: "phones", items: [{ id: "a", key: "bub", value: "0521112233" }, { id: "b", key: "dana", value: "054", by: "assistant" }] });
+    const { runtime, answers } = callingTools(["note_recall", { query: "bub" }]);
+    expect((await taskWith(runtime, added)).external).toBe(true);
+    expect(JSON.parse(answers[0]!)).toEqual([{ title: "phones (a list)", body: "bub: 0521112233\ndana: 054", attachments: [] }]);
+  });
+
   it("finds a note whose only words are in an attachment's file name", async () => {
     const notes = notesClock();
     const form = await notes.create({ title: "", body: "" });
