@@ -70,6 +70,9 @@ const WEEKDAY_WORDS: readonly (readonly string[])[] = [
 ];
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] as const;
 const WEEKDAY = WEEKDAY_WORDS.flat().join("|");
+/** Short names that are words too ("in the sun"): a day only after "on", "by" or "due". */
+const ALSO_WORDS = ["sun", "sat", "wed"];
+const BARE_WEEKDAY = WEEKDAY_WORDS.flat().filter((word) => !ALSO_WORDS.includes(word)).join("|");
 const MONTH = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
 const DAY_OF_MONTH = "(\\d{1,2})(?:st|nd|rd|th)?";
 /** A day and month, either way round: "25 dec", "dec 25th". */
@@ -77,10 +80,11 @@ const DAY_AND_MONTH = new RegExp(`^(?:${DAY_OF_MONTH}\\s+(${MONTH})|(${MONTH})\\
 /**
  * The day words a `todo` may end with, after at least one other word: today,
  * tomorrow, a weekday or next week (each optionally after "on", "by" or
- * "due"), or "due" and a date ("2026-12-25", "25 dec", "dec 25").
+ * "due"; "sun", "sat" and "wed" only after one), or "due" and a date
+ * ("2026-12-25", "25 dec", "dec 25").
  */
 const TRAILING_DAY = new RegExp(
-  `^(.*?\\S)\\s+(?:(?:(?:on|by|due)\\s+)?(today|tomorrow|${WEEKDAY}|next\\s+week)|due\\s+(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTH})|(?:${MONTH})\\s+\\d{1,2}(?:st|nd|rd|th)?))\\s*\\.?$`,
+  `^(.*?\\S)\\s+(?:(?:on|by|due)\\s+(today|tomorrow|${WEEKDAY}|next\\s+week)|(today|tomorrow|${BARE_WEEKDAY}|next\\s+week)|due\\s+(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTH})|(?:${MONTH})\\s+\\d{1,2}(?:st|nd|rd|th)?))\\s*\\.?$`,
   "is",
 );
 const DAY_MS = 24 * 3_600_000;
@@ -119,11 +123,12 @@ export function dueDay(words: string, today: string): string | undefined {
 /**
  * The owner's `todo <text>` in chat (any Surface): the words after `todo`,
  * with day words at the end taken as when it's due (#270): "today",
- * "tomorrow", a weekday, "next week" (each may follow "on", "by" or "due"),
- * or "due" and a date ("due 2026-12-25", "due 25 dec"). Only when a word is
- * left before them, so `todo friday` is the to-do "friday". `due` is those
- * words, lower case, for the Foreman to read as a day in the owner's time
- * zone (`dueDay`). Undefined when the message isn't one. `todos` (the list) isn't one.
+ * "tomorrow", a weekday, "next week" (each may follow "on", "by" or "due";
+ * "sun", "sat" and "wed" must, being words too), or "due" and a date
+ * ("due 2026-12-25", "due 25 dec"). Only when a word is left before them, so
+ * `todo friday` is the to-do "friday". `due` is those words, lower case, for
+ * the Foreman to read as a day in the owner's time zone (`dueDay`).
+ * Undefined when the message isn't one. `todos` (the list) isn't one.
  */
 export function todoWords(message: string): { readonly text: string; readonly due?: string } | undefined {
   const match = /^\s*\/?todo(?:@\w+)?(?:[\s:,-]+([\s\S]*))?$/i.exec(message);
@@ -132,7 +137,7 @@ export function todoWords(message: string): { readonly text: string; readonly du
   const when = TRAILING_DAY.exec(words);
   // "todo by friday" leaves no words of its own before the day.
   if (when === null || /^(?:on|by|due)$/i.test(when[1]!)) return { text: words };
-  const due = (when[2] ?? when[3]!).replace(/\s+/g, " ").replace(/(\d)(?:st|nd|rd|th)\b/i, "$1").toLowerCase();
+  const due = (when[2] ?? when[3] ?? when[4]!).replace(/\s+/g, " ").replace(/(\d)(?:st|nd|rd|th)\b/i, "$1").toLowerCase();
   return { text: when[1]!.trim(), due };
 }
 

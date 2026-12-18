@@ -90,6 +90,17 @@ describe("the owner's todo words", () => {
     expect(todoWords("todo buy a gift due 25 decembers")).toEqual({ text: "buy a gift due 25 decembers" });
   });
 
+  it("reads sun, sat and wed, which are words too, as days only after on, by or due", () => {
+    expect(todoWords("todo put the laundry out in the sun")).toEqual({ text: "put the laundry out in the sun" });
+    expect(todoWords("todo see where the cat sat")).toEqual({ text: "see where the cat sat" });
+    expect(todoWords("todo send a card to the newly wed")).toEqual({ text: "send a card to the newly wed" });
+    expect(todoWords("todo call mum on sun")).toEqual({ text: "call mum", due: "sun" });
+    expect(todoWords("todo finish the deck by Sat")).toEqual({ text: "finish the deck", due: "sat" });
+    expect(todoWords("todo pay the plumber due wed")).toEqual({ text: "pay the plumber", due: "wed" });
+    expect(todoWords("todo call mum Sunday")).toEqual({ text: "call mum", due: "sunday" });
+    expect(todoWords("todo call mum fri")).toEqual({ text: "call mum", due: "fri" });
+  });
+
   it("isn't fooled by other words that start the same", () => {
     expect(todoWords("todos")).toBeUndefined();
     expect(todoWords("todoist sync")).toBeUndefined();
