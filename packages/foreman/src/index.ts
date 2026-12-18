@@ -3,6 +3,15 @@ export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
 export { withFactoryLine } from "./assistant-factory-lines.ts";
+export {
+  ASSISTANT_LOOKUP_CAP,
+  ASSISTANT_STEP_LIMIT,
+  assistantChecklistCount,
+  assistantTaskStatusLine,
+  assistantTaskStepsSummary,
+  STOPPED_LOOKING_LINE,
+  taskDurationText,
+} from "./assistant-task-progress.ts";
 export { CHAT_NOTE_TITLE_MAX_LENGTH, parseChatNote } from "./chat-notes.ts";
 export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 export {

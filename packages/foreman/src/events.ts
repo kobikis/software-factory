@@ -42,6 +42,7 @@ export type ForemanEvent =
   | TargetRepoAdded
   | SettingsChanged
   | AssistantTaskStarted
+  | AssistantTaskProgressed
   | AssistantTaskFinished
   | AssistantTaskFailed
   | AssistantApprovalChanged
@@ -278,6 +279,15 @@ interface AssistantTaskEvent {
 /** The owner gave the Assistant a Task, and it is working on it. */
 export interface AssistantTaskStarted extends AssistantTaskEvent {
   readonly type: "AssistantTaskStarted";
+}
+
+/**
+ * The Task did something new as it works: `task.steps` ends with its latest
+ * step, or `task.checklist` changed. At most one every few seconds per Task
+ * (assistant-task-progress.ts); the Task keeps every step in between.
+ */
+export interface AssistantTaskProgressed extends AssistantTaskEvent {
+  readonly type: "AssistantTaskProgressed";
 }
 
 /** The Assistant answered: `task.result`. */

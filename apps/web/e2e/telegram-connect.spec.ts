@@ -180,7 +180,8 @@ test("the owner's message is an Assistant Task, answered in the chat", async ({ 
   await say(api, OWNER, "What's on my calendar today?");
 
   await expect.poll(async () => (await chat(api, OWNER.id)).slice(-2)).toEqual([
-    "Asked the Assistant. It's working on it.",
+    // The "working on it" message ends saying how long the Task took; the answer is its own message.
+    expect.stringMatching(/^Done in \d+s$/),
     expect.stringMatching(/^Assistant: /),
   ]);
 });

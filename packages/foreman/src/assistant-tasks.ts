@@ -1,13 +1,14 @@
-import { withFactoryLine } from "./assistant-factory-lines.ts";
 import { audioOnlyReply, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
+import { withFactoryLine } from "./assistant-factory-lines.ts";
+import { ASSISTANT_PROGRESS_EVENT_MS, STOPPED_LOOKING_LINE, withProgress } from "./assistant-task-progress.ts";
 import type { CommandResult, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { ScheduleSendTo } from "./schedules.ts";
 import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
-import type { AssistantTaskMcpConnection } from "./ports/assistant.ts";
+import type { AssistantChecklistItem, AssistantTaskMcpConnection } from "./ports/assistant.ts";
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import { errorText } from "./text.ts";
@@ -55,10 +56,34 @@ export interface AssistantTaskView {
    */
   readonly skillsUsed?: readonly SkillVersion[];
   /**
+   * The MCP connections whose On tools the Assistant was refused in this
+   * Task because it had read private data (ADR-0017, #257), each once: every
+   * Surface adds a line under the answer saying each was skipped, and where
+   * to allow it (`mcpSkippedText`). Missing when none was.
+   */
+  readonly skippedConnections?: readonly string[];
+  /**
+   * What it did as it worked, its latest ASSISTANT_STEPS_KEPT steps, oldest
+   * first (assistant-task-progress.ts): each a tool's name and arguments in
+   * one line, never what it found. Missing until it reports one.
+   */
+  readonly steps?: readonly AssistantTaskStep[];
+  /** How many steps it reported in all, kept ones or not. */
+  readonly stepCount?: number;
+  /** The checklist it keeps on a long job, as it last stood. Missing when it kept none. */
+  readonly checklist?: readonly AssistantChecklistItem[];
+  /**
    * Lines the factory wrote under the answer, oldest first, in its own words
    * (assistant-factory-lines.ts): never the model's. Missing when there are none.
    */
   readonly factoryLines?: readonly string[];
+}
+
+/** One step of a Task's work: when the factory heard of it, and what it was, in one line. */
+export interface AssistantTaskStep {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly text: string;
 }
 
 /**
@@ -74,6 +99,17 @@ function skillsUsedOf(task: AssistantTaskView, named: unknown): Pick<AssistantTa
     if (skill !== undefined && !used.includes(skill)) used.push(skill);
   }
   return used.length > 0 ? { skillsUsed: used } : {};
+}
+
+/**
+ * The connections the Assistant says it was refused after a private read.
+ * What it says crosses from another trust zone, so only names of the
+ * connections the Task was given count, each once.
+ */
+function skippedOf(given: ReadonlySet<string> | undefined, named: unknown): Pick<AssistantTaskView, "skippedConnections"> {
+  if (!Array.isArray(named) || given === undefined) return {};
+  const skipped = [...new Set(named.filter((name): name is string => typeof name === "string" && given.has(name)))];
+  return skipped.length > 0 ? { skippedConnections: skipped } : {};
 }
 
 /** A Task's Skills as read from the Skill Library, or why they couldn't be. */
@@ -124,6 +160,10 @@ function isSlackThread(value: unknown): value is SlackThread {
  */
 export function createAssistantTasks(host: AssistantTasksHost) {
   const tasks = new Map<string, AssistantTaskView>();
+  /** When each working Task's last AssistantTaskProgressed went out, in ms, so there is at most one every ASSISTANT_PROGRESS_EVENT_MS. */
+  const progressedAt = new Map<string, number>();
+  /** The names of the MCP connections each working Task was given. */
+  const givenConnections = new Map<string, ReadonlySet<string>>();
   const approvals = createAssistantApprovals({ ...host, task: (taskId) => tasks.get(taskId), saveTask: save });
 
   function save<T extends AssistantTaskView>(task: T): T {
@@ -131,8 +171,12 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     return task;
   }
 
-  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed">) {
-    const ended = save({ ...task, ...change, endedAt: host.now() });
+  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections">, stoppedLooking = false) {
+    progressedAt.delete(task.id);
+    givenConnections.delete(task.id);
+    const changed = { ...task, ...change, endedAt: host.now() };
+    // The factory's own line under the answer when the Task made all its lookups.
+    const ended = save(stoppedLooking && changed.status === "Done" ? withFactoryLine(changed, STOPPED_LOOKING_LINE) : changed);
     await host.emit({
       type: ended.status === "Done" ? "AssistantTaskFinished" : "AssistantTaskFailed",
       at: ended.endedAt!,
@@ -148,15 +192,35 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         // Spend is real even when it is reported after the answer.
         await host.onCost(save({ ...task, cost: report.cost }), task.cost);
         return;
+      case "Progressed": {
+        if (task.status !== "Working") return;
+        const at = host.now();
+        const progressed = withProgress(task, report, at);
+        if (progressed === undefined) return;
+        save(progressed);
+        // Every step is kept; the event goes out at most once every few seconds, with the Task as it stands.
+        const last = progressedAt.get(task.id);
+        const ms = Date.parse(at);
+        if (last !== undefined && ms - last < ASSISTANT_PROGRESS_EVENT_MS) return;
+        progressedAt.set(task.id, ms);
+        await host.emit({ type: "AssistantTaskProgressed", at, task: progressed });
+        return;
+      }
       case "Answered": {
         if (task.status !== "Working") return;
+        // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
         const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
-        const lined = taken.line === undefined ? task : withFactoryLine(task, taken.line);
-        await end(lined, { status: "Done", result: taken.answer, ...skillsUsedOf(task, report.skillsUsed) });
+        await end(
+          taken.line === undefined ? task : withFactoryLine(task, taken.line),
+          { status: "Done", result: taken.answer, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
+          report.stoppedLooking === true,
+        );
         return;
       }
       case "Failed":
-        if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed) });
+        if (task.status === "Working") {
+          await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) });
+        }
         return;
       case "ActionProposed":
       case "OrderSuggested":
@@ -180,6 +244,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       return task.id;
     }
     const mcp = host.mcpTools();
+    givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(
         { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }) },

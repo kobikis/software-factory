@@ -150,7 +150,9 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
   });
 
   it("don't close on the connection's own answers, nor on public reads (a web page, a web search)", async () => {
-    const { decisions } = await task([NOTES_CALL, NOTES_CALL, ["mcp__assistant__web_fetch", { url: "https://example.com/" }], ["WebSearch", { query: "plans" }], NOTES_CALL], [NOTES]);
+    // The third call asks for other words: a third call with the same arguments is refused as going round in circles.
+    const again = ["mcp__assistant__notes__search_notes", { query: "more plans" }] as const;
+    const { decisions } = await task([NOTES_CALL, NOTES_CALL, ["mcp__assistant__web_fetch", { url: "https://example.com/" }], ["WebSearch", { query: "plans" }], again], [NOTES]);
 
     expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "allow", "allow", "allow", "allow"]);
   });
@@ -170,9 +172,9 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
       .mockRejectedValueOnce(new NotConnectedError("The Assistant gateway isn't running."))
       .mockResolvedValueOnce({ isError: true, content: [{ type: "text", text: "No such ticket." }] })
       .mockResolvedValue({ isError: false, content: [{ type: "text", text: "Found it." }] });
-    const lookup = ["mcp__assistant__tickets__lookup_ticket", { id: "T-1" }] as const;
+    const lookup = (id: string) => ["mcp__assistant__tickets__lookup_ticket", { id }] as const;
 
-    const { decisions } = await task([lookup, lookup, lookup, NOTES_CALL], [NOTES, TICKETS], { caller });
+    const { decisions } = await task([lookup("T-1"), lookup("T-2"), lookup("T-3"), NOTES_CALL], [NOTES, TICKETS], { caller });
 
     expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "allow", "allow", "allow"]);
   });
