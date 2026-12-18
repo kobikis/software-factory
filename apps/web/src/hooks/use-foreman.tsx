@@ -188,7 +188,7 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
   if (event.type === "SandboxImageChanged") change.sandboxImageChanged = event;
   if (event.type === "DrainChanged") change.drain = event.drain;
-  if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped") {
+  if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped" || event.type === "ScheduleTracked") {
     const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
     change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);
   }

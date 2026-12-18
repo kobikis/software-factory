@@ -44,7 +44,27 @@ export interface StartTaskMessage {
   readonly mcp?: readonly TaskMcpConnection[];
   /** Files the owner sent with the message (GLOSSARY: Attachment). The zone checks them, and deletes them when the Task ends. */
   readonly attachments?: readonly ChatAttachment[];
+  /**
+   * Set on a schedule's run only (spec #261), empty when the schedule tracks
+   * nothing yet: the values it tracks, each with its latest points. The model
+   * is told how to add values only then.
+   */
+  readonly tracked?: readonly TaskTrackedSeries[];
 }
+
+/**
+ * One value a schedule tracks, as its next run gets it: the name and unit an
+ * earlier run gave it, and its latest points, oldest first. Twin:
+ * TrackedSeries in the Foreman's tracked-values.ts.
+ */
+export interface TaskTrackedSeries {
+  readonly name: string;
+  readonly unit?: string;
+  readonly points: readonly { readonly date: string; readonly value: number }[];
+}
+
+/** How much of a schedule's tracked values a run takes: a mirror of the Foreman's TRACKED_LIMITS, which a test holds the same. */
+export const TASK_TRACKED_LIMITS = { name: 60, unit: 10, points: 14, series: 20 } as const;
 /** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
 export interface ChatAttachment {
   readonly name: string;
@@ -670,11 +690,15 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills, mcp, attachments } = message as Record<string, unknown>;
+  const { skills, mcp, attachments, tracked } = message as Record<string, unknown>;
   const connections = parseTaskMcp(mcp);
   const files = parseChatAttachments(attachments);
   if (files === undefined) return undefined;
-  const withMcp = { ...(connections.length > 0 && { mcp: connections }), ...(files.length > 0 && { attachments: files }) };
+  const withMcp = {
+    ...(connections.length > 0 && { mcp: connections }),
+    ...(files.length > 0 && { attachments: files }),
+    ...(Array.isArray(tracked) && { tracked: parseTaskTracked(tracked) }),
+  };
   if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
@@ -703,6 +727,24 @@ function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, un
  * have named, each tool a definition whose combined name the model takes,
  * with a switch a Task knows. Anything else is dropped, never offered.
  */
+/** A scheduled run's tracked values: only well-formed series and points count, within TASK_TRACKED_LIMITS. */
+function parseTaskTracked(value: readonly unknown[]): TaskTrackedSeries[] {
+  const taken: TaskTrackedSeries[] = [];
+  for (const entry of value) {
+    if (taken.length >= TASK_TRACKED_LIMITS.series) break;
+    const { name, unit, points } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (typeof name !== "string" || name.trim() === "" || name.length > TASK_TRACKED_LIMITS.name || /[\u0000-\u001f<>]/.test(name)) continue;
+    if (unit !== undefined && (typeof unit !== "string" || unit.length > TASK_TRACKED_LIMITS.unit || /[\u0000-\u001f<>]/.test(unit))) continue;
+    if (taken.some((known) => known.name === name)) continue;
+    const kept = (Array.isArray(points) ? (points as unknown[]) : []).flatMap((point) => {
+      const { date, value } = (typeof point === "object" && point !== null ? point : {}) as Record<string, unknown>;
+      return typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) && typeof value === "number" && Number.isFinite(value) ? [{ date, value }] : [];
+    });
+    taken.push({ name, ...(typeof unit === "string" && unit !== "" && { unit }), points: kept.slice(-TASK_TRACKED_LIMITS.points) });
+  }
+  return taken;
+}
+
 function parseTaskMcp(value: unknown): TaskMcpConnection[] {
   if (!Array.isArray(value)) return [];
   const taken: TaskMcpConnection[] = [];

@@ -27,6 +27,7 @@ import type {
   CreateSchedule,
   ScheduleFromChat,
   ChangeSchedule,
+  DeleteTrackedSeries,
   StartOrder,
   UpdateSettings,
   Drain,
@@ -976,6 +977,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
+    // A scheduled run's tracked values, kept on its schedule (spec #261).
+    takeTracked: (task, answer) => schedules.track(task, answer),
     skills: () => skills.deliver("assistant"),
     mcpTools: () => mcpConnections.taskTools(),
     now,
@@ -3181,6 +3184,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.fromChat(command as ScheduleFromChat);
           case "ChangeSchedule":
             return schedules.change(command as ChangeSchedule);
+          case "DeleteTrackedSeries":
+            return schedules.deleteTracked(command as DeleteTrackedSeries);
           case "ClearAssistantActivity":
             if (!isSurface((command as ClearAssistantActivity).from)) {
               return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };

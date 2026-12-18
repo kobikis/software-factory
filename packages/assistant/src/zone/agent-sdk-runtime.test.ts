@@ -8,6 +8,7 @@ import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./a
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
 import { FileAssistantNotes, recallNotes } from "./notes.ts";
 import { claudeTranscripts, type Lookups, type TaskAttachment } from "./runtime.ts";
+import { TRACKED_INSTRUCTIONS } from "./tracked.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
 
@@ -210,6 +211,17 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).toContain("You can't run on a timer, check back later or make a schedule yourself, but the owner can schedule a Task");
       expect(prompt).toContain("`schedule every day at 9 check the price of …`");
       expect(prompt).toContain("never more often than daily");
+    });
+
+    it("is told how to track values, and the schedule's earlier values, on a schedule's run only (spec #261)", async () => {
+      const scheduled = runtime();
+      const series = [{ name: "TLV–BKK June", unit: "$", points: [{ date: "2026-12-16", value: 650 }] }];
+      await scheduled.instance.research("fares", () => {}, { ...LOOKUPS, tracked: series });
+      const prompt = scheduled.calls[0]!.options.systemPrompt as string;
+      expect(prompt).toContain(TRACKED_INSTRUCTIONS);
+      expect(prompt).toContain("- TLV–BKK June ($): 2026-12-16 650");
+
+      expect((await optionsFor()).systemPrompt as string).not.toContain("<tracked");
     });
 
     it("works in its own empty folder, with its own config, reaching Claude only through its Assistant gateway with the gateway's key in place of its API key", async () => {

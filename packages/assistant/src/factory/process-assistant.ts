@@ -463,6 +463,8 @@ export class ProcessAssistant implements AssistantPort {
       ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
       // The owner's files for this Task only: the Assistant deletes them when it ends.
       ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
+      // A schedule's run: the values it tracks so far, even none (spec #261).
+      ...(request.tracked !== undefined && { tracked: request.tracked }),
     });
   }
 

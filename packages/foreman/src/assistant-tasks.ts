@@ -11,6 +11,7 @@ import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
 import type { AssistantChecklistItem, AssistantTaskMcpConnection } from "./ports/assistant.ts";
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
+import type { TrackedSeries } from "./tracked-values.ts";
 import { errorText } from "./text.ts";
 
 export type AssistantTaskStatus = "Working" | "Done" | "Failed";
@@ -123,6 +124,8 @@ export interface ScheduledTaskRequest {
   readonly sendTo?: ScheduleSendTo;
   readonly scheduleId: string;
   readonly late: boolean;
+  /** What the schedule tracks so far, as the run is given it (spec #261). */
+  readonly tracked?: readonly TrackedSeries[];
 }
 
 /** What Assistant Tasks need from the Foreman that hosts them. */
@@ -136,6 +139,12 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
   serially(task: () => Promise<void>): Promise<void>;
+  /**
+   * Takes the tracked values out of a scheduled run's answer and keeps them
+   * on its schedule (spec #261): the answer without them, and the factory's
+   * Tracked line for each series that got a value.
+   */
+  takeTracked?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly lines: readonly string[] }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -201,15 +210,16 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         await host.emit({ type: "AssistantTaskProgressed", at, task: progressed });
         return;
       }
-      case "Answered":
-        if (task.status === "Working") {
-          await end(
-            task,
-            { status: "Done", result: report.result, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
-            report.stoppedLooking === true,
-          );
-        }
+      case "Answered": {
+        if (task.status !== "Working") return;
+        const tracked = (await host.takeTracked?.(task, report.result)) ?? { answer: report.result, lines: [] };
+        await end(
+          tracked.lines.reduce(withFactoryLine, task),
+          { status: "Done", result: tracked.answer, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
+          report.stoppedLooking === true,
+        );
         return;
+      }
       case "Failed":
         if (task.status === "Working") {
           await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) });
@@ -226,7 +236,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Hands the Assistant a checked Task, with its Skills (read already, or read
    * now), and tells every Surface. Returns the Task's id.
    */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatAttachment[] = []): Promise<string> {
+  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatAttachment[] = [], tracked?: readonly TrackedSeries[]): Promise<string> {
     const skills = read ?? (await readSkills());
     const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
     const names = files.length > 0 ? { attachments: files.map(({ name }) => name) } : {};
@@ -240,7 +250,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }) },
+        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }), ...(tracked && { tracked }) },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {
@@ -295,14 +305,19 @@ export function createAssistantTasks(host: AssistantTasksHost) {
      * scheduled it; it is never read as a command.
      */
     startScheduled(request: ScheduledTaskRequest): Promise<string> {
-      return begin({
-        text: request.text,
-        from: request.from,
-        ...(request.slackThread && { slackThread: request.slackThread }),
-        ...(request.sendTo && { sendTo: request.sendTo }),
-        scheduleId: request.scheduleId,
-        ...(request.late && { late: true as const }),
-      });
+      return begin(
+        {
+          text: request.text,
+          from: request.from,
+          ...(request.slackThread && { slackThread: request.slackThread }),
+          ...(request.sendTo && { sendTo: request.sendTo }),
+          scheduleId: request.scheduleId,
+          ...(request.late && { late: true as const }),
+        },
+        undefined,
+        [],
+        request.tracked ?? [],
+      );
     },
     /** Every Assistant Task, oldest first. */
     tasks(): readonly AssistantTaskView[] {

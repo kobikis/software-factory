@@ -22,9 +22,11 @@ import {
   type TaskMcpConnection,
   type TaskMcpSwitch,
   type TaskSkills,
+  type TaskTrackedSeries,
 } from "../protocol.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
+import { trackedSystemPrompt } from "./tracked.ts";
 import { privateReads } from "./private-reads.ts";
 import { claudeConfigDir, imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { CHECKLIST_TOOL, checklistOf, loopStop, stepOf } from "./task-steps.ts";
@@ -473,11 +475,12 @@ export class AgentSdkRuntime implements AssistantRuntime {
     ask?: McpAskTools,
     closed?: (toolName: string) => string | undefined,
     stop: ReturnType<typeof loopStop> = loopStop(),
+    tracked?: readonly TaskTrackedSeries[],
   ): Options {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${tracked === undefined ? "" : `\n${trackedSystemPrompt(tracked)}`}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
       tools: [...RESEARCH_TOOLS, ...PLANNING_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",
@@ -547,7 +550,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
       const mcp = offered.length === 0 ? undefined : lookups?.mcpTools;
       const ask = mcp === undefined || reads === undefined ? undefined : mcpAskTools(reads.lookups);
       const stop = loopStop(lookups?.stoppedLooking);
-      for await (const message of query({ prompt: firstTurn(text, attachments), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed, stop) })) {
+      for await (const message of query({ prompt: firstTurn(text, attachments), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed, stop, lookups?.tracked) })) {
         if (message.type === "result") result = message;
         searches.see(message);
         seeSkillLoads(message, lookups);

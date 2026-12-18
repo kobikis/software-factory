@@ -67,7 +67,8 @@ describe("schedules made on the Assistant page", () => {
     await ports.clock.advance(HOUR - 1);
     expect(ports.assistant.tasks).toEqual([]);
     await ports.clock.advance(1);
-    expect(ports.assistant.tasks).toEqual([{ taskId: expect.any(String), text: "What's on my calendar today?" }]);
+    // A run is told what the schedule tracks so far (spec #261): nothing yet.
+    expect(ports.assistant.tasks).toEqual([{ taskId: expect.any(String), text: "What's on my calendar today?", tracked: [] }]);
 
     await ports.clock.advance(2 * DAY);
     expect(ports.assistant.tasks).toHaveLength(3);

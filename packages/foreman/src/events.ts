@@ -52,6 +52,7 @@ export type ForemanEvent =
   | ScheduleChanged
   | ScheduleRan
   | ScheduleSkipped
+  | ScheduleTracked
   | AssistantMemoryChanged
   | AssistantActivityCleared
   | McpConnectionChanged
@@ -202,6 +203,17 @@ export interface ScheduleRan extends ScheduleEvent {
   readonly type: "ScheduleRan";
   readonly taskId: string;
   readonly late: boolean;
+}
+
+/**
+ * A schedule's tracked values changed (spec #261): a run's answer added a
+ * point to the series `names`, or the owner deleted one. `schedule` carries
+ * them all as they stand.
+ */
+export interface ScheduleTracked extends ScheduleEvent {
+  readonly type: "ScheduleTracked";
+  readonly change: "recorded" | "deleted";
+  readonly names: readonly string[];
 }
 
 /** A schedule's skip check found nothing, so the run was skipped at no Cost: `reason` says what it looked for. */

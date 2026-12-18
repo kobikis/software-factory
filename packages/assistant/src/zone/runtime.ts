@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskProgress, TaskSkills } from "../protocol.ts";
+import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskProgress, TaskSkills, TaskTrackedSeries } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -92,6 +92,13 @@ export interface Lookups {
    * factory adds a line under the answer saying it was skipped (#257).
    */
   readonly skippedMcp?: ((connection: string) => void) | undefined;
+  /**
+   * Set on a schedule's run only (spec #261), empty when it tracks nothing
+   * yet: the values the schedule tracks, with their latest points. Not a
+   * lookup: the runtime adds TRACKED_INSTRUCTIONS and `trackedPrompt` to the
+   * system prompt (tracked.ts). Without it, neither.
+   */
+  readonly tracked?: readonly TaskTrackedSeries[] | undefined;
 }
 
 /**

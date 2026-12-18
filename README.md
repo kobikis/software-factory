@@ -202,6 +202,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 
 - **Digest:** every weekday at 08:00 it sends a summary of your day; every 30 minutes it checks for anything urgent.
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
+- **Tracked values:** a schedule that follows numbers (a fare, a rate, a count) keeps them. Each run's numbers are stored with the day, the next run gets the last 14 of each, so "since yesterday" comes from data, and the factory writes the change under the answer itself: "Tracked: TLV–BKK June $612 (−$38 since 17 Dec)". The schedule on the Assistant page shows each as a small chart with its values, and you can delete one there.
 - **Progress:** while it works you see what it's doing ("Reading Gmail (search_threads)"): a live line on the Assistant page, and in Slack and Telegram its "working on it" message changes in place until it says "Done in 2m 05s". On a long job it keeps a checklist ("2 of 5 done"). If it goes round in circles, it's stopped: the same lookup a third time is refused, and after 40 lookups it answers with what it has.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.

@@ -18,6 +18,7 @@ import { inboxItemHref } from "@/lib/inbox-href";
 import { EMPTY_SCHEDULE_DRAFT, scheduleCommand, type ScheduleDraft } from "@/lib/schedule-draft";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
+import { TrackedValues } from "./assistant-tracked";
 
 const REPEATS: readonly { readonly value: ScheduleRule["kind"]; readonly label: string }[] = [
   { value: "once", label: "Once" },
@@ -102,6 +103,7 @@ function ScheduleRow({ schedule, lastResult, approvalId }: { schedule: ScheduleV
       <p className="m-0 leading-relaxed whitespace-pre-wrap">{schedule.text}</p>
       <p className="m-0 text-xs text-muted-foreground">{scheduleWhen(schedule)}</p>
       <Markdown source={`${scheduleNextRun(schedule)} · ${lastResult}`} renderLink={webLink} compact className="text-xs text-muted-foreground" />
+      <TrackedValues scheduleNumber={schedule.number} scheduleId={schedule.id} tracked={schedule.tracked} />
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {schedule.status === "Waiting" && (
           <Link href={approvalId ? inboxItemHref(approvalId) : "/inbox"} className="text-xs text-link underline underline-offset-2">

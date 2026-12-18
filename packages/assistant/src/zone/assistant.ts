@@ -373,6 +373,8 @@ export function createAssistant({
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose, skippedMcp: (connection: string) => void skipped.add(connection) }),
+          // A schedule's run: the values it tracks so far (spec #261).
+          ...(task.tracked !== undefined && { tracked: task.tracked }),
           // What it is doing as it works: names and arguments only, never what it found.
           progressed: (progress: TaskProgress) => send({ type: "Progressed", taskId: task.taskId, ...progress }),
           stoppedLooking: () => {

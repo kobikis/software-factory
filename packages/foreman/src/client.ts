@@ -171,6 +171,7 @@ export {
   scheduleWords,
 } from "./schedule-rules.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
+export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";

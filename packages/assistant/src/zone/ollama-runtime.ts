@@ -5,6 +5,7 @@ import { lookupsWhere, type AssistantConnectorState, type TaskCost } from "../pr
 import { GITHUB_NOTIFICATIONS_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./agent-sdk-runtime.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
+import { trackedSystemPrompt } from "./tracked.ts";
 import { imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { loopStop, stepOf } from "./task-steps.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
@@ -148,7 +149,7 @@ export class OllamaRuntime implements AssistantRuntime {
         role: "system",
         content: [SYSTEM_PROMPT, toolUse ? WITH_TOOLS : WITHOUT_TOOLS, toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "",
           toolUse ? GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"] : "",
-          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
+          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS, trackedSystemPrompt(lookups?.tracked)]
           .filter(Boolean)
           .join("\n"),
       },

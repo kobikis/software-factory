@@ -54,6 +54,19 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     expect(info.cwd).toBe(join(dataDir, "workspace"));
   });
 
+  it("hands a schedule's run its tracked values, which the canned Assistant reads back (spec #261)", async () => {
+    const { instance } = assistant({}, mode);
+    const { reports, onReport } = collect();
+    const tracked = [{ name: "TLV–BKK June", unit: "$", points: [{ date: "2026-12-16", value: 650 }] }];
+
+    await instance.startTask({ taskId: "t1", text: "track: TLV–BKK June = 612 $", tracked }, onReport);
+
+    await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
+    const { result } = reports.at(-1) as { result: string };
+    expect(result).toContain("- TLV–BKK June ($): 2026-12-16 650");
+    expect(result).toContain('<tracked name="TLV–BKK June" unit="$">612</tracked>');
+  });
+
   it("hands a chat message's image and audio to the runtime, and keeps neither once the Task ends", async () => {
     const { instance, dataDir } = assistant({}, mode);
     const { reports, onReport } = collect();

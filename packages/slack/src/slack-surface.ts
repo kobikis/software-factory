@@ -392,6 +392,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       case "ScheduleChanged":
       case "ScheduleRan":
       case "ScheduleSkipped":
+      // A run's tracked values reach Slack as the Tracked lines under its answer.
+      case "ScheduleTracked":
       // Forgetting and pausing are answered where the owner asked.
       case "AssistantMemoryChanged":
         // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.

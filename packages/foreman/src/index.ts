@@ -46,6 +46,8 @@ export {
 } from "./schedule-rules.ts";
 export type * from "./schedule-rules.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
+export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
+export type * from "./tracked-values.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export {

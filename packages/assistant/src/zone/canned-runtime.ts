@@ -8,6 +8,7 @@ import type { AssistantRuntime, Lookups, RecalledNote, TaskAttachment } from "./
 import { suggestedRepos } from "./outbound.ts";
 import { privateReads } from "./private-reads.ts";
 import { mcpResultText } from "./tools.ts";
+import { trackedSeriesLine } from "./tracked.ts";
 
 /** What each canned Task costs. */
 export const CANNED_TASK_COST: TaskCost = {
@@ -90,6 +91,13 @@ const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
  * "recall note", "note recall" or the tool's own name `note_recall` work too, and the colon may be left out.
  */
 const RECALL_NOTES = /^\s*(?:recall notes?|note[_ ]recall)(?:\s*:\s*|\s+|$)([\s\S]*)$/i;
+
+/**
+ * "track: <name> = <number> [unit]; …" makes the canned Assistant track those values, as the model would on a
+ * schedule's run (spec #261): it says which earlier values it was given, and ends with a `<tracked>` line for each.
+ */
+const TRACK = /^\s*track:\s*([\s\S]+)$/i;
+const TRACKED_VALUE = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(?:\s+(\S+))?$/;
 
 /** One recalled note: its title, its text, and each attachment's name (with its kind and caption). */
 function noteText({ title, body, attachments }: RecalledNote): string {
@@ -241,7 +249,25 @@ export class CannedResearchRuntime implements AssistantRuntime {
     return `${answer}\nAttachments received: ${received.join(", ")}.`;
   }
 
+  /** The earlier values it was given, and a `<tracked>` line for each value in the cue. */
+  #track(lookups: Lookups | undefined, values: string): string {
+    const given = lookups?.tracked ?? [];
+    const lines = values.split(";").flatMap((value) => {
+      const [, name, number, unit] = TRACKED_VALUE.exec(value.trim()) ?? [];
+      if (name === undefined || number === undefined) return [];
+      return [`<tracked name="${name}"${unit === undefined ? "" : ` unit="${unit}"`}>${number}</tracked>`];
+    });
+    return [
+      "Canned tracked values: the canned Assistant looks nothing up.",
+      given.length === 0 ? "Earlier values I was given: none." : "Earlier values I was given:",
+      ...given.map(trackedSeriesLine),
+      ...lines,
+    ].join("\n");
+  }
+
   async #answer(text: string, lookups: Lookups | undefined): Promise<string> {
+    const track = TRACK.exec(text);
+    if (track) return this.#track(lookups, track[1]!);
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
     const orderStatus = ORDER_STATUS.exec(text);
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);

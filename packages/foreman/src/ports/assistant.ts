@@ -1,3 +1,4 @@
+import type { TrackedSeries } from "../tracked-values.ts";
 import type { ChatAttachment } from "../chat-attachments.ts";
 import type { Cost } from "./agent-runner.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
@@ -423,6 +424,13 @@ export interface AssistantTaskRequest {
   readonly mcp?: readonly AssistantTaskMcpConnection[];
   /** Files the owner sent with the message, for this Task only: the Assistant deletes them when it ends. Missing when there are none. */
   readonly attachments?: readonly ChatAttachment[];
+  /**
+   * Set on a schedule's run only (spec #261), empty when it tracks nothing
+   * yet: each value the schedule tracks, with its last TRACKED_LIMITS.inPrompt
+   * points, so "since yesterday" comes from data. The Assistant is told how to
+   * add values only when this is set. Twin: TaskTrackedSeries in the assistant package's protocol.ts.
+   */
+  readonly tracked?: readonly TrackedSeries[];
 }
 
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */

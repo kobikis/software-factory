@@ -4,6 +4,7 @@ import { startGateway } from "../gateway/gateway.ts";
 import type { TaskCost } from "../protocol.ts";
 import { localModelFetch, OllamaRuntime, type OllamaRuntimeConfig } from "./ollama-runtime.ts";
 import type { Lookups, TaskAttachment } from "./runtime.ts";
+import { TRACKED_INSTRUCTIONS } from "./tracked.ts";
 
 const KEY = "gateway-key-local-0123456789";
 const PRIVATE_SUBJECT = "Biopsy results from Dr. Levi";
@@ -81,6 +82,18 @@ describe("the Assistant on a local model", () => {
     expect(chat!.messages.at(-1)).toEqual({ role: "user", content: "What's a good name for a cat?" });
     // Its tools, offered as Ollama takes them; no web search, which would need a provider off this machine.
     expect(chat!.tools!.map((tool) => tool.function.name)).toEqual(["web_fetch", "memory_recall"]);
+  });
+
+  it("is told how to track values, and the schedule's earlier values, on a schedule's run only (spec #261)", async () => {
+    const series = [{ name: "TLV–BKK June", unit: "$", points: [{ date: "2026-12-16", value: 650 }] }];
+    const { ollama, runtime } = await local({ lookups: { tracked: series } });
+    await runtime().research("fares", () => {});
+    expect(chats(ollama)[0]!.messages[0]!.content).toContain(TRACKED_INSTRUCTIONS);
+    expect(chats(ollama)[0]!.messages[0]!.content).toContain("- TLV–BKK June ($): 2026-12-16 650");
+
+    const plain = await local();
+    await plain.runtime().research("fares", () => {});
+    expect(chats(plain.ollama)[0]!.messages[0]!.content).not.toContain("<tracked");
   });
 
   it("gets no MCP tools, even for a Task the factory sent with an MCP connection's On tools (ADR-0017)", async () => {

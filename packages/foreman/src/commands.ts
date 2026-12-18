@@ -27,6 +27,7 @@ export type ForemanCommand =
   | CreateSchedule
   | ScheduleFromChat
   | ChangeSchedule
+  | DeleteTrackedSeries
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
@@ -238,6 +239,16 @@ export interface ChangeSchedule {
 
 export type ScheduleChange = "pause" | "resume" | "delete";
 
+/** The owner deletes one value a schedule tracks (spec #261), with all its points. */
+export interface DeleteTrackedSeries {
+  readonly type: "DeleteTrackedSeries";
+  /** The schedule's id, or its number as Surfaces show it ("3"). */
+  readonly scheduleId: string;
+  /** The tracked value's name, exactly as the schedule shows it. */
+  readonly name: string;
+  readonly from: Surface;
+}
+
 /** The owner gives the Assistant a Task, such as read-only research. */
 export interface StartAssistantTask {
   readonly type: "StartAssistantTask";
@@ -429,7 +440,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
         ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
           ? { readonly ok: true; readonly taskId: string }
-          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
+          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule | DeleteTrackedSeries
             ? { readonly ok: true; readonly scheduleId: string }
             : C extends AssistantMemoryCommand
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
