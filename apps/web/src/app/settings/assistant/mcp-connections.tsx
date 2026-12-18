@@ -22,6 +22,7 @@ import {
   MCP_TOOL_SWITCH_LABELS,
   MCP_TOOL_SWITCH_VALUES,
   mcpOAuthText,
+  mcpSameOperatorNote,
   mcpTokenHeaderText,
   mcpToolInputs,
 } from "@software-factory/foreman/client";
@@ -120,6 +121,7 @@ export function McpConnections() {
           <McpConnectionCard
             key={connection.name}
             connection={connection}
+            sameOperator={mcpSameOperatorNote(connection, mcpConnections)}
             localModel={localModel}
             {...(signedIn?.name === connection.name && { signInOutcome: signedIn.outcome })}
           />
@@ -140,7 +142,17 @@ function StatusBadge({ status }: { status: McpConnectionStatus }) {
   );
 }
 
-function McpConnectionCard({ connection, localModel, signInOutcome }: { connection: McpConnectionView; localModel: boolean; signInOutcome?: SignInOutcome }) {
+function McpConnectionCard({
+  connection,
+  sameOperator,
+  localModel,
+  signInOutcome,
+}: {
+  connection: McpConnectionView;
+  sameOperator: string | undefined;
+  localModel: boolean;
+  signInOutcome?: SignInOutcome;
+}) {
   const id = useId();
   const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY, connection.name);
   const [checking, setChecking] = useState(false);
@@ -234,7 +246,7 @@ function McpConnectionCard({ connection, localModel, signInOutcome }: { connecti
           )}
           <RemoveConnection name={connection.name} />
       </div>
-      <MayReceiveReads connection={connection} />
+      <MayReceiveReads connection={connection} sameOperator={sameOperator} />
 
       {connection.tools.length > 0 ? (
         <ul aria-label={`Tools of ${connection.name}`} className="m-0 flex list-none flex-col divide-y divide-border-subtle border-t border-border-subtle p-0">
@@ -286,9 +298,11 @@ function ConnectionSwitch({ connection }: { connection: McpConnectionView }) {
 /**
  * "May receive what the Assistant has read", off by default (ADR-0017):
  * while it is off, the connection's On tools close for the rest of a Task
- * once the Task has read anything private. Ask tools stay open.
+ * once the Task has read anything private. Ask tools stay open. Reads from
+ * a connection with the same operator never close it (#256): the card
+ * names those.
  */
-function MayReceiveReads({ connection }: { connection: McpConnectionView }) {
+function MayReceiveReads({ connection, sameOperator }: { connection: McpConnectionView; sameOperator: string | undefined }) {
   const id = useId();
   const [sending, setSending] = useState(false);
   const on = connection.mayReceiveReads === true;
@@ -323,6 +337,7 @@ function MayReceiveReads({ connection }: { connection: McpConnectionView }) {
             ? "Its On tools stay open all through a Task, even after the Assistant has read your mail, calendar, Drive, GitHub, its memory or another connection's answer: a tool's arguments could carry what it read."
             : "Its On tools close for the rest of a Task once the Assistant has read your mail, calendar, Drive, GitHub, its memory or another connection's answer. Ask tools stay open: you see every argument first."}
         </span>
+        {sameOperator !== undefined && <span className="text-xs leading-relaxed text-muted-foreground">{sameOperator}</span>}
       </div>
     </div>
   );

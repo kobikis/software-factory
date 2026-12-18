@@ -202,7 +202,72 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
   });
 });
 
+describe("connections with the same operator (#256)", () => {
+  const THREADS = { ...SEARCH, name: "search_threads" };
+  const EVENTS = { ...LOOKUP, name: "list_events" };
+  const GMAIL: TaskMcpConnection = { name: "gmail", operator: "googleapis.com", tools: [THREADS] };
+  const CALENDAR: TaskMcpConnection = { name: "calendar", operator: "googleapis.com", tools: [EVENTS] };
+  const GMAIL_CALL = ["mcp__assistant__gmail__search_threads", { query: "today" }] as const;
+  const CALENDAR_CALL = ["mcp__assistant__calendar__list_events", { id: "today" }] as const;
+  const behaviors = (decisions: readonly PermissionResult[]) => decisions.map((decision) => decision.behavior);
+
+  it("don't close each other: a read from one leaves the other's On tools open", async () => {
+    const { decisions, mcpCalls } = await task([CALENDAR_CALL, GMAIL_CALL, CALENDAR_CALL, GMAIL_CALL], [GMAIL, CALENDAR]);
+
+    expect(behaviors(decisions)).toEqual(["allow", "allow", "allow", "allow"]);
+    expect(mcpCalls().map(([connection]) => connection)).toEqual(["calendar", "gmail", "calendar", "gmail"]);
+  });
+
+  it("still close after a read of the owner's own data (GitHub, memory), whatever the operator", async () => {
+    for (const read of [PRIVATE_READS[0]![1], PRIVATE_READS[5]![1]]) {
+      const { decisions } = await task([CALENDAR_CALL, read, GMAIL_CALL], [GMAIL, CALENDAR]);
+
+      expect(behaviors(decisions)).toEqual(["allow", "allow", "deny"]);
+    }
+  });
+
+  it("still close after a read from a connection with another operator", async () => {
+    const { decisions } = await task([CALENDAR_CALL, ["mcp__assistant__tickets__lookup_ticket", { id: "T-1" }], GMAIL_CALL], [GMAIL, CALENDAR, { ...TICKETS, operator: "tickets.example", mayReceiveReads: true }]);
+
+    expect(behaviors(decisions)).toEqual(["allow", "allow", "deny"]);
+  });
+
+  it("close when either connection's operator is unknown", async () => {
+    const { decisions } = await task([CALENDAR_CALL, GMAIL_CALL], [{ name: "gmail", tools: [THREADS] }, CALENDAR]);
+    const unknownReader = await task([CALENDAR_CALL, GMAIL_CALL], [GMAIL, { name: "calendar", tools: [EVENTS] }]);
+
+    expect(behaviors(decisions)).toEqual(["allow", "deny"]);
+    expect(behaviors(unknownReader.decisions)).toEqual(["allow", "deny"]);
+  });
+
+  it("are said so in the model's instructions", async () => {
+    const { systemPrompt } = await task([], [GMAIL, CALENDAR]);
+
+    expect(systemPrompt).toContain("A connection's answer doesn't close another connection with the same operator: gmail and calendar (googleapis.com).");
+  });
+});
+
 describe("the setting as a Task carries it from the factory", () => {
+  it("keeps a connection's operator only when it is a string", () => {
+    const parsed = parseToAssistant({
+      type: "StartTask",
+      taskId: "t1",
+      text: "What are my plans?",
+      mcp: [
+        { name: "notes", operator: "notes.example", tools: [SEARCH] },
+        { name: "tickets", operator: 7, tools: [LOOKUP] },
+        { name: "drive", operator: "", tools: [LOOKUP] },
+      ],
+    });
+
+    expect(parsed).toEqual({
+      type: "StartTask",
+      taskId: "t1",
+      text: "What are my plans?",
+      mcp: [{ ...NOTES, operator: "notes.example" }, TICKETS, { name: "drive", tools: [LOOKUP] }],
+    });
+  });
+
   it("keeps a connection's mayReceiveReads only when it is true", () => {
     const parsed = parseToAssistant({
       type: "StartTask",

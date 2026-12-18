@@ -197,6 +197,21 @@ test("the connection is kept in the checkpoint, and only there: no env or config
   expect(log).not.toContain("mcp.notes.example");
 });
 
+test("each card names the other connections with the same operator, whose reads don't close it", async ({ page }) => {
+  await open(page);
+  await add(page, "tasks", "https://tasks.notes.example/mcp");
+  await expect(card(page, "tasks").getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  await expect(card(page, "notes").getByText("Same operator as tasks (notes.example): reads from either don't close the other.")).toBeVisible();
+  await expect(card(page, "tasks").getByText("Same operator as notes (notes.example): reads from either don't close the other.")).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+
+  await card(page, "tasks").getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove tasks" }).click();
+  await expect(card(page, "tasks")).toHaveCount(0);
+  await expect(card(page, "notes").getByText(/Same operator as/)).toHaveCount(0);
+});
+
 test("Remove drops the connection after the owner confirms", async ({ page }) => {
   await open(page);
   const notes = card(page, "notes");

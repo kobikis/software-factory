@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent, type McpToolDefinition } from "./index.ts";
+import { createForeman, mcpSameOperatorNote, type ForemanEvent, type McpToolDefinition } from "./index.ts";
 import { createFakePorts, type FakePorts } from "./fakes/index.ts";
 
 // An MCP connection's "may receive what the Assistant has read" setting
@@ -41,7 +41,7 @@ describe("an MCP connection's \"may receive what the Assistant has read\" settin
     const { card, taskConnections } = await factory();
 
     expect(card()!.mayReceiveReads).toBeUndefined();
-    expect(await taskConnections()).toEqual([{ name: "notes", tools: [{ ...SEARCH, switch: "on" }] }]);
+    expect(await taskConnections()).toEqual([{ name: "notes", operator: "notes.example", tools: [{ ...SEARCH, switch: "on" }] }]);
   });
 
   it("is a command with an event; the card shows it, and each Task carries it so the connection never closes", async () => {
@@ -51,7 +51,7 @@ describe("an MCP connection's \"may receive what the Assistant has read\" settin
 
     expect(card()!.mayReceiveReads).toBe(true);
     expect(events.at(-1)).toMatchObject({ type: "McpConnectionChanged", change: "reads-switched", from: "ui", connection: { name: "notes", mayReceiveReads: true } });
-    expect(await taskConnections()).toEqual([{ name: "notes", mayReceiveReads: true, tools: [{ ...SEARCH, switch: "on" }] }]);
+    expect(await taskConnections()).toEqual([{ name: "notes", operator: "notes.example", mayReceiveReads: true, tools: [{ ...SEARCH, switch: "on" }] }]);
     // The gateway checks calls, not what a Task read: it isn't told.
     expect(JSON.stringify(ports.assistant.mcpConnections)).not.toContain("mayReceiveReads");
 
@@ -59,7 +59,7 @@ describe("an MCP connection's \"may receive what the Assistant has read\" settin
 
     expect(card()!.mayReceiveReads).toBeUndefined();
     expect(events.at(-1)).toMatchObject({ type: "McpConnectionChanged", change: "reads-switched", connection: { name: "notes" } });
-    expect(await taskConnections()).toEqual([{ name: "notes", tools: [{ ...SEARCH, switch: "on" }] }]);
+    expect(await taskConnections()).toEqual([{ name: "notes", operator: "notes.example", tools: [{ ...SEARCH, switch: "on" }] }]);
   });
 
   it("is changed only from the UI, only for a connection that is there, and only to on or off", async () => {
@@ -99,5 +99,56 @@ describe("an MCP connection's \"may receive what the Assistant has read\" settin
     await foreman.execute({ type: "EditMcpConnection", name: "notes", url: "https://mcp.other.example/mcp", from: "ui" });
 
     expect(card()!.mayReceiveReads).toBeUndefined();
+  });
+});
+
+describe("connections with the same operator (#256)", () => {
+  const GMAIL = { type: "AddMcpConnection", name: "gmail", url: "https://gmailmcp.googleapis.com/mcp/v1", signIn: "none", from: "ui" } as const;
+  const CALENDAR = { type: "AddMcpConnection", name: "calendar", url: "https://calendarmcp.googleapis.com/mcp/v1", signIn: "none", from: "ui" } as const;
+  const DRIVE = { type: "AddMcpConnection", name: "drive", url: "https://drivemcp.googleapis.com/mcp/v1", signIn: "none", from: "ui" } as const;
+
+  async function google(adds: readonly (typeof GMAIL | typeof CALENDAR | typeof DRIVE)[]) {
+    const made = await factory((ports) => {
+      for (const add of adds) {
+        ports.hostResolver.names[new URL(add.url).hostname] = [PUBLIC];
+        ports.assistant.mcpTools[add.name] = { ok: true, tools: [SEARCH] };
+      }
+    });
+    for (const add of adds) {
+      await made.foreman.execute(add);
+      await made.foreman.execute({ type: "SetMcpToolSwitch", name: add.name, tool: "search_notes", switch: "on", definition: SEARCH, from: "ui" });
+    }
+    return made;
+  }
+
+  it("each Task gets every connection's operator, worked out by the factory from its URL", async () => {
+    const { taskConnections } = await google([GMAIL, CALENDAR]);
+
+    expect(await taskConnections()).toEqual([
+      { name: "notes", operator: "notes.example", tools: [{ ...SEARCH, switch: "on" }] },
+      { name: "gmail", operator: "googleapis.com", tools: [{ ...SEARCH, switch: "on" }] },
+      { name: "calendar", operator: "googleapis.com", tools: [{ ...SEARCH, switch: "on" }] },
+    ]);
+  });
+
+  it("each card names its operator, and says which other connections share it", async () => {
+    const { foreman, card } = await google([GMAIL, CALENDAR, DRIVE]);
+    const all = foreman.mcpConnections();
+
+    expect(card("gmail")!.operator).toBe("googleapis.com");
+    expect(card("notes")!.operator).toBe("notes.example");
+    expect(mcpSameOperatorNote(card("gmail")!, all)).toBe("Same operator as calendar and drive (googleapis.com): reads from any of them don't close the others.");
+    expect(mcpSameOperatorNote(card("notes")!, all)).toBeUndefined();
+  });
+
+  it("says one other connection plainly, and stops naming it once its URL moves to another operator", async () => {
+    const { foreman, card } = await google([GMAIL, CALENDAR]);
+
+    expect(mcpSameOperatorNote(card("gmail")!, foreman.mcpConnections())).toBe("Same operator as calendar (googleapis.com): reads from either don't close the other.");
+
+    await foreman.execute({ type: "EditMcpConnection", name: "calendar", url: "https://mcp.notes.example/calendar", from: "ui" });
+
+    expect(mcpSameOperatorNote(card("gmail")!, foreman.mcpConnections())).toBeUndefined();
+    expect(mcpSameOperatorNote(card("calendar")!, foreman.mcpConnections())).toBe("Same operator as notes (notes.example): reads from either don't close the other.");
   });
 });

@@ -62,6 +62,13 @@ export interface ChatAttachment {
 export interface TaskMcpConnection {
   readonly name: string;
   /**
+   * Who runs its server, as the factory worked it out from its URL (the
+   * foreman package's mcp-operator.ts; the zone never sees the URL). An
+   * answer from a connection with the same operator doesn't close this one's
+   * On tools. Missing: an operator no other connection shares.
+   */
+  readonly operator?: string;
+  /**
    * The owner said it may receive what the Assistant has read: its On tools
    * stay open after a private read. Missing: they close for the rest of the
    * Task once it has read anything private (zone/private-reads.ts).
@@ -81,6 +88,9 @@ export interface TaskMcpTool extends McpToolDefinition {
  * proposal for the owner and is never made by the Assistant (ADR-0017).
  */
 export type TaskMcpSwitch = "on" | "ask";
+
+/** The longest operator a Task's connection crosses with: a host name, its port and a path's first part. */
+const MCP_OPERATOR_LIMIT = 600;
 
 /** The longest tool name the model takes (Anthropic's tool names: letters, digits, _ and -, 1 to 64). Twin: MODEL_TOOL_NAME_LIMIT in the foreman package's mcp-connections.ts. */
 export const MODEL_TOOL_NAME_LIMIT = 64;
@@ -665,7 +675,9 @@ function parseTaskMcp(value: unknown): TaskMcpConnection[] {
       given.push({ ...definition, switch: setting });
     }
     const mayReceiveReads = (entry as { mayReceiveReads?: unknown }).mayReceiveReads === true;
-    if (given.length > 0) taken.push({ name, ...(mayReceiveReads && { mayReceiveReads: true as const }), tools: given });
+    const operator = (entry as { operator?: unknown }).operator;
+    const known = typeof operator === "string" && operator !== "" && operator.length <= MCP_OPERATOR_LIMIT;
+    if (given.length > 0) taken.push({ name, ...(known && { operator }), ...(mayReceiveReads && { mayReceiveReads: true as const }), tools: given });
   }
   return taken;
 }

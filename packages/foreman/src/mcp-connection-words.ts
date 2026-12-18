@@ -1,5 +1,5 @@
 import type { ConnectionView } from "./connections.ts";
-import type { McpConnectionStatus, McpToolDriftKind } from "./mcp-connections.ts";
+import type { McpConnectionStatus, McpConnectionView, McpToolDriftKind } from "./mcp-connections.ts";
 import type { McpSignIn, McpToolSwitch } from "./ports/assistant.ts";
 
 /**
@@ -93,4 +93,17 @@ export function mcpToolInputs(inputSchema: { readonly [key: string]: unknown }):
     const typeName = typeof type === "string" ? type : Array.isArray(type) ? type.filter((one) => typeof one === "string").join(" or ") : "any";
     return { name, type: typeName || "any", required: needed.has(name), ...(typeof description === "string" && description !== "" && { description }) };
   });
+}
+
+/**
+ * What a card says of the other connections with its operator (#256), whose
+ * reads don't close its On tools after a private read, nor its reads theirs.
+ * Undefined when no other connection shares it.
+ */
+export function mcpSameOperatorNote(connection: Pick<McpConnectionView, "name" | "operator">, all: readonly Pick<McpConnectionView, "name" | "operator">[]): string | undefined {
+  const others = all.filter((other) => other.name !== connection.name && other.operator === connection.operator).map((other) => other.name);
+  if (others.length === 0) return undefined;
+  if (others.length === 1) return `Same operator as ${others[0]} (${connection.operator}): reads from either don't close the other.`;
+  const names = `${others.slice(0, -1).join(", ")} and ${others.at(-1)}`;
+  return `Same operator as ${names} (${connection.operator}): reads from any of them don't close the others.`;
 }

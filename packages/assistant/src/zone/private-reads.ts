@@ -12,13 +12,18 @@ import type { Lookups } from "./runtime.ts";
  *
  * Once anything private was read, a connection's On tools are closed for
  * the rest of the Task unless the owner said it may receive what the
- * Assistant has read, or the only private reads were its own answers.
+ * Assistant has read, or the only private reads were answers from it or
+ * from connections with the same operator (#256), which already holds them.
  * Ask tools never close: the owner sees every argument before it is sent.
  */
 export function privateReads(lookups: Lookups, connections: readonly TaskMcpConnection[] = []) {
   /** Where the Task read private data: `undefined` for the owner's own data, or the MCP connection that answered. */
   const sources = new Set<string | undefined>();
   const onTools = new Map<string, string>();
+  const operators = new Map(connections.flatMap((connection) => (connection.operator === undefined ? [] : [[connection.name, connection.operator] as const])));
+  /** Whether what `source` answered may reach `connection`: its own answer, or one from the same operator. The owner's own data never may. */
+  const sameOperator = (source: string | undefined, connection: string) =>
+    source === connection || (source !== undefined && operators.has(source) && operators.get(source) === operators.get(connection));
   for (const connection of connections) {
     if (connection.mayReceiveReads === true) continue;
     for (const tool of connection.tools) if (tool.switch === "on") onTools.set(mcpModelToolName(connection.name, tool.name), connection.name);
@@ -64,7 +69,7 @@ export function privateReads(lookups: Lookups, connections: readonly TaskMcpConn
     /** Why the model may no longer call `toolName` in this Task, or undefined when it still may (or it isn't a closing On tool). */
     closed(toolName: string): string | undefined {
       const connection = onTools.get(toolName);
-      if (connection === undefined || ![...sources].some((source) => source !== connection)) return undefined;
+      if (connection === undefined || [...sources].every((source) => sameOperator(source, connection))) return undefined;
       return [
         `${toolName} is closed for the rest of this Task: the Task has read the owner's private data, and the owner hasn't said ${connection} may receive what the Assistant has read.`,
         `Answer without it; the owner can allow it on the ${connection} card in Assistant settings.`,
