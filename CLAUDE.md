@@ -21,3 +21,7 @@ Where the code, tests and docs live, the commands, and what not to touch: `docs/
 ## Lesson: The Assistant gateway's 8 MB Ollama body limit is below the 25 MB Attachment limit
 
 In Order b5b0e099 (Ticket #233), the Ollama runtime started sending images as base64 in /api/chat's `images`. The Assistant gateway forwards at most 8 MB per request to Ollama (MAX_OLLAMA_BODY_BYTES in packages/assistant/src/gateway/gateway.ts), but an Attachment may be 25 MB (NOTE_ATTACHMENT_MAX_BYTES). A large image therefore fails a local Task with 'The local model refused the request'. Raise the limit for chat requests with images, or have the runtime fall back to the name and caption when the body would be too large.
+
+## Lesson: File-backed stores in the Assistant zone must write-then-rename
+
+In Order b5b0e099 (Ticket #232), the new Assistant note store rewrote its single `notes.json` in place with `writeFile`, though `zone/jsonl-store.ts` `rewrite` already writes `<file>.new` and renames it over the file. A crash or a full disk mid-write would leave every owner note unreadable. Any store that rewrites a whole file in `packages/assistant/src/zone` should reuse `jsonl-store` or write-then-rename, and Reviewers should check for it.
