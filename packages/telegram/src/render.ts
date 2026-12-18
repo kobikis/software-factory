@@ -33,6 +33,8 @@ import {
   describeWatchSource,
   describeWatchThen,
   watchChangedText,
+  WATCHES_LIST_END,
+  watchesHeading,
   watchesText,
   type ScheduleView,
   scheduleLastResult,
@@ -40,6 +42,7 @@ import {
   scheduleWhen,
 } from "@software-factory/foreman";
 import { MAX_MESSAGE_LENGTH, type TelegramKeyboard, type TelegramUser } from "./bot-api.ts";
+import { characters, ellipsized, lineRoom } from "./fit.ts";
 import { renderProposedSkill } from "./skill-offers.ts";
 
 // What the factory's Telegram bot says. Plain text: the bot sends no parse
@@ -86,8 +89,14 @@ export function renderTaskEnded(task: AssistantTaskView): string {
     ...(task.status !== "Failed" && task.cost ? [`Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}`] : []),
     ...(task.skillsUsed === undefined ? [] : [`Skills used: ${skillsUsedText(task.skillsUsed)}`]),
   ];
-  const said = task.status === "Failed" ? `The Assistant couldn't do that: ${task.failure ?? ""}` : `Assistant: ${task.result ?? ""}`;
-  return [said, ...footer].join("\n\n");
+  const lead = task.status === "Failed" ? "The Assistant couldn't do that: " : "Assistant: ";
+  const said = `${lead}${(task.status === "Failed" ? task.failure : task.result) ?? ""}`;
+  const whole = [said, ...footer].join("\n\n");
+  if (characters(whole) <= MAX_MESSAGE_LENGTH) return whole;
+  // Too long for one message: the answer (or failure) is cut, and says so; the lines under it stay whole.
+  const under = footer.reduce((sum, line) => sum + characters(line) + 2, 0);
+  const room = MAX_MESSAGE_LENGTH - under - characters(lead) - characters(APPROVAL_DETAIL_CUT);
+  return [`${[...said].slice(0, characters(lead) + Math.max(0, room)).join("")}${APPROVAL_DETAIL_CUT}`, ...footer].join("\n\n");
 }
 
 /**
@@ -158,7 +167,7 @@ export function renderFileTooBig(uiUrl?: string): string {
   return `That file is over 20 MB, more than Telegram lets the factory download. Add it on the Notes tab in the factory UI: ${uiUrl === undefined ? path : `${uiUrl.replace(/\/+$/, "")}${path}`}`;
 }
 
-/** Said after an approval's detail (an MCP tool's answer, say) cut to fit one message. */
+/** Said after an approval's detail (an MCP tool's answer, say), or an answer, cut to fit one message. */
 export const APPROVAL_DETAIL_CUT = "\n[Cut to fit one Telegram message: the whole answer is on the Task in the factory.]";
 
 export function renderApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
@@ -279,9 +288,10 @@ export function renderScheduleChangeRefusal(name: string, error: string): string
   return `Couldn't change schedule #${name}: ${error}`;
 }
 
-/** `watches`: every watch, as plain text (spec #262). */
+/** `watches`: every watch, as plain text (spec #262), each line shortened as needed so the whole list fits one message. */
 export function renderWatches(watches: readonly WatchView[]): string {
-  return watchesText(watches);
+  const room = lineRoom(watches.length, characters(watchesHeading(watches.length)) + characters(WATCHES_LIST_END) + 2);
+  return watchesText(watches, (line) => ellipsized(line, room));
 }
 
 export function renderWatchChanged(change: WatchChange, watch: WatchView): string {

@@ -27,10 +27,18 @@ function watchLine(watch: WatchView): string {
   return `#${watch.number} ${watch.name}: ${describeWatchSource(watch.source)}, then ${describeWatchThen(watch.then)}. ${watchStatusText(watch)}.${fired}${error}`;
 }
 
-/** `watches`: every watch, or how to make one. */
-export function watchesText(watches: readonly WatchView[]): string {
+/** The `watches` list's last line, after one line per watch. */
+export const WATCHES_LIST_END = "`watch pause|resume|delete N` changes one.";
+
+/** `watches`: every watch, or how to make one. `shorten` may cut each watch's line (Telegram's, to fit one message). */
+export function watchesText(watches: readonly WatchView[], shorten: (line: string) => string = (line) => line): string {
   if (watches.length === 0) return "No watches yet. Make one like `watch github review_requested owner/repo then tell me`.";
-  return [`Watches (${watches.length}):`, ...watches.map(watchLine), "`watch pause|resume|delete N` changes one."].join("\n");
+  return [watchesHeading(watches.length), ...watches.map((watch) => shorten(watchLine(watch))), WATCHES_LIST_END].join("\n");
+}
+
+/** "Watches (3):" */
+export function watchesHeading(count: number): string {
+  return `Watches (${count}):`;
 }
 
 const CHANGED: Readonly<Record<WatchChange, string>> = { pause: "Paused", resume: "Resumed", delete: "Deleted" };
