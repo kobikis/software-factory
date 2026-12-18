@@ -37,12 +37,18 @@ function stdioChannel(): Promise<FactoryChannel> {
   const listeners: ((message: unknown) => void)[] = [];
   const closers: (() => void)[] = [];
   const waiting: unknown[] = [];
-  let buffered = "";
+  // A line's chunks until its newline comes: a ~33 MB StartTask arrives in many, and only each new one is searched.
+  const partial: string[] = [];
   let first: ((line: string) => void) | undefined;
   const firstLine = new Promise<string>((resolve) => (first = resolve));
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
-    buffered += chunk;
+    if (!chunk.includes("\n")) {
+      partial.push(chunk);
+      return;
+    }
+    let buffered = partial.join("") + chunk;
+    partial.length = 0;
     let end: number;
     while ((end = buffered.indexOf("\n")) !== -1) {
       const line = buffered.slice(0, end).trim();
@@ -65,6 +71,7 @@ function stdioChannel(): Promise<FactoryChannel> {
       if (listeners.length === 0) waiting.push(message);
       else for (const listener of listeners) listener(message);
     }
+    if (buffered !== "") partial.push(buffered);
   });
   process.stdin.on("end", () => {
     first?.("{}");

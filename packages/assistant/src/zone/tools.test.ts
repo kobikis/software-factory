@@ -69,6 +69,7 @@ describe("the one table of the Assistant's lookups", () => {
       web_search: { external: true, private: false, runtime: true },
       // The owner's own; external only when a memory it recalls was (assistant.ts).
       memory_recall: { external: false, private: true },
+      note_recall: { external: false, private: true },
       // The factory's own words about an Order, which may be on a private repo.
       order_status: { external: false, private: true },
       // A third party's server answers it; whether it closes other connections is per connection (ADR-0017).

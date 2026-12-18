@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
+import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -18,6 +18,13 @@ export interface Lookups {
   readonly githubNotifications?: GitHubNotificationsConnector | undefined;
   /** The remembered Tasks that best match some words (memory.ts, `recall`). */
   readonly recall: (query: string, limit?: number) => Promise<readonly RememberedTask[]>;
+  /**
+   * The owner's Assistant notes that best match some words, in titles, bodies,
+   * captions and attachment file names: at most 5, best match first (notes.ts, `recallNotes`). Read
+   * only: nothing a Task reaches creates, changes or deletes a note
+   * (ADR-0021). Without it, no `note_recall` tool.
+   */
+  readonly recallNotes?: ((query: string) => Promise<readonly RecalledNote[]>) | undefined;
   /**
    * An Order's status as the factory tells it (spec #175): the Order with this
    * id (or its first characters), or the latest open one. Text only; it asks
@@ -73,6 +80,45 @@ export interface Lookups {
   readonly loadedSkill?: ((name: string) => void) | undefined;
 }
 
+/**
+ * An Attachment as a runtime gets it: one of the Task's own (the owner sent
+ * it with the request), or one on a recalled note. The model sees an image
+ * itself; of audio or video, only the name and the caption, so those never
+ * reach a model.
+ */
+export interface TaskAttachment {
+  /** The file's original name. */
+  readonly name: string;
+  readonly mimeType: AttachmentMimeType;
+  readonly kind: AttachmentKind;
+  /** The owner's words about it; may be empty. */
+  readonly caption: string;
+  /** The file itself. A recalled note's audio or video comes without it: no model gets those. */
+  readonly bytes?: Uint8Array | undefined;
+}
+
+/** A note `note_recall` found: its title, its text, and its Attachments, each image with its bytes. */
+export interface RecalledNote {
+  readonly title: string;
+  readonly body: string;
+  readonly attachments: readonly TaskAttachment[];
+}
+
+/** One line per Attachment, as the model reads them: its name, kind and caption. */
+export function attachmentLines(attachments: readonly TaskAttachment[]): string {
+  return attachments.map(({ name, kind, caption }) => `- ${name} (${kind})${caption === "" ? "" : `: ${caption}`}`).join("\n");
+}
+
+/** What the model is told of the Task's Attachments, after the request: each one's name, kind and caption. */
+export function withAttachments(text: string, attachments: readonly TaskAttachment[]): string {
+  if (attachments.length === 0) return text;
+  return `${text}\n\nThe owner attached (you see images; of audio or video, only the name and caption):\n${attachmentLines(attachments)}`;
+}
+
+/** Only the images: what a model that sees images gets the bytes of. */
+export const imagesOf = (attachments: readonly TaskAttachment[]): (TaskAttachment & { readonly bytes: Uint8Array })[] =>
+  attachments.filter((attachment): attachment is TaskAttachment & { readonly bytes: Uint8Array } => attachment.kind === "image" && attachment.bytes !== undefined);
+
 /** A web search the runtime ran: its query, and how many hits came back, or that it failed. */
 export interface WebSearchDone {
   readonly query: string;
@@ -104,7 +150,9 @@ export interface AssistantRuntime {
    * Researches the owner's request and returns the answer for the owner,
    * looking things up only through `lookups`. Reports the Task's Cost so far,
    * in total, as it learns it. Throws with a reason the owner can read when
-   * the Task can't be done.
+   * the Task can't be done. `attachments` are the files the owner sent with
+   * the request: the model sees each image, and only the name and caption of
+   * audio or video.
    */
-  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups): Promise<string>;
+  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups, attachments?: readonly TaskAttachment[]): Promise<string>;
 }

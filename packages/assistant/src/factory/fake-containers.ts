@@ -11,8 +11,10 @@ import {
   type AssistantContainers,
   type AssistantContainerSpec,
   type ContainerUser,
+  type PreparedImage,
   type RunningContainer,
 } from "./assistant-container.ts";
+import { zoneCode } from "./zone-code.ts";
 
 /** The Assistant's entry point on this machine, standing in for the image's. */
 function localEntry(): string {
@@ -24,6 +26,10 @@ export interface FakeAssistantContainersOptions {
   readonly problem?: () => string | undefined;
   /** The names it reports (`assistantContainerNames`): the live Assistant's unless given. */
   readonly names?: AssistantContainerNames;
+  /** Which zone code its image's label says it holds (undefined: no label); this machine's own, as its code is, unless given. */
+  readonly imageCode?: () => string | undefined;
+  /** The code its image holds, standing in for the image's entry point (an older Assistant's, say): this machine's own unless given. */
+  readonly entry?: string;
 }
 
 /**
@@ -52,11 +58,12 @@ export class FakeAssistantContainers implements AssistantContainers {
     this.names = options.names ?? ASSISTANT_CONTAINER_NAMES;
   }
 
-  async prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<void> {
+  async prepare(options: { readonly gatewayPort?: number; readonly image: string }): Promise<PreparedImage> {
     const problem = this.#options.problem?.();
     if (problem !== undefined) throw new ContainerUnavailable(problem);
     this.prepared.push(options);
     this.#gatewayPort = options.gatewayPort;
+    return { code: this.#options.imageCode === undefined ? zoneCode() : this.#options.imageCode() };
   }
 
   run(spec: AssistantContainerSpec): RunningContainer {
@@ -67,7 +74,7 @@ export class FakeAssistantContainers implements AssistantContainers {
       env.ASSISTANT_GATEWAY_URL =
         env.ASSISTANT_GATEWAY_URL === GATEWAY_CONTAINER_URL && this.#gatewayPort !== undefined ? `http://127.0.0.1:${this.#gatewayPort}` : "http://127.0.0.1:9";
     }
-    const cmd = spec.cmd.map((part) => (part === ASSISTANT_IMAGE_ENTRY ? localEntry() : part === "node" ? process.execPath : part));
+    const cmd = spec.cmd.map((part) => (part === ASSISTANT_IMAGE_ENTRY ? (this.#options.entry ?? localEntry()) : part === "node" ? process.execPath : part));
     const child = spawn(cmd[0]!, cmd.slice(1), { cwd: spec.workdir, env: env as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "inherit"] });
     let first = "";
     const write = child.stdin!.write.bind(child.stdin!);

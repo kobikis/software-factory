@@ -61,7 +61,7 @@ function claudeUsing(...tools: string[]): AssistantRuntime {
     model: "claude-sonnet-5-5",
     taskBudgetUsd: 1,
     path: "/usr/bin:/bin",
-    query: (_params: { prompt: string; options: Options }) =>
+    query: (_params: { options: Options }) =>
       (async function* () {
         yield* tools.map(toolUse);
         yield RESULT;

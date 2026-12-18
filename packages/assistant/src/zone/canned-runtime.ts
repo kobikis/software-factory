@@ -4,7 +4,7 @@ import { shortSkillVersion, type TaskCost } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
-import type { AssistantRuntime, Lookups } from "./runtime.ts";
+import type { AssistantRuntime, Lookups, RecalledNote, TaskAttachment } from "./runtime.ts";
 import { suggestedRepos } from "./outbound.ts";
 import { mcpResultText } from "./tools.ts";
 
@@ -75,7 +75,19 @@ const ORDER_STATUS = /^\s*order status\s*(?::?\s*(\S+))?\s*$/i;
 /** "look up github notifications" makes the canned Assistant list them. */
 const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
 
-/** Resolves once `file` exists, looking every 100 ms. */
+/**
+ * "recall notes: <words>" makes the canned Assistant look through the owner's notes, as the model would with note_recall.
+ * "recall note", "note recall" or the tool's own name `note_recall` work too, and the colon may be left out.
+ */
+const RECALL_NOTES = /^\s*(?:recall notes?|note[_ ]recall)(?:\s*:\s*|\s+|$)([\s\S]*)$/i;
+
+/** One recalled note: its title, its text, and each attachment's name (with its kind and caption). */
+function noteText({ title, body, attachments }: RecalledNote): string {
+  const files = attachments.map(({ name, kind, caption }) => `${name} (${caption === "" ? kind : `${kind}, ${caption}`})`);
+  return [`• ${title}`, ...(body === "" ? [] : [body]), ...(files.length === 0 ? [] : [`Attachments: ${files.join(", ")}`])].join("\n");
+}
+
+/** Resolves once `file`, looking every 100 ms. */
 async function untilExists(file: string): Promise<void> {
   for (;;) {
     try {
@@ -90,7 +102,7 @@ async function untilExists(file: string): Promise<void> {
 /**
  * A stand-in for the model, for running the factory without credentials and
  * for tests: it researches nothing, and says so. On cue it reads the owner's
- * GitHub or calls one of the Task's MCP tools (as the real one would, so
+ * GitHub or notes, or calls one of the Task's MCP tools (as the real one would, so
  * they can be tried end to end without a model), proposes an
  * action (a GitHub comment or issue among them) or suggests an Order, so the
  * approvals can be tried too.
@@ -177,6 +189,14 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** The owner's notes matching the words, read through the Task's own (access-logged) `recallNotes`, or why it can't. */
+  async #recallNotes(lookups: Lookups | undefined, words: string): Promise<string> {
+    if (lookups?.recallNotes === undefined) return "I can't read your notes here.";
+    const found = await lookups.recallNotes(words);
+    if (found.length === 0) return `Your notes matching "${words}": none.`;
+    return [`Your notes matching "${words}" (${found.length}):`, ...found.map(noteText)].join("\n");
+  }
+
   /** A Skill the Task was given, loaded from its read-only plugin as the real one would: its SKILL.md. */
   async #useSkill(lookups: Lookups | undefined, name: string): Promise<string> {
     const skills = lookups?.skills;
@@ -187,13 +207,23 @@ export class CannedResearchRuntime implements AssistantRuntime {
     return `Loaded the ${name} Skill (version ${shortSkillVersion(skill.version)}):\n${text}`;
   }
 
-  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups): Promise<string> {
+  /** Its answer, ending with which Attachments reached it (name, kind, and the bytes that arrived), so a test can tell. */
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = []): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);
+    const answer = await this.#answer(text, lookups);
+    if (attachments.length === 0) return answer;
+    const received = attachments.map(({ name, kind, bytes }) => `${name} (${kind}, ${bytes === undefined ? "no bytes" : `${bytes.length} bytes`})`);
+    return `${answer}\nAttachments received: ${received.join(", ")}.`;
+  }
+
+  async #answer(text: string, lookups: Lookups | undefined): Promise<string> {
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
     const orderStatus = ORDER_STATUS.exec(text);
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
+    const recallNotes = RECALL_NOTES.exec(text);
+    if (recallNotes) return this.#recallNotes(lookups, recallNotes[1]!.trim());
     const callMcp = CALL_MCP.exec(text);
     if (callMcp) return this.#callMcp(lookups, callMcp[1]!.toLowerCase(), callMcp[2]!, callMcp[3] ?? "");
     const read = GITHUB_READ.exec(text);

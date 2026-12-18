@@ -47,7 +47,7 @@ export const TELEGRAM_WORDS = {
   paired: "Paired: you're this factory's owner on Telegram. Send me a message to ask the Assistant.",
   /** The same words for a wrong, expired or used code, so a guess learns nothing. */
   pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (General settings) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
-  textOnly: "I read text messages only. Send your request as text.",
+  textOnly: "I read text, photos, files, audio and video only. Send your request as one of those.",
   help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
   /** A button pressed by someone other than the owner. */
   ownerOnlyButton: "Only this factory's owner can decide that.",
@@ -129,6 +129,17 @@ export function renderOrderBlocked(notice: OrderBlockedNotice, uiUrl?: string): 
   const title = notice.title.length <= NOTICE_TITLE_LIMIT ? notice.title : `${notice.title.slice(0, NOTICE_TITLE_LIMIT - 1)}…`;
   const path = `/inbox?${new URLSearchParams({ item: notice.itemId })}`;
   return `${title}\n${notice.reason}.\n${uiUrl === undefined ? path : `${uiUrl.replace(/\/+$/, "")}${path}`}`;
+}
+
+/** The reply to a `note` message, once the note is saved. */
+export function renderSavedNote(title: string): string {
+  return `Saved note: ${title}`;
+}
+
+/** The reply to a file the Bot API won't let the factory download, with the Notes tab's address in the factory UI (`uiUrl`; the path alone without one). */
+export function renderFileTooBig(uiUrl?: string): string {
+  const path = "/assistant?tab=notes";
+  return `That file is over 20 MB, more than Telegram lets the factory download. Add it on the Notes tab in the factory UI: ${uiUrl === undefined ? path : `${uiUrl.replace(/\/+$/, "")}${path}`}`;
 }
 
 /** Said after an approval's detail (an MCP tool's answer, say) cut to fit one message. */

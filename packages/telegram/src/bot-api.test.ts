@@ -27,6 +27,38 @@ describe("the Bot API adapter", () => {
     expect(JSON.parse(String(requests[0]!.init.body))).toEqual({ chat_id: 4242, text: "hello" });
   });
 
+  it("downloads a file from Telegram's file/bot<token>/<path> address, and only a path shaped like Telegram's", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url);
+      return new Response(Uint8Array.from([0xff, 0xd8, 0xff]));
+    });
+
+    expect(await telegramBotApi().download(PLANTED, "photos/file_3.jpg")).toEqual(Uint8Array.from([0xff, 0xd8, 0xff]));
+    await expect(telegramBotApi().download(PLANTED, "../getMe")).rejects.toThrow("Telegram gave no file to download.");
+    await expect(telegramBotApi().download(PLANTED, "photos/../../x")).rejects.toThrow("Telegram gave no file to download.");
+    expect(urls).toEqual([`https://api.telegram.org/file/bot${PLANTED}/photos/file_3.jpg`]);
+  });
+
+  it("stops a download at 20 MB, by the length Telegram declares or, without one, as the bytes arrive", async () => {
+    const MB = 1024 * 1024;
+    let pulled = 0;
+    const endless = () =>
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += 1;
+          controller.enqueue(new Uint8Array(MB));
+        },
+      });
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("declared.bin") ? new Response("", { headers: { "content-length": String(21 * MB) } }) : new Response(endless()),
+    );
+
+    await expect(telegramBotApi().download(PLANTED, "documents/declared.bin")).rejects.toThrow("The file is over 20 MB.");
+    await expect(telegramBotApi().download(PLANTED, "documents/endless.bin")).rejects.toThrow("The file is over 20 MB.");
+    expect(pulled).toBeLessThanOrEqual(25);
+  });
+
   it("never puts anything but a bot token's shape into the address", async () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -105,6 +137,7 @@ describe("checking a bot token with getMe", () => {
   it("says when Telegram can't be reached", async () => {
     const down: TelegramBotApi = {
       call: () => Promise.reject(new TelegramUnreachable("timeout")),
+      download: () => Promise.reject(new TelegramUnreachable("timeout")),
     };
     expect(await checkTelegramToken(down, PLANTED)).toEqual({
       ok: false,
@@ -127,6 +160,7 @@ describe("long polling", () => {
         if (next instanceof Error) throw next;
         return next as TelegramResult<T>;
       },
+      download: () => Promise.reject(new Error("Long polling downloads nothing.")),
     };
     return { api, polls };
   }

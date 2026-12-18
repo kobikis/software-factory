@@ -10,7 +10,7 @@ import { startOwnFactory, type OwnFactory } from "./own-factory";
 // Talking to the Assistant from Telegram (README "Telegram"). These tests run
 // a factory of their own on the fake Telegram (FACTORY_FAKE_TELEGRAM=1): its
 // Bot API answers like Telegram for the fake's token, in the server's own
-// process, and /api/fake-telegram writes to the bot as Telegram users would
+// process, and /api/fake-telegram writes and sends files to the bot as Telegram users would
 // and shows what the bot sent. Nothing reaches Telegram.
 
 const TOKEN = "7000000001:AAfake-factory-bot-token-0123456789abcdef";
@@ -18,6 +18,10 @@ const REVOKED = "7000000002:AAfake-revoked-bot-token-0123456789abcd";
 const OWNER = { id: 4242, username: "kobi_owner" };
 const STRANGER = { id: 9999, username: "curious_cat" };
 const GROUP = { id: -1001234, type: "supergroup", title: "Family" };
+/** A photo's bytes as /api/fake-telegram takes them: base64, starting as a JPEG does (the notes check that). */
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, ...Buffer.from("fake jpeg")]).toString("base64");
+/** A voice message's bytes: base64, starting as an Ogg file does (the notes check that). */
+const OGG = Buffer.from("OggS fake voice").toString("base64");
 
 interface SentMessage {
   chatId: number;
@@ -179,6 +183,113 @@ test("the owner's message is an Assistant Task, answered in the chat", async ({ 
     "Asked the Assistant. It's working on it.",
     expect.stringMatching(/^Assistant: /),
   ]);
+});
+
+test("a photo captioned with an ordinary question reaches the Assistant's Task as an attachment", async ({ request: api }) => {
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "photo", bytesBase64: JPEG, caption: "What's wrong with this boiler?" } },
+  });
+  expect(sent.ok()).toBe(true);
+
+  // The canned Assistant ends its answer with each Attachment that reached the Task: the photo's 13 bytes, whole.
+  await expect
+    .poll(async () => (await chat(api, OWNER.id)).at(-1))
+    .toMatch(/^Assistant: Canned research on "What's wrong with this boiler\?"[\s\S]*Attachments received: photo\.jpg \(image, 13 bytes\)\.\n/);
+});
+
+test("a captioned photo sent through /api/fake-telegram is a note with the photo, and a file Telegram reports as over 20 MB is refused", async ({ request: api }) => {
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "photo", bytesBase64: JPEG, caption: "note Lunch receipt\nPaid by card" } },
+  });
+  expect(sent.ok()).toBe(true);
+  expect(((await sent.json()) as { updateIds: number[] }).updateIds).toHaveLength(1);
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toBe("Saved note: Lunch receipt");
+
+  // The canned Assistant recalls the note, with the photo on it.
+  await say(api, OWNER, "recall notes: Lunch receipt");
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toMatch(/^Assistant: [\s\S]*Lunch receipt[\s\S]*photo\.jpg/);
+
+  // A declared size beyond the bytes sent: Telegram says the file is 21 MB, so the bot won't download it.
+  const big = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "document", bytesBase64: JPEG, name: "scan.pdf", mimeType: "application/pdf", size: 21 * 1024 * 1024, caption: "What's in this?" } },
+  });
+  expect(big.ok()).toBe(true);
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toMatch(/^That file is over 20 MB/);
+});
+
+test("a video Telegram reports as over 20 MB is refused, with a pointer to adding it on the Notes tab", async ({ request: api }) => {
+  // Telegram says the video is 50 MB though only a few bytes are sent: the bot must refuse it without downloading.
+  // Only replies to this video count: the test before this one also ends on the same refusal.
+  const before = (await chat(api, OWNER.id)).length;
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "video", bytesBase64: JPEG, mimeType: "video/mp4", size: 50 * 1024 * 1024, caption: "note Holiday video" } },
+  });
+  expect(sent.ok()).toBe(true);
+  expect(((await sent.json()) as { updateIds: number[] }).updateIds).toHaveLength(1);
+
+  // Exactly one new reply, the refusal: refused, and not saved as a note.
+  await expect
+    .poll(async () => (await chat(api, OWNER.id)).slice(before))
+    .toEqual([
+      expect.stringMatching(/^That file is over 20 MB, more than Telegram lets the factory download\. Add it on the Notes tab in the factory UI: \S*\/assistant\?tab=notes$/),
+    ]);
+});
+
+test("an album sent through /api/fake-telegram is one note holding every file", async ({ request: api }) => {
+  const sent = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: {
+      album: {
+        from: OWNER,
+        caption: "note Whiteboard photos",
+        files: [
+          { kind: "photo", bytesBase64: JPEG },
+          { kind: "document", bytesBase64: JPEG, name: "plan.jpg", mimeType: "image/jpeg" },
+        ],
+      },
+    },
+  });
+  expect(sent.ok()).toBe(true);
+  expect(((await sent.json()) as { updateIds: number[] }).updateIds).toHaveLength(2);
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toBe("Saved note: Whiteboard photos");
+  await say(api, OWNER, "recall notes: Whiteboard photos");
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toMatch(/^Assistant: [\s\S]*photo\.jpg[\s\S]*plan\.jpg/);
+});
+
+test("a voice message sent through /api/fake-telegram: with no words the bot says it can't listen, captioned with note it is a note that plays back", async ({ page, request: api }) => {
+  const uncaptioned = await api.post(`${factory.url}/api/fake-telegram`, { data: { file: { from: OWNER, kind: "voice", bytesBase64: OGG } } });
+  expect(uncaptioned.ok()).toBe(true);
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toBe("I can't listen to audio yet, so send it as text, or save it with `note`.");
+
+  const title = `Directions to the plumber ${randomUUID()}`;
+  const captioned = await api.post(`${factory.url}/api/fake-telegram`, {
+    data: { file: { from: OWNER, kind: "voice", bytesBase64: OGG, mimeType: "audio/ogg", caption: `note ${title}` } },
+  });
+  expect(captioned.ok()).toBe(true);
+  await expect.poll(async () => (await chat(api, OWNER.id)).at(-1)).toBe(`Saved note: ${title}`);
+
+  // On the Notes tab the note holds the voice message as audio, served whole as Telegram sent it.
+  await page.goto(`${factory.url}/assistant?tab=notes`);
+  await page.getByRole("searchbox", { name: "Search notes" }).fill(title);
+  await page.getByRole("list", { name: "Notes" }).getByRole("listitem").filter({ hasText: title }).getByRole("button").click();
+  const voice = page.getByRole("article", { name: title }).getByLabel("voice.ogg");
+  await expect(voice).toHaveJSProperty("tagName", "AUDIO");
+  // The src is a path on this test's own factory, not on the main e2e server that page.request defaults to.
+  const played = await page.request.get(new URL((await voice.getAttribute("src"))!, factory.url).href);
+  expect(played.status()).toBe(200);
+  expect(played.headers()["content-type"]).toBe("audio/ogg");
+  expect((await played.body()).toString("base64")).toBe(OGG);
+});
+
+test("/api/fake-telegram refuses a file it can't send", async ({ request: api }) => {
+  for (const file of [
+    { from: OWNER, kind: "sticker", bytesBase64: "AA==" },
+    { from: OWNER, kind: "photo" },
+    { from: OWNER, kind: "photo", bytesBase64: "AA==", size: -1 },
+    { kind: "photo", bytesBase64: "AA==" },
+  ]) {
+    const response = await api.post(`${factory.url}/api/fake-telegram`, { data: { file } });
+    expect(response.status()).toBe(400);
+  }
 });
 
 test("others and groups are refused, start nothing, and each shows up in the Inbox", async ({ page, request: api }) => {

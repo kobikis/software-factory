@@ -77,12 +77,14 @@ image: ## Nothing to do: the factory builds its sandbox images itself
 
 # The Assistant's locked-down container (Assistant settings → the Assistant's model → Run the Assistant in).
 # Built from the repo root, which it needs for the lockfile; packages/assistant/Dockerfile.dockerignore keeps the
-# rest of the repo out. The factory runs it under this name only.
+# rest of the repo out. The factory runs it under this name only. Its label says which zone code it holds
+# (scripts/assistant-zone-code.ts), so the factory can tell when the image is older than its own code.
 ASSISTANT_IMAGE := software-factory-assistant
 .PHONY: assistant-image
 assistant-image: ## Build the Assistant's container image, for Run the Assistant in → Docker container
 	@docker info >/dev/null 2>&1 || { echo "Docker isn't running: start Docker Desktop first"; exit 1; }
-	DOCKER_BUILDKIT=1 docker build -t $(ASSISTANT_IMAGE) -f packages/assistant/Dockerfile .
+	code=$$(node scripts/assistant-zone-code.ts) && \
+	DOCKER_BUILDKIT=1 docker build --label software-factory.assistant-code=$$code -t $(ASSISTANT_IMAGE) -f packages/assistant/Dockerfile .
 
 ##@ Run
 

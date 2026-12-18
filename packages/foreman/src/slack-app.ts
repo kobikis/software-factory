@@ -6,7 +6,8 @@
 /**
  * The bot scopes the Slack Surface needs. `channels:read` and `groups:read`
  * list the channels the bot is in, to pick the factory channel; `users:read`
- * names the owner on the Slack card.
+ * names the owner on the Slack card; `files:read` reads the files on the
+ * owner's messages to the Assistant.
  */
 export const SLACK_BOT_SCOPES = [
   "app_mentions:read",
@@ -17,10 +18,28 @@ export const SLACK_BOT_SCOPES = [
   "channels:read",
   "groups:read",
   "users:read",
+  "files:read",
 ] as const;
 
 /** The scopes the channel list needs; an app installed before they joined the manifest lacks them. */
 export const SLACK_CHANNEL_LIST_SCOPES = ["channels:read", "groups:read"] as const;
+
+/** The scope that reads the files on a message; an app installed before it joined the manifest lacks it. */
+export const SLACK_FILES_SCOPE = "files:read";
+
+/**
+ * What the Slack card and the connection check tell the owner when the app
+ * lacks scopes the factory's manifest gained later: which ones, what that
+ * stops, and to add them and reinstall the app.
+ */
+export function slackMissingScopesWords(missingScopes: readonly string[]): string {
+  const channels = missingScopes.some((scope) => (SLACK_CHANNEL_LIST_SCOPES as readonly string[]).includes(scope));
+  const files = missingScopes.includes(SLACK_FILES_SCOPE);
+  const stops = [channels && "the card can't list the bot's channels", files && "files sent to the bot can't be read"].filter(Boolean).join(", and ");
+  const named = missingScopes.length === 1 ? missingScopes[0]! : `${missingScopes.slice(0, -1).join(", ")} and ${missingScopes.at(-1)!}`;
+  const what = stops === "" ? "" : `, so ${stops}`;
+  return `The Slack app lacks ${named}, which the factory's manifest gained later${what}. Add ${missingScopes.length === 1 ? named : "them"} to the app's Bot Token Scopes (or update its manifest), then reinstall the app.`;
+}
 
 /** The Slack app manifest: a bot on Socket Mode (no public URL), with interactivity for buttons and modals. */
 export const SLACK_APP_MANIFEST = {
