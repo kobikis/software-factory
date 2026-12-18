@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 import { selectedItem } from "./inbox";
+import { nextMinute } from "./next-minute";
 
 // Schedules run on the server's real clock, so these tests make and manage
 // them; when runs start (and missed runs, and skip checks) is unit-tested on
@@ -102,4 +103,49 @@ test("a schedule typed in the Assistant chat waits for approval in the Inbox, an
 
   await openAssistant(page);
   await expect(scheduleRow(page, text)).toContainText("Next run");
+});
+
+test("the owner edits a schedule's text and time on the Assistant page: same number, and its tracked values stay", async ({ page }) => {
+  // It waits for one real run, so the schedule has a tracked value to keep (#269).
+  test.setTimeout(150_000);
+  const name = `Fare ${randomUUID().slice(0, 8)}`;
+  const text = `track: ${name} = 612 $`;
+  const edited = `Check the fare again ${randomUUID()}`;
+  await openAssistant(page);
+  const form = page.getByRole("form", { name: "New schedule" });
+  await form.getByLabel("Task").fill(text);
+  await form.getByLabel("Time").fill(nextMinute().time);
+  await form.getByRole("button", { name: "Add schedule" }).click();
+
+  const row = scheduleRow(page, text).first();
+  await expect(row.getByTestId("tracked-chart")).toBeVisible({ timeout: 120_000 });
+  const number = (await row.locator("strong").first().textContent())!;
+
+  await row.getByRole("button", { name: `Edit schedule ${number}`, exact: true }).click();
+  const editForm = page.getByRole("form", { name: `Edit schedule ${number}`, exact: true });
+  await expect(editForm.getByLabel("Task")).toHaveValue(text);
+  await expect(editForm.getByLabel("Repeat")).toHaveValue("daily");
+  await expectAccessibleInBothThemes(page);
+
+  // What the Foreman refuses shows in the form, and the schedule stays as it was.
+  await editForm.getByLabel("Repeat").selectOption("once");
+  await editForm.getByLabel("Date", { exact: true }).fill("2020-01-01");
+  await editForm.getByRole("button", { name: "Save" }).click();
+  await expect(editForm.getByRole("alert")).toHaveText("That time has already passed.");
+
+  await editForm.getByLabel("Task").fill(edited);
+  await editForm.getByLabel("Repeat").selectOption("daily");
+  await editForm.getByLabel("Time").fill("06:45");
+  await editForm.getByRole("button", { name: "Save" }).click();
+
+  await expect(editForm).toHaveCount(0);
+  const after = scheduleRow(page, edited);
+  await expect(after.locator("strong").first()).toHaveText(number);
+  await expect(after).toContainText("every day at 06:45");
+  await expect(after).toContainText(/Next run \w{3} \d{1,2} \w{3}, 06:45/);
+  await expect(after.getByTestId("tracked-series")).toContainText("$612");
+
+  await after.getByRole("button", { name: /^Delete schedule/ }).click();
+  await after.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(after).toHaveCount(0);
 });

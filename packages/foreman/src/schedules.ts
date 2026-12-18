@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AssistantTaskView, ScheduledTaskRequest } from "./assistant-tasks.ts";
-import type { ChangeSchedule, CommandResult, CreateSchedule, DeleteTrackedSeries, ResolveInboxItem, ScheduleFromChat } from "./commands.ts";
+import type { ChangeSchedule, CommandResult, CreateSchedule, DeleteTrackedSeries, EditSchedule, ResolveInboxItem, ScheduleFromChat } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { ScheduleItem } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
@@ -28,8 +28,20 @@ export type ScheduleSendTo = "slack" | "telegram";
 
 const SEND_TO: readonly ScheduleSendTo[] = ["slack", "telegram"];
 
-/** What changed a schedule, as ScheduleChanged says. A rejected or deleted schedule is gone; a switched one asks for a Skill now (spec #264). */
-export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted" | "switched";
+/**
+ * What changed a schedule, as ScheduleChanged says. A rejected or deleted
+ * schedule is gone; a switched one asks for a Skill now (spec #264); an
+ * edited one has new text, rule, skip check or Send to (#269).
+ */
+export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted" | "switched" | "edited";
+
+/** What the owner can edit on a schedule (#269): what the New schedule form sets. */
+export interface ScheduleEditable {
+  readonly text: string;
+  readonly rule: ScheduleRule;
+  readonly skipIf?: ScheduleSkipCheck;
+  readonly sendTo?: ScheduleSendTo;
+}
 
 /** A schedule's latest run: it started a Task, or its skip check found nothing. */
 export interface ScheduleRunView {
@@ -186,11 +198,13 @@ export function createSchedules(host: SchedulesHost) {
         await host.emit({ type: "ScheduleSkipped", at: due.at, schedule: saved, reason });
         return;
       }
+      // A run in flight keeps the settings it started under: an edit meanwhile (#269) counts from the next run.
+      const { text, from, slackThread, sendTo } = due.schedule;
       const taskId = await host.startTask({
-        text: current.text,
-        from: current.from,
-        ...(current.slackThread && { slackThread: current.slackThread }),
-        ...(current.sendTo && { sendTo: current.sendTo }),
+        text,
+        from,
+        ...(slackThread && { slackThread }),
+        ...(sendTo && { sendTo }),
         scheduleId: current.id,
         late: due.late,
         tracked: trackedForTask(current.tracked),
@@ -273,29 +287,60 @@ export function createSchedules(host: SchedulesHost) {
     return host.inbox().find((item): item is ScheduleItem => item.kind === "Schedule" && item.scheduleId === schedule.id);
   }
 
-  async function changed(schedule: ScheduleView, change: ScheduleChangeKind): Promise<CommandResult<ChangeSchedule>> {
-    await host.emit({ type: "ScheduleChanged", at: host.now(), schedule, change });
+  async function changed(schedule: ScheduleView, change: ScheduleChangeKind, before?: ScheduleEditable): Promise<CommandResult<ChangeSchedule>> {
+    await host.emit({ type: "ScheduleChanged", at: host.now(), schedule, change, ...(before && { before }) });
     return { ok: true, scheduleId: schedule.id };
+  }
+
+  /** The form's fields, checked as CreateSchedule checks them, for a schedule made on `from`. */
+  function checkFields(command: CreateSchedule | EditSchedule, from: Surface): ScheduleEditable | { error: string } {
+    const text = checkText(command.text);
+    if ("error" in text) return text;
+    const rule = checkScheduleRule(command.rule);
+    if ("error" in rule) return rule;
+    const skip = checkSkipCheck(command.skipIf);
+    if ("error" in skip) return skip;
+    const { sendTo } = command;
+    if (sendTo !== undefined && !SEND_TO.includes(sendTo)) return { error: "A schedule sends its runs to Slack or Telegram, or only to the Assistant page." };
+    if (sendTo !== undefined && from !== "ui") {
+      return { error: "Only a schedule made on the Assistant page chooses where its runs go: one asked for in chat answers there." };
+    }
+    return { text: text.text, rule: rule.rule, ...skip, ...(sendTo && { sendTo }) };
+  }
+
+  function editable(schedule: ScheduleView): ScheduleEditable {
+    return { text: schedule.text, rule: schedule.rule, ...(schedule.skipIf && { skipIf: schedule.skipIf }), ...(schedule.sendTo && { sendTo: schedule.sendTo }) };
   }
 
   return {
     /** The Schedules form: active at once. From any other Surface it waits for approval. */
     create(command: CreateSchedule): Promise<CommandResult<CreateSchedule>> {
       if (!isSurface(command.from)) return Promise.resolve({ ok: false, error: "A schedule must say which Surface it came from." });
-      const text = checkText(command.text);
-      if ("error" in text) return Promise.resolve({ ok: false, error: text.error });
-      const rule = checkScheduleRule(command.rule);
-      if ("error" in rule) return Promise.resolve({ ok: false, error: rule.error });
-      const skip = checkSkipCheck(command.skipIf);
-      if ("error" in skip) return Promise.resolve({ ok: false, error: skip.error });
-      const { sendTo } = command;
-      if (sendTo !== undefined && !SEND_TO.includes(sendTo)) {
-        return Promise.resolve({ ok: false, error: "A schedule sends its runs to Slack or Telegram, or only to the Assistant page." });
-      }
-      if (sendTo !== undefined && command.from !== "ui") {
-        return Promise.resolve({ ok: false, error: "Only a schedule made on the Assistant page chooses where its runs go: one asked for in chat answers there." });
-      }
-      return add({ text: text.text, rule: rule.rule, ...skip, from: command.from, slackThread: command.slackThread, ...(sendTo && { sendTo }) }, command.from === "ui");
+      const fields = checkFields(command, command.from);
+      if ("error" in fields) return Promise.resolve({ ok: false, error: fields.error });
+      return add({ ...fields, from: command.from, slackThread: command.slackThread }, command.from === "ui");
+    },
+    /**
+     * The owner's edit on the Assistant page (#269): the form's fields are
+     * replaced in place and the next run is worked out again from now. Its
+     * number, time zone, Surface, Slack thread, tracked values and last run
+     * stay; a paused one stays paused. One waiting for approval, or a one-off
+     * that ran, isn't edited.
+     */
+    async edit(command: EditSchedule): Promise<CommandResult<EditSchedule>> {
+      if (command.from !== "ui") return { ok: false, error: "A schedule is edited on the Assistant page." };
+      const schedule = find(command.scheduleId);
+      if (!schedule) return { ok: false, error: "There is no such schedule." };
+      if (schedule.status === "Waiting") return { ok: false, error: "That schedule waits for your approval in the Inbox." };
+      if (schedule.status === "Finished") return { ok: false, error: "That schedule was a one-off, and it has run." };
+      const fields = checkFields(command, schedule.from);
+      if ("error" in fields) return { ok: false, error: fields.error };
+      const next = nextScheduledRun(fields.rule, host.clock.now(), schedule.timeZone);
+      if (!next) return { ok: false, error: "That time has already passed." };
+      const kept = without(without(without(schedule, "skipIf"), "sendTo"), "nextRunAt");
+      const edited = save({ ...kept, ...fields, ...(schedule.status === "Active" && { nextRunAt: next.toISOString() }) });
+      arm(edited);
+      return changed(edited, "edited", editable(schedule));
     },
     /** The owner's chat words after `schedule`: it always waits for their approval in the Inbox. */
     fromChat(command: ScheduleFromChat): Promise<CommandResult<ScheduleFromChat>> {

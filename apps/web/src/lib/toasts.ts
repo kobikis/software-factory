@@ -26,6 +26,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   CreateSchedule: { done: "Schedule saved", doing: "save the schedule" },
   ScheduleFromChat: { done: "Schedule waits for your approval in the Inbox", doing: "schedule that" },
   ChangeSchedule: { done: "Schedule changed", doing: "change the schedule" },
+  EditSchedule: { done: "Schedule saved", doing: "save the schedule" },
   DeleteTrackedSeries: { done: "Tracked value deleted", doing: "delete the tracked value" },
   WatchFromChat: { done: "Watch waits for your approval in the Inbox", doing: "make that watch" },
   ChangeWatch: { done: "Watch changed", doing: "change the watch" },
