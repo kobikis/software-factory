@@ -143,7 +143,7 @@ describe("an Assistant Task's answer on Telegram", () => {
     await ports.assistant.report({ type: "Failed", taskId: ports.assistant.tasks[1]!.taskId, reason: "It stopped.", skillsUsed: ["trip-planner"] });
 
     await vi.waitFor(() =>
-      expect(toOwner().filter((text) => !text.startsWith("Asked the Assistant"))).toEqual([
+      expect(toOwner().filter((text) => text.startsWith("Assistant:") || text.startsWith("The Assistant couldn't"))).toEqual([
         `Assistant: Four days in Lisbon.\n\nSkills used: trip-planner (version ${trip.slice(0, 7)})`,
         `The Assistant couldn't do that: It stopped.\n\nSkills used: trip-planner (version ${trip.slice(0, 7)})`,
       ]),

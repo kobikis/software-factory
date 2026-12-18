@@ -463,6 +463,7 @@ export interface AssistantTaskMcpTool extends McpToolDefinition {
 
 export type AssistantReport =
   | AssistantCostReport
+  | AssistantProgressReport
   | AssistantAnswer
   | AssistantFailure
   | AssistantActionProposal
@@ -475,6 +476,24 @@ export interface AssistantCostReport {
   readonly cost: Cost;
 }
 
+/**
+ * What the Task is doing now: a step (a tool's name and arguments in one line,
+ * never what it found), or its checklist as it now stands. It crosses from
+ * another trust zone (ADR-0004): the Foreman takes it only as capped text.
+ */
+export interface AssistantProgressReport {
+  readonly type: "Progressed";
+  readonly taskId: string;
+  readonly step?: string | undefined;
+  readonly checklist?: readonly AssistantChecklistItem[] | undefined;
+}
+
+/** One item of the checklist a Task keeps on a long job. Twin: TaskChecklistItem in the assistant package's protocol.ts. */
+export interface AssistantChecklistItem {
+  readonly text: string;
+  readonly status: "pending" | "in_progress" | "completed";
+}
+
 /** The Task is done; `result` is the Assistant's answer for the owner. */
 export interface AssistantAnswer {
   readonly type: "Answered";
@@ -484,6 +503,8 @@ export interface AssistantAnswer {
   readonly skillsUsed?: readonly string[];
   /** What the Task read, for its conversation's later turns (AssistantTaskRead). */
   readonly read?: AssistantTaskRead;
+  /** It made its lookups (ASSISTANT_LOOKUP_CAP) and further calls were refused. */
+  readonly stoppedLooking?: true;
 }
 
 export interface AssistantFailure {
@@ -492,6 +513,7 @@ export interface AssistantFailure {
   readonly reason: string;
   /** As on an answer: a Task may fail after loading Skills. */
   readonly skillsUsed?: readonly string[];
+  readonly stoppedLooking?: true;
   readonly read?: AssistantTaskRead;
 }
 

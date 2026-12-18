@@ -144,6 +144,7 @@ export { assistantReachSummary } from "./assistant-connectors.ts";
 export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
 export { ASSISTANT_QUEUED, conversationOf, conversationSummaries } from "./assistant-conversations.ts";
 export type { AssistantConversationSummary } from "./assistant-conversations.ts";
+export { assistantChecklistCount, assistantTaskStatusLine, assistantTaskStepsSummary, taskDurationText } from "./assistant-task-progress.ts";
 export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";

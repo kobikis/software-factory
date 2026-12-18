@@ -211,7 +211,8 @@ describe("the Assistant in its Docker container", () => {
     env = { PATH: process.env.PATH ?? "", ASSISTANT_ISOLATION: "process" };
     await instance.restart();
 
-    expect(first.reports).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant restarted with its new connections, so it stopped this Task." }]);
+    // The canned Assistant's one step may arrive before the restart: it ends no Task.
+    expect(first.reports.filter((report) => report.type !== "Progressed")).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant restarted with its new connections, so it stopped this Task." }]);
     expect(instance.isolation()).toEqual({ mode: "process" });
     expect(containers.specs).toHaveLength(1);
     const second = collect();

@@ -76,6 +76,7 @@ import {
   renderSavedNote,
   SLACK_FILES_SCOPE_MISSING,
 } from "./render.ts";
+import { taskStatusMessages } from "./assistant-progress.ts";
 import { type SlackApi, withRichText } from "./slack-api.ts";
 
 export interface SlackSurfaceOptions {
@@ -267,6 +268,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   /** The Task each answer posted on its own (not in a thread) answers, by `channel:ts`, newest last: a reply under one continues its conversation. */
   const answers = new Map<string, string>();
+  // Each Task's "working on it" message, edited as it works (assistant-progress.ts).
+  const taskStatuses = taskStatusMessages(slack, (message, error) => console.error(message, error));
   const loaded = loadInboxMessages();
 
   async function loadInboxMessages(): Promise<void> {
@@ -374,14 +377,20 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
             task.scheduleId === undefined
               ? ASSISTANT_WORKING
               : renderScheduledTaskStarted(task, foreman.schedules().find((schedule) => schedule.id === task.scheduleId));
-          await slack.postMessage({ ...where, text: started });
+          const posted = await slack.postMessage({ ...where, text: started });
+          // Only the plain "working on it" message shows progress: a scheduled run's names its schedule.
+          if (task.scheduleId === undefined) taskStatuses.posted(task, posted);
           return;
         }
         const posted = await slack.postMessage({ ...where, ...renderAssistantTaskEndedMessage(task) });
         // An answer posted on its own starts a thread: a reply there continues its conversation.
         if (where.threadTs === undefined) await rememberAnswer(posted, task.id);
+        await taskStatuses.ended(task);
         return;
       }
+      case "AssistantTaskProgressed":
+        await taskStatuses.progressed(event.task, event.at);
+        return;
       case "AssistantNoticePosted":
         await slack.postMessage({ channel: assistantChannel(), text: renderAssistantNotice(event.notice) });
         return;

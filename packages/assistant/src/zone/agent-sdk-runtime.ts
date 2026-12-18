@@ -29,6 +29,7 @@ import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { privateReads } from "./private-reads.ts";
 import { claudeConfigDir, imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
+import { CHECKLIST_TOOL, checklistOf, loopStop, stepOf } from "./task-steps.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, EXTERNAL_CONTENT_TOOLS, mcpTools, type AssistantTool } from "./tools.ts";
 
 export { isPublicWebUrl } from "../web-fetch.ts";
@@ -39,6 +40,9 @@ export { isPublicWebUrl } from "../web-fetch.ts";
  * URL's name, so `127.0.0.1.nip.io` would reach this machine.
  */
 export const RESEARCH_TOOLS = ["WebSearch"] as const;
+
+/** Claude Code's own checklist for a long job (TodoWrite): it keeps the list in the model's context and reaches nothing. */
+const PLANNING_TOOLS = [CHECKLIST_TOOL] as const;
 
 /** Built-in tools that would give the Assistant a shell, files, sub-agents or an unchecked fetch. Kept out of its context as well as denied. */
 const WITHHELD_TOOLS = [
@@ -271,6 +275,27 @@ function seeSkillLoads(message: SDKMessage, lookups: Lookups | undefined): void 
   }
 }
 
+/**
+ * Tells the Task what it is doing, from the tool calls in the stream: each
+ * call as a step (its name and arguments, never its result), and a TodoWrite
+ * call as the Task's checklist.
+ */
+function seeSteps(message: SDKMessage, lookups: Lookups | undefined): void {
+  if (message.type !== "assistant" || lookups?.progressed === undefined) return;
+  const content: unknown = message.message.content;
+  if (!Array.isArray(content)) return;
+  for (const block of content as { type?: unknown; name?: unknown; input?: unknown }[]) {
+    if (block.type !== "tool_use" || typeof block.name !== "string") continue;
+    if (block.name === CHECKLIST_TOOL) {
+      const checklist = checklistOf(block.input);
+      if (checklist !== undefined) lookups.progressed({ checklist });
+      continue;
+    }
+    const step = stepOf(block.name, block.input, lookups.mcpTools);
+    if (step !== undefined && step !== "") lookups.progressed({ step });
+  }
+}
+
 /** Why a Read or Skill call is refused, or undefined when it may go ahead. */
 async function skillRefusal(toolName: string, input: Record<string, unknown>, skills: TaskSkills | undefined): Promise<string | undefined> {
   if (toolName === "Read") {
@@ -332,7 +357,7 @@ export function researchOnly(
     // An MCP connection's On tool, closed after a private read. Never an Ask tool.
     const closing = closed?.(toolName);
     if (closing !== undefined) return { behavior: "deny", message: closing };
-    if (toolName === "WebSearch" || allowed.has(toolName)) return { behavior: "allow", updatedInput: input };
+    if (toolName === "WebSearch" || toolName === CHECKLIST_TOOL || allowed.has(toolName)) return { behavior: "allow", updatedInput: input };
     if (skills !== undefined && (toolName === "Read" || toolName === "Skill")) {
       const reason = await skillRefusal(toolName, input, skills);
       return reason === undefined ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: reason };
@@ -341,6 +366,20 @@ export function researchOnly(
       return { behavior: "deny", message: `Use mcp__${ASSISTANT_TOOL_SERVER}__web_fetch to read a public web page.` };
     }
     return { behavior: "deny", message: `The Assistant does read-only research only; ${toolName} is not available to it.` };
+  };
+}
+
+/**
+ * The guard, then the stop for going round in circles (task-steps.ts): a
+ * call the guard allows may still be refused as a repeat, or once the Task
+ * made its lookups.
+ */
+function withLoopStop(guard: CanUseTool, stop: ReturnType<typeof loopStop>): CanUseTool {
+  return async (toolName, input, options) => {
+    const decision = await guard(toolName, input, options);
+    if (decision?.behavior !== "allow") return decision;
+    const refusal = stop.check(toolName, input);
+    return refusal === undefined ? decision : { behavior: "deny", message: refusal };
   };
 }
 
@@ -428,19 +467,23 @@ export class AgentSdkRuntime implements AssistantRuntime {
     mcp?: readonly TaskMcpConnection[],
     ask?: McpAskTools,
     closed?: (toolName: string) => string | undefined,
+    stop: ReturnType<typeof loopStop> = loopStop(),
   ): Options {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
       systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
-      tools: [...RESEARCH_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
+      tools: [...RESEARCH_TOOLS, ...PLANNING_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",
-      canUseTool: researchOnly(
-        tools.map((tool) => tool.name),
-        skills,
-        ask,
-        closed,
+      canUseTool: withLoopStop(
+        researchOnly(
+          tools.map((tool) => tool.name),
+          skills,
+          ask,
+          closed,
+        ),
+        stop,
       ),
       hooks: skillHooks(skills),
       // Only the Task's Skills, and only by their names in it: none of Claude Code's own.
@@ -498,10 +541,12 @@ export class AgentSdkRuntime implements AssistantRuntime {
       const skills = lookups?.skills !== undefined && lookups.skills.skills.length > 0 ? lookups.skills : undefined;
       const mcp = offered.length === 0 ? undefined : lookups?.mcpTools;
       const ask = mcp === undefined || reads === undefined ? undefined : mcpAskTools(reads.lookups);
-      for await (const message of query({ prompt: firstTurn(text, attachments, earlier), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed) })) {
+      const stop = loopStop(lookups?.stoppedLooking);
+      for await (const message of query({ prompt: firstTurn(text, attachments, earlier), options: this.#options(claude.kind, gateway, tools, skills, mcp, ask, reads?.closed, stop) })) {
         if (message.type === "result") result = message;
         searches.see(message);
         seeSkillLoads(message, lookups);
+        seeSteps(message, lookups);
         // A tool call only reaches the tool once canUseTool allows it, and only allowed tools are counted.
         if (usesExternalTool(message)) lookups?.readExternal?.();
       }

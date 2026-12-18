@@ -19,6 +19,7 @@ import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { taskActivityHref } from "./assistant-tab";
 import { chatHref, chatTasks, conversationTitle } from "./assistant-conversations";
+import { AssistantTaskProgress } from "./assistant-task-progress";
 
 /**
  * The Assistant chat, and the box to ask, pinned to the bottom. ↵ asks; ⇧↵ or
@@ -234,7 +235,7 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
     )
     .join("|");
 }
@@ -304,6 +305,7 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </>
         }
       >
+        <AssistantTaskProgress task={task} />
         {task.result !== undefined && <Markdown source={task.result} renderLink={webLink} compact className="text-sm leading-relaxed" testId="assistant-answer" />}
         {task.failure !== undefined && (
           <div role="status" className="flex items-start gap-1.5 text-sm text-failed">
@@ -311,6 +313,12 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
             <Markdown source={`Couldn't do that: ${task.failure}`} renderLink={webLink} compact />
           </div>
         )}
+        {task.factoryLines?.map((line, index) => (
+          // The factory's own lines under the answer (assistant-factory-lines.ts): text, never Markdown.
+          <p key={`${index}:${line}`} data-testid="assistant-factory-line" className="m-0 text-xs text-muted-foreground italic">
+            {line}
+          </p>
+        ))}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">

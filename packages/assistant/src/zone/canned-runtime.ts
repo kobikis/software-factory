@@ -17,6 +17,9 @@ export const CANNED_TASK_COST: TaskCost = {
   estimatedUsd: 0.01,
 };
 
+/** The one step the canned Assistant reports for every Task. */
+export const CANNED_STEP = "Thinking it over (canned)";
+
 /** "suggest an Order: <request> repo:<owner/name or folder path>" makes the canned Assistant suggest that Order. */
 const SUGGEST = /^\s*suggest an order:\s*/i;
 /** "send <who>: <text>" makes the canned Assistant propose sending it. */
@@ -209,6 +212,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
 
   /** Its answer, ending with which Attachments reached it (name, kind, and the bytes that arrived), so a test can tell. */
   async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = [], earlier?: TaskEarlierTurns): Promise<string> {
+    // One fixed step, before it waits, so a test sees a Task's live line while it works.
+    lookups?.progressed?.({ step: CANNED_STEP });
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);

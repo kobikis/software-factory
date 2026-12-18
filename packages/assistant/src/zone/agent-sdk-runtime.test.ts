@@ -153,7 +153,7 @@ describe("the Assistant on the Agent SDK", () => {
     it("gets read-only research tools only: no shell, no files, no editing", async () => {
       const options = await optionsFor();
 
-      expect(options.tools).toEqual(["WebSearch"]);
+      expect(options.tools).toEqual(["WebSearch", "TodoWrite"]);
       expect(options.disallowedTools).toEqual(
         expect.arrayContaining(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit", "WebFetch"]),
       );
@@ -333,7 +333,7 @@ describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)"
 
     expect(options.plugins).toEqual([{ type: "local", path: plugin }]);
     expect(options.skills).toEqual(["library:trip-planner"]);
-    expect(options.tools).toEqual(["WebSearch", "Skill", "Read"]);
+    expect(options.tools).toEqual(["WebSearch", "TodoWrite", "Skill", "Read"]);
     expect(options.settingSources).toEqual([]);
     expect(options.systemPrompt as string).toContain("Skills the owner gave you");
   });
@@ -425,7 +425,7 @@ describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)"
   it("without Skills, gets no Skill tool, no Read and no plugin", async () => {
     const options = await optionsFor();
 
-    expect(options.tools).toEqual(["WebSearch"]);
+    expect(options.tools).toEqual(["WebSearch", "TodoWrite"]);
     expect(options.disallowedTools).toContain("Read");
     expect(options.plugins ?? []).toEqual([]);
     expect(options.skills).toBeUndefined();
