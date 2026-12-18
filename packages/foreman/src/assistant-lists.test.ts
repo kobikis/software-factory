@@ -133,6 +133,11 @@ describe("<list> lines in the Assistant's answer", () => {
     expect(taken.lines).toEqual(["Added 2 items to groceries.", "Added 1 item to phones.", "Added 1 item to packing."]);
     expect(taken.changes).toEqual([{ list: "phones", key: "bub", from: "1234", to: "0521112233" }]);
     expect((await say("list phones bub")).text).toBe("bub: 1234");
+    // What the Assistant added is marked so: its words may come from mail.
+    const packing = (await lists.all()).find((list) => list.title === "packing")!;
+    expect(packing.items).toEqual([{ id: expect.any(String), text: "passport", done: false, by: "assistant" }]);
+    await lists.change(packing.id, { type: "edit", itemId: packing.items[0]!.id, text: "passports" });
+    expect((await lists.all()).find((list) => list.title === "packing")!.items).toEqual([{ id: expect.any(String), text: "passports", done: false }]);
 
     await lists.setValue("phones", "bub", "0521112233");
     expect((await say("list phones bub")).text).toBe("bub: 0521112233");

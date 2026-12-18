@@ -310,9 +310,10 @@ export interface AssistantNote {
  * unticks, or a `key: value` entry, its key once per list whatever its case,
  * its value kept exactly as typed.
  */
-export type AssistantListItem =
-  | { readonly id: string; readonly text: string; readonly done: boolean }
-  | { readonly id: string; readonly key: string; readonly value: string };
+export type AssistantListItem = ({ readonly id: string; readonly text: string; readonly done: boolean } | { readonly id: string; readonly key: string; readonly value: string }) & {
+  /** Set on an item the Assistant added: its words may come from mail or a web page. */
+  readonly by?: "assistant";
+};
 
 /** The owner's note actions, as the Assistant's zone takes them. A file's bytes cross as base64. */
 export type AssistantNoteRequest =

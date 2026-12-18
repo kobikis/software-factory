@@ -594,8 +594,11 @@ export const LIST_ITEM_MAX_LENGTH = 200;
 export const LIST_KEY_MAX_LENGTH = 40;
 export const LIST_NAME_MAX_LENGTH = 40;
 
-/** One item of a list: plain text the owner ticks, or a `key: value` entry (a key once per list, whatever its case). */
-export type ListItem = { readonly id: string; readonly text: string; readonly done: boolean } | { readonly id: string; readonly key: string; readonly value: string };
+/**
+ * One item of a list: plain text the owner ticks, or a `key: value` entry (a key once per list, whatever its case).
+ * `by: "assistant"` marks one a Task added: its words may come from mail or a web page, so recalling it marks a Task external.
+ */
+export type ListItem = ({ readonly id: string; readonly text: string; readonly done: boolean } | { readonly id: string; readonly key: string; readonly value: string }) & { readonly by?: "assistant" };
 
 const characters = (text: string) => [...text].length;
 /** A list's name, or a key, as the zone matches it: case and spacing aside. */
@@ -1061,10 +1064,11 @@ function listItemsOf(items: unknown): ListItem[] | undefined {
   const checked: ListItem[] = [];
   for (const item of items as unknown[]) {
     if (typeof item !== "object" || item === null) return undefined;
-    const { id, text, done, key, value } = item as Record<string, unknown>;
-    if (!isId(id)) return undefined;
-    if (typeof text === "string" && typeof done === "boolean" && key === undefined && value === undefined) checked.push({ id, text, done });
-    else if (typeof key === "string" && key.trim() !== "" && typeof value === "string" && text === undefined && done === undefined) checked.push({ id, key, value });
+    const { id, text, done, key, value, by } = item as Record<string, unknown>;
+    if (!isId(id) || (by !== undefined && by !== "assistant")) return undefined;
+    const added = by === "assistant" ? { by: "assistant" as const } : {};
+    if (typeof text === "string" && typeof done === "boolean" && key === undefined && value === undefined) checked.push({ id, text, done, ...added });
+    else if (typeof key === "string" && key.trim() !== "" && typeof value === "string" && text === undefined && done === undefined) checked.push({ id, key, value, ...added });
     else return undefined;
   }
   return checked;

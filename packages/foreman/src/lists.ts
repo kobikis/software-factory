@@ -109,7 +109,7 @@ export function addToList(
   list: ListContents | undefined,
   name: string,
   inputs: readonly ListItemInput[],
-  { changeValues, newId }: { readonly changeValues: boolean; readonly newId: () => string },
+  { changeValues, newId, by }: { readonly changeValues: boolean; readonly newId: () => string; readonly by?: "assistant" },
 ): ListAddition {
   const title = list?.title ?? name.trim();
   const named = listNameProblem(title);
@@ -125,7 +125,7 @@ export function addToList(
       const at = items.findIndex((item) => isPlainItem(item) && listWords(item.text) === listWords(input.text));
       const found = items[at];
       if (found === undefined) {
-        items.push({ id: newId(), text: input.text, done: false });
+        items.push({ id: newId(), text: input.text, done: false, ...(by && { by }) });
         result.added.push(input.text);
       } else if (isPlainItem(found) && found.done) {
         items[at] = { ...found, done: false };
@@ -136,7 +136,7 @@ export function addToList(
     const at = items.findIndex((item) => isEntry(item) && listWords(item.key) === listWords(input.key));
     const found = items[at];
     if (found === undefined || !isEntry(found)) {
-      items.push({ id: newId(), key: input.key, value: input.value });
+      items.push({ id: newId(), key: input.key, value: input.value, ...(by && { by }) });
       result.addedKeys.push(input.key);
     } else if (found.value === input.value) result.same.push(found.key);
     else if (changeValues) {

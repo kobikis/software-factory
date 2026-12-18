@@ -93,11 +93,11 @@ export function createAssistantLists(ask: AskNotes): AssistantLists {
     return at;
   };
 
-  async function add(name: string, items: readonly ListItemInput[], { changeValues }: { readonly changeValues: boolean }) {
+  async function add(name: string, items: readonly ListItemInput[], { changeValues, by }: { readonly changeValues: boolean; readonly by?: "assistant" }) {
     const lists = await read();
     const list = named(lists, name);
     if (list === undefined && lists.length >= LISTS_MAX) throw new Error(`There are ${LISTS_MAX} lists already, the most there can be: delete one first.`);
-    const addition = addToList(list, name, items, { changeValues, newId: newItemId });
+    const addition = addToList(list, name, items, { changeValues, newId: newItemId, ...(by && { by }) });
     return { ...addition, saved: await save(addition.list, list?.id) };
   }
 
@@ -140,7 +140,7 @@ export function createAssistantLists(ask: AskNotes): AssistantLists {
       const changes: ListValueProposal[] = [];
       for (const { name, items } of groups.values()) {
         try {
-          const added = await serially(() => add(name, items, { changeValues: false }));
+          const added = await serially(() => add(name, items, { changeValues: false, by: "assistant" }));
           const count = added.added.length + added.addedKeys.length;
           if (count > 0) lines.push(`Added ${count} ${count === 1 ? "item" : "items"} to ${added.list.title}.`);
           else if (added.already.length + added.same.length > 0) lines.push(`${added.list.title} had ${added.already.length + added.same.length === 1 ? "that" : "those"} already.`);
@@ -171,9 +171,10 @@ function changed(list: AssistantList, change: Exclude<ListChange, { readonly typ
       return others.toSpliced(Math.max(0, Math.min(change.to, others.length)), 0, item);
     }
     case "edit": {
+      // Words the owner wrote over are theirs, whoever added the item.
       const edited: AssistantListItem = isPlainItem(item)
-        ? { ...item, text: (change.text ?? item.text).trim() }
-        : { ...item, key: (change.key ?? item.key).trim(), value: (change.value ?? item.value).trim() };
+        ? { id: item.id, text: (change.text ?? item.text).trim(), done: item.done }
+        : { id: item.id, key: (change.key ?? item.key).trim(), value: (change.value ?? item.value).trim() };
       if (isPlainItem(edited) ? edited.text === "" : edited.key === "" || edited.value === "") throw new Error("An item can't be empty: remove it instead.");
       const problem = listItemProblem(isPlainItem(edited) ? { text: edited.text } : { key: edited.key, value: edited.value });
       if (problem !== undefined) throw new Error(problem);

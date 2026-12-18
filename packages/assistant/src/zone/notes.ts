@@ -88,6 +88,7 @@ export async function recallNotes(notes: AssistantNotes, query: string): Promise
       .map(async ({ id, title, body, attachments, items }) => ({
         title: items === undefined ? title : `${title} (a list)`,
         body: items === undefined ? body : listText(items),
+        ...(items?.some((item) => item.by === "assistant") && { external: true as const }),
         attachments: await Promise.all(
           attachments.map(async ({ id: attachmentId, name, kind, mimeType, caption }) => ({
             name,
