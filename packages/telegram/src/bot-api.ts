@@ -234,8 +234,8 @@ export class TelegramBot {
   }
 
   /** Rewrites one of the bot's messages; without a keyboard its buttons go. */
-  async editMessageText(chatId: string | number, messageId: number, text: string): Promise<TelegramResult<unknown>> {
-    return this.call("editMessageText", { chat_id: chatId, message_id: messageId, text: fitted(text) });
+  async editMessageText(chatId: string | number, messageId: number, text: string, keyboard?: TelegramKeyboard): Promise<TelegramResult<unknown>> {
+    return this.call("editMessageText", { chat_id: chatId, message_id: messageId, text: fitted(text), ...(keyboard !== undefined && { reply_markup: keyboard }) });
   }
 
   /** Ends the button's progress bar, with a short notice if given (at most 200 characters). */

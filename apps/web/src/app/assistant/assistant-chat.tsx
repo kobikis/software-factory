@@ -1,14 +1,18 @@
 "use client";
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
-import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView, TodoView } from "@software-factory/foreman";
+import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, ListReply, RememberProposalView, TodoView } from "@software-factory/foreman";
 import {
   ASSISTANT_QUEUED,
   conversationSummaries,
   isGitHubLink,
+  LIST_DELETE_BUTTONS,
+  listDeleted,
+  listKept,
   mcpSkippedText,
   ORIGIN_NAMES,
   parseFactCommand,
+  parseListCommand,
   REMEMBER_BUTTONS,
   rememberProposalLine,
   scheduleWords,
@@ -57,6 +61,8 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
   const [error, setError] = useState<string | null>(null);
   // The reply to a fact command (`remember …`, `facts`, `forget fact 3`), which starts no Task.
   const [factReply, setFactReply] = useState<string | null>(null);
+  // The reply to a list command (`list groceries: milk`, `lists`, spec #273), which starts no Task; `list delete …` waits for Delete or Keep.
+  const [listReply, setListReply] = useState<ListReply | null>(null);
   const [sending, setSending] = useState(false);
   // The to-do `todo …` just added, by id: the chat says so, with its number once it arrives.
   const [addedTodo, setAddedTodo] = useState<string | undefined>(undefined);
@@ -86,6 +92,17 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
     setError(null);
     setAddedTodo(undefined);
     setFactReply(null);
+    setListReply(null);
+    // `list …` and `lists` read and change the owner's lists, as in Slack and Telegram: no Task, no model.
+    if (files.length === 0 && parseListCommand(text) !== undefined) {
+      const reply = await askAssistant<{ reply: string; confirmDelete?: ListReply["confirmDelete"] }>("/api/assistant/lists/chat", { text });
+      if (reply.ok) {
+        setListReply({ text: reply.reply, ...(reply.confirmDelete && { confirmDelete: reply.confirmDelete }) });
+        setText("");
+      } else setError(reply.error);
+      setSending(false);
+      return;
+    }
     // `remember …`, `facts` and `forget fact 3` change the owner's facts, as in Slack and Telegram: no Task, no model.
     if (files.length === 0 && parseFactCommand(text) !== undefined) {
       const reply = await askAssistant<{ reply: string }>("/api/assistant/facts/chat", { text });
@@ -259,6 +276,7 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
             {factReply}
           </p>
         )}
+        {listReply && <ListCommandReply reply={listReply} onDecided={setListReply} />}
         {addedTodo !== undefined && <AddedTodo todo={todos.find((candidate) => candidate.id === addedTodo)} />}
         {error && (
           <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
@@ -289,6 +307,34 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
       </form>
       <div ref={end} aria-hidden />
     </section>
+  );
+}
+
+/** A list command's reply; under `list delete …`, Delete and Keep, and what came of the choice. */
+function ListCommandReply({ reply, onDecided }: { reply: ListReply; onDecided: (reply: ListReply) => void }) {
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = reply.confirmDelete;
+  async function decide(remove: boolean) {
+    if (confirm === undefined) return;
+    if (!remove) return onDecided({ text: listKept(confirm.title) });
+    setDeleting(true);
+    const done = await askAssistant(`/api/assistant/lists/${encodeURIComponent(confirm.listId)}`, undefined, "DELETE");
+    setDeleting(false);
+    if (done.ok) onDecided({ text: listDeleted(confirm.title) });
+    else setError(done.error);
+  }
+  return (
+    <div role="status" aria-label="Lists reply" className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-card px-3 py-2 text-sm">
+      <p className="m-0 whitespace-pre-wrap">{reply.text}</p>
+      {confirm && (
+        <div className="flex gap-2">
+          <Button size="sm" variant="destructive" disabled={deleting} onClick={() => void decide(true)}>{LIST_DELETE_BUTTONS.yes}</Button>
+          <Button size="sm" variant="ghost" disabled={deleting} onClick={() => void decide(false)}>{LIST_DELETE_BUTTONS.no}</Button>
+        </div>
+      )}
+      {error && <p role="alert" className="m-0 text-failed">{error}</p>}
+    </div>
   );
 }
 
