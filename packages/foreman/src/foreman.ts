@@ -1010,6 +1010,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // A scheduled run's tracked values, kept on its schedule (spec #261).
     takeTracked: (task, answer) => schedules.track(task, answer),
     takeTodos: (task, answer) => todos.fromAnswer(task, answer),
+    // Items for the owner's lists, a changed value proposed (spec #273).
+    takeLists: (answer) => assistantLists.fromAnswer(answer),
+    setListValue: async (list, key, value) => void (await assistantLists.setValue(list, key, value)),
     takeSkill: (task, answer, skillsUsed) => skillProposals.onAnswer(task, answer, skillsUsed),
     skills: () => skills.deliver("assistant"),
     mcpTools: () => mcpConnections.taskTools(),

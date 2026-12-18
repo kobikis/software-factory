@@ -2,6 +2,7 @@ import { audioOnlyReply, chatAttachmentsProblem, checkChatAttachments, type Chat
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
 import { rememberProposalsOf, takeRememberProposals, type RememberProposalView } from "./assistant-facts.ts";
+import type { ListValueProposal } from "./assistant-lists.ts";
 import { withFactoryLine } from "./assistant-factory-lines.ts";
 import { ASSISTANT_PROGRESS_EVENT_MS, STOPPED_LOOKING_LINE, withProgress } from "./assistant-task-progress.ts";
 import type { WatchedTaskRequest } from "./watches.ts";
@@ -206,6 +207,14 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
    */
   takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
   /**
+   * Takes the `<list>` lines out of a Task's answer and adds them to the
+   * owner's lists (spec #273): the answer without them, a factory line per
+   * list, and each value it would change, for the owner to decide.
+   */
+  takeLists?(answer: string): Promise<{ readonly answer: string; readonly lines: readonly string[]; readonly changes: readonly ListValueProposal[] }>;
+  /** Sets an entry's value on one of the owner's lists: their Yes to a proposed change (spec #273). */
+  setListValue?(list: string, key: string, value: string): Promise<void>;
+  /**
    * Proposed Skills (spec #264), first of all on an answer: a drafting
    * Task's draft taken out (and proposed in the Inbox, or refused) with the
    * factory line saying which, and a schedule's suggestion on its 5th good
@@ -315,17 +324,19 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         const skill = (await host.takeSkill?.(task, typeof report.result === "string" ? report.result : "", used.skillsUsed)) ?? { answer: report.result };
         // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
         const taken = (await host.takeTodos?.(task, skill.answer)) ?? { answer: skill.answer };
+        // The items for the owner's lists are added, a changed value proposed (spec #273).
+        const listed = (await host.takeLists?.(typeof taken.answer === "string" ? taken.answer : "")) ?? { answer: taken.answer, lines: [], changes: [] };
         // The facts it proposes are the owner's to keep or not: out of the answer, into proposals.
-        const { result, proposals } = takeRememberProposals(typeof taken.answer === "string" ? taken.answer : "");
+        const { result, proposals } = takeRememberProposals(typeof listed.answer === "string" ? listed.answer : "");
         // A scheduled run's tracked values go on its schedule, with a Tracked line for each (spec #261).
         const tracked = (await host.takeTracked?.(task, result)) ?? { answer: result, lines: [] };
-        const lines = [skill.line, taken.line, ...tracked.lines].filter((line): line is string => line !== undefined);
+        const lines = [skill.line, taken.line, ...listed.lines, ...tracked.lines].filter((line): line is string => line !== undefined);
         await end(
           lines.reduce(withFactoryLine, task),
           {
             status: "Done",
             result: tracked.answer,
-            ...rememberProposalsOf(proposals),
+            ...rememberProposalsOf(proposals, listed.changes),
             ...used,
             ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
             ...readOf(report.read),
@@ -438,7 +449,12 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     deciding.add(key);
     try {
       let decided: RememberProposalView = { ...proposal, status: "Declined" };
-      if (command.remember) {
+      const { change } = proposal;
+      if (command.remember && change !== undefined) {
+        if (host.setListValue === undefined) throw new Error("The factory keeps no lists here.");
+        await host.setListValue(change.list, change.key, change.to);
+        decided = { ...proposal, status: "Remembered" };
+      } else if (command.remember) {
         const saved = await host.assistant.facts({ type: "AddFact", text: proposal.text });
         const at = saved.facts.findIndex((fact) => fact.id === saved.factId);
         decided = { ...proposal, status: "Remembered", ...(at !== -1 && { factNumber: at + 1 }) };
@@ -450,7 +466,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       });
       return { ok: true, ...(decided.factNumber !== undefined && { factNumber: decided.factNumber }) };
     } catch (error) {
-      return { ok: false, error: `Couldn't remember that: ${errorText(error)}` };
+      return { ok: false, error: `${proposal.change === undefined ? "Couldn't remember that" : "Couldn't change that"}: ${errorText(error)}` };
     } finally {
       deciding.delete(key);
     }

@@ -30,6 +30,7 @@ import { factsPrompt, REMEMBER_INSTRUCTIONS } from "./facts.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { trackedSystemPrompt } from "./tracked.ts";
+import { LIST_INSTRUCTIONS } from "./list-instructions.ts";
 import { TODO_INSTRUCTIONS } from "./todo-instructions.ts";
 import { privateReads } from "./private-reads.ts";
 import { claudeConfigDir, imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
@@ -68,7 +69,7 @@ const WITHHELD_TOOLS = [
 const SYSTEM_PROMPT = [
   "You are the owner's Assistant. You do read-only research: search the web and read public pages with web_fetch, then answer.",
   "You can also recall earlier Tasks from your own memory, and read the status of the owner's factory Orders with order_status (read-only: it can't decide or change anything).",
-  "The owner keeps notes for you: things they saved (text with links, and images, audio or video files with their captions). Find them with note_recall. You can't hear audio or watch video: of those you know only the file's name and the owner's caption.",
+  "The owner keeps notes for you: things they saved (text with links, and images, audio or video files with their captions, and lists). Find them with note_recall. You can't hear audio or watch video: of those you know only the file's name and the owner's caption.",
   "You have no shell, no files and no way to send, create or change anything. Never claim to have done so.",
   "The owner's mail, calendar and Drive are reachable only through the tools of the owner's MCP connections listed below, if any.",
   "When none of them reaches what a request needs, say so and that the owner can add one in Assistant settings (MCP connections); never guess what they hold.",
@@ -487,7 +488,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}\n${TODO_INSTRUCTIONS}\n${REMEMBER_INSTRUCTIONS}${tracked === undefined ? "" : `\n${trackedSystemPrompt(tracked)}`}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}${facts === undefined || facts.length === 0 ? "" : `\n${factsPrompt(facts)}`}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}\n${TODO_INSTRUCTIONS}\n${LIST_INSTRUCTIONS}\n${REMEMBER_INSTRUCTIONS}${tracked === undefined ? "" : `\n${trackedSystemPrompt(tracked)}`}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}${facts === undefined || facts.length === 0 ? "" : `\n${factsPrompt(facts)}`}`,
       tools: [...RESEARCH_TOOLS, ...PLANNING_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",

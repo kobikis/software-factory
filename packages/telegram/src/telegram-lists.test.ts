@@ -115,6 +115,32 @@ describe("lists on Telegram", () => {
     expect(await foreman.assistantLists.all()).toHaveLength(1);
   });
 
+  it("adds what the Assistant put on a list, and asks Yes or No before changing a value", async () => {
+    const { telegram, toOwner, ports, foreman } = await factory();
+    await foreman.assistantLists.add("phones", [{ key: "bub", value: "1234" }], { changeValues: true });
+    telegram.message(OWNER, "What's bub's new number?");
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    const taskId = ports.assistant.tasks[0]!.taskId;
+
+    await ports.assistant.answer(taskId, 'It changed.\n<list name="phones" key="bub">0521112233</list>\n<list name="phones" key="dana">0549998877</list>');
+
+    await vi.waitFor(() => expect(toOwner().map((message) => message.text)).toEqual(["Done in 0s", "Assistant: It changed.\n\nAdded 1 item to phones.", "Change bub from 1234 to 0521112233 in phones?"]));
+    const proposal = toOwner()[2]!;
+    expect(proposal.buttons).toEqual([
+      [
+        { text: "Yes", callback_data: `remember:yes:${taskId}:v1` },
+        { text: "No", callback_data: `remember:no:${taskId}:v1` },
+      ],
+    ]);
+
+    telegram.press(OWNER, proposal.messageId, `remember:yes:${taskId}:v1`);
+
+    await vi.waitFor(() => expect(telegram.callbackAnswers().map((answer) => answer.text)).toEqual(["Changed bub from 1234 to 0521112233 in phones."]));
+    await vi.waitFor(() => expect(toOwner()[2]!.text).toBe("Changed bub from 1234 to 0521112233 in phones."));
+    expect(toOwner()[2]!.buttons).toBeUndefined();
+    expect((await foreman.assistantLists.all())[0]!.items).toEqual([expect.objectContaining({ key: "bub", value: "0521112233" }), expect.objectContaining({ key: "dana" })]);
+  });
+
   it("fits a long list in one message, every line shortened alike, with buttons for the first 50 items", async () => {
     const items = Array.from({ length: 120 }, (_, index) => ({ id: `i${index}`, text: `${"x".repeat(60)} ${index}`, done: false }));
     const rendered = renderList({ id: "l1", title: "big", body: "", createdAt: "", updatedAt: "", attachments: [], items });

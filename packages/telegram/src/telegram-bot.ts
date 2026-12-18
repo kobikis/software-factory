@@ -8,6 +8,7 @@ import {
   listKept,
   parseChatNote,
   parseListCommand,
+  rememberProposalLine,
   parseFactCommand,
   type ChatAttachment,
   isSettledApproval,
@@ -543,7 +544,10 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const remembering = parseRememberData(press.data);
     if (remembering !== undefined) {
       const result = await foreman.execute({ type: "DecideRememberProposal", ...remembering, from: "telegram" });
-      await answer(!result.ok ? result.error : remembering.remember ? `Remembered${result.factNumber === undefined ? "" : ` as fact ${result.factNumber}`}.` : "Not remembered.");
+      const decided = foreman.assistantTasks().find((task) => task.id === remembering.taskId)?.rememberProposals?.find((proposal) => proposal.id === remembering.proposalId);
+      // A list's value change says what came of it (spec #273); a fact, which fact it became.
+      const said = decided?.change !== undefined ? rememberProposalLine(decided) : remembering.remember ? `Remembered${result.ok && result.factNumber !== undefined ? ` as fact ${result.factNumber}` : ""}.` : "Not remembered.";
+      await answer(!result.ok ? result.error : said);
       return;
     }
     const offered = parseSkillOfferData(press.data);

@@ -13,7 +13,7 @@ import {
   ORIGIN_NAMES,
   parseFactCommand,
   parseListCommand,
-  REMEMBER_BUTTONS,
+  rememberButtons,
   rememberProposalLine,
   scheduleWords,
   todoWords,
@@ -466,7 +466,7 @@ export function AssistantTask({
         ))}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
         {task.rememberProposals && task.rememberProposals.length > 0 && (
-          <ul aria-label="Facts it proposed" className="m-0 flex list-none flex-col gap-1.5 p-0">
+          <ul aria-label={task.rememberProposals.some((proposal) => proposal.change !== undefined) ? "Changes it proposed" : "Facts it proposed"} className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.rememberProposals.map((proposal) => (
               <RememberProposal key={proposal.id} taskId={task.id} proposal={proposal} />
             ))}
@@ -556,10 +556,10 @@ function RememberProposal({ taskId, proposal }: { taskId: string; proposal: Reme
       {proposal.status === "Waiting" && (
         <span className="flex items-center gap-2">
           <Button size="xs" disabled={sending} onClick={() => void decide(true)}>
-            {REMEMBER_BUTTONS.yes}
+            {rememberButtons(proposal).yes}
           </Button>
           <Button size="xs" variant="ghost" disabled={sending} onClick={() => void decide(false)}>
-            {REMEMBER_BUTTONS.no}
+            {rememberButtons(proposal).no}
           </Button>
         </span>
       )}

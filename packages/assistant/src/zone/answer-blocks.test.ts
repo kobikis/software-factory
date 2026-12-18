@@ -15,6 +15,10 @@ describe("withoutAnswerBlocks", () => {
     expect(withoutAnswerBlocks("A Skill for fares.\n<skill>\n---\nname: a\n---\nDo it.\n</skill>")).toBe("A Skill for fares.");
   });
 
+  it("takes the owner's list items, <list>, out too (spec #273)", () => {
+    expect(withoutAnswerBlocks('On your lists.\n<list name="groceries">milk</list>\n<list name="phones" key="dana">054-999</list>')).toBe("On your lists.");
+  });
+
   it("leaves an answer without any as it is", () => {
     expect(withoutAnswerBlocks("  Just an answer.\n")).toBe("  Just an answer.\n");
   });

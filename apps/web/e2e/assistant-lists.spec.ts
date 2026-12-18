@@ -92,3 +92,29 @@ test("the owner makes a list on the Notes tab, adds items and an entry, ticks on
   await page.getByRole("group", { name: `Delete “${name}”?` }).getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("article", { name })).toHaveCount(0);
 });
+
+test("the Assistant adds items to lists, out of its answer, and a changed value waits for the owner's Yes", async ({ page }) => {
+  const run = word();
+  await openChat(page);
+  await say(page, `list phones-${run}: bub: 1234`);
+  await expect(reply(page)).toHaveText(`phones-${run}: added bub`);
+
+  const request = `add to lists: packing ${run}: passport, charger | phones-${run}: bub: 0521112233`;
+  await say(page, request);
+
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: request });
+  await expect(task.getByTestId("assistant-answer")).toHaveText("I've put those on your lists.");
+  await expect(task.getByTestId("assistant-factory-line")).toHaveText(`Added 2 items to packing ${run}.`);
+  const proposed = task.getByRole("list", { name: "Changes it proposed" }).getByRole("listitem");
+  await expect(proposed).toHaveText([new RegExp(`Change bub from 1234 to 0521112233 in phones-${run}\\?`)]);
+  await expectAccessibleInBothThemes(page);
+  await say(page, `list phones-${run} bub`);
+  await expect(reply(page)).toHaveText("bub: 1234");
+
+  await proposed.getByRole("button", { name: "Yes" }).click();
+  await expect(proposed).toHaveText(`Changed bub from 1234 to 0521112233 in phones-${run}.`);
+  await say(page, `list phones-${run} bub`);
+  await expect(reply(page)).toHaveText("bub: 0521112233");
+  await say(page, `list packing ${run}`);
+  await expect(reply(page)).toHaveText(`packing ${run} (2 open)\n☐ passport\n☐ charger`);
+});

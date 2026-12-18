@@ -1,4 +1,4 @@
-import { REMEMBER_BUTTONS, rememberProposalLine, type AssistantTaskView, type RememberProposalView } from "@software-factory/foreman";
+import { rememberButtons, rememberProposalLine, type AssistantTaskView, type RememberProposalView } from "@software-factory/foreman";
 import type { TelegramKeyboard } from "./bot-api.ts";
 
 /**
@@ -11,7 +11,7 @@ export function rememberData(remember: boolean, taskId: string, proposalId: stri
 
 /** A press's data read back; undefined for anything else. */
 export function parseRememberData(data: string | undefined): { readonly taskId: string; readonly proposalId: string; readonly remember: boolean } | undefined {
-  const match = /^remember:(yes|no):([\w-]{1,40}):(r\d{1,2})$/.exec(data ?? "");
+  const match = /^remember:(yes|no):([\w-]{1,40}):([rv]\d{1,2})$/.exec(data ?? "");
   return match === null ? undefined : { remember: match[1] === "yes", taskId: match[2]!, proposalId: match[3]! };
 }
 
@@ -20,13 +20,14 @@ export function renderRememberProposal(proposal: RememberProposalView): string {
   return rememberProposalLine(proposal);
 }
 
-/** Its Remember and No buttons, while it waits. */
+/** Its Remember and No buttons (Yes and No on a list's value change), while it waits. */
 export function rememberKeyboard(task: AssistantTaskView, proposal: RememberProposalView): TelegramKeyboard {
+  const labels = rememberButtons(proposal);
   return {
     inline_keyboard: [
       [
-        { text: REMEMBER_BUTTONS.yes, callback_data: rememberData(true, task.id, proposal.id) },
-        { text: REMEMBER_BUTTONS.no, callback_data: rememberData(false, task.id, proposal.id) },
+        { text: labels.yes, callback_data: rememberData(true, task.id, proposal.id) },
+        { text: labels.no, callback_data: rememberData(false, task.id, proposal.id) },
       ],
     ],
   };
