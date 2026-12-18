@@ -13,6 +13,7 @@ import { AssistantSchedules } from "./assistant-schedules";
 import { assistantTab } from "./assistant-tab";
 import { AssistantTabs } from "./assistant-tabs";
 import { AssistantTodos } from "./assistant-todos";
+import { AssistantWatches } from "./assistant-watches";
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
   const { tab, task, chat } = await searchParams;
@@ -29,11 +30,12 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
               <SidePanel
                 panel={PANELS.assistantSide}
                 shortcut={SHORTCUTS.assistantSideToggle}
-                label="Schedules, digest and urgent news"
+                label="Schedules, watches, digest and urgent news"
                 className="lg:sticky lg:top-6"
                 contentClassName="gap-5"
               >
                 <AssistantSchedules />
+                <AssistantWatches />
                 <AssistantNotices />
                 <AssistantReach />
               </SidePanel>

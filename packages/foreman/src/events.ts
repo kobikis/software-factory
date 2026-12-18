@@ -9,6 +9,7 @@ import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 import type { AssistantGitHubState } from "./ports/assistant.ts";
 import type { ScheduleChangeKind, ScheduleView } from "./schedules.ts";
+import type { WatchChangeKind, WatchView } from "./watches.ts";
 import type { McpConnectionView } from "./mcp-connections.ts";
 import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
 import type { SkillVersion } from "./skill-library.ts";
@@ -57,6 +58,8 @@ export type ForemanEvent =
   | ScheduleRan
   | ScheduleSkipped
   | TodoChanged
+  | WatchCreated
+  | WatchChanged
   | AssistantMemoryChanged
   | AssistantActivityCleared
   | McpConnectionChanged
@@ -222,6 +225,28 @@ export interface TodoChanged {
   /** Who changed it; none when an Assistant answer added it. */
   readonly from?: Surface;
   readonly order?: undefined;
+}
+
+interface WatchEvent {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly watch: WatchView;
+  readonly order?: undefined;
+}
+
+/** The owner asked for a watch in chat (spec #262): it waits for their approval in the Inbox. */
+export interface WatchCreated extends WatchEvent {
+  readonly type: "WatchCreated";
+}
+
+/**
+ * The owner approved, rejected, paused, resumed or deleted a watch (a
+ * rejected or deleted one is gone), or a check changed it: it recorded
+ * what's there, fired, failed, or paused itself.
+ */
+export interface WatchChanged extends WatchEvent {
+  readonly type: "WatchChanged";
+  readonly change: WatchChangeKind;
 }
 
 /** A schedule's skip check found nothing, so the run was skipped at no Cost: `reason` says what it looked for. */

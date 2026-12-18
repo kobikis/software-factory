@@ -31,6 +31,8 @@ export type ForemanCommand =
   | ChangeSchedule
   | AddTodo
   | ChangeTodo
+  | WatchFromChat
+  | ChangeWatch
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
@@ -284,6 +286,34 @@ export interface ChangeSchedule {
 export type ScheduleChange = "pause" | "resume" | "delete";
 
 /**
+ * The owner typed `watch …` in chat (spec #262): Slack, Telegram or the
+ * Assistant chat. The words say where to look and what to do ("mail
+ * from:dana subject:invoice then tell me"); the factory reads them with no
+ * model. It always waits for the owner's approval in the Inbox before it is
+ * checked. Only a Surface sends it, for the owner: nothing the Assistant
+ * says or reads can.
+ */
+export interface WatchFromChat {
+  readonly type: "WatchFromChat";
+  /** The owner's words after `watch`. */
+  readonly words: string;
+  readonly from: Surface;
+  /** Set when asked in Slack: the thread or DM an "ask the Assistant" watch's Tasks answer in. */
+  readonly slackThread?: SlackThread;
+}
+
+/** Pauses, resumes or deletes a watch, named by its id or its number. */
+export interface ChangeWatch {
+  readonly type: "ChangeWatch";
+  /** The watch's id, or its number as Surfaces show it ("3"). */
+  readonly watchId: string;
+  readonly change: WatchChange;
+  readonly from: Surface;
+}
+
+export type WatchChange = "pause" | "resume" | "delete";
+
+/**
  * The owner adds a to-do in their own words (`todo …` on any Surface, or the
  * Assistant page's To-dos tab). No model reads it.
  */
@@ -505,6 +535,8 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
             ? { readonly ok: true; readonly scheduleId: string }
           : C extends AddTodo | ChangeTodo
             ? { readonly ok: true; readonly todoId: string }
+          : C extends WatchFromChat | ChangeWatch
+            ? { readonly ok: true; readonly watchId: string }
             : C extends AssistantMemoryCommand
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
               : C extends DecideRememberProposal

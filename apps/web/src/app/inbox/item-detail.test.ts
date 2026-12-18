@@ -286,6 +286,21 @@ const SAMPLES: Readonly<
     shows: ["Summarise my mail", "every Monday at 08:00 (Asia/Jerusalem)", "Asked for in Slack", "It never runs until you approve"],
     controls: ["Approve", "Reject…"],
   },
+  Watch: {
+    item: {
+      id: "i21",
+      openedAt: base.openedAt,
+      kind: "Watch",
+      title: "Approve a watch: Invoices from Dana",
+      watchId: "w1",
+      name: "Invoices from Dana",
+      source: { kind: "mail", query: "from:dana@x.com subject:invoice" },
+      then: { kind: "ask", instruction: "summarise it" },
+      from: "telegram",
+    },
+    shows: ["Looks at Gmail: from:dana@x.com subject:invoice", "Then: ask the Assistant: summarise it", "Asked for in Telegram", "never checked until you approve"],
+    controls: ["Approve", "Reject…"],
+  },
   UnknownSender: {
     item: { id: "i19", openedAt: base.openedAt, kind: "UnknownSender", title: "Slack user UCOLLEAGUE tried to use the factory from Slack", channel: "slack", senderId: "UCOLLEAGUE", senderLabel: "Slack user UCOLLEAGUE" },
     shows: ["Slack user UCOLLEAGUE ( UCOLLEAGUE ) tried to ask the Assistant or change the factory from Slack", "nothing ran", "at most once a day"],

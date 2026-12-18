@@ -5,6 +5,7 @@ import {
   Bot,
   Brain,
   CalendarClock,
+  Eye,
   CirclePause,
   CircleHelp,
   FileText,
@@ -54,6 +55,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   SandboxBuildFailed: AlertTriangle,
   SandboxDockerfileOldForm: AlertTriangle,
   Schedule: CalendarClock,
+  Watch: Eye,
   UnknownSender: UserX,
 };
 

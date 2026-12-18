@@ -81,6 +81,11 @@ export { MAX_OPEN_TODOS } from "./todos.ts";
 export { isShownOpen, localDate, normalisedTodoText, todoDueText, todosInOrder } from "./todo-view.ts";
 export { isTodoList, parseTodoLines, TODO_TEXT_LIMIT, TODOS_PER_ANSWER, todoWords } from "./todo-lines.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
+export type * from "./watches.ts";
+export { MAX_WATCHES, WATCH_FAILURES_TO_PAUSE, WATCH_FIRINGS_PER_DAY } from "./watches.ts";
+export type * from "./watch-rules.ts";
+export { describeWatchSource, describeWatchThen, GITHUB_WATCH_REASONS, parseWatchWords, WATCH_FORMS, WATCH_LIMITS, watchChatCommand } from "./watch-rules.ts";
+export { watchChangedText, watchesText, watchStatusText } from "./watch-view.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export {

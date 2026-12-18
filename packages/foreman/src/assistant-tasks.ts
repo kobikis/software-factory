@@ -4,6 +4,7 @@ import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantAp
 import { rememberProposalsOf, takeRememberProposals, type RememberProposalView } from "./assistant-facts.ts";
 import { withFactoryLine } from "./assistant-factory-lines.ts";
 import { ASSISTANT_PROGRESS_EVENT_MS, STOPPED_LOOKING_LINE, withProgress } from "./assistant-task-progress.ts";
+import type { WatchedTaskRequest } from "./watches.ts";
 import type { CommandResult, DecideRememberProposal, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
@@ -55,6 +56,8 @@ export interface AssistantTaskView {
   readonly scheduleId?: string;
   /** Set when the schedule's run was missed while the factory was off, so it ran at start. */
   readonly late?: true;
+  /** Set when an "ask the Assistant" watch's firing started the Task (spec #262): which watch. */
+  readonly watchId?: string;
   /**
    * The Skills the Assistant was given for the Task, at the versions it
    * started with: later changes to the Skill Library reach only later Tasks.
@@ -338,7 +341,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Returns the Task's id.
    */
   async function begin(
-    fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late" | "conversationId" | "skillDraft">,
+    fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late" | "conversationId" | "watchId" | "skillDraft">,
     read?: TaskSkillsRead,
     files: readonly ChatAttachment[] = [],
     id: string = randomUUID(),
@@ -476,6 +479,20 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         ...(request.sendTo && { sendTo: request.sendTo }),
         scheduleId: request.scheduleId,
         ...(request.late && { late: true as const }),
+      });
+    },
+    /**
+     * An "ask the Assistant" watch's firing (spec #262): an ordinary Task,
+     * through the same path and budget, answered where the watch was made.
+     * Its text is the owner's instruction and the item's id, written by the
+     * factory; it is never read as a command.
+     */
+    startWatched(request: WatchedTaskRequest): Promise<string> {
+      return begin({
+        text: request.text,
+        from: request.from,
+        ...(request.slackThread && { slackThread: request.slackThread }),
+        watchId: request.watchId,
       });
     },
     /**

@@ -9,6 +9,8 @@ import {
   isSettledApproval,
   isTelegramDecidable,
   scheduleWords,
+  watchChatCommand,
+  type WatchItem,
   isTodoList,
   todoWords,
   parseSaveAsSkill,
@@ -63,6 +65,10 @@ import {
   renderScheduledTaskStarted,
   renderScheduleRefusal,
   renderSchedules,
+  renderWatchChanged,
+  renderWatchChangeRefusal,
+  renderWatchRefusal,
+  renderWatches,
   renderSkills,
   renderSkillsRefusal,
   renderTaskEnded,
@@ -122,7 +128,7 @@ export interface TelegramBotHandle {
   stop(): Promise<void>;
 }
 
-type ProposalItem = AssistantActionItem | OrderSuggestionItem | AssistantSkillItem | ScheduleItem;
+type ProposalItem = AssistantActionItem | OrderSuggestionItem | AssistantSkillItem | ScheduleItem | WatchItem;
 
 /** `schedules`, `schedule list` or `/schedules` lists them. */
 const SCHEDULE_LIST = /^\s*\/?(?:schedules|schedule\s+list|list\s+schedules)(?:@\w+)?\s*\??\s*$/i;
@@ -328,6 +334,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     }
     if (await onSaveAsSkill(text, chatId, replyTo)) return;
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
+    if (await onWatchCommand(text, chatId)) return;
     if (await onSkillsCommand(text, chatId)) return;
     if (await onTodoCommand(text, chatId)) return;
     if (COMMAND.test(text)) {
@@ -446,6 +453,31 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     }
     const result = await foreman.execute({ type: "SaveAsSkill", taskId, ...(parsed.name !== undefined && { name: parsed.name }), from: "telegram" });
     if (!result.ok) await send(chatId, renderSaveAsSkillRefusal(result.error), "why an answer couldn't be saved as a Skill");
+    return true;
+  }
+
+  /**
+   * The owner's `watches` (or `/watches`), `watch pause|resume|delete N`, or
+   * `watch <source> … then …` (spec #262), which waits for their approval,
+   * here and in the Inbox. False when the text is none of them.
+   */
+  async function onWatchCommand(text: string, chatId: number): Promise<boolean> {
+    const command = watchChatCommand(text);
+    if (command === undefined) return false;
+    if (command.kind === "list") {
+      await send(chatId, renderWatches(foreman.watches()), "the list of watches");
+      return true;
+    }
+    if (command.kind === "change") {
+      const before = foreman.watches().find((watch) => watch.number === Number(command.watchId));
+      const result = await foreman.execute({ type: "ChangeWatch", watchId: command.watchId, change: command.change, from: "telegram" });
+      const after = foreman.watches().find((watch) => watch.number === Number(command.watchId)) ?? before;
+      const reply = result.ok && after ? renderWatchChanged(command.change, after) : renderWatchChangeRefusal(command.watchId, result.ok ? "" : result.error);
+      await send(chatId, reply, "how a watch changed");
+      return true;
+    }
+    const result = await foreman.execute({ type: "WatchFromChat", words: command.words, from: "telegram" });
+    if (!result.ok) await send(chatId, renderWatchRefusal(result.error), "why a watch couldn't be made");
     return true;
   }
 

@@ -1,6 +1,7 @@
 import type { ChatAttachment } from "../chat-attachments.ts";
 import type { Cost } from "./agent-runner.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
+import type { WatchedItem, WatchSource } from "../watch-rules.ts";
 
 /**
  * The Assistant, as the factory reaches it: a separate process in its own
@@ -417,7 +418,22 @@ export interface AssistantHeartbeatRequest {
   readonly digest: boolean;
   /** The owner's IANA time zone. */
   readonly timeZone: string;
+  /** The owner's Active watches to check with no model (spec #262); none when there are none. */
+  readonly watches?: readonly AssistantWatchCheck[];
 }
+
+/** One watch a heartbeat checks: its id and where it looks. */
+export interface AssistantWatchCheck {
+  readonly watchId: string;
+  readonly source: WatchSource;
+}
+
+/**
+ * What one watch's check came to, as the Assistant's process says it: every
+ * item it found now, seen or not, or why it couldn't look. It crosses from
+ * the Assistant's process, so the Foreman reads it strictly.
+ */
+export type AssistantWatched = { readonly watchId: string; readonly items: readonly WatchedItem[] } | { readonly watchId: string; readonly failed: string };
 
 /** What a heartbeat found: the digest when one was asked for, and urgent news, which is usually none. */
 export type AssistantHeartbeatReport =
@@ -426,6 +442,8 @@ export type AssistantHeartbeatReport =
       readonly heartbeatId: string;
       readonly digest?: string;
       readonly urgent: readonly string[];
+      /** What each of the heartbeat's watches found. */
+      readonly watched?: readonly AssistantWatched[];
     }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string };
 
