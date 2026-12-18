@@ -714,17 +714,23 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   /**
    * `todo <text>` adds a to-do in the owner's words, with no model; `todos`
    * lists the open ones with Done and Snooze buttons (spec #263). From a
-   * mention or a DM; replies go to `where`. False when the text is neither.
-   * The owner's alone: anyone else is refused, listing included.
+   * mention or a DM; replies go to `where`, but a list asked for in a channel
+   * goes to the owner's DM, since to-dos may come from their mail. False when
+   * the text is neither. The owner's alone: anyone else is refused, listing included.
    */
-  async function onTodoCommand(text: string, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+  async function onTodoCommand(text: string, direct: boolean, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
     const listing = isTodoList(text);
     const words = listing ? undefined : todoWords(text);
     if (!listing && words === undefined) return false;
     if (!(await fromOwner(userId, "assistant", where))) return true;
     const place = { channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }) };
     if (listing) {
-      await slack.postMessage({ ...place, ...renderTodos(foreman.todos(), foreman.todayForTodos()) });
+      const list = renderTodos(foreman.todos(), foreman.todayForTodos());
+      if (direct) await slack.postMessage({ ...place, ...list });
+      else {
+        await slack.postMessage({ channel: userId!, ...list });
+        await slack.postMessage({ ...place, text: ANSWERED_BY_DM });
+      }
       return true;
     }
     const result = await foreman.execute({ type: "AddTodo", text: words!.text, ...(words!.due !== undefined && { due: words!.due }), from: "slack" });
@@ -777,7 +783,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         return;
       }
       if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
-      if (await onTodoCommand(text.replace(ASK, ""), where, event.user)) return;
+      if (await onTodoCommand(text.replace(ASK, ""), false, where, event.user)) return;
       if (ASK.test(text) || parseChatNote(text, "Slack", now()) !== undefined) {
         if (await fromOwner(event.user, "assistant", where)) await toAssistant(text.replace(ASK, "").trim(), event.files ?? [], where);
         return;
@@ -843,7 +849,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }
-      if (direct && (await onTodoCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) {
+      if (direct && (await onTodoCommand(unescapeMrkdwn(said), true, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) {
         return;
       }
       if (!STATUS.test(said)) {

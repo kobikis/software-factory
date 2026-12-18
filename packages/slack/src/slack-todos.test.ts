@@ -125,6 +125,19 @@ describe("the owner's to-dos in Slack", () => {
     expect(JSON.stringify(list!.blocks)).toContain('{"type":"plain_text","text":"#2 Overdue one (was due 2026-12-01)"');
   });
 
+  it("sends the list asked for in a channel to the owner's DM, since to-dos may come from their mail", async () => {
+    const { slack, foreman } = await setup();
+    await foreman.execute({ type: "AddTodo", text: "Private thing", from: "ui" });
+    const payload = mention(slack.botUserId, "todos");
+
+    await slack.receive(payload);
+
+    expect(slack.messages()).toEqual([
+      expect.objectContaining({ channel: "DOWNER", text: "*To-dos* (1 open)\n• #1 Private thing" }),
+      expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: expect.stringContaining("I've sent you that in a DM") }),
+    ]);
+  });
+
   it("says when there are none", async () => {
     const { slack } = await setup();
 
