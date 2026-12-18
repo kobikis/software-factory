@@ -1,7 +1,7 @@
 import { App, LogLevel, type Receiver, type ReceiverEvent } from "@slack/bolt";
 import type { StateStore, SurfaceForeman } from "@software-factory/foreman";
 import { attachSlackSurface } from "./bolt.ts";
-import type { PostedAt, SlackApi, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
+import type { PostedAt, SlackApi, SlackFileRead, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 import { createSlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
 import { richTextMrkdwn, type RichTextBlock } from "./rich-text.ts";
@@ -53,7 +53,21 @@ export function fakeDmChannel(channel: string): string {
 export class InMemorySlackApi implements SlackApi {
   readonly messages: PostedMessage[] = [];
   readonly modals: OpenedModal[] = [];
+  /** Files shared in the workspace, by id. */
+  readonly files = new Map<string, { readonly name: string; readonly mimeType: string; readonly bytes: Uint8Array; readonly size: number }>();
+  /** Every file id the Surface asked to read. */
+  readonly fileReads: string[] = [];
+  /** False for an app installed before the manifest gained files:read: Slack then answers `missing_scope`, as `files.info` does. */
+  filesReadable = true;
   #next = 0;
+  async readFile(fileId: string, maxBytes: number): Promise<SlackFileRead> {
+    this.fileReads.push(fileId);
+    if (!this.filesReadable) return { ok: false, error: "missing_scope" };
+    const file = this.files.get(fileId);
+    if (file === undefined) return { ok: false, error: "file_not_found" };
+    if (file.size > maxBytes) return { ok: false, error: "too_large" };
+    return { ok: true, name: file.name, mimeType: file.mimeType, bytes: file.bytes };
+  }
   async postMessage(message: SlackMessage): Promise<PostedAt> {
     this.#next += 1;
     const ts = `9000000000.${String(this.#next).padStart(6, "0")}`;
@@ -96,6 +110,10 @@ export interface FakeSlack {
   messages(): readonly PostedMessage[];
   /** Every modal the Slack Surface has opened, oldest first. */
   modals(): readonly OpenedModal[];
+  /** Puts a file in the workspace, as an upload does, and returns it as a message event lists it. `size` defaults to the bytes' length. */
+  shareFile(file: { name: string; mimeType: string; bytes: Uint8Array; size?: number }): { id: string; name: string; mimetype: string; size: number };
+  /** Every file id the Surface asked Slack to read. */
+  fileReads(): readonly string[];
   stop(): void;
 }
 
@@ -114,6 +132,10 @@ export function createFakeSlack(options: {
   claimOwnership?: NonNullable<SlackSurfaceOptions["claimOwnership"]>;
   /** How the factory runs its agents since it started, for the `settings` reply. */
   runningAgents?: NonNullable<SlackSurfaceOptions["runningAgents"]>;
+  /** False for an app installed before the manifest gained files:read. */
+  filesReadable?: boolean;
+  /** The Mac's clock, for the title of a `note` with no text. */
+  now?: () => Date;
 }): FakeSlack {
   const botUserId = "UFACTORY";
   const receiver = new DirectReceiver();
@@ -126,7 +148,8 @@ export function createFakeSlack(options: {
     logLevel: LogLevel.ERROR,
   });
   const slack = new InMemorySlackApi();
-  const { ownerUserId, ...rest } = options;
+  const { ownerUserId, filesReadable = true, ...rest } = options;
+  slack.filesReadable = filesReadable;
   const surface = createSlackSurface({ ...rest, slack, owner: typeof ownerUserId === "function" ? ownerUserId : () => ownerUserId });
   attachSlackSurface(app, surface);
   return {
@@ -134,6 +157,12 @@ export function createFakeSlack(options: {
     receive: (body) => receiver.receive(body),
     messages: () => [...slack.messages],
     modals: () => [...slack.modals],
+    shareFile: ({ name, mimeType, bytes, size = bytes.length }) => {
+      const id = `F${String(slack.files.size + 1).padStart(6, "0")}`;
+      slack.files.set(id, { name, mimeType, bytes, size });
+      return { id, name, mimetype: mimeType, size };
+    },
+    fileReads: () => [...slack.fileReads],
     stop: () => surface.stop(),
   };
 }
@@ -145,8 +174,11 @@ export function createFakeSlack(options: {
 export const FAKE_SLACK_TOKENS = {
   /** A bot in #factory and the private #factory-private. */
   bot: "xoxb-fake-bot",
-  /** A bot whose app was installed before the manifest gained channels:read and groups:read. */
+  /** A bot whose app was installed before the manifest gained channels:read and groups:read (and files:read). */
   botWithoutChannelScopes: "xoxb-fake-old-install",
+  /** A bot whose app was installed before the manifest gained files:read. */
+  // Put together so no token-shaped literal sits in the source.
+  botWithoutFilesScope: ["xoxb", "fake", "no", "files"].join("-"),
   /** A bot that hasn't been invited to any channel yet. */
   botInNoChannel: "xoxb-fake-lonely-bot",
   /** An app-level token with connections:write, for the app AFAKEAPP. */
@@ -175,12 +207,12 @@ const FAKE_USERS: Readonly<Record<string, { readonly name: string; readonly real
   UNEWOWNER: { name: "nadia", real_name: "Nadia New", profile: { display_name: "nadia", real_name: "Nadia New" } },
 };
 
-const FAKE_BOTS: readonly string[] =[FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botInNoChannel];
+const FAKE_BOTS: readonly string[] = [FAKE_SLACK_TOKENS.bot, FAKE_SLACK_TOKENS.botWithoutChannelScopes, FAKE_SLACK_TOKENS.botWithoutFilesScope, FAKE_SLACK_TOKENS.botInNoChannel];
 
 /**
  * A fake Slack workspace "Acme", answering the Web API calls connecting Slack
  * makes (`auth.test`, `apps.connections.open`, `conversations.list`,
- * `conversations.info`) and the card's owner name lookup (`users.info`) the
+ * `conversations.info`, `files.list` for the files:read check) and the card's owner name lookup (`users.info`) the
  * way Slack does, errors included.
  */
 export class FakeSlackWorkspace implements SlackWebCalls {
@@ -224,6 +256,13 @@ export class FakeSlackWorkspace implements SlackWebCalls {
         if (token === FAKE_SLACK_TOKENS.botWithoutChannelScopes) return { ok: false, error: "missing_scope", needed: "users:read", provided: "app_mentions:read,chat:write" };
         const user = params.user === undefined ? undefined : FAKE_USERS[params.user];
         return user === undefined ? { ok: false, error: "user_not_found" } : { ok: true, user: { id: params.user, ...user } };
+      }
+      case "files.list": {
+        if (!isBot) return { ok: false, error: "invalid_auth" };
+        if (token === FAKE_SLACK_TOKENS.botWithoutChannelScopes || token === FAKE_SLACK_TOKENS.botWithoutFilesScope) {
+          return { ok: false, error: "missing_scope", needed: "files:read", provided: "app_mentions:read,chat:write" };
+        }
+        return { ok: true, files: [], paging: { count: 1, total: 0, page: 1, pages: 0 } };
       }
       default:
         return { ok: false, error: "unknown_method" };

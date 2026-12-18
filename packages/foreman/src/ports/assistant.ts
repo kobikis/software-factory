@@ -1,3 +1,4 @@
+import type { ChatAttachment } from "../chat-attachments.ts";
 import type { Cost } from "./agent-runner.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
 
@@ -79,6 +80,8 @@ export interface AssistantPort {
   listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage>;
   /** Forgets one entry or everything, or pauses or resumes new memories; says how many entries were forgotten and whether memory is paused now. */
   changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
+  /** Does one of the owner's note actions (ADR-0021) in the Assistant's zone, starting it if need be; rejects with the zone's reason. Nothing is kept here. */
+  notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
   /**
    * The owner's MCP connections (ADR-0017), whole: the Assistant gateway
    * holds them from now on. The factory sends them when it starts and again
@@ -249,6 +252,8 @@ export interface AssistantMemoryEntry {
   readonly at: string;
   /** The owner's request, for a Task. */
   readonly request?: string;
+  /** The names of the files the owner sent with the Task: never the files. */
+  readonly attachments?: readonly string[];
   /** The answer, the failure's reason, or the digest. */
   readonly content: string;
   readonly failed?: true;
@@ -270,6 +275,48 @@ export interface AssistantMemoryChangeOutcome {
   readonly paused: boolean;
 }
 
+/** An image, audio or video file on an Assistant note (GLOSSARY: Attachment). */
+export interface AssistantNoteAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "image" | "audio" | "video";
+  readonly mimeType: string;
+  readonly size: number;
+  readonly caption: string;
+}
+
+/** Something the owner saved for the Assistant to recall (GLOSSARY: Assistant note); its body is Markdown. */
+export interface AssistantNote {
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly attachments: readonly AssistantNoteAttachment[];
+}
+
+/** The owner's note actions, as the Assistant's zone takes them. A file's bytes cross as base64. */
+export type AssistantNoteRequest =
+  /** The newest `limit` notes (1 to 100), or with `search`, the best matches in titles, bodies, captions and attachment file names. */
+  | { readonly type: "ListNotes"; readonly search?: string; readonly limit: number }
+  | { readonly type: "GetNote"; readonly noteId: string }
+  | { readonly type: "CreateNote"; readonly title: string; readonly body: string }
+  /** What is left out stays; `captions` by attachment id. */
+  | { readonly type: "UpdateNote"; readonly noteId: string; readonly title?: string; readonly body?: string; readonly captions?: { readonly [attachmentId: string]: string } }
+  | { readonly type: "AddNoteAttachment"; readonly noteId: string; readonly name: string; readonly mimeType: string; readonly data: string }
+  | { readonly type: "RemoveNoteAttachment"; readonly noteId: string; readonly attachmentId: string }
+  | { readonly type: "DeleteNote"; readonly noteId: string }
+  | { readonly type: "ReadNoteAttachment"; readonly noteId: string; readonly attachmentId: string };
+
+/** What the zone answers each note action with (a union of them all for the union of actions). */
+export type AssistantNoteAnswer<R extends AssistantNoteRequest = AssistantNoteRequest> = R extends { readonly type: "ListNotes" }
+  ? { readonly notes: readonly AssistantNote[]; readonly total: number }
+  : R extends { readonly type: "DeleteNote" }
+    ? { readonly deleted: boolean }
+    : R extends { readonly type: "ReadNoteAttachment" }
+      ? { readonly attachment: AssistantNoteAttachment; readonly data: string }
+      : { readonly note: AssistantNote };
+
 /** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
 export interface AssistantMailQuery {
   readonly from?: string;
@@ -286,6 +333,8 @@ export type AssistantLookupTool =
   | "web_fetch"
   | "web_search"
   | "memory_recall"
+  /** The owner's Assistant notes. */
+  | "note_recall"
   /** An Order's status, which the factory told it (spec #175). */
   | "order_status"
   /** A call to one of the owner's MCP connections' tools (ADR-0017): `mcp` names which. */
@@ -372,6 +421,8 @@ export interface AssistantTaskRequest {
    * the definitions pinned when the owner did. Missing when no tool is.
    */
   readonly mcp?: readonly AssistantTaskMcpConnection[];
+  /** Files the owner sent with the message, for this Task only: the Assistant deletes them when it ends. Missing when there are none. */
+  readonly attachments?: readonly ChatAttachment[];
 }
 
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */

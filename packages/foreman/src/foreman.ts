@@ -105,6 +105,8 @@ import type {
   AssistantAccessEntry,
   AssistantGitHubState,
   AssistantMemoryPage,
+  AssistantNoteAnswer,
+  AssistantNoteRequest,
   CommitSummary,
   ForemanPorts,
   PlanLimit,
@@ -413,6 +415,8 @@ export interface Foreman {
    * nowhere in the factory. Rejects when the Assistant can't answer.
    */
   assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
+  /** One of the owner's note actions (ADR-0021), done by the Assistant in its zone and kept nowhere in the factory. Rejects with the zone's reason. */
+  assistantNotes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
   /**
    * Each connection (Slack, GitHub for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
@@ -3278,6 +3282,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     assistantMemory(query) {
       return assistantMemory.page(query);
+    },
+    assistantNotes(request) {
+      return ports.assistant.notes(request);
     },
     assistantActivity() {
       return assistantActivity.entries();

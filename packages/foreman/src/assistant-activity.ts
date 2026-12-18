@@ -37,6 +37,7 @@ export const ASSISTANT_LOOKUP_LABELS: Record<AssistantLookupTool, string> = {
   web_fetch: "Web page",
   web_search: "Web search",
   memory_recall: "Memory recall",
+  note_recall: "Note recall",
   order_status: "Order status",
   mcp_call: "MCP call",
 };

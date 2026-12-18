@@ -19,8 +19,9 @@ export {
   DockerAssistantContainers,
   dockerRunArgs,
   imageMissing,
+  STALE_IMAGE,
 } from "./assistant-container.ts";
-export type { AssistantContainerNames, AssistantContainers, AssistantContainerSpec } from "./assistant-container.ts";
+export type { AssistantContainerNames, AssistantContainers, AssistantContainerSpec, PreparedImage } from "./assistant-container.ts";
 export { GATEWAY_HELD_VARIABLES, gatewayConfigFromEnv } from "./process-gateway.ts";
 export type { GatewayAccess, GatewayHolds } from "./process-gateway.ts";
 export type { AssistantRuntimeName } from "../protocol.ts";
@@ -31,3 +32,4 @@ export { githubOAuthScopes, githubRequestHeaders } from "../gateway-protocol.ts"
 export function assistantDataDirFromEnv(env: Readonly<Record<string, string | undefined>>): string {
   return env.ASSISTANT_DATA_DIR?.trim() || join(homedir(), ".local", "share", "software-factory", "assistant");
 }
+export { attachmentProblem } from "../zone/notes.ts";

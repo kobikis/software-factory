@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/factory/index.ts",
+    "./protocol": "./src/protocol.ts",
     "./fake-containers": "./src/factory/fake-containers.ts",
     "./fake-github": "./src/fake-github.ts",
     "./fake-ollama": "./src/fake-ollama.ts",

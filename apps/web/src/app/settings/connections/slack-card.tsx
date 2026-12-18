@@ -44,7 +44,8 @@ async function call(method: "POST" | "DELETE", path: string, body?: unknown): Pr
 /**
  * The Slack card: connect from the page (create the app, paste and check its
  * tokens, pick the channel), disconnect, and reinstall the app when it lacks
- * scopes the factory's manifest gained later. From the env file there's
+ * scopes the factory's manifest gained later (files:read among them: the
+ * card then needs attention). From the env file there's
  * nothing to disconnect here: the card says to change the env file. Its
  * Owner section works either way (unless SLACK_OWNER_USER_ID is set).
  */
@@ -66,7 +67,8 @@ export function SlackCard({ connection }: { connection: ConnectionView }) {
       )}
       {connection.name === "slack" && <SlackOwner details={connection.details} />}
       {state === "not-connected" && <ConnectSlack />}
-      {state === "needs-attention" && <ConnectSlack again />}
+      {/* An app lacking files:read needs a reinstall, not new tokens: its note above links to it. */}
+      {state === "needs-attention" && (reinstall === undefined || connection.problem !== undefined) && <ConnectSlack again />}
     </ConnectionCard>
   );
 }

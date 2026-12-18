@@ -14,6 +14,8 @@ import type {
   AssistantMemoryEntry,
   AssistantMemoryPage,
   AssistantMemoryQuery,
+  AssistantNoteAnswer,
+  AssistantNoteRequest,
   AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
@@ -31,7 +33,9 @@ import { fileURLToPath } from "node:url";
 import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "../assistant-settings.ts";
 import { ollamaModelProblem } from "../local-model.ts";
 import {
+  CHAT_ATTACHMENTS_MAX_COUNT,
   MEMORY_PAGE_LIMIT,
+  NoteRefusal,
   parseAccessEntry,
   type AssistantRuntimeName,
   type FromAssistant,
@@ -53,7 +57,7 @@ import {
   type McpRefusal,
   type McpToolsReport,
 } from "../gateway-protocol.ts";
-import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, type AssistantContainers } from "./assistant-container.ts";
+import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, STALE_IMAGE, type AssistantContainers } from "./assistant-container.ts";
 import {
   GATEWAY_HELD_VARIABLES,
   gatewayConfigFromEnv,
@@ -66,6 +70,7 @@ import {
 } from "./process-gateway.ts";
 import { defaultSkillsDir, pruneSkillsPlugins, writeSkillsPlugin } from "./skills-plugin.ts";
 import { containerZone, forkedZone, type AssistantZone } from "./zone-channel.ts";
+import { zoneCode } from "./zone-code.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -269,6 +274,8 @@ export interface ProcessAssistantOptions {
   readonly githubWriteTimeoutMs?: number;
   /** How long to wait for the gateway to say what came of an approved MCP call (tests). */
   readonly mcpCallTimeoutMs?: number;
+  /** How long to wait for the Assistant to answer one of the owner's note requests (tests). */
+  readonly noteRequestTimeoutMs?: number;
   /** How the Assistant's Docker container starts (ASSISTANT_ISOLATION=docker): Docker by default, a fake in tests. */
   readonly containers?: AssistantContainers;
   /** The Assistant's image (software-factory-assistant by default). */
@@ -296,6 +303,8 @@ interface Running {
   info?: { pid: number; cwd: string };
   /** Why its Tasks fail when it stops; set when the factory stops it on purpose. */
   stopReason?: string;
+  /** Its container started from an image older than the factory's code: what the card says while it runs. */
+  staleImage?: string;
   /** What this process was asked and hasn't answered yet: each process keeps its own, so one stopping never touches another's. */
   readonly reporters: Map<string, (report: AssistantReport) => Promise<void>>;
   readonly heartbeatReporters: Map<string, (report: AssistantHeartbeatReport) => Promise<void>>;
@@ -307,6 +316,8 @@ interface Running {
   readonly counts: Map<string, { resolve(count: number): void; reject(error: Error): void }>;
   /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
+  /** The owner's note actions sent to the process, waiting for its answer: kept only until it comes. */
+  readonly noteRequests: Map<string, { resolve(answer: AssistantNoteAnswer): void; reject(error: Error): void }>;
   /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
   github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -328,7 +339,7 @@ type MemoryAnswer = AssistantMemoryPage | AssistantMemoryChangeOutcome;
 /** A memory entry the process sent, taken field by field: anything malformed is dropped, and nothing else it holds is kept. */
 function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
-  const { id, kind, taskId, at, request, content, failed, external } = entry;
+  const { id, kind, taskId, at, request, content, failed, external, attachments } = entry;
   if (typeof id !== "string" || (kind !== "task" && kind !== "digest") || typeof at !== "string" || typeof content !== "string") return undefined;
   return {
     id,
@@ -339,6 +350,8 @@ function memoryEntry(entry: MemoryEntry): AssistantMemoryEntry | undefined {
     content,
     ...(failed === true && { failed: true as const }),
     external: external === true,
+    // Names only: strings, as many as a message can carry.
+    ...(Array.isArray(attachments) && attachments.length > 0 && { attachments: attachments.filter((name): name is string => typeof name === "string").slice(0, CHAT_ATTACHMENTS_MAX_COUNT) }),
   };
 }
 
@@ -352,6 +365,15 @@ type AccessLogAnswer = { readonly entries: readonly AssistantAccessEntry[] } | {
 
 /** How long the factory waits for the Assistant to read or clear its access log. */
 const ACCESS_LOG_TIMEOUT_MS = 15_000;
+/** How long a note request may take: long enough for a 25 MB attachment (~33 MB as base64) to cross, be checked and be written. */
+const NOTE_REQUEST_TIMEOUT_MS = 60_000;
+const NOTE_REQUEST_NO_ANSWER = "The Assistant didn't answer the note request in time.";
+
+/** Why a request the Assistant said it didn't understand failed: most likely its image holds older code than the factory's. */
+function notUnderstood(requestType: unknown): string {
+  const named = typeof requestType === "string" && /^[A-Za-z]{1,64}$/.test(requestType) ? ` (${requestType})` : "";
+  return `The Assistant didn't understand this request${named}: its image is probably older than the factory's code. Rebuild it with \`make assistant-image\`, then restart.`;
+}
 /** The most entries the factory takes from one read: a month of lookups, with room to spare. */
 const MAX_ACCESS_ENTRIES = 20_000;
 /** The longest Order status text the factory hands the Assistant. */
@@ -371,6 +393,16 @@ const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk", "ollam
 function exited(child: ChildProcess | undefined): Promise<void> {
   if (child === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolveExit) => child.once("exit", () => resolveExit()));
+}
+
+/** The zone code of the factory's own copy, to compare with the image's label; undefined (and no comparison) if it can't be read. */
+function factoryZoneCode(): string | undefined {
+  try {
+    return zoneCode();
+  } catch (error) {
+    console.error(`The factory couldn't hash the Assistant's code to check its image: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
 }
 
 /** Waits for the Assistant to stop, wherever it runs, if it hasn't. */
@@ -429,6 +461,8 @@ export class ProcessAssistant implements AssistantPort {
       text: request.text,
       ...(skills !== undefined && { skills }),
       ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
+      // The owner's files for this Task only: the Assistant deletes them when it ends.
+      ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
     });
   }
 
@@ -689,6 +723,27 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#askMemory(message, 0)) as AssistantMemoryChangeOutcome;
   }
 
+  /**
+   * One of the owner's note actions, done in its process (starting it if need be); its answer is handed on and not kept.
+   * With no answer in time (an image too old to answer at all), it fails, and an answer after that is dropped.
+   */
+  async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
+    const running = await this.#ensureRunning();
+    const requestId = `note-${++this.#memoryRequests}`;
+    return new Promise((resolveAnswer, rejectAnswer) => {
+      const timer = setTimeout(() => {
+        running.noteRequests.delete(requestId);
+        rejectAnswer(new Error(NOTE_REQUEST_NO_ANSWER));
+      }, this.#options.noteRequestTimeoutMs ?? NOTE_REQUEST_TIMEOUT_MS);
+      const settle = <T>(then: (value: T) => void) => (value: T) => {
+        clearTimeout(timer);
+        then(value);
+      };
+      running.noteRequests.set(requestId, { resolve: settle(resolveAnswer as (answer: AssistantNoteAnswer) => void), reject: settle(rejectAnswer) });
+      running.child!.send({ ...request, requestId });
+    });
+  }
+
   async #askMemory(message: Record<string, unknown>, limit: number): Promise<MemoryAnswer> {
     const running = await this.#ensureRunning();
     const requestId = `memory-${++this.#memoryRequests}`;
@@ -878,6 +933,7 @@ export class ProcessAssistant implements AssistantPort {
       accessRequests: new Map(),
       counts: new Map(),
       memoryRequests: new Map(),
+      noteRequests: new Map(),
       githubWrites: new Map(),
       mcpListings: new Map(),
       mcpCalls: new Map(),
@@ -909,7 +965,7 @@ export class ProcessAssistant implements AssistantPort {
                 stdio: ["ignore", "inherit", "inherit", "ipc"],
               }),
             );
-      this.#setIsolation({ mode: isolation });
+      this.#setIsolation({ mode: isolation, ...(running.staleImage !== undefined && { problem: running.staleImage }) });
       this.#follow(running, running.child, markReady, markFailed);
     };
     start().catch((error: unknown) => {
@@ -933,8 +989,14 @@ export class ProcessAssistant implements AssistantPort {
     const containers = (this.#containers ??= this.#options.containers ?? new DockerAssistantContainers());
     const image = this.#options.image ?? ASSISTANT_IMAGE;
     const gatewayPort = access?.url === undefined ? undefined : Number(new URL(access.url).port);
-    await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
+    const prepared = await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
     if (this.#running !== running) throw new Error("The Assistant was stopped before it started.");
+    // An image built from older zone code (or before images said which) still starts; the card and the log say to rebuild it.
+    const ours = factoryZoneCode();
+    if (ours !== undefined && prepared.code !== ours) {
+      running.staleImage = STALE_IMAGE;
+      console.error(STALE_IMAGE);
+    }
     const dataDir = resolve(this.#options.dataDir);
     // Mounted read-only, so it must be there first; each Task's Skills appear in it as they are written.
     const skillsDir = this.#skillsDir;
@@ -1003,7 +1065,7 @@ export class ProcessAssistant implements AssistantPort {
 
   /** Takes what the Assistant's process says, and fails what it was asked when it stops. */
   #follow(running: Running, child: AssistantZone, markReady: (info: { pid: number; cwd: string }) => void, markFailed: (error: Error) => void): void {
-    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests } = running;
+    const { reporters, heartbeatReporters, decisions, counts, accessRequests, memoryRequests, noteRequests } = running;
     child.onMessage((message: FromAssistant) => {
       if (message.type === "AccessLogRead" || message.type === "AccessLogCleared" || message.type === "AccessLogFailed") {
         const request = accessRequests.get(message.requestId);
@@ -1077,6 +1139,26 @@ export class ProcessAssistant implements AssistantPort {
         }
         return;
       }
+      if (message.type === "NotesListed" || message.type === "NoteAnswered" || message.type === "NoteDeleted" || message.type === "NoteAttachmentRead" || message.type === "NoteRequestFailed") {
+        const waiting = noteRequests.get(message.requestId);
+        noteRequests.delete(message.requestId);
+        if (message.type === "NoteRequestFailed") waiting?.reject(new NoteRefusal(String(message.reason)));
+        else if (message.type === "NotesListed") waiting?.resolve({ notes: message.notes, total: wholeNumber(message.total) });
+        else if (message.type === "NoteAnswered") waiting?.resolve({ note: message.note });
+        else if (message.type === "NoteDeleted") waiting?.resolve({ deleted: message.deleted === true });
+        else waiting?.resolve({ attachment: message.attachment, data: message.data });
+        return;
+      }
+      if (message.type === "RequestNotUnderstood") {
+        // Whichever request waits on this id fails, with the likely cause; nothing else the message says is read.
+        const requestId = String(message.requestId);
+        const waiting = noteRequests.get(requestId) ?? memoryRequests.get(requestId) ?? accessRequests.get(requestId);
+        noteRequests.delete(requestId);
+        memoryRequests.delete(requestId);
+        accessRequests.delete(requestId);
+        waiting?.reject(new Error(notUnderstood(message.requestType)));
+        return;
+      }
       if (message.type === "ActionSettled") {
         const settle = decisions.get(message.actionId);
         decisions.delete(message.actionId);
@@ -1101,8 +1183,9 @@ export class ProcessAssistant implements AssistantPort {
       const uncounted = [...counts.values()];
       counts.clear();
       for (const waiting of uncounted) waiting.reject(new Error(reason));
-      const unanswered = [...memoryRequests.values()];
+      const unanswered = [...memoryRequests.values(), ...noteRequests.values()];
       memoryRequests.clear();
+      noteRequests.clear();
       for (const waiting of unanswered) waiting.reject(new Error(reason));
       for (const request of [...accessRequests.values()]) request.reject(new Error("The Assistant's process stopped before it answered about its access log."));
       const orphans = [...reporters];

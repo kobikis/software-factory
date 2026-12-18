@@ -29,6 +29,7 @@ import {
   type FactoryClaudeCredential,
   type SlackConnectionDetails,
   type TelegramConnectionDetails,
+  SLACK_FILES_SCOPE,
 } from "@software-factory/foreman";
 
 /** One value a connection needs: the env-file variable it is set by, and the connection secret that holds it when set from the UI. */
@@ -347,7 +348,10 @@ export function slackState(resolved: ResolvedConnections, options: SlackStateOpt
   const connection = resolved.slack;
   const channel = connection.values.SLACK_FACTORY_CHANNEL;
   const details = { ...(options.slackDetails ?? (channel === undefined ? {} : { channel })), ...owner };
-  const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
+  const shared = common("slack", connection, details, problem);
+  // An app without files:read can't read the files sent to the bot: its card needs attention, and its hint says to reinstall.
+  const lacksFiles = shared.state === "connected" && details.missingScopes?.includes(SLACK_FILES_SCOPE) === true;
+  const state = { name: "slack" as const, ...shared, ...(lacksFiles && { state: "needs-attention" as const }) };
   // An owner set before Slack is connected still shows on the card.
   return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
 }
@@ -520,7 +524,8 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
     const setting = settings?.[variable];
     return setting?.source === "env" && !takenFromEnv(variable, setting.value);
   });
-  // The container is the point of choosing it: when it can't start, nothing runs instead, and the card says what's missing.
+  // The container is the point of choosing it: when it can't start, nothing runs instead, and the card says what's missing;
+  // when its image holds older code than the factory's, it runs, and the card says to rebuild it.
   const isolationProblem = isolation?.mode === "docker" ? isolation.problem : undefined;
   const modelDiffers =
     runtime === "agent-sdk" && saved === "agent-sdk" && set !== undefined && inUse !== undefined && (inUse.model !== set.model || inUse.taskBudgetUsd !== set.taskBudgetUsd);
@@ -547,7 +552,7 @@ export function assistantModelState(connection: ResolvedConnection, { check, run
               ? wrongInEnv.map((variable) => ENV_SETTING_PROBLEMS[variable]).join(" ")
               : undefined;
   const base = common("assistant-model", connection, details, problem);
-  // A container that can't start needs the owner, wherever the card's values come from: nothing answers until it's fixed.
+  // A container that can't start, or runs a stale image, needs the owner, wherever the card's values come from.
   const state = isolationProblem !== undefined ? { ...base, state: "needs-attention" as const, details, problem: isolationProblem } : base;
   return {
     name: "assistant-model",
