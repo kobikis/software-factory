@@ -12,6 +12,7 @@ import { AssistantReach } from "./assistant-reach";
 import { AssistantSchedules } from "./assistant-schedules";
 import { assistantTab } from "./assistant-tab";
 import { AssistantTabs } from "./assistant-tabs";
+import { AssistantTodos } from "./assistant-todos";
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
   const { tab, task, chat } = await searchParams;
@@ -40,6 +41,7 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
           ),
           activity: <AssistantActivity taskId={typeof task === "string" ? task : undefined} />,
           notes: <AssistantNotes />,
+          todos: <AssistantTodos />,
         }}
       />
     </Page>

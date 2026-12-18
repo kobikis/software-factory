@@ -165,6 +165,11 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   serially(task: () => Promise<void>): Promise<void>;
   /** Why a queued message can't start now (the factory is draining), or undefined when it can. */
   refusesNewTasks?(): string | undefined;
+  /**
+   * Takes the to-dos out of a Task's answer and adds them to the owner's list
+   * (spec #263): the answer without them, and the factory line saying how many.
+   */
+  takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -251,21 +256,23 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         await host.emit({ type: "AssistantTaskProgressed", at, task: progressed });
         return;
       }
-      case "Answered":
-        if (task.status === "Working") {
-          await end(
-            task,
-            {
-              status: "Done",
-              result: report.result,
-              ...skillsUsedOf(task, report.skillsUsed),
-              ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
-              ...readOf(report.read),
-            },
-            { stoppedLooking: report.stoppedLooking === true },
-          );
-        }
+      case "Answered": {
+        if (task.status !== "Working") return;
+        // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
+        const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        await end(
+          taken.line === undefined ? task : withFactoryLine(task, taken.line),
+          {
+            status: "Done",
+            result: taken.answer,
+            ...skillsUsedOf(task, report.skillsUsed),
+            ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
+            ...readOf(report.read),
+          },
+          { stoppedLooking: report.stoppedLooking === true },
+        );
         return;
+      }
       case "Failed":
         if (task.status === "Working") {
           await end(task, {

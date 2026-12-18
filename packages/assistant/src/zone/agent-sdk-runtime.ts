@@ -27,6 +27,7 @@ import {
 import { CONVERSATION_INSTRUCTIONS, withEarlierTurns } from "./conversation.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
+import { TODO_INSTRUCTIONS } from "./todo-instructions.ts";
 import { privateReads } from "./private-reads.ts";
 import { claudeConfigDir, imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { CHECKLIST_TOOL, checklistOf, loopStop, stepOf } from "./task-steps.ts";
@@ -481,7 +482,7 @@ export class AgentSdkRuntime implements AssistantRuntime {
     const { dataDir, model, taskBudgetUsd, path } = this.#config;
     return {
       model,
-      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
+      systemPrompt: `${SYSTEM_PROMPT}\n${GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"]}\n${GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"]}\n${OUTBOUND_INSTRUCTIONS}\n${SCHEDULING_INSTRUCTIONS}\n${TODO_INSTRUCTIONS}${skills === undefined ? "" : `\n${skillsPrompt(skills)}`}${mcp === undefined || mcp.length === 0 ? "" : `\n${mcpPrompt(mcp)}`}`,
       tools: [...RESEARCH_TOOLS, ...PLANNING_TOOLS, ...(skills === undefined ? [] : SKILL_TOOLS)],
       disallowedTools: skills === undefined ? WITHHELD_TOOLS : WITHHELD_TOOLS.filter((tool) => tool !== "Read"),
       permissionMode: "default",

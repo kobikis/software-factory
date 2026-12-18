@@ -47,6 +47,10 @@ export {
   scheduleWords,
 } from "./schedule-rules.ts";
 export type * from "./schedule-rules.ts";
+export type * from "./todos.ts";
+export { MAX_OPEN_TODOS } from "./todos.ts";
+export { isShownOpen, localDate, normalisedTodoText, todoDueText, todosInOrder } from "./todo-view.ts";
+export { isTodoList, parseTodoLines, TODO_TEXT_LIMIT, TODOS_PER_ANSWER, todoWords } from "./todo-lines.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";

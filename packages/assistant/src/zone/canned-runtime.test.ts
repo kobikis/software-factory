@@ -126,3 +126,11 @@ describe("the canned Assistant, asked to recall the owner's notes (Ticket #241)"
     expect(await recall("recall notes: passport")).toBe("I can't read your notes here.");
   });
 });
+
+describe("the canned Assistant, asked for action items (spec #263)", () => {
+  it("writes each as a <todo> line, with its due date when given", async () => {
+    expect(await ask("action items: Reply to Dana due 2026-12-21 | Pay the electricity bill")).toBe(
+      'Here are your action items.\n<todo due="2026-12-21">Reply to Dana</todo>\n<todo>Pay the electricity bill</todo>',
+    );
+  });
+});

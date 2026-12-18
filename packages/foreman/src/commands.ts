@@ -8,6 +8,7 @@ import type { DrainView } from "./drain.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { ScheduleSendTo } from "./schedules.ts";
 import type { SettingsChange } from "./settings.ts";
+import type { TodoChange } from "./todos.ts";
 
 /**
  * Commands are the only way a Surface asks the Foreman to do something.
@@ -28,6 +29,8 @@ export type ForemanCommand =
   | CreateSchedule
   | ScheduleFromChat
   | ChangeSchedule
+  | AddTodo
+  | ChangeTodo
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
@@ -239,6 +242,27 @@ export interface ChangeSchedule {
 
 export type ScheduleChange = "pause" | "resume" | "delete";
 
+/**
+ * The owner adds a to-do in their own words (`todo …` on any Surface, or the
+ * Assistant page's To-dos tab). No model reads it.
+ */
+export interface AddTodo {
+  readonly type: "AddTodo";
+  readonly text: string;
+  /** `YYYY-MM-DD`. */
+  readonly due?: string;
+  readonly from: Surface;
+}
+
+/** The owner marks a to-do done, snoozes it until tomorrow or next week, or deletes it, named by its id or its number. */
+export interface ChangeTodo {
+  readonly type: "ChangeTodo";
+  /** The to-do's id, or its number as Surfaces show it ("3"). */
+  readonly todoId: string;
+  readonly change: TodoChange;
+  readonly from: Surface;
+}
+
 /** The owner gives the Assistant a Task, such as read-only research. */
 export interface StartAssistantTask {
   readonly type: "StartAssistantTask";
@@ -438,6 +462,8 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
           ? { readonly ok: true; readonly taskId: string; readonly queued?: true }
           : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
             ? { readonly ok: true; readonly scheduleId: string }
+          : C extends AddTodo | ChangeTodo
+            ? { readonly ok: true; readonly todoId: string }
             : C extends AssistantMemoryCommand
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
               : C extends ClearAssistantActivity

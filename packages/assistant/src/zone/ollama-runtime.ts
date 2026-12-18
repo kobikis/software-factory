@@ -6,6 +6,7 @@ import { GITHUB_NOTIFICATIONS_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./ag
 import { CONVERSATION_INSTRUCTIONS, withEarlierTurns } from "./conversation.ts";
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
+import { TODO_INSTRUCTIONS } from "./todo-instructions.ts";
 import { imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
 import { loopStop, stepOf } from "./task-steps.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
@@ -150,7 +151,7 @@ export class OllamaRuntime implements AssistantRuntime {
         role: "system",
         content: [SYSTEM_PROMPT, toolUse ? WITH_TOOLS : WITHOUT_TOOLS, toolUse ? GITHUB_PROMPTS[this.#config.github?.() ?? "not-connected"] : "",
           toolUse ? GITHUB_NOTIFICATIONS_PROMPTS[this.#config.githubNotifications?.() ?? "not-connected"] : "",
-          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS]
+          OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS, TODO_INSTRUCTIONS]
           .filter(Boolean)
           .join("\n"),
       },

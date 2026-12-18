@@ -12,14 +12,16 @@ export function isTelegramDecidable(item: InboxItem): boolean {
 /**
  * Why a command from Telegram is refused, if it is (ADR-0005): Telegram is
  * an Assistant-only Surface. It asks the Assistant, decides what the
- * Assistant proposed, and makes and changes the owner's schedules of
- * Assistant Tasks (each typed one waits for approval, as from Slack); the
+ * Assistant proposed, makes and changes the owner's schedules of
+ * Assistant Tasks (each typed one waits for approval, as from Slack), and
+ * adds and changes the owner's to-dos; the
  * factory's Orders, Gates, caps and Settings stay in the UI and Slack.
  * Commands from anywhere else pass.
  */
 export function telegramRefusal(command: ForemanCommand, inbox: (itemId: string) => InboxItem | undefined): string | undefined {
   if (typeof command !== "object" || command === null || !("from" in command) || command.from !== "telegram") return undefined;
   if (command.type === "StartAssistantTask" || command.type === "ScheduleFromChat" || command.type === "ChangeSchedule") return undefined;
+  if (command.type === "AddTodo" || command.type === "ChangeTodo") return undefined;
   if (command.type === "ResolveInboxItem") {
     const item = typeof command.itemId === "string" ? inbox(command.itemId) : undefined;
     // An item already gone gets the Foreman's own answer.
