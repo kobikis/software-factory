@@ -461,6 +461,8 @@ export interface AssistantAnswer {
   readonly result: string;
   /** The names of the Task's Skills it loaded, as the Assistant says: the Foreman keeps only the Task's own. */
   readonly skillsUsed?: readonly string[];
+  /** The MCP connections whose On tools it was refused after a private read, as the Assistant says: the Foreman keeps only the Task's own. */
+  readonly skippedConnections?: readonly string[];
 }
 
 export interface AssistantFailure {
@@ -469,6 +471,8 @@ export interface AssistantFailure {
   readonly reason: string;
   /** As on an answer: a Task may fail after loading Skills. */
   readonly skillsUsed?: readonly string[];
+  /** As on an answer: a Task may fail after a tool was refused. */
+  readonly skippedConnections?: readonly string[];
 }
 
 /** Something the Assistant would send, create or change outside itself. */

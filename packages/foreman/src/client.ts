@@ -253,6 +253,7 @@ export {
   MCP_TOOL_SWITCH_VALUES,
   mcpOAuthText,
   mcpSameOperatorNote,
+  mcpSkippedText,
   mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,

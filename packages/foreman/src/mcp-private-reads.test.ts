@@ -152,3 +152,52 @@ describe("connections with the same operator (#256)", () => {
     expect(mcpSameOperatorNote(card("calendar")!, foreman.mcpConnections())).toBe("Same operator as notes (notes.example): reads from either don't close the other.");
   });
 });
+
+describe("a Task whose On tools were closed after a private read (#257)", () => {
+  async function answered(how: "answer" | "fail", skippedConnections: unknown) {
+    const made = await factory();
+    await made.foreman.execute({ type: "StartAssistantTask", text: "Today's digest", from: "ui" });
+    const taskId = made.ports.assistant.tasks.at(-1)!.taskId;
+    if (how === "answer") await made.ports.assistant.answer(taskId, "Only Calendar today.", { skippedConnections: skippedConnections as string[] });
+    else await made.ports.assistant.fail(taskId, "Out of budget.", { skippedConnections: skippedConnections as string[] });
+    return { ...made, task: made.foreman.assistantTasks().find((task) => task.id === taskId)! };
+  }
+
+  it("is recorded with the Task, and every Surface hears it with the answer", async () => {
+    const { task, events } = await answered("answer", ["notes"]);
+
+    expect(task).toMatchObject({ status: "Done", result: "Only Calendar today.", skippedConnections: ["notes"] });
+    expect(events.at(-1)).toMatchObject({ type: "AssistantTaskFinished", task: { skippedConnections: ["notes"] } });
+  });
+
+  it("is recorded with a failed Task too", async () => {
+    const { task } = await answered("fail", ["notes"]);
+
+    expect(task).toMatchObject({ status: "Failed", skippedConnections: ["notes"] });
+  });
+
+  it("keeps only connections the Task was given, each once: what the Assistant says crosses from another trust zone", async () => {
+    const { task } = await answered("answer", ["notes", "ghost", "notes", 7, "<!channel>"]);
+
+    expect(task.skippedConnections).toEqual(["notes"]);
+  });
+
+  it("is missing when nothing was skipped", async () => {
+    for (const said of [[], undefined, "notes"]) {
+      const { task } = await answered("answer", said);
+
+      expect(task).not.toHaveProperty("skippedConnections");
+    }
+  });
+
+  it("is kept across a restart", async () => {
+    const { ports, task } = await answered("answer", ["notes"]);
+
+    const restarted = createFakePorts({ now: new Date("2026-12-10T11:00:00Z") });
+    restarted.stateStore.save(await ports.stateStore.load());
+    const again = createForeman(restarted);
+    await again.ready();
+
+    expect(again.assistantTasks().find((one) => one.id === task.id)).toMatchObject({ skippedConnections: ["notes"] });
+  });
+});

@@ -17,6 +17,7 @@ import {
   type AssistantTaskView,
   skillListings,
   skillsUsedText,
+  mcpSkippedText,
   SKILL_LIBRARY_READ_ONLY,
   SETTINGS_PAGES,
   type SkillLibraryView,
@@ -68,10 +69,14 @@ export function renderAssistantRefusal(error: string): string {
 
 /** The Assistant's answer to a Task asked on Telegram, or why it couldn't do it. */
 export function renderTaskEnded(task: AssistantTaskView): string {
-  const used = task.skillsUsed === undefined ? "" : `\n\nSkills used: ${skillsUsedText(task.skillsUsed)}`;
-  if (task.status === "Failed") return `The Assistant couldn't do that: ${task.failure ?? ""}${used}`;
-  const answer = `Assistant: ${task.result ?? ""}`;
-  return `${task.cost ? `${answer}\n\nCost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}` : answer}${used}`;
+  // The factory's lines under the answer: each MCP connection it skipped (#257), its Cost and the Skills it used.
+  const footer = [
+    ...(task.skippedConnections ?? []).map(mcpSkippedText),
+    ...(task.status !== "Failed" && task.cost ? [`Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}`] : []),
+    ...(task.skillsUsed === undefined ? [] : [`Skills used: ${skillsUsedText(task.skillsUsed)}`]),
+  ];
+  const said = task.status === "Failed" ? `The Assistant couldn't do that: ${task.failure ?? ""}` : `Assistant: ${task.result ?? ""}`;
+  return [said, ...footer].join("\n\n");
 }
 
 /**

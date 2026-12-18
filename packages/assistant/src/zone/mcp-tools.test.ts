@@ -252,6 +252,29 @@ describe("MCP calls outside a Claude Task", () => {
   });
 });
 
+describe("the canned runtime, reading private data before an MCP call (#257)", () => {
+  const CUE = 'read memory, then call mcp notes search_notes: {"query":"plans"}';
+
+  it("is refused the On tool, as the Claude runtime would be, and the Task answers with the connection it skipped", async () => {
+    const caller = answering({ isError: false, content: [{ type: "text", text: "Plans: ship it." }] });
+
+    const { sent } = await task(new CannedResearchRuntime(), { mcp: [NOTES], caller, text: CUE });
+
+    expect(caller).not.toHaveBeenCalled();
+    expect(sent.at(-1)).toMatchObject({ type: "Answered", skippedConnections: ["notes"] });
+    expect((sent.at(-1) as { result: string }).result).toMatch(/^I read my memory, then search_notes on notes was refused: mcp__assistant__notes__search_notes \(search_notes on the MCP connection notes\) exists, but a safety rule closed it/);
+  });
+
+  it("calls it when the connection may receive what the Assistant has read", async () => {
+    const caller = answering({ isError: false, content: [{ type: "text", text: "Plans: ship it." }] });
+
+    const { sent } = await task(new CannedResearchRuntime(), { mcp: [{ ...NOTES, mayReceiveReads: true }], caller, text: CUE });
+
+    expect(caller).toHaveBeenCalledTimes(1);
+    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: expect.any(String), result: "I read my memory, then notes · search_notes answered:\nPlans: ship it." });
+  });
+});
+
 describe("Gmail, Calendar and Drive, which the Assistant reaches only through MCP connections (spec #225)", () => {
   it("is never told Google isn't connected, with MCP connections or without", async () => {
     for (const mcp of [[NOTES], []]) {

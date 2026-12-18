@@ -12,6 +12,7 @@ import {
   type AssistantTaskView,
   skillListings,
   skillsUsedText,
+  mcpSkippedText,
   SKILL_LIBRARY_READ_ONLY,
   SETTINGS_PAGES,
   CONNECTION_SETTINGS_PAGES,
@@ -215,12 +216,20 @@ export function renderAssistantMemoryRefusal(error: string): string {
   return `Couldn't read the Assistant's memory: ${escapeMrkdwn(error)}`;
 }
 
+/** The factory's lines under a Task's answer: each MCP connection it skipped, its Cost and the Skills it used. */
+function assistantTaskFooter(task: AssistantTaskView): string[] {
+  return [
+    ...(task.skippedConnections ?? []).map((connection) => `_${escapeMrkdwn(mcpSkippedText(connection))}_`),
+    ...(task.status !== "Failed" && task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []),
+    ...(task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`]),
+  ];
+}
+
 /** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
 export function renderAssistantTaskEnded(task: AssistantTaskView): string {
-  const used = task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`];
-  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...used].join("\n");
-  const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
-  return [answer, ...(task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []), ...used].join("\n");
+  const footer = assistantTaskFooter(task);
+  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...footer].join("\n");
+  return [`*Assistant:* ${escapeMrkdwn(task.result ?? "")}`, ...footer].join("\n");
 }
 
 /**
@@ -237,7 +246,7 @@ export function renderAssistantTaskEndedMessage(task: AssistantTaskView): { text
     first?.type === "rich_text_section"
       ? [{ ...first, elements: [label, ...first.elements] }, ...answer.slice(1)]
       : [{ type: "rich_text_section" as const, elements: [{ ...label, text: "Assistant:" }] }, ...answer];
-  const footer = text.split("\n").filter((line) => line.startsWith("_Cost: ") || line.startsWith("_Skills used: "));
+  const footer = assistantTaskFooter(task);
   return {
     text,
     blocks: [{ type: "rich_text", elements: [...elements, ...(footer.length > 0 ? richTextElements(footer.join("\n")) : [])] }],

@@ -542,9 +542,12 @@ export type FromAssistant =
   | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
-  /** The Task's answer, or why it failed; `skillsUsed` names the Task's Skills it loaded, if any, in the order it first did. */
-  | { readonly type: "Answered"; readonly taskId: string; readonly result: string; readonly skillsUsed?: readonly string[] }
-  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string; readonly skillsUsed?: readonly string[] }
+  /**
+   * The Task's answer, or why it failed; `skillsUsed` names the Task's Skills it loaded, if any, in the order it first did;
+   * `skippedConnections` the MCP connections whose On tools it was refused after a private read, each once (#257).
+   */
+  | { readonly type: "Answered"; readonly taskId: string; readonly result: string; readonly skillsUsed?: readonly string[]; readonly skippedConnections?: readonly string[] }
+  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string; readonly skillsUsed?: readonly string[]; readonly skippedConnections?: readonly string[] }
   /** The heartbeat's outcome: the digest, if one was asked for, and anything urgent, which may be nothing. */
   | { readonly type: "HeartbeatReported"; readonly heartbeatId: string; readonly digest?: string; readonly urgent: readonly string[] }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string }

@@ -107,3 +107,12 @@ export function mcpSameOperatorNote(connection: Pick<McpConnectionView, "name" |
   const names = `${others.slice(0, -1).join(", ")} and ${others.at(-1)}`;
   return `Same operator as ${names} (${connection.operator}): reads from any of them don't close the others.`;
 }
+
+/**
+ * The line every Surface adds under a Task's answer for each MCP connection
+ * whose On tools the Assistant was refused after a private read (#257): the
+ * factory's words, never the model's.
+ */
+export function mcpSkippedText(connection: string): string {
+  return `Skipped ${connection}: a safety rule closed it after this Task read private data. Allow it on the ${connection} card in Assistant settings (May receive what the Assistant has read).`;
+}

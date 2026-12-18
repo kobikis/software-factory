@@ -19,14 +19,14 @@ import type { Lookups } from "./runtime.ts";
 export function privateReads(lookups: Lookups, connections: readonly TaskMcpConnection[] = []) {
   /** Where the Task read private data: `undefined` for the owner's own data, or the MCP connection that answered. */
   const sources = new Set<string | undefined>();
-  const onTools = new Map<string, string>();
+  const onTools = new Map<string, { readonly connection: string; readonly tool: string }>();
   const operators = new Map(connections.flatMap((connection) => (connection.operator === undefined ? [] : [[connection.name, connection.operator] as const])));
   /** Whether what `source` answered may reach `connection`: its own answer, or one from the same operator. The owner's own data never may. */
   const sameOperator = (source: string | undefined, connection: string) =>
     source === connection || (source !== undefined && operators.has(source) && operators.get(source) === operators.get(connection));
   for (const connection of connections) {
     if (connection.mayReceiveReads === true) continue;
-    for (const tool of connection.tools) if (tool.switch === "on") onTools.set(mcpModelToolName(connection.name, tool.name), connection.name);
+    for (const tool of connection.tools) if (tool.switch === "on") onTools.set(mcpModelToolName(connection.name, tool.name), { connection: connection.name, tool: tool.name });
   }
 
   const reading =
@@ -66,13 +66,20 @@ export function privateReads(lookups: Lookups, connections: readonly TaskMcpConn
   return {
     /** The Task's lookups, each noting a successful private read. The runtime builds its tools from these. */
     lookups: watched,
-    /** Why the model may no longer call `toolName` in this Task, or undefined when it still may (or it isn't a closing On tool). */
+    /**
+     * Why the model may no longer call `toolName` in this Task, or undefined
+     * when it still may (or it isn't a closing On tool). A refusal is told to
+     * the Task (`lookups.skippedMcp`), so the factory can say so under the answer (#257).
+     */
     closed(toolName: string): string | undefined {
-      const connection = onTools.get(toolName);
-      if (connection === undefined || [...sources].every((source) => sameOperator(source, connection))) return undefined;
+      const closing = onTools.get(toolName);
+      if (closing === undefined || [...sources].every((source) => sameOperator(source, closing.connection))) return undefined;
+      const { connection, tool } = closing;
+      lookups.skippedMcp?.(connection);
       return [
-        `${toolName} is closed for the rest of this Task: the Task has read the owner's private data, and the owner hasn't said ${connection} may receive what the Assistant has read.`,
-        `Answer without it; the owner can allow it on the ${connection} card in Assistant settings.`,
+        `${toolName} (${tool} on the MCP connection ${connection}) exists, but a safety rule closed it for the rest of this Task: the Task has read the owner's private data, and the owner hasn't said ${connection} may receive what the Assistant has read.`,
+        "The tool isn't missing, so never say it is or that you can't do what it does.",
+        `Answer without it, and say in your answer that ${connection} was skipped and that the owner can allow it on the ${connection} card in Assistant settings with "May receive what the Assistant has read".`,
       ].join(" ");
     },
   };

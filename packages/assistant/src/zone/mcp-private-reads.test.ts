@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { parseToAssistant, type TaskMcpConnection } from "../protocol.ts";
+import { parseToAssistant, type FromAssistant, type TaskMcpConnection } from "../protocol.ts";
 import { AgentSdkRuntime } from "./agent-sdk-runtime.ts";
 import { createAssistant } from "./assistant.ts";
 import { NotConnectedError } from "./not-connected.ts";
@@ -93,6 +93,7 @@ async function task(calls: readonly Call[], mcp: readonly TaskMcpConnection[], o
   const memory = new InMemoryAssistantMemory();
   await memory.remember({ taskId: "t0", text: "My plans for Lisbon", at: "2026-12-01T10:00:00.000Z", result: "Flights booked." });
   const caller = options.caller ?? vi.fn<McpCaller>(async () => ({ isError: false, content: [{ type: "text", text: "Found it." }] }));
+  const sent: FromAssistant[] = [];
   const mcpCalls = () => vi.mocked(caller).mock.calls;
   const zone = createAssistant({
     runtime,
@@ -101,14 +102,15 @@ async function task(calls: readonly Call[], mcp: readonly TaskMcpConnection[], o
     web: async (url) => ({ url, title: "A page", text: "Public." }) as never,
     mcp: caller,
     now: () => NOW,
-    send: () => {},
+    send: (message) => void sent.push(message),
   });
   await zone.handle({ type: "StartTask", taskId: "t1", text: "What are my plans?", mcp });
-  return { decisions, mcpCalls, systemPrompt: String(seen.options?.systemPrompt) };
+  const ended = sent.find((message) => message.type === "Answered" || message.type === "Failed");
+  return { decisions, mcpCalls, systemPrompt: String(seen.options?.systemPrompt), ended };
 }
 
 const CLOSED =
-  "mcp__assistant__notes__search_notes is closed for the rest of this Task: the Task has read the owner's private data, and the owner hasn't said notes may receive what the Assistant has read. Answer without it; the owner can allow it on the notes card in Assistant settings.";
+  'mcp__assistant__notes__search_notes (search_notes on the MCP connection notes) exists, but a safety rule closed it for the rest of this Task: the Task has read the owner\'s private data, and the owner hasn\'t said notes may receive what the Assistant has read. The tool isn\'t missing, so never say it is or that you can\'t do what it does. Answer without it, and say in your answer that notes was skipped and that the owner can allow it on the notes card in Assistant settings with "May receive what the Assistant has read".';
 
 const PRIVATE_READS: readonly (readonly [string, Call])[] = [
   ["a GitHub search", ["mcp__assistant__github_search", { query: "repo:o/r" }]],
@@ -199,6 +201,31 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
     expect(decisions[1]).toEqual({ behavior: "deny", message: expect.stringContaining("The call to draft_note on notes was proposed to the owner for approval") });
     expect(decisions[1]).not.toEqual({ behavior: "deny", message: expect.stringContaining("is closed for the rest of this Task") });
     expect(decisions[2]).toEqual({ behavior: "deny", message: CLOSED });
+  });
+});
+
+describe("a Task whose On tool was closed after a private read (#257)", () => {
+  it("answers with the connections it skipped, each once, for the factory to add a line about", async () => {
+    const lookup = ["mcp__assistant__tickets__lookup_ticket", { id: "T-1" }] as const;
+
+    const { decisions, ended } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], NOTES_CALL, lookup, NOTES_CALL], [NOTES, TICKETS]);
+
+    expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "deny", "deny", "deny"]);
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", skippedConnections: ["notes", "tickets"] });
+  });
+
+  it("answers with none when nothing was closed", async () => {
+    const { ended } = await task([NOTES_CALL, ["mcp__assistant__github_search", { query: "repo:o/r" }]], [NOTES]);
+
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done." });
+  });
+
+  it("doesn't count an Ask tool's proposal as skipped", async () => {
+    const ask = { ...SEARCH, name: "draft_note", switch: "ask" as never };
+
+    const { ended } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], ["mcp__assistant__notes__draft_note", { query: "plans" }]], [{ name: "notes", tools: [SEARCH, ask] }]);
+
+    expect(ended).not.toHaveProperty("skippedConnections");
   });
 });
 
