@@ -1,7 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
-import { createFakeSlack } from "./fakes.ts";
+import { blocksText, createFakeSlack, isPlainMessage } from "./fakes.ts";
 
 function setup() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
@@ -138,6 +138,45 @@ describe("Assistant Tasks in Slack", () => {
         ],
       },
     ]);
+  });
+
+  it("shows a table in the Assistant's answer as a Slack table between its words, with the cost after it", async () => {
+    const { slack, ports } = setup();
+    await slack.receive(mention(slack.botUserId, "ask today's TLV to LHR flight prices"));
+    const { taskId } = ports.assistant.tasks[0]!;
+    await ports.assistant.reportCost(taskId, { inputTokens: 1000, outputTokens: 500, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.12 });
+
+    await ports.assistant.answer(
+      taskId,
+      "Today's prices:\n\n| Source | Today |\n|---|---:|\n| [Skyscanner](https://www.skyscanner.com/flights) | $412 |\n| [Google Flights](https://www.google.com/travel/flights) | $405 |\n\nCheapest is **Google Flights**.",
+    );
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
+    const answer = slack.messages().at(-1)!;
+    expect(answer.text).toContain("*Assistant:* Today's prices:");
+    expect(answer.blocks!.map((block) => block.type)).toEqual(["rich_text", "table", "rich_text"]);
+    expect(answer.blocks![1]).toMatchObject({ column_settings: [{}, { align: "right" }] });
+    expect(blocksText(answer.blocks)).toBe(
+      [
+        "*Assistant:* Today's prices:",
+        "| *Source* | *Today* |",
+        "| <https://www.skyscanner.com/flights|Skyscanner> | $412 |",
+        "| <https://www.google.com/travel/flights|Google Flights> | $405 |",
+        "Cheapest is *Google Flights*.",
+        "_Cost: $0.12 · 1.5k tokens_",
+      ].join("\n"),
+    );
+    expect(isPlainMessage(answer)).toBe(true);
+  });
+
+  it("labels an answer that starts with a table above it", async () => {
+    const { slack, ports } = setup();
+    await slack.receive(mention(slack.botUserId, "ask prices"));
+
+    await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "| Source | Today |\n|---|---|\n| Kayak | $399 |");
+
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(2));
+    expect(blocksText(slack.messages().at(-1)!.blocks)).toBe(["*Assistant:*", "| *Source* | *Today* |", "| Kayak | $399 |"].join("\n"));
   });
 
   it("says in the thread why the Assistant couldn't do a Task", async () => {

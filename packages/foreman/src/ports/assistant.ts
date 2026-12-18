@@ -451,6 +451,8 @@ export interface AssistantEarlierTurn {
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
 export interface AssistantTaskMcpConnection {
   readonly name: string;
+  /** Who runs its server, as the factory works it out from its URL (mcp-operator.ts): another connection's reads with the same operator don't close it. */
+  readonly operator: string;
   /** The owner said it may receive what the Assistant has read: its On tools stay open after a private read. Missing: they close. */
   readonly mayReceiveReads?: true;
   readonly tools: readonly AssistantTaskMcpTool[];
@@ -503,6 +505,8 @@ export interface AssistantAnswer {
   readonly skillsUsed?: readonly string[];
   /** What the Task read, for its conversation's later turns (AssistantTaskRead). */
   readonly read?: AssistantTaskRead;
+  /** The MCP connections whose On tools it was refused after a private read, as the Assistant says: the Foreman keeps only the Task's own. */
+  readonly skippedConnections?: readonly string[];
   /** It made its lookups (ASSISTANT_LOOKUP_CAP) and further calls were refused. */
   readonly stoppedLooking?: true;
 }
@@ -513,6 +517,8 @@ export interface AssistantFailure {
   readonly reason: string;
   /** As on an answer: a Task may fail after loading Skills. */
   readonly skillsUsed?: readonly string[];
+  /** As on an answer: a Task may fail after a tool was refused. */
+  readonly skippedConnections?: readonly string[];
   readonly stoppedLooking?: true;
   readonly read?: AssistantTaskRead;
 }

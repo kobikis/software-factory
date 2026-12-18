@@ -116,3 +116,30 @@ describe("calls to an MCP connection's Ask tools on Telegram (ADR-0017)", () => 
     expect(answer).toMatch(/note\n\[Cut to fit one Telegram message: the whole answer is on the Task in the factory\.\]$/);
   });
 });
+
+describe("an Assistant Task whose On tool was closed after a private read, on Telegram (#257)", () => {
+  it("ends the answer with a line the factory writes, once per connection, after the model's text and before the Cost", async () => {
+    const SEARCH = { name: "search_threads", description: "Search mail.", inputSchema: { type: "object", properties: { query: { type: "string" } } } };
+    const ports = createFakePorts({ now: new Date("2026-12-10T10:00:00Z") });
+    ports.hostResolver.names["gmailmcp.googleapis.com"] = ["93.184.215.14"];
+    ports.assistant.mcpTools.gmail = { ok: true, tools: [SEARCH] };
+    const foreman: Foreman = createForeman(ports, { reconcileEveryMs: 0 });
+    await foreman.ready();
+    await foreman.execute({ type: "AddMcpConnection", name: "gmail", url: "https://gmailmcp.googleapis.com/mcp/v1", signIn: "none", from: "ui" });
+    await foreman.execute({ type: "SetMcpToolSwitch", name: "gmail", tool: "search_threads", switch: "on", definition: SEARCH, from: "ui" });
+    const telegram = new FakeTelegram();
+    bots.push(startTelegramBot({ foreman, api: telegram, token: FAKE_TELEGRAM_TOKENS.bot, retryDelayMs: 0, log: () => {}, owner: () => String(OWNER.id), pair: async () => false }));
+    telegram.message(OWNER, "Today's digest");
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    const taskId = ports.assistant.tasks[0]!.taskId;
+    await ports.assistant.reportCost(taskId, { inputTokens: 1000, outputTokens: 500, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.12 });
+
+    await ports.assistant.answer(taskId, "Two meetings today.", { skippedConnections: ["gmail", "gmail"] });
+
+    await vi.waitFor(() =>
+      expect(telegram.messages(OWNER.id).at(-1)!.text).toBe(
+        "Assistant: Two meetings today.\n\nSkipped gmail: a safety rule closed it after this Task read private data. Allow it on the gmail card in Assistant settings (May receive what the Assistant has read).\n\nCost: $0.12 · 1.5k tokens",
+      ),
+    );
+  });
+});

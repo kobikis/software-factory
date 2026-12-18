@@ -1,4 +1,5 @@
 import {
+  assistantTaskFactoryLines,
   decisionLabels,
   githubActionText,
   mcpActionText,
@@ -70,12 +71,14 @@ export function renderAssistantRefusal(error: string): string {
 
 /** The Assistant's answer to a Task asked on Telegram, or why it couldn't do it. */
 export function renderTaskEnded(task: AssistantTaskView): string {
-  const used = task.skillsUsed === undefined ? "" : `\n\nSkills used: ${skillsUsedText(task.skillsUsed)}`;
-  // The factory's own lines under the answer (assistant-factory-lines.ts).
-  const lines = task.factoryLines === undefined || task.factoryLines.length === 0 ? "" : `\n\n${task.factoryLines.join("\n")}`;
-  if (task.status === "Failed") return `The Assistant couldn't do that: ${task.failure ?? ""}${lines}${used}`;
-  const answer = `Assistant: ${task.result ?? ""}${lines}`;
-  return `${task.cost ? `${answer}\n\nCost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}` : answer}${used}`;
+  // The lines under the answer: each MCP connection it skipped (#257) and the factory's lines (assistant-factory-lines.ts), its Cost and the Skills it used.
+  const footer = [
+    ...assistantTaskFactoryLines(task),
+    ...(task.status !== "Failed" && task.cost ? [`Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}`] : []),
+    ...(task.skillsUsed === undefined ? [] : [`Skills used: ${skillsUsedText(task.skillsUsed)}`]),
+  ];
+  const said = task.status === "Failed" ? `The Assistant couldn't do that: ${task.failure ?? ""}` : `Assistant: ${task.result ?? ""}`;
+  return [said, ...footer].join("\n\n");
 }
 
 /**

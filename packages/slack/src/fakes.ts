@@ -4,15 +4,27 @@ import { attachSlackSurface } from "./bolt.ts";
 import type { PostedAt, SlackApi, SlackFileRead, SlackMessage, SlackMessageUpdate, SlackModal } from "./slack-api.ts";
 import type { SlackWebCalls, SlackWebResult } from "./slack-connection.ts";
 import { createSlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
-import { richTextMrkdwn, type RichTextBlock } from "./rich-text.ts";
+import { richTextMrkdwn, type RichTextBlock, type TableBlock } from "./rich-text.ts";
 
 /**
  * A message's blocks as text to assert on: a rich text block back in the
- * Slack mrkdwn it was written in, any other block as its JSON.
+ * Slack mrkdwn it was written in, a table as `| cell | cell |` rows of
+ * mrkdwn, any other block as its JSON.
  */
 export function blocksText(blocks: readonly unknown[] | undefined): string {
   return (blocks ?? [])
-    .map((block) => ((block as { type?: string }).type === "rich_text" ? richTextMrkdwn(block as RichTextBlock) : JSON.stringify(block)))
+    .map((block) => {
+      switch ((block as { type?: string }).type) {
+        case "rich_text":
+          return richTextMrkdwn(block as RichTextBlock);
+        case "table":
+          return (block as TableBlock).rows
+            .map((row) => `| ${row.map((cell) => (cell.type === "rich_text" ? richTextMrkdwn(cell) : (cell.text ?? ""))).join(" | ")} |`)
+            .join("\n");
+        default:
+          return JSON.stringify(block);
+      }
+    })
     .join("\n");
 }
 
@@ -21,9 +33,15 @@ export function richTexts(blocks: readonly unknown[] | undefined): string[] {
   return (blocks ?? []).flatMap((block) => ((block as { type?: string }).type === "rich_text" ? [richTextMrkdwn(block as RichTextBlock)] : []));
 }
 
-/** A message the Surface posted as words alone (one rich text block), not an Inbox item with its blocks and buttons. */
+/**
+ * A message the Surface posted as words alone (one text's rich text, a table
+ * perhaps among it), not an Inbox item with its blocks and buttons.
+ */
 export function isPlainMessage(message: SlackMessage): boolean {
-  return (message.blocks?.length ?? 0) <= 1;
+  const blocks = message.blocks ?? [];
+  const words = blocks.every((block) => block.type === "rich_text" || block.type === "table");
+  // One text's blocks never put two rich text blocks side by side; an Inbox item's sections do.
+  return words && !blocks.some((block, index) => index > 0 && block.type === "rich_text" && blocks[index - 1]!.type === "rich_text");
 }
 
 /** A message the fake Slack was asked to post, with the `ts` it was given. */

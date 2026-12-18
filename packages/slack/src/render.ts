@@ -1,5 +1,6 @@
 import {
   agentModeLines,
+  assistantTaskFactoryLines,
   type RunningAgentMode,
   type AssistantMemoryPage,
   MEMORY_EXTERNAL_LABEL,
@@ -91,7 +92,7 @@ import {
 } from "@software-factory/foreman";
 import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
-import { richText, richTextElements } from "./rich-text.ts";
+import { richText, richTextBlocks, richTextElements } from "./rich-text.ts";
 
 /** Slack mrkdwn treats these three characters as control characters. */
 export function escapeMrkdwn(text: string): string {
@@ -215,19 +216,20 @@ export function renderAssistantMemoryRefusal(error: string): string {
   return `Couldn't read the Assistant's memory: ${escapeMrkdwn(error)}`;
 }
 
-/** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
-export function renderAssistantTaskEnded(task: AssistantTaskView): string {
-  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...taskFooter(task)].join("\n");
-  return [`*Assistant:* ${escapeMrkdwn(task.result ?? "")}`, ...taskFooter(task)].join("\n");
-}
-
-/** The italic lines under a Task's answer: the factory's lines (assistant-factory-lines.ts), its Cost and the Skills it used. */
-function taskFooter(task: AssistantTaskView): string[] {
+/** The lines under a Task's answer: each MCP connection it skipped and the factory's lines (assistant-factory-lines.ts), its Cost and the Skills it used. */
+function assistantTaskFooter(task: AssistantTaskView): string[] {
   return [
-    ...(task.factoryLines ?? []).map((line) => `_${escapeMrkdwn(line)}_`),
+    ...assistantTaskFactoryLines(task).map((line) => `_${escapeMrkdwn(line)}_`),
     ...(task.status !== "Failed" && task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []),
     ...(task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`]),
   ];
+}
+
+/** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
+export function renderAssistantTaskEnded(task: AssistantTaskView): string {
+  const footer = assistantTaskFooter(task);
+  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...footer].join("\n");
+  return [`*Assistant:* ${escapeMrkdwn(task.result ?? "")}`, ...footer].join("\n");
 }
 
 /**
@@ -237,18 +239,22 @@ function taskFooter(task: AssistantTaskView): string[] {
 export function renderAssistantTaskEndedMessage(task: AssistantTaskView): { text: string; blocks: SlackBlock[] } {
   const text = renderAssistantTaskEnded(task);
   if (task.status === "Failed") return { text, blocks: [richText(text)] };
-  const answer = richTextElements(task.result ?? "", "markdown");
+  // The answer's first table is a table block, so the answer may be rich text, a table, then rich text.
+  const blocks: SlackBlock[] = richTextBlocks(task.result ?? "", "markdown");
   const label = { type: "text" as const, text: "Assistant: ", style: { bold: true } };
-  const first = answer[0];
-  const elements =
-    first?.type === "rich_text_section"
-      ? [{ ...first, elements: [label, ...first.elements] }, ...answer.slice(1)]
-      : [{ type: "rich_text_section" as const, elements: [{ ...label, text: "Assistant:" }] }, ...answer];
-  const footer = taskFooter(task);
-  return {
-    text,
-    blocks: [{ type: "rich_text", elements: [...elements, ...(footer.length > 0 ? richTextElements(footer.join("\n")) : [])] }],
-  };
+  const opening = blocks[0]!.type === "rich_text" ? blocks[0]!.elements : undefined;
+  const first = opening?.[0];
+  if (opening !== undefined && first?.type === "rich_text_section") opening[0] = { ...first, elements: [label, ...first.elements] };
+  else if (opening !== undefined) opening.unshift({ type: "rich_text_section", elements: [{ ...label, text: "Assistant:" }] });
+  else blocks.unshift({ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ ...label, text: "Assistant:" }] }] });
+  // The factory's lines, built from the Task, never picked out of the answer's text.
+  const footer = assistantTaskFooter(task);
+  if (footer.length > 0) {
+    const last = blocks.at(-1)!;
+    if (last.type === "rich_text") last.elements.push(...richTextElements(footer.join("\n")));
+    else blocks.push(richText(footer.join("\n")));
+  }
+  return { text, blocks };
 }
 
 /** A Settings page: linked by its title when the UI's address is known, else its path. */
@@ -495,8 +501,9 @@ function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
 
-function section(text: string): SlackBlock {
-  return richText(text);
+/** A text's blocks: its rich text, and its first table as a table block. */
+function section(text: string): SlackBlock[] {
+  return richTextBlocks(text);
 }
 
 
@@ -818,7 +825,7 @@ function textBlocks(body: string): SlackBlock[] {
     size += cost;
   }
   chunks.push(chunk);
-  return chunks.map((text) => section(codeBlock(text, CODE_CHUNK + 50)));
+  return chunks.flatMap((text) => section(codeBlock(text, CODE_CHUNK + 50)));
 }
 
 /** An open Inbox item, with the buttons that resolve it. `orders` names the Orders an item about several holds. */
@@ -828,13 +835,13 @@ export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = 
   return {
     text: `${headline}\n${prompt}`,
     blocks: [
-      section(headline),
-      section(inboxDetail(item)),
+      ...section(headline),
+      ...section(inboxDetail(item)),
       ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
       ...(item.kind === "AssistantAction" && item.action.mcp !== undefined ? textBlocks(mcpActionText(item.action.mcp).text ?? "") : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
-      section(`_${prompt}_`),
+      ...section(`_${prompt}_`),
       buttons,
     ],
   };
@@ -857,7 +864,7 @@ export function codeBlock(text: string, limit: number, keep: "start" | "end" = "
 function checkOutputBlocks(checks: MergeGateItem["checks"]): SlackBlock[] {
   return checks.flatMap((check) => {
     if (!check.output) return [];
-    return [section(`*${escapeMrkdwn(check.name)} output:*\n${codeBlock(check.output, SECTION_LIMIT - 60, "end")}`)];
+    return section(`*${escapeMrkdwn(check.name)} output:*\n${codeBlock(check.output, SECTION_LIMIT - 60, "end")}`);
   });
 }
 
@@ -870,15 +877,15 @@ function deliveredBlocks(delivered: DeliveredBranch): SlackBlock[] {
   ].join("\n");
   const stat = delivered.stat === "" ? "No changes." : code(delivered.stat, SECTION_LIMIT - 20);
   const cut = delivered.patchTruncated ? " (cut short)" : "";
-  const patch = delivered.patch === "" ? [] : [section(`*Patch${cut}:*\n${code(delivered.patch, SECTION_LIMIT - 40)}`)];
-  return [section(where), section(`*Diff:*\n${stat}`), ...patch];
+  const patch = delivered.patch === "" ? [] : section(`*Patch${cut}:*\n${code(delivered.patch, SECTION_LIMIT - 40)}`);
+  return [...section(where), ...section(`*Diff:*\n${stat}`), ...patch];
 }
 
 /** A resolved Inbox item: its buttons give way to how it ended. */
 export function renderResolvedInboxItem(item: InboxItem & { resolution: InboxResolution }): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
   const outcome = isDeliveredItem(item) ? renderDeliveredResolution(item.resolution) : renderResolution(item.kind, item.resolution);
-  return { text: `${headline}\n${outcome}`, blocks: [section(headline), section(outcome)] };
+  return { text: `${headline}\n${outcome}`, blocks: [...section(headline), ...section(outcome)] };
 }
 
 /** How a Delivered branch's item ended: the owner pressed Done, the factory saw the merge, or it was rejected or withdrawn. */

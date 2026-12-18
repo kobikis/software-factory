@@ -187,6 +187,20 @@ test("a Task can't call a tool the owner set Off: the Assistant isn't given it",
   await expect(task).toContainText("The Task wasn't given create_note on the MCP connection notes, so it wasn't called.", { timeout: 30_000 });
 });
 
+test("a Task that read private data is refused an On tool, and its answer ends with the factory's line saying the connection was skipped", async ({ page }) => {
+  // search_notes is On and notes may not receive what the Assistant has read (switched back above).
+  const text = 'read memory, then call mcp notes search_notes: {"query":"weekly plans"}';
+  await page.goto(`${factory.url}/assistant`);
+  await page.getByLabel("Ask the Assistant").fill(text);
+  await page.getByRole("button", { name: "Ask" }).click();
+  const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: text });
+  await expect(task.getByTestId("assistant-answer")).toContainText("search_notes on notes was refused", { timeout: 30_000 });
+  await expect(task.getByRole("list", { name: "Skipped MCP connections" }).getByRole("listitem")).toHaveText([
+    "Skipped notes: a safety rule closed it after this Task read private data. Allow it on the notes card in Assistant settings (May receive what the Assistant has read).",
+  ]);
+  await expectAccessibleInBothThemes(page);
+});
+
 test("the connection is kept in the checkpoint, and only there: no env or config file holds it", async () => {
   const checkpoint = readFileSync(`${factory.dataDir}/canned-foreman.json`, "utf8");
   expect(checkpoint).toContain('"mcpConnections"');
@@ -195,6 +209,21 @@ test("the connection is kept in the checkpoint, and only there: no env or config
   const log = readFileSync(factory.logFile, "utf8");
   expect(log).toContain("The Assistant gateway listed the tools of MCP connection notes: 3 tools");
   expect(log).not.toContain("mcp.notes.example");
+});
+
+test("each card names the other connections with the same operator, whose reads don't close it", async ({ page }) => {
+  await open(page);
+  await add(page, "tasks", "https://tasks.notes.example/mcp");
+  await expect(card(page, "tasks").getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  await expect(card(page, "notes").getByText("Same operator as tasks (notes.example): reads from either don't close the other.")).toBeVisible();
+  await expect(card(page, "tasks").getByText("Same operator as notes (notes.example): reads from either don't close the other.")).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+
+  await card(page, "tasks").getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove tasks" }).click();
+  await expect(card(page, "tasks")).toHaveCount(0);
+  await expect(card(page, "notes").getByText(/Same operator as/)).toHaveCount(0);
 });
 
 test("Remove drops the connection after the owner confirms", async ({ page }) => {

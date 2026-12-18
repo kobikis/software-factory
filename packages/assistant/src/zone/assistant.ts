@@ -355,6 +355,8 @@ export function createAssistant({
       let stoppedLooking = false as boolean;
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
+      // The MCP connections whose On tools were refused after a private read, each once.
+      const skipped = new Set<string>();
       const proposals = mcpProposals(task);
       let files: Awaited<ReturnType<typeof holdChatAttachments>>;
       try {
@@ -380,7 +382,7 @@ export function createAssistant({
           ...privateBefore,
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
-          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
+          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose, skippedMcp: (connection: string) => void skipped.add(connection) }),
           // What it is doing as it works: names and arguments only, never what it found.
           progressed: (progress: TaskProgress) => send({ type: "Progressed", taskId: task.taskId, ...progress }),
           stoppedLooking: () => {
@@ -407,7 +409,11 @@ export function createAssistant({
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);
       }
-      const used = { ...(skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {}), ...(stoppedLooking ? { stoppedLooking: true as const } : {}) };
+      const used = {
+        ...(skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {}),
+        ...(skipped.size > 0 ? { skippedConnections: [...skipped] } : {}),
+        ...(stoppedLooking ? { stoppedLooking: true as const } : {}),
+      };
       const said = {
         ...(reads.read() && { private: true as const }),
         ...(external && { external: true as const }),

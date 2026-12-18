@@ -18,7 +18,21 @@ const answered: AssistantTaskView = {
 
 describe("factory lines on Telegram", () => {
   it("shows each factory line as a plain line after the answer", () => {
-    expect(renderTaskEnded(answered)).toBe("Assistant: Found it.\n\nStopped looking after 40 lookups.\nAdded 2 to-dos.");
+    expect(renderTaskEnded(answered)).toBe("Assistant: Found it.\n\nStopped looking after 40 lookups.\n\nAdded 2 to-dos.");
+  });
+
+  it("puts the skipped connections first, then the factory lines, then the Cost", () => {
+    const text = renderTaskEnded({
+      ...answered,
+      skippedConnections: ["notes"],
+      factoryLines: ["Stopped looking after 40 lookups."],
+      cost: { inputTokens: 1000, outputTokens: 200, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.01 },
+    });
+    const at = (part: string) => text.indexOf(part);
+
+    expect(at("notes")).toBeGreaterThan(at("Found it."));
+    expect(at("Stopped looking")).toBeGreaterThan(at("notes"));
+    expect(at("Cost:")).toBeGreaterThan(at("Stopped looking"));
   });
 });
 

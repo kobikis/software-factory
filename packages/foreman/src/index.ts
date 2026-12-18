@@ -4,7 +4,7 @@ export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./for
 export type * from "./assistant-tasks.ts";
 export type * from "./assistant-conversations.ts";
 export { ASSISTANT_QUEUED, CONVERSATION_CHARS, CONVERSATION_TURNS, conversationOf, conversationSummaries, PAUSED_CONVERSATION_MS, TELEGRAM_CONVERSATION_MS } from "./assistant-conversations.ts";
-export { withFactoryLine } from "./assistant-factory-lines.ts";
+export { assistantTaskFactoryLines, withFactoryLine } from "./assistant-factory-lines.ts";
 export {
   ASSISTANT_LOOKUP_CAP,
   ASSISTANT_STEP_LIMIT,
@@ -458,6 +458,8 @@ export {
   MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   mcpOAuthText,
+  mcpSameOperatorNote,
+  mcpSkippedText,
   mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,

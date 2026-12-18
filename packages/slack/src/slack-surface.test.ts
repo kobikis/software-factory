@@ -248,7 +248,7 @@ describe("asking for status", () => {
 });
 
 describe("the real Slack Web API", () => {
-  it("posts thread replies and new threads through chat.postMessage", async () => {
+  it("posts thread replies and new threads through chat.postMessage, with no link previews", async () => {
     const postMessage = vi.fn().mockResolvedValue({ ok: true, channel: "C1", ts: "1700000099.000100" });
     const api = webClientSlackApi({ chat: { postMessage } } as never);
 
@@ -256,8 +256,8 @@ describe("the real Slack Web API", () => {
     const root = await api.postMessage({ channel: "C1", text: "new thread" });
 
     expect(postMessage.mock.calls).toEqual([
-      [{ channel: "C1", thread_ts: "1.0", text: "in thread" }],
-      [{ channel: "C1", text: "new thread" }],
+      [{ channel: "C1", thread_ts: "1.0", text: "in thread", unfurl_links: false, unfurl_media: false }],
+      [{ channel: "C1", text: "new thread", unfurl_links: false, unfurl_media: false }],
     ]);
     expect(reply).toEqual({ channel: "C1", ts: "1700000099.000100" });
     expect(root).toEqual({ channel: "C1", ts: "1700000099.000100" });
@@ -684,13 +684,13 @@ describe("the spec Gate in the Order's Slack thread", () => {
   const SPEC = "# Dark mode toggle\n\nA toggle in the header.";
 
   /** An Order started from a Slack mention whose spec waits at the spec Gate. */
-  async function atSpecGate() {
+  async function atSpecGate(spec = SPEC) {
     const context = setup();
     const payload = mention(context.slack.botUserId, "Add a dark mode toggle repo:kobikis/example-app");
     await context.slack.receive(payload);
     const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
     await context.ports.agentRunner.finish("run-1");
-    await context.ports.agentRunner.finish("run-2", SPEC);
+    await context.ports.agentRunner.finish("run-2", spec);
     const item = context.foreman.inbox()[0]!;
     const gateMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
     await vi.waitFor(() => expect(gateMessage()).toBeDefined());
@@ -728,6 +728,15 @@ describe("the spec Gate in the Order's Slack thread", () => {
         { action_id: "inbox_reject", value: item.id, text: { text: "Reject" }, style: "danger" },
       ],
     });
+  });
+
+  it("shows a table in the spec as a Slack table, its buttons kept", async () => {
+    const { gateMessage } = await atSpecGate(`${SPEC}\n\n| Screen | Toggle |\n|---|:---:|\n| Home | **yes** |`);
+
+    const blocks = gateMessage()!.blocks!;
+    expect(blocks.filter((block) => block.type === "table")).toEqual([expect.objectContaining({ column_settings: [{}, { align: "center" }] })]);
+    expect(blocksText(blocks)).toContain("| *Screen* | *Toggle* |\n| Home | *yes* |");
+    expect(blocks.at(-1)).toMatchObject({ type: "actions" });
   });
 
   it("shows the Order's budget estimate above the spec; Approve sets no ceiling", async () => {
@@ -1125,7 +1134,7 @@ describe("cap pauses in Slack", () => {
 });
 
 describe("the real Slack Web API for Inbox items", () => {
-  it("updates messages through chat.update and opens modals through views.open", async () => {
+  it("updates messages through chat.update, with no link previews, and opens modals through views.open", async () => {
     const update = vi.fn().mockResolvedValue({ ok: true });
     const open = vi.fn().mockResolvedValue({ ok: true });
     const api = webClientSlackApi({ chat: { update }, views: { open } } as never);
@@ -1135,7 +1144,7 @@ describe("the real Slack Web API for Inbox items", () => {
     await api.updateMessage({ channel: "C1", ts: "1.0", text: "done", blocks });
     await api.openModal({ triggerId: "trigger-1", view });
 
-    expect(update.mock.calls).toEqual([[{ channel: "C1", ts: "1.0", text: "done", blocks }]]);
+    expect(update.mock.calls).toEqual([[{ channel: "C1", ts: "1.0", text: "done", blocks, unfurl_links: false, unfurl_media: false }]]);
     expect(open.mock.calls).toEqual([[{ trigger_id: "trigger-1", view }]]);
   });
 });
