@@ -122,7 +122,8 @@ test("the owner claims the factory from Slack with the card's code while the env
 
   // The running Surface takes the new owner's requests.
   const asked = await say(api, "UOWNER", "what's on my calendar?");
-  await expect.poll(() => asked()).toContain("Asked the Assistant. It's working on it.");
+  // Its "working on it" message, edited to say how long it took once the canned Task ends.
+  await expect.poll(() => asked()).toContainEqual(expect.stringMatching(/^Asked the Assistant\. It's working on it\.$|^Done in \d+s$/));
 
   // The used code works no more.
   const reused = await say(api, "UNEWOWNER", `claim ${code}`);

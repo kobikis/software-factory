@@ -6,6 +6,7 @@ import { GITHUB_NOTIFICATIONS_PROMPTS, GITHUB_PROMPTS, researchOnly } from "./ag
 import { gatewayBase } from "./gateway-address.ts";
 import { OUTBOUND_INSTRUCTIONS, SCHEDULING_INSTRUCTIONS } from "./outbound.ts";
 import { imagesOf, withAttachments, type AssistantRuntime, type Lookups, type TaskAttachment } from "./runtime.ts";
+import { loopStop, stepOf } from "./task-steps.ts";
 import { ASSISTANT_TOOL_SERVER, assistantTools, type AssistantTool } from "./tools.ts";
 
 /**
@@ -155,6 +156,8 @@ export class OllamaRuntime implements AssistantRuntime {
     ];
     const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 };
     let readPrivate = false;
+    // The stop for going round in circles, the same as on Claude (task-steps.ts).
+    const stop = loopStop(lookups?.stoppedLooking);
 
     for (let turn = 0; turn < LOCAL_TASK_LIMITS.turns; turn++) {
       const answer = (await call("/api/chat", {
@@ -171,7 +174,10 @@ export class OllamaRuntime implements AssistantRuntime {
       if (calls.length === 0) return content;
       messages.push({ role: "assistant", content, tool_calls: calls });
       for (const { function: { name, arguments: given } } of calls) {
-        const result = await this.#run(name, given, { guard, byName, readPrivate });
+        // What it is doing, by the tool's name and arguments: never what it finds.
+        const step = stepOf(name, given);
+        if (step !== undefined && step !== "") lookups?.progressed?.({ step });
+        const result = await this.#run(name, given, { guard, byName, readPrivate, stop });
         if (result.readPrivate) readPrivate = true;
         messages.push({ role: "tool", tool_name: name, content: result.text, ...images(result.images ?? []) });
       }
@@ -185,7 +191,7 @@ export class OllamaRuntime implements AssistantRuntime {
   async #run(
     name: string,
     given: unknown,
-    { guard, byName, readPrivate }: { guard: ReturnType<typeof researchOnly>; byName: Map<string, AssistantTool>; readPrivate: boolean },
+    { guard, byName, readPrivate, stop }: { guard: ReturnType<typeof researchOnly>; byName: Map<string, AssistantTool>; readPrivate: boolean; stop: ReturnType<typeof loopStop> },
   ): Promise<{ text: string; readPrivate?: boolean; images?: readonly string[] }> {
     const tool = byName.get(name);
     const input = (typeof given === "object" && given !== null ? given : {}) as Record<string, unknown>;
@@ -200,6 +206,9 @@ export class OllamaRuntime implements AssistantRuntime {
     if (name === WEB_LOOKUP && readPrivate) return { text: WEB_CLOSED };
     const parsed = z.object(tool.inputSchema).safeParse(input);
     if (!parsed.success) return { text: `${name} doesn't take those arguments: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"} ${issue.message}`).join("; ")}` };
+    // Only a call that would run counts toward the stop for going round in circles.
+    const refusal = stop.check(name, input);
+    if (refusal !== undefined) return { text: refusal };
     const result = await tool.handler(parsed.data as never, undefined);
     const text = result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
     // A tool's images (note_recall's), as base64: the text already names each one with its caption.

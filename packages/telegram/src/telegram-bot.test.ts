@@ -63,7 +63,8 @@ describe("the owner talks to the Assistant from Telegram", () => {
     await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it."]));
 
     await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing urgent. Dana asked about Friday.");
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: Nothing urgent. Dana asked about Friday."]));
+    // The "working on it" message ends saying how long the Task took; the answer is its own message.
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Assistant: Nothing urgent. Dana asked about Friday."]));
   });
 
   it("says why a Task failed, and answers only Tasks asked on Telegram", async () => {
@@ -76,7 +77,7 @@ describe("the owner talks to the Assistant from Telegram", () => {
     await ports.assistant.answer(ports.assistant.tasks[1]!.taskId, "An answer for the UI");
 
     await vi.waitFor(() =>
-      expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "The Assistant couldn't do that: The Assistant has no credentials."]),
+      expect(toOwner()).toEqual(["Failed after 0s", "The Assistant couldn't do that: The Assistant has no credentials."]),
     );
     expect(toOwner().join("\n")).not.toContain("An answer for the UI");
   });
@@ -321,7 +322,7 @@ describe("when Telegram doesn't answer", () => {
     telegram.failSends(1);
     await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing urgent.");
 
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: Nothing urgent."]));
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Assistant: Nothing urgent."]));
     expect(logged).toEqual([]);
   });
 
@@ -336,7 +337,7 @@ describe("when Telegram doesn't answer", () => {
     expect(logged.join("\n")).not.toContain("Dana");
 
     telegram.message(OWNER, "And now?");
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Asked the Assistant. It's working on it."]));
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Asked the Assistant. It's working on it."]));
   });
 });
 

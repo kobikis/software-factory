@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { taskActivityHref } from "./assistant-tab";
+import { AssistantTaskProgress } from "./assistant-task-progress";
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
@@ -200,7 +201,7 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
     )
     .join("|");
 }
@@ -261,6 +262,7 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </>
         }
       >
+        <AssistantTaskProgress task={task} />
         {task.result !== undefined && <Markdown source={task.result} renderLink={webLink} compact className="text-sm leading-relaxed" testId="assistant-answer" />}
         {task.failure !== undefined && (
           <div role="status" className="flex items-start gap-1.5 text-sm text-failed">

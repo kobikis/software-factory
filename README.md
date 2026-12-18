@@ -202,6 +202,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 
 - **Digest:** every weekday at 08:00 it sends a summary of your day; every 30 minutes it checks for anything urgent.
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
+- **Progress:** while it works you see what it's doing ("Reading Gmail (search_threads)"): a live line on the Assistant page, and in Slack and Telegram its "working on it" message changes in place until it says "Done in 2m 05s". On a long job it keeps a checklist ("2 of 5 done"). If it goes round in circles, it's stopped: the same lookup a third time is refused, and after 40 lookups it answers with what it has.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
 - **Notes:** keep notes for it (text with links, and images, audio or video) on the Notes tab, or send `note …` in Slack or Telegram. A search, yours or the Assistant's, matches words in a note's title, text, captions and attachment file names.

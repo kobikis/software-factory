@@ -11,6 +11,7 @@ import {
   type NoteRequestMessage,
   type StartTaskMessage,
   type TaskCost,
+  type TaskProgress,
 } from "../protocol.ts";
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
@@ -346,6 +347,9 @@ export function createAssistant({
       const readExternal = () => {
         external = true;
       };
+      // Whether the Task made its lookups and a further call was refused (task-steps.ts).
+      // Set from the runtime's callback, so TypeScript can't see it change.
+      let stoppedLooking = false as boolean;
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
       const proposals = mcpProposals(task);
@@ -367,6 +371,11 @@ export function createAssistant({
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
+          // What it is doing as it works: names and arguments only, never what it found.
+          progressed: (progress: TaskProgress) => send({ type: "Progressed", taskId: task.taskId, ...progress }),
+          stoppedLooking: () => {
+            stoppedLooking = true;
+          },
         };
         const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
@@ -387,7 +396,7 @@ export function createAssistant({
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);
       }
-      const used = skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {};
+      const used = { ...(skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {}), ...(stoppedLooking ? { stoppedLooking: true as const } : {}) };
       send(
         "result" in outcome
           ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }
