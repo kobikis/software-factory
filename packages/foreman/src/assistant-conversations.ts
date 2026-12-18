@@ -35,8 +35,10 @@ export function conversationOf(task: Pick<AssistantTaskView, "id" | "conversatio
  * for a new one, or why the choice can't be followed. Without a choice:
  * Slack continues the thread's conversation (its latest Task in that thread);
  * Telegram continues its latest conversation while a Task of it is at work,
- * or within 30 minutes of its last answer (scheduled runs continue only
- * when replied to); the web starts a new one.
+ * or within 30 minutes of its last answer (scheduled runs and watches'
+ * firings continue only when replied to); the web starts a new one. A
+ * Skill's draft is the factory's request, not the owner's conversation: no
+ * Surface continues it unless asked to by its id.
  */
 export function pickConversation(
   tasks: readonly AssistantTaskView[],
@@ -58,11 +60,11 @@ export function pickConversation(
   if (choice !== undefined) return { error: "Say which conversation the message continues, or that it starts a new one." };
   if (message.from === "slack" && message.slackThread !== undefined) {
     const { channel, threadTs } = message.slackThread;
-    const inThread = tasks.findLast((task) => task.slackThread?.channel === channel && task.slackThread.threadTs === threadTs);
+    const inThread = tasks.findLast((task) => task.skillDraft === undefined && task.slackThread?.channel === channel && task.slackThread.threadTs === threadTs);
     return { conversationId: inThread === undefined ? undefined : conversationOf(inThread) };
   }
   if (message.from === "telegram") {
-    const latest = tasks.findLast((task) => task.from === "telegram" && task.scheduleId === undefined);
+    const latest = tasks.findLast((task) => task.from === "telegram" && task.scheduleId === undefined && task.watchId === undefined && task.skillDraft === undefined);
     if (latest === undefined) return { conversationId: undefined };
     const atWork = latest.status === "Working" || latest.status === "Queued";
     const recent = latest.endedAt !== undefined && Date.parse(now) - Date.parse(latest.endedAt) <= TELEGRAM_CONVERSATION_MS;

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
 import { createFakePorts, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { pickConversation } from "./assistant-conversations.ts";
+import type { AssistantTaskView } from "./assistant-tasks.ts";
 
 function factory() {
   const ports = createFakePorts({ now: new Date("2026-12-18T10:00:00Z") });
@@ -231,5 +233,35 @@ describe("Assistant conversations", () => {
     expect(first).toMatchObject({ status: "Failed", failure: "The factory restarted while the Assistant was working on it. Ask again." });
     expect(second).toMatchObject({ status: "Failed", failure: "The factory restarted before the Assistant got to it. Ask again." });
     expect(assistant.tasks).toEqual([]);
+  });
+
+  it("on Telegram, a watch's firing or a Skill's draft is not the conversation an unrelated message continues", () => {
+    const now = "2026-12-18T10:10:00Z";
+    const owner: AssistantTaskView = { id: "o1", conversationId: "o1", text: "Best ramen?", from: "telegram", status: "Done", startedAt: "2026-12-18T10:00:00Z", endedAt: "2026-12-18T10:01:00Z" };
+    const fired: AssistantTaskView = { id: "w1", conversationId: "w1", text: "Summarise the mail", from: "telegram", status: "Working", startedAt: "2026-12-18T10:05:00Z", watchId: "watch-1", readPrivate: true };
+    const draft: AssistantTaskView = {
+      id: "d1",
+      conversationId: "d1",
+      text: "save as skill",
+      from: "telegram",
+      status: "Done",
+      startedAt: "2026-12-18T10:06:00Z",
+      endedAt: "2026-12-18T10:07:00Z",
+      skillDraft: { sourceTaskId: "o1" },
+    };
+
+    expect(pickConversation([owner, fired], { from: "telegram" }, now)).toEqual({ conversationId: "o1" });
+    expect(pickConversation([owner, draft], { from: "telegram" }, now)).toEqual({ conversationId: "o1" });
+    expect(pickConversation([fired], { from: "telegram" }, now)).toEqual({ conversationId: undefined });
+    // A reply to the firing's answer still continues it.
+    expect(pickConversation([owner, fired], { from: "telegram", conversation: { task: "w1" } }, now)).toEqual({ conversationId: "w1" });
+  });
+
+  it("in a Slack thread, a Skill's draft is not the conversation the next message continues", () => {
+    const thread = { channel: "C1", threadTs: "5.5" };
+    const owner: AssistantTaskView = { id: "o1", conversationId: "o1", text: "Cheap flights?", from: "slack", slackThread: thread, status: "Done", startedAt: "2026-12-18T10:00:00Z", endedAt: "2026-12-18T10:01:00Z" };
+    const draft: AssistantTaskView = { ...owner, id: "d1", conversationId: "d1", text: "save as skill", skillDraft: { sourceTaskId: "o1" } };
+
+    expect(pickConversation([owner, draft], { from: "slack", slackThread: thread }, "2026-12-18T10:10:00Z")).toEqual({ conversationId: "o1" });
   });
 });
