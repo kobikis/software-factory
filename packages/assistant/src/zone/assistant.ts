@@ -388,7 +388,7 @@ export function createAssistant({
         send({ type: "CostReported", taskId: task.taskId, cost: latest });
       };
       // An answer of the conversation's that was written after reading untrusted content is in this Task's context too.
-      let external = task.earlier?.turns.some((turn) => turn.external === true) === true;
+      let external = task.earlier?.external === true || task.earlier?.turns.some((turn) => turn.external === true) === true;
       const readExternal = () => {
         external = true;
       };

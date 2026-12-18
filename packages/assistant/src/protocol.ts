@@ -63,13 +63,16 @@ export const EARLIER_TURN_CHARS = 24_000;
  * A conversation's earlier turns as a Task gets them (README "Assistant
  * conversations"): oldest first, how many older ones were left out, and
  * whether an earlier Task of it read the owner's private data, so this one
- * starts as having read it (ADR-0017). Twin: AssistantEarlierTurns in the
- * Foreman's ports/assistant.ts.
+ * starts as having read it (ADR-0017). `external`: what the Task carries was
+ * written after reading untrusted content though no turn says so (a Skill's
+ * draft of such an answer), so it starts as having read it. Twin:
+ * AssistantEarlierTurns in the Foreman's ports/assistant.ts.
  */
 export interface TaskEarlierTurns {
   readonly turns: readonly TaskEarlierTurn[];
   readonly leftOut: number;
   readonly readPrivate?: true;
+  readonly external?: true;
 }
 
 /** One earlier turn: the owner's words, and the answer or why it failed; attachments by name only. `external`: the answer was written after reading untrusted content. */
@@ -847,7 +850,7 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
  */
 function parseEarlierTurns(value: unknown): TaskEarlierTurns | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { turns, leftOut, readPrivate } = value as Record<string, unknown>;
+  const { turns, leftOut, readPrivate, external: carriesExternal } = value as Record<string, unknown>;
   if (!Array.isArray(turns)) return undefined;
   const cut = (text: string) => text.slice(0, EARLIER_TURN_CHARS);
   const taken: TaskEarlierTurn[] = [];
@@ -865,8 +868,13 @@ function parseEarlierTurns(value: unknown): TaskEarlierTurns | undefined {
   }
   const kept = taken.slice(-EARLIER_TURNS_LIMIT);
   const older = typeof leftOut === "number" && Number.isSafeInteger(leftOut) && leftOut > 0 ? leftOut : 0;
-  if (kept.length === 0 && readPrivate !== true) return undefined;
-  return { turns: kept, leftOut: older + taken.length - kept.length, ...(readPrivate === true && { readPrivate: true as const }) };
+  if (kept.length === 0 && readPrivate !== true && carriesExternal !== true) return undefined;
+  return {
+    turns: kept,
+    leftOut: older + taken.length - kept.length,
+    ...(readPrivate === true && { readPrivate: true as const }),
+    ...(carriesExternal === true && { external: true as const }),
+  };
 }
 
 /** A Task's chat attachments, or undefined when any isn't one; only their shape: the zone refuses the rest with a Failed report. Twin: the Foreman's `checkChatAttachments`. */

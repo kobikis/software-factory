@@ -483,12 +483,16 @@ export interface AssistantTaskRequest {
  * A conversation's earlier turns as a Task gets them: oldest first, capped,
  * with how many older ones were left out. `readPrivate`: an earlier Task of
  * the conversation read the owner's private data, so this one starts as
- * having read it (ADR-0017). Twin: TaskEarlierTurns in the assistant package's protocol.ts.
+ * having read it (ADR-0017). `external`: what the Task carries was written
+ * after reading untrusted content though no turn says so (a Skill's draft
+ * of such an answer), so it starts as having read it too. Twin:
+ * TaskEarlierTurns in the assistant package's protocol.ts.
  */
 export interface AssistantEarlierTurns {
   readonly turns: readonly AssistantEarlierTurn[];
   readonly leftOut: number;
   readonly readPrivate?: true;
+  readonly external?: true;
 }
 
 /** One earlier turn: the owner's words, and the Assistant's answer or why it failed; attachments by name only. `external`: the answer was written after reading untrusted content. */

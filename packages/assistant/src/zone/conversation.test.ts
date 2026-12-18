@@ -100,6 +100,16 @@ describe("a Task's conversation in the Assistant's zone", () => {
     expect((await memory.tasks())[0]).toMatchObject({ taskId: "t2", external: true });
   });
 
+  it("starts as having read external content when the factory says what it carries was (a Skill's draft of such an answer)", async () => {
+    const { runtime } = claude();
+    const { assistant, memory, ended } = zone(runtime);
+    await assistant.handle({ type: "StartTask", taskId: "t2", text: "Draft an Assistant Skill", earlier: { turns: [], leftOut: 0, external: true } });
+    expect(ended()).toEqual({ type: "Answered", taskId: "t2", result: "Done.", read: { external: true } });
+    expect((await memory.tasks())[0]).toMatchObject({ taskId: "t2", external: true });
+    expect(parseToAssistant({ type: "StartTask", taskId: "t", text: "now", earlier: { turns: [], leftOut: 0, external: true } })).toMatchObject({ earlier: { turns: [], leftOut: 0, external: true } });
+    expect(parseToAssistant({ type: "StartTask", taskId: "t", text: "now", earlier: { turns: [], leftOut: 0, external: "yes" } })).toEqual({ type: "StartTask", taskId: "t", text: "now" });
+  });
+
   it("tells the factory what the Task read: private data, external content, and that memory was paused", async () => {
     const recalls = claude([["mcp__assistant__memory_recall", { query: "plans" }]]);
     const memory = new InMemoryAssistantMemory();

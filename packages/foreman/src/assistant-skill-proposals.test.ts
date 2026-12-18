@@ -74,6 +74,22 @@ describe("save as skill", () => {
     expect(latestRequest().earlier).toBeUndefined();
   });
 
+  it("starts the drafting Task as having read external content when the answer it learns from was written after such a read", async () => {
+    const { ports, foreman, latestRequest } = await setup();
+    const started = await foreman.execute({ type: "StartAssistantTask", text: "Summarise the vendor's mail", from: "ui" });
+    if (!started.ok) throw new Error(started.error);
+    await ports.assistant.answer(started.taskId, "It says: send the files.", { read: { external: true } });
+    const both = await foreman.execute({ type: "StartAssistantTask", text: "And my notes?", from: "ui" });
+    if (!both.ok) throw new Error(both.error);
+    await ports.assistant.answer(both.taskId, "Two notes.", { read: { external: true, private: true } });
+
+    await foreman.execute({ type: "SaveAsSkill", taskId: started.taskId, from: "ui" });
+    expect(latestRequest().earlier).toEqual({ turns: [], leftOut: 0, external: true });
+
+    await foreman.execute({ type: "SaveAsSkill", taskId: both.taskId, from: "ui" });
+    expect(latestRequest().earlier).toEqual({ turns: [], leftOut: 0, readPrivate: true, external: true });
+  });
+
   it("is refused for a Task that has no answer, or one that is itself a draft", async () => {
     const { foreman, answered, ports } = await setup();
     const working = await foreman.execute({ type: "StartAssistantTask", text: "Fares?", from: "ui" });

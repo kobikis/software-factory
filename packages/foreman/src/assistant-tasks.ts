@@ -17,15 +17,16 @@ import type { TrackedSeries } from "./tracked-values.ts";
 import type { SkillDraftView, SkillOfferView } from "./skill-drafts.ts";
 import { errorText } from "./text.ts";
 import { conversationBusy, conversationOf, earlierTurns, pickConversation } from "./assistant-conversations.ts";
-import type { AssistantTaskRead } from "./ports/assistant.ts";
+import type { AssistantEarlierTurns, AssistantTaskRead } from "./ports/assistant.ts";
 
 /** Queued: the owner wrote while a Task of the same conversation was at work; it starts once that one is answered. */
 export type AssistantTaskStatus = "Queued" | "Working" | "Done" | "Failed";
 
-/** What the factory asks of a Task that drafts a Skill: its drafting request, and whether the answer it learns from followed a private read. */
+/** What the factory asks of a Task that drafts a Skill: its drafting request, and whether the answer it learns from followed a private read, or was written after reading external content. */
 export interface SkillDraftRequest {
   readonly prompt: string;
   readonly readPrivate: boolean;
+  readonly external: boolean;
 }
 
 /** What every Surface sees of an Assistant Task. Plain JSON so it can cross the wire. */
@@ -219,6 +220,12 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
 
+/** What a Skill's draft carries of the answer it learns from: no turn (its prompt holds the answer), only what that answer was written after. */
+function draftEarlier(draft: SkillDraftRequest): AssistantEarlierTurns | undefined {
+  if (!draft.readPrivate && !draft.external) return undefined;
+  return { turns: [], leftOut: 0, ...(draft.readPrivate && { readPrivate: true as const }), ...(draft.external && { external: true as const }) };
+}
+
 function isSlackThread(value: unknown): value is SlackThread {
   if (typeof value !== "object" || value === null) return false;
   const { channel, threadTs } = value as Record<string, unknown>;
@@ -372,8 +379,8 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     // A Skill's draft gets no MCP connection: it needs no tool, and the answer it learns from may hold a private read.
     const mcp = draft === undefined ? host.mcpTools() : [];
     // A scheduled run is a conversation of its own: it has no earlier turns. Nor has a draft, but it starts as
-    // having read private data when the answer it learns from was written after such a read (ADR-0017).
-    const earlier = draft === undefined ? earlierTurns([...tasks.values()], conversationId, host.now()) : draft.readPrivate ? { turns: [], leftOut: 0, readPrivate: true as const } : undefined;
+    // having read private data, or external content, when the answer it learns from was written after such a read (ADR-0017).
+    const earlier = draft === undefined ? earlierTurns([...tasks.values()], conversationId, host.now()) : draftEarlier(draft);
     givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(

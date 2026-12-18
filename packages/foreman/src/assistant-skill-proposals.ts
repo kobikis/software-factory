@@ -62,8 +62,8 @@ export function createAssistantSkillProposals(host: AssistantSkillProposalsHost)
   function draft(source: AssistantTaskView, request: string, fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo">, name?: string, scheduleId?: string): Promise<string> {
     const skillDraft: SkillDraftView = { sourceTaskId: source.id, ...(name !== undefined && { name }), ...(scheduleId !== undefined && { scheduleId }) };
     const prompt = skillDraftPrompt({ request, answer: source.result ?? "", ...(name !== undefined && { name }) });
-    // The answer may have been written after a private read: the draft starts as having read it too (ADR-0017).
-    return host.startSkillDraft({ ...fields, skillDraft }, { prompt, readPrivate: source.readPrivate === true });
+    // The answer may have been written after a private read, or after reading external content: the draft starts as having read it too (ADR-0017).
+    return host.startSkillDraft({ ...fields, skillDraft }, { prompt, readPrivate: source.readPrivate === true, external: source.external === true });
   }
 
   /**
