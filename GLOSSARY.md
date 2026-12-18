@@ -185,6 +185,10 @@ _Avoid_: Brain, history, context
 A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. The Assistant reaches Google's Gmail, Calendar and Drive only through MCP connections to Google's own servers, never a Google connection of its own. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
 _Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in GitHub readers), MCP server
 
+**Assistant fact**:
+A short fact or standing instruction the owner writes ("my manager is Dana", "answer in Hebrew"), sent with every Assistant Task at the end of its system prompt, after the factory's rules. At most 50, 300 characters each, in the owner's order. Only the owner adds one; the Assistant may propose one under an answer, kept only if the owner taps Remember. It isn't a private read: it is the owner's instruction, and it can end up in web searches and MCP calls, so secrets belong in an Assistant note instead. Forget everything forgets them.
+_Avoid_: Memory, preference, profile
+
 **Assistant note**:
 Something the owner saves for the Assistant to recall in any later Task: a title, text with links, and any Attachments. It counts as the owner's own words, though a page fetched from one of its links is still external. It lives in the Assistant's trust zone, apart from Assistant memory. Only the owner adds one.
 _Avoid_: Memory, knowledge base, document

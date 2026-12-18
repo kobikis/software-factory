@@ -84,6 +84,18 @@ describe("tracked values on a schedule", () => {
     expect(events.some((event) => event.type === "ScheduleTracked")).toBe(false);
   });
 
+  it("are taken out after the answer's to-dos and proposed facts, each with its own line or proposal", async () => {
+    const { ports, foreman, scheduleId } = await factory();
+    const taskId = await run(ports, `${fare(650)}\n<todo>Book the flight</todo>\n<remember>I fly from TLV</remember>`, HOUR);
+
+    expect(task(foreman, taskId)).toMatchObject({
+      result: "Cheapest round trip: $650 on Thai Airways.",
+      factoryLines: ["Added 1 to-do.", "Tracked: TLV–BKK June $650 (first value)"],
+      rememberProposals: [expect.objectContaining({ text: "I fly from TLV" })],
+    });
+    expect(schedule(foreman, scheduleId).tracked).toHaveLength(1);
+  });
+
   it("are read only from a scheduled run's answer", async () => {
     const { ports, foreman } = await factory();
     const started = await foreman.execute({ type: "StartAssistantTask", text: "What's a good fare?", from: "ui" });

@@ -34,6 +34,7 @@ export type ForemanCommand =
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
+  | DecideRememberProposal
   | ClearAssistantActivity
   | RebuildSandboxImage
   | McpConnectionCommand
@@ -173,6 +174,20 @@ export interface ForgetAllAssistantMemory {
 export interface PauseAssistantMemory {
   readonly type: "PauseAssistantMemory";
   readonly paused: boolean;
+  readonly from: Surface;
+}
+
+/**
+ * The owner's answer to a fact the Assistant proposed under an answer
+ * (`<remember>`, spec #266, #260): Remember saves it as one of their facts; No
+ * doesn't. Nothing is saved without it.
+ */
+export interface DecideRememberProposal {
+  readonly type: "DecideRememberProposal";
+  readonly taskId: string;
+  /** `r1`, `r2`: which of the Task's proposals. */
+  readonly proposalId: string;
+  readonly remember: boolean;
   readonly from: Surface;
 }
 
@@ -470,6 +485,8 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
             ? { readonly ok: true; readonly todoId: string }
             : C extends AssistantMemoryCommand
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
+              : C extends DecideRememberProposal
+                ? { readonly ok: true; readonly factNumber?: number }
               : C extends ClearAssistantActivity
                 ? { readonly ok: true; readonly removed: number }
                 : C extends McpConnectionCommand

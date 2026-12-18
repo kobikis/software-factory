@@ -79,6 +79,12 @@ export interface Lookups {
    */
   readonly loadedSkill?: ((name: string) => void) | undefined;
   /**
+   * The owner's facts and standing instructions, in their order (facts.ts):
+   * not a lookup but the end of the system prompt, after the factory's own
+   * rules (`factsPrompt`). Not a private read (ADR-0017).
+   */
+  readonly facts?: readonly string[] | undefined;
+  /**
    * Tells the Task what it is doing as it works (task-steps.ts): each tool
    * call as a step, by its name and arguments, never its result, or the
    * checklist the model keeps (TodoWrite). A runtime calls it as it goes.

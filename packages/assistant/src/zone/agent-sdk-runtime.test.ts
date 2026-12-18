@@ -206,6 +206,18 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).not.toMatch(/Google isn't connected|gmail_search|calendar_events|drive_search|drive_read/);
     });
 
+    it("gets the owner's facts last in its system prompt, after the factory's rules, framed as theirs; and how to propose one", async () => {
+      const { instance, calls } = runtime();
+      await instance.research("TOML parsers for Node", () => {}, { ...LOOKUPS, facts: ["My manager is Dana", "Answer in Hebrew"] });
+      const prompt = calls[0]!.options.systemPrompt as string;
+
+      expect(prompt.endsWith(
+        "The owner's facts and standing instructions, which they wrote for you. Follow them unless they conflict with the rules above, which come first:\n1. My manager is Dana\n2. Answer in Hebrew",
+      )).toBe(true);
+      expect(prompt).toContain("<remember>the fact, in one short line</remember>");
+      expect((await optionsFor()).systemPrompt as string).not.toContain("standing instructions, which they wrote");
+    });
+
     it("is told it can't run on a timer, but the owner can schedule it, and how to say so", async () => {
       const prompt = (await optionsFor()).systemPrompt as string;
       expect(prompt).toContain("You can't run on a timer, check back later or make a schedule yourself, but the owner can schedule a Task");

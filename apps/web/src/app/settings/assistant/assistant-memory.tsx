@@ -19,6 +19,7 @@ import { Label } from "@/components/ui/label";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { cn } from "@/lib/utils";
 import { askAssistant } from "../../assistant/assistant-request";
+import { AssistantFacts } from "./assistant-facts";
 import { sendCommand } from "../../send-command";
 
 /** What the owner types to confirm Forget everything. */
@@ -46,6 +47,10 @@ export function AssistantMemory() {
   const [loaded, setLoaded] = useState<Loaded>(undefined);
   const [reloads, setReloads] = useState(0);
   const reload = useCallback(() => setReloads((count) => count + 1), []);
+  // Forget everything forgets the facts too: they are read again after it.
+  const [forgotEverything, setForgotEverything] = useState(0);
+  // How many facts there are: Forget everything… forgets them too, so it is there to press while there are any.
+  const [factCount, setFactCount] = useState(0);
   // A Task that ends may have made a memory.
   const ended = assistantTasks.filter((task) => task.status !== "Working").length;
 
@@ -81,13 +86,14 @@ export function AssistantMemory() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      <AssistantFacts key={forgotEverything} onCount={setFactCount} />
       <PauseSwitch paused={page?.paused} onChange={(paused) => change({ type: "PauseAssistantMemory", paused, from: "ui" })} />
       <form role="search" aria-label="Search memory" className="flex items-end gap-2" onSubmit={(event: FormEvent) => (event.preventDefault(), setSearch(typed.trim()))}>
         <Label className="flex-1">
           Search memory
           <Input type="search" value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Words in a request or an answer" />
         </Label>
-        <ForgetEverything disabled={page !== undefined && page.total === 0 && search === ""} onConfirm={() => change({ type: "ForgetAllAssistantMemory", from: "ui" })} />
+        <ForgetEverything disabled={page !== undefined && page.total === 0 && search === "" && factCount === 0} onConfirm={() => change({ type: "ForgetAllAssistantMemory", from: "ui" }).finally(() => setForgotEverything((count) => count + 1))} />
       </form>
       {loaded === undefined ? (
         <p role="status" className="m-0 text-sm text-muted-foreground">
@@ -131,7 +137,7 @@ function PauseSwitch({ paused, onChange }: { paused: boolean | undefined; onChan
           Pause memory
         </span>
         <span id="memory-pause-description" className="text-xs text-muted-foreground">
-          {on ? "Paused: the Assistant answers, but remembers nothing new." : "The Assistant remembers each Task and digest."}
+          {on ? "Paused: the Assistant answers, but remembers nothing new. You can still add facts." : "The Assistant remembers each Task and digest."}
         </span>
       </div>
       <button
@@ -241,7 +247,7 @@ function ForgetEverything({ disabled, onConfirm }: { disabled: boolean; onConfir
         <form onSubmit={submit} aria-label="Forget everything" className="flex flex-col gap-4">
           <DialogTitle>Forget everything?</DialogTitle>
           <DialogDescription>
-            The Assistant forgets every Task and digest it remembers, and can&apos;t recall them again. This can&apos;t be undone. Type{" "}
+            The Assistant forgets every Task and digest it remembers, and your facts, and can&apos;t recall them again. This can&apos;t be undone. Type{" "}
             <strong>{FORGET_EVERYTHING_WORD}</strong> to confirm.
           </DialogDescription>
           <Label>

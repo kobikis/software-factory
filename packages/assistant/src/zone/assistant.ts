@@ -1,9 +1,12 @@
 import { holdChatAttachments } from "./chat-attachments.ts";
 import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
+  isFactRequest,
   isNoteRequest,
   parseToAssistant,
   type AccessLogRequestMessage,
+  type AssistantFact,
+  type FactRequestMessage,
   type CountUnreadMailMessage,
   type FromAssistant,
   type HeartbeatMessage,
@@ -16,6 +19,8 @@ import {
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
+import { withoutAnswerBlocks } from "./answer-blocks.ts";
+import type { AssistantFacts } from "./facts.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
@@ -33,6 +38,8 @@ export interface AssistantOptions {
   readonly memory: AssistantMemory;
   /** The owner's Assistant notes, apart from the memory. Without them, note requests fail and there is no `note_recall`. */
   readonly notes?: AssistantNotes;
+  /** The owner's facts and standing instructions (facts.ts), sent with every Task. Without them, fact requests fail and Tasks get none. */
+  readonly facts?: AssistantFacts;
   /** Where a Task's chat attachments are kept while it runs, each Task's in its own folder, deleted when it ends. Without it they are held in memory only. */
   readonly chatAttachmentsDir?: string;
   /** The owner's GitHub, read-only. By default it isn't connected. */
@@ -155,6 +162,7 @@ export function createAssistant({
   runtime,
   memory,
   notes,
+  facts,
   chatAttachmentsDir,
   github = NO_GITHUB,
   githubNotifications,
@@ -269,7 +277,8 @@ export function createAssistant({
       }
       let forgotten = 0;
       if (message.type === "ForgetMemory") forgotten = await memory.forget(message.entryId);
-      if (message.type === "ForgetAllMemory") forgotten = await memory.forgetAll();
+      // Forget everything forgets the owner's facts too; Pause memory doesn't touch them.
+      if (message.type === "ForgetAllMemory") forgotten = (await memory.forgetAll()) + ((await facts?.clear()) ?? 0);
       if (message.type === "PauseMemory") await memory.setPaused(message.paused);
       send({ type: "MemoryChanged", requestId, forgotten, paused: await memory.paused() });
     } catch (error) {
@@ -316,6 +325,32 @@ export function createAssistant({
     }
   }
 
+  /** The owner works on their facts, outside any Task and only from the factory: each request is answered with the whole list. */
+  async function onFacts(message: FactRequestMessage): Promise<void> {
+    const { requestId } = message;
+    try {
+      if (facts === undefined) throw new Error("The Assistant keeps no facts here.");
+      let fact: AssistantFact | undefined;
+      if (message.type === "AddFact") fact = await facts.add(message.text);
+      if (message.type === "UpdateFact") fact = await facts.update(message.factId, message.text);
+      if (message.type === "MoveFact") fact = await facts.move(message.factId, message.to);
+      if (message.type === "DeleteFact") fact = await facts.remove(message.factId);
+      send({ type: "FactsAnswered", requestId, facts: await facts.list(), ...(fact !== undefined && { factId: fact.id }) });
+    } catch (error) {
+      send({ type: "FactRequestFailed", requestId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /** The owner's facts for a Task's system prompt; none when they can't be read (the Task still runs, and the log says why). */
+  async function factsForTask(): Promise<readonly string[]> {
+    try {
+      return (await facts?.list())?.map((fact) => fact.text) ?? [];
+    } catch (error) {
+      console.error("The Assistant couldn't read the owner's facts", error);
+      return [];
+    }
+  }
+
   /** Says so to a message the zone couldn't read that waits for an answer, so the factory doesn't wait for one forever. */
   function notUnderstood(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
@@ -336,6 +371,7 @@ export function createAssistant({
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       if (isNoteRequest(task)) return onNotes(task);
+      if (isFactRequest(task)) return onFacts(task);
       if (task.type !== "StartTask") return onMemory(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
@@ -380,6 +416,7 @@ export function createAssistant({
           stoppedLooking: () => {
             stoppedLooking = true;
           },
+          facts: await factsForTask(),
         };
         const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
@@ -394,7 +431,9 @@ export function createAssistant({
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
+          // Memory keeps the answer as the owner saw it: without the facts it proposed or its to-do lines, which the factory takes out.
+          const remembered = "result" in outcome ? { result: withoutAnswerBlocks(outcome.result) } : outcome;
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...remembered, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {
         // The owner still gets the answer.

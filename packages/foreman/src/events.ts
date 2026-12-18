@@ -46,6 +46,7 @@ export type ForemanEvent =
   | AssistantTaskFinished
   | AssistantTaskFailed
   | AssistantApprovalChanged
+  | AssistantRememberDecided
   | AssistantNoticePosted
   | ConnectionChanged
   | AssistantGitHubReported
@@ -279,6 +280,15 @@ export interface AssistantNoticePosted {
 export interface AssistantApprovalChanged extends AssistantTaskEvent {
   readonly type: "AssistantApprovalChanged";
   readonly itemId: string;
+}
+
+/**
+ * The owner decided on a fact the Assistant proposed under an answer:
+ * `proposalId` names it among `task.rememberProposals`.
+ */
+export interface AssistantRememberDecided extends AssistantTaskEvent {
+  readonly type: "AssistantRememberDecided";
+  readonly proposalId: string;
 }
 
 interface AssistantTaskEvent {
