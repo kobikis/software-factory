@@ -217,10 +217,17 @@ export function renderAssistantMemoryRefusal(error: string): string {
 
 /** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
 export function renderAssistantTaskEnded(task: AssistantTaskView): string {
-  const used = task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`];
-  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...used].join("\n");
-  const answer = `*Assistant:* ${escapeMrkdwn(task.result ?? "")}`;
-  return [answer, ...(task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []), ...used].join("\n");
+  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...taskFooter(task)].join("\n");
+  return [`*Assistant:* ${escapeMrkdwn(task.result ?? "")}`, ...taskFooter(task)].join("\n");
+}
+
+/** The italic lines under a Task's answer: the factory's lines (assistant-factory-lines.ts), its Cost and the Skills it used. */
+function taskFooter(task: AssistantTaskView): string[] {
+  return [
+    ...(task.factoryLines ?? []).map((line) => `_${escapeMrkdwn(line)}_`),
+    ...(task.status !== "Failed" && task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []),
+    ...(task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`]),
+  ];
 }
 
 /**
@@ -237,7 +244,7 @@ export function renderAssistantTaskEndedMessage(task: AssistantTaskView): { text
     first?.type === "rich_text_section"
       ? [{ ...first, elements: [label, ...first.elements] }, ...answer.slice(1)]
       : [{ type: "rich_text_section" as const, elements: [{ ...label, text: "Assistant:" }] }, ...answer];
-  const footer = text.split("\n").filter((line) => line.startsWith("_Cost: ") || line.startsWith("_Skills used: "));
+  const footer = taskFooter(task);
   return {
     text,
     blocks: [{ type: "rich_text", elements: [...elements, ...(footer.length > 0 ? richTextElements(footer.join("\n")) : [])] }],

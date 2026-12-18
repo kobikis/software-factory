@@ -69,8 +69,10 @@ export function renderAssistantRefusal(error: string): string {
 /** The Assistant's answer to a Task asked on Telegram, or why it couldn't do it. */
 export function renderTaskEnded(task: AssistantTaskView): string {
   const used = task.skillsUsed === undefined ? "" : `\n\nSkills used: ${skillsUsedText(task.skillsUsed)}`;
-  if (task.status === "Failed") return `The Assistant couldn't do that: ${task.failure ?? ""}${used}`;
-  const answer = `Assistant: ${task.result ?? ""}`;
+  // The factory's own lines under the answer (assistant-factory-lines.ts).
+  const lines = task.factoryLines === undefined || task.factoryLines.length === 0 ? "" : `\n\n${task.factoryLines.join("\n")}`;
+  if (task.status === "Failed") return `The Assistant couldn't do that: ${task.failure ?? ""}${lines}${used}`;
+  const answer = `Assistant: ${task.result ?? ""}${lines}`;
   return `${task.cost ? `${answer}\n\nCost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}` : answer}${used}`;
 }
 

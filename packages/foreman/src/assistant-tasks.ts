@@ -53,6 +53,11 @@ export interface AssistantTaskView {
    * started with, in the order it first loaded them. Missing when it loaded none.
    */
   readonly skillsUsed?: readonly SkillVersion[];
+  /**
+   * Lines the factory wrote under the answer, oldest first, in its own words
+   * (assistant-factory-lines.ts): never the model's. Missing when there are none.
+   */
+  readonly factoryLines?: readonly string[];
 }
 
 /**
