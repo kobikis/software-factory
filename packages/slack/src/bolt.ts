@@ -15,6 +15,7 @@ import {
   REWRITE_REQUEST,
   REWRITE_TARGET_REPO,
 } from "./render.ts";
+import { REMEMBER_NO_ACTION, REMEMBER_YES_ACTION } from "./remember-proposals.ts";
 import { TODO_DONE_ACTION, TODO_NEXT_WEEK_ACTION, TODO_TOMORROW_ACTION } from "./render-todos.ts";
 import { webClientSlackApi } from "./slack-api.ts";
 import { createSlackSurface, type MessageEvent, type SlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
@@ -29,7 +30,7 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
     await surface.onMessage(message as MessageEvent, context.botUserId);
   });
   app.action<BlockAction<ButtonAction>>(
-    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION}|${RESOLVE_CONFLICT_ACTION}|${TODO_DONE_ACTION}|${TODO_TOMORROW_ACTION}|${TODO_NEXT_WEEK_ACTION})$`) },
+    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION}|${RESOLVE_CONFLICT_ACTION}|${TODO_DONE_ACTION}|${TODO_TOMORROW_ACTION}|${TODO_NEXT_WEEK_ACTION}|${REMEMBER_YES_ACTION}|${REMEMBER_NO_ACTION})$`) },
     async ({ ack, action, body }) => {
       // Slack wants an ack within 3 s; the Foreman's answer arrives as an event.
       await ack();

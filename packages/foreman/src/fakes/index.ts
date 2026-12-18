@@ -26,6 +26,9 @@ import type {
   AssistantMemoryQuery,
   AssistantNoteAnswer,
   AssistantNoteRequest,
+  AssistantFact,
+  AssistantFactRequest,
+  AssistantFactsAnswer,
   AssistantPort,
   AssistantReport,
   AssistantTaskRequest,
@@ -2427,6 +2430,36 @@ export class ScriptedAssistant implements AssistantPort {
   /** The fake keeps no notes: every note action is refused. */
   async notes<R extends AssistantNoteRequest>(): Promise<AssistantNoteAnswer<R>> {
     throw new Error("The fake Assistant keeps no notes.");
+  }
+
+  /** The owner's facts, in order, as the zone would keep them. */
+  factList: AssistantFact[] = [];
+  /** Set to make fact actions fail with this reason. */
+  factsFailure: string | undefined;
+  #factIds = 0;
+  /** The fact actions the factory asked for, oldest first. */
+  readonly factRequests: AssistantFactRequest[] = [];
+  async facts(request: AssistantFactRequest): Promise<AssistantFactsAnswer> {
+    this.factRequests.push(request);
+    if (this.factsFailure !== undefined) throw new Error(this.factsFailure);
+    const at = "factId" in request ? this.factList.findIndex((fact) => fact.id === request.factId) : -1;
+    if ("factId" in request && at === -1) throw new Error("There's no such fact (it may be forgotten already).");
+    let factId: string | undefined;
+    if (request.type === "AddFact") {
+      factId = `fact-${++this.#factIds}`;
+      this.factList.push({ id: factId, text: request.text.replace(/\s+/g, " ").trim() });
+    } else if (request.type === "UpdateFact") {
+      factId = request.factId;
+      this.factList[at] = { id: factId, text: request.text };
+    } else if (request.type === "MoveFact") {
+      factId = request.factId;
+      const [fact] = this.factList.splice(at, 1);
+      this.factList.splice(Math.min(request.to, this.factList.length), 0, fact!);
+    } else if (request.type === "DeleteFact") {
+      factId = request.factId;
+      this.factList.splice(at, 1);
+    }
+    return { facts: [...this.factList], ...(factId !== undefined && { factId }) };
   }
 
   /** Every MCP connection set the factory handed the gateway, oldest first. */

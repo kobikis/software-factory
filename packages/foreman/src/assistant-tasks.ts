@@ -1,10 +1,11 @@
 import { audioOnlyReply, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 import { randomUUID } from "node:crypto";
 import { createAssistantApprovals, type AssistantApprovalsHost, type AssistantApprovalView } from "./assistant-approvals.ts";
+import { rememberProposalsOf, takeRememberProposals, type RememberProposalView } from "./assistant-facts.ts";
 import { withFactoryLine } from "./assistant-factory-lines.ts";
 import { ASSISTANT_PROGRESS_EVENT_MS, STOPPED_LOOKING_LINE, withProgress } from "./assistant-task-progress.ts";
 import type { WatchedTaskRequest } from "./watches.ts";
-import type { CommandResult, StartAssistantTask } from "./commands.ts";
+import type { CommandResult, DecideRememberProposal, StartAssistantTask } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { ScheduleSendTo } from "./schedules.ts";
@@ -80,6 +81,12 @@ export interface AssistantTaskView {
    * (assistant-factory-lines.ts): never the model's. Missing when there are none.
    */
   readonly factoryLines?: readonly string[];
+  /**
+   * Facts the Assistant proposed with `<remember>` blocks, taken out of its
+   * answer (assistant-facts.ts): each waits for the owner's Remember or No.
+   * Missing when it proposed none.
+   */
+  readonly rememberProposals?: readonly RememberProposalView[];
 }
 
 /** One step of a Task's work: when the factory heard of it, and what it was, in one line. */
@@ -174,7 +181,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     return task;
   }
 
-  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections">, stoppedLooking = false) {
+  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals">, stoppedLooking = false) {
     progressedAt.delete(task.id);
     givenConnections.delete(task.id);
     const changed = { ...task, ...change, endedAt: host.now() };
@@ -213,9 +220,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         if (task.status !== "Working") return;
         // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
         const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        // The facts it proposes are the owner's to keep or not: out of the answer, into proposals.
+        const { result, proposals } = takeRememberProposals(typeof taken.answer === "string" ? taken.answer : "");
         await end(
           taken.line === undefined ? task : withFactoryLine(task, taken.line),
-          { status: "Done", result: taken.answer, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
+          { status: "Done", result, ...rememberProposalsOf(proposals), ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
           report.stoppedLooking === true,
         );
         return;
@@ -268,8 +277,46 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     }
   }
 
+  /** The proposals being saved now, by `taskId:proposalId`, so a second tap can't save one twice. */
+  const deciding = new Set<string>();
+
+  /**
+   * The owner's Remember or No on a proposed fact. Remember saves it in the
+   * Assistant's zone (outside the Foreman's queue: the Assistant may take a
+   * moment to start); the decision is then recorded in turn and every
+   * Surface told. A fact that can't be saved stays waiting.
+   */
+  async function decideRemember(command: DecideRememberProposal): Promise<CommandResult<DecideRememberProposal>> {
+    if (command.from !== "ui" && command.from !== "slack" && command.from !== "telegram") return { ok: false, error: "A decision must say which Surface it came from." };
+    if (typeof command.remember !== "boolean") return { ok: false, error: "Say whether to remember it." };
+    const proposal = typeof command.taskId === "string" ? tasks.get(command.taskId)?.rememberProposals?.find((candidate) => candidate.id === command.proposalId) : undefined;
+    if (proposal === undefined) return { ok: false, error: "There's no such fact to remember." };
+    const key = `${command.taskId}:${proposal.id}`;
+    if (proposal.status !== "Waiting" || deciding.has(key)) return { ok: false, error: "That's decided already." };
+    deciding.add(key);
+    try {
+      let decided: RememberProposalView = { ...proposal, status: "Declined" };
+      if (command.remember) {
+        const saved = await host.assistant.facts({ type: "AddFact", text: proposal.text });
+        const at = saved.facts.findIndex((fact) => fact.id === saved.factId);
+        decided = { ...proposal, status: "Remembered", ...(at !== -1 && { factNumber: at + 1 }) };
+      }
+      await host.serially(async () => {
+        const latest = tasks.get(command.taskId)!;
+        const task = save({ ...latest, rememberProposals: (latest.rememberProposals ?? []).map((candidate) => (candidate.id === decided.id ? decided : candidate)) });
+        await host.emit({ type: "AssistantRememberDecided", at: host.now(), task, proposalId: decided.id });
+      });
+      return { ok: true, ...(decided.factNumber !== undefined && { factNumber: decided.factNumber }) };
+    } catch (error) {
+      return { ok: false, error: `Couldn't remember that: ${errorText(error)}` };
+    } finally {
+      deciding.delete(key);
+    }
+  }
+
   return {
     readSkills,
+    decideRemember,
     /** Starts the owner's Task; `skills`, when given, were read before it joined the Foreman's queue (`readSkills`). */
     async start(command: StartAssistantTask, skills?: TaskSkillsRead): Promise<CommandResult<StartAssistantTask>> {
       if (command.from !== "ui" && command.from !== "slack" && command.from !== "telegram") {

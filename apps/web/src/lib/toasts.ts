@@ -33,6 +33,7 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   ForgetAssistantMemory: { done: "Forgotten", doing: "forget it" },
   ForgetAllAssistantMemory: { done: "The Assistant forgot everything", doing: "forget everything" },
   PauseAssistantMemory: { done: "Memory changed", doing: "change the memory switch" },
+  DecideRememberProposal: { done: "Decided", doing: "decide on the fact" },
   AddMcpConnection: { done: "MCP connection added", doing: "add the MCP connection" },
   EditMcpConnection: { done: "MCP connection saved", doing: "save the MCP connection" },
   RemoveMcpConnection: { done: "MCP connection removed", doing: "remove the MCP connection" },
@@ -52,7 +53,11 @@ export function commandToast(command: ForemanCommand, result: CommandResult): To
       ? command.paused
         ? { done: "Memory paused: no new memories", doing: "pause memory" }
         : { done: "Memory on again", doing: "turn memory back on" }
-      : COMMAND_WORDS[command.type];
+      : command.type === "DecideRememberProposal"
+        ? command.remember
+          ? { done: "Remembered", doing: "remember the fact" }
+          : { done: "Not remembered", doing: "decide on the fact" }
+        : COMMAND_WORDS[command.type];
   return result.ok ? { kind: "success", title: words.done } : { kind: "error", title: `Couldn't ${words.doing}`, description: result.error };
 }
 

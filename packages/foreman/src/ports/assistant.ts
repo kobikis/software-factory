@@ -84,6 +84,12 @@ export interface AssistantPort {
   /** Does one of the owner's note actions (ADR-0021) in the Assistant's zone, starting it if need be; rejects with the zone's reason. Nothing is kept here. */
   notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
   /**
+   * Does one of the owner's fact actions (spec #266, #260) in the Assistant's
+   * zone, starting it if need be, and resolves with every fact in order;
+   * rejects with the zone's reason. Nothing is kept here.
+   */
+  facts(request: AssistantFactRequest): Promise<AssistantFactsAnswer>;
+  /**
    * The owner's MCP connections (ADR-0017), whole: the Assistant gateway
    * holds them from now on. The factory sends them when it starts and again
    * on every change; the gateway gets them on its start-up line and over its
@@ -317,6 +323,26 @@ export type AssistantNoteAnswer<R extends AssistantNoteRequest = AssistantNoteRe
     : R extends { readonly type: "ReadNoteAttachment" }
       ? { readonly attachment: AssistantNoteAttachment; readonly data: string }
       : { readonly note: AssistantNote };
+
+/** A fact or standing instruction the owner wrote, sent with every Task (GLOSSARY: Assistant fact). Its place in the list is its number. */
+export interface AssistantFact {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** The owner's fact actions, as the Assistant's zone takes them. `to` is a place in the list, 0 the first. */
+export type AssistantFactRequest =
+  | { readonly type: "ListFacts" }
+  | { readonly type: "AddFact"; readonly text: string }
+  | { readonly type: "UpdateFact"; readonly factId: string; readonly text: string }
+  | { readonly type: "MoveFact"; readonly factId: string; readonly to: number }
+  | { readonly type: "DeleteFact"; readonly factId: string };
+
+/** Every fact, in order, after a fact action; `factId` names the one it added, changed, moved or deleted. */
+export interface AssistantFactsAnswer {
+  readonly facts: readonly AssistantFact[];
+  readonly factId?: string;
+}
 
 /** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
 export interface AssistantMailQuery {

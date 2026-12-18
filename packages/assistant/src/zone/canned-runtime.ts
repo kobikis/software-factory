@@ -5,6 +5,7 @@ import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups, RecalledNote, TaskAttachment } from "./runtime.ts";
+import { factsPrompt } from "./facts.ts";
 import { suggestedRepos } from "./outbound.ts";
 import { privateReads } from "./private-reads.ts";
 import { mcpResultText } from "./tools.ts";
@@ -93,6 +94,15 @@ const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
  * "recall note", "note recall" or the tool's own name `note_recall` work too, and the colon may be left out.
  */
 const RECALL_NOTES = /^\s*(?:recall notes?|note[_ ]recall)(?:\s*:\s*|\s+|$)([\s\S]*)$/i;
+
+/** "show my facts" makes the canned Assistant answer with the end of the system prompt a real one gets: the owner's facts. */
+const SHOW_FACTS = /^\s*show my facts\s*$/i;
+
+/**
+ * "propose remembering: <fact>" (a `|` between several) makes it end its answer with a `<remember>` block for each,
+ * as the model may when the owner says something lasting (facts.ts, REMEMBER_INSTRUCTIONS).
+ */
+const PROPOSE_REMEMBERING = /^\s*propose remembering\s*:\s*([\s\S]+)$/i;
 
 /** One recalled note: its title, its text, and each attachment's name (with its kind and caption). */
 function noteText({ title, body, attachments }: RecalledNote): string {
@@ -246,6 +256,12 @@ export class CannedResearchRuntime implements AssistantRuntime {
 
   async #answer(text: string, lookups: Lookups | undefined): Promise<string> {
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    if (SHOW_FACTS.test(text)) return factsPrompt(lookups?.facts) || "You have no facts.";
+    const remembering = PROPOSE_REMEMBERING.exec(text);
+    if (remembering) {
+      const blocks = remembering[1]!.split("|").map((fact) => `<remember>${fact.trim()}</remember>`);
+      return `Noted.\n${blocks.join("\n")}`;
+    }
     const orderStatus = ORDER_STATUS.exec(text);
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
     const recallNotes = RECALL_NOTES.exec(text);

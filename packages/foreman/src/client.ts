@@ -147,6 +147,8 @@ export { assistantTaskFactoryLines } from "./assistant-factory-lines.ts";
 export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
+export { FACT_MAX_LENGTH, FACTS_MAX, FACTS_PRIVACY_NOTE, REMEMBER_BUTTONS, rememberProposalLine } from "./assistant-facts.ts";
+export { parseFactCommand } from "./chat-facts.ts";
 export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,

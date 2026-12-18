@@ -48,7 +48,7 @@ export default async function AssistantSettingsPage() {
           title="Memory"
           description={
             <>
-              What the Assistant remembers: past Tasks it can recall, and its digests, newest first. A Task that read mail, the calendar, Drive or the web
+              Your facts, which go with every Task. What the Assistant remembers: past Tasks it can recall, and its digests, newest first. A Task that read mail, the calendar, Drive or the web
               could have been steered by what it read, so its memory is marked {MEMORY_EXTERNAL_LABEL}. Forget anything that looks wrong.
             </>
           }
