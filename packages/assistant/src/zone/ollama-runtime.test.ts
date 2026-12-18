@@ -90,7 +90,7 @@ describe("the Assistant on a local model", () => {
     const { ollama, runtime } = await local({ lookups: { tracked: series } });
     await runtime().research("fares", () => {});
     expect(chats(ollama)[0]!.messages[0]!.content).toContain(TRACKED_INSTRUCTIONS);
-    expect(chats(ollama)[0]!.messages[0]!.content).toContain("- TLV–BKK June ($): 2026-12-16 650");
+    expect(chats(ollama)[0]!.messages[0]!.content).toContain('- name "TLV–BKK June", unit "$": 2026-12-16 650');
 
     const plain = await local();
     await plain.runtime().research("fares", () => {});

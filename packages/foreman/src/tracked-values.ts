@@ -48,8 +48,8 @@ export const TRACKED_LIMITS = {
 const BLOCK = /<tracked\b([^>]*)>([\s\S]*?)<\/tracked>/g;
 const ATTRIBUTE = /\s+([a-z]+)="([^"]*)"/gy;
 const NUMBER = /^-?\d+(?:\.\d+)?$/;
-// Control characters, and anything that could pass for markup.
-const NOT_TEXT = /[\u0000-\u001f\u007f<>]/;
+// Control and line-breaking characters, bidi overrides, and anything that could pass for markup. Twin: TRACKED_NOT_TEXT in the assistant package's protocol.ts.
+const NOT_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069<>]/;
 /** Where a block stood in the answer while the rest is tidied. */
 const TAKEN = "\u0000";
 
@@ -67,7 +67,7 @@ function attributes(raw: string): { name: string; unit?: string } | undefined {
   const name = found.get("name")?.trim().replace(/\s+/g, " ") ?? "";
   const unit = found.get("unit")?.trim() ?? "";
   if (name === "" || name.length > TRACKED_LIMITS.name || NOT_TEXT.test(found.get("name")!)) return undefined;
-  if (unit.length > TRACKED_LIMITS.unit || NOT_TEXT.test(unit) || /\s{2,}|[!?;]/.test(unit)) return undefined;
+  if (unit.length > TRACKED_LIMITS.unit || NOT_TEXT.test(found.get("unit") ?? "") || /\s{2,}|[!?;]/.test(unit)) return undefined;
   return unit === "" ? { name } : { name, unit };
 }
 

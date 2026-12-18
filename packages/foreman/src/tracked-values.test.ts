@@ -47,6 +47,9 @@ describe("tracked values in a scheduled run's answer", () => {
       `<tracked name="${"x".repeat(61)}">612</tracked>`,
       '<tracked name="price" unit="US dollars!">612</tracked>',
       '<tracked name="two\nlines">612</tracked>',
+      '<tracked name="two\u2028lines">612</tracked>',
+      '<tracked name="price\u202e">612</tracked>',
+      '<tracked name="price" unit="$\u2029">612</tracked>',
       '<tracked name="price">1e9</tracked>',
     ].join("\n");
 

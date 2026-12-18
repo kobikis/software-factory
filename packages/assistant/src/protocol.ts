@@ -104,6 +104,8 @@ export interface TaskTrackedSeries {
 
 /** How much of a schedule's tracked values a run takes: a mirror of the Foreman's TRACKED_LIMITS, which a test holds the same. */
 export const TASK_TRACKED_LIMITS = { name: 60, unit: 10, points: 14, series: 20 } as const;
+/** What a tracked name or unit may not hold: control and line-breaking characters, bidi overrides, and anything that could pass for markup. Twin: NOT_TEXT in the Foreman's tracked-values.ts. */
+const TRACKED_NOT_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069<>]/;
 /** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
 export interface ChatAttachment {
   readonly name: string;
@@ -906,8 +908,8 @@ function parseTaskTracked(value: readonly unknown[]): TaskTrackedSeries[] {
   for (const entry of value) {
     if (taken.length >= TASK_TRACKED_LIMITS.series) break;
     const { name, unit, points } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
-    if (typeof name !== "string" || name.trim() === "" || name.length > TASK_TRACKED_LIMITS.name || /[\u0000-\u001f<>]/.test(name)) continue;
-    if (unit !== undefined && (typeof unit !== "string" || unit.length > TASK_TRACKED_LIMITS.unit || /[\u0000-\u001f<>]/.test(unit))) continue;
+    if (typeof name !== "string" || name.trim() === "" || name.length > TASK_TRACKED_LIMITS.name || TRACKED_NOT_TEXT.test(name)) continue;
+    if (unit !== undefined && (typeof unit !== "string" || unit.length > TASK_TRACKED_LIMITS.unit || TRACKED_NOT_TEXT.test(unit))) continue;
     if (taken.some((known) => known.name === name)) continue;
     const kept = (Array.isArray(points) ? (points as unknown[]) : []).flatMap((point) => {
       const { date, value } = (typeof point === "object" && point !== null ? point : {}) as Record<string, unknown>;

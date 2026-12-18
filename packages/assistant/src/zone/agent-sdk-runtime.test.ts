@@ -231,7 +231,7 @@ describe("the Assistant on the Agent SDK", () => {
       await scheduled.instance.research("fares", () => {}, { ...LOOKUPS, tracked: series });
       const prompt = scheduled.calls[0]!.options.systemPrompt as string;
       expect(prompt).toContain(TRACKED_INSTRUCTIONS);
-      expect(prompt).toContain("- TLV–BKK June ($): 2026-12-16 650");
+      expect(prompt).toContain('- name "TLV–BKK June", unit "$": 2026-12-16 650');
 
       expect((await optionsFor()).systemPrompt as string).not.toContain("<tracked");
     });
