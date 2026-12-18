@@ -1,13 +1,23 @@
 import {
+  ASSISTANT_QUEUED,
   audioOnlyReply,
+  factCommandReply,
   INBOX_OUTCOME_WORDS,
   parseChatNote,
+  parseFactCommand,
   type ChatAttachment,
   isSettledApproval,
   isTelegramDecidable,
   scheduleWords,
+  watchChatCommand,
+  type WatchItem,
+  isTodoList,
+  todoWords,
+  parseSaveAsSkill,
+  skillOfferLine,
   SKILL_CHANGE_VERBS,
   type AssistantActionItem,
+  type AssistantSkillItem,
   type AssistantTaskView,
   type ForemanEvent,
   type InboxItem,
@@ -27,7 +37,18 @@ import {
   type TelegramMessage,
   type TelegramUpdate,
 } from "./bot-api.ts";
+import { taskStatusMessages } from "./assistant-progress.ts";
 import { startTelegramPolling } from "./polling.ts";
+import { parseRememberData, rememberKeyboard, renderRememberProposal } from "./remember-proposals.ts";
+import {
+  NO_ANSWER_TO_SAVE,
+  parseSkillOfferData,
+  renderSaveAsSkillRefusal,
+  renderSkillOffer,
+  skillFitsTelegram,
+  skillOfferKeyboard,
+} from "./skill-offers.ts";
+import { parseTodoData, renderTodoAdded, renderTodoChanged, renderTodoRefusal, renderTodos } from "./render-todos.ts";
 import {
   proposalKeyboard,
   parseDecisionData,
@@ -44,6 +65,10 @@ import {
   renderScheduledTaskStarted,
   renderScheduleRefusal,
   renderSchedules,
+  renderWatchChanged,
+  renderWatchChangeRefusal,
+  renderWatchRefusal,
+  renderWatches,
   renderSkills,
   renderSkillsRefusal,
   renderTaskEnded,
@@ -103,7 +128,7 @@ export interface TelegramBotHandle {
   stop(): Promise<void>;
 }
 
-type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
+type ProposalItem = AssistantActionItem | OrderSuggestionItem | AssistantSkillItem | ScheduleItem | WatchItem;
 
 /** `schedules`, `schedule list` or `/schedules` lists them. */
 const SCHEDULE_LIST = /^\s*\/?(?:schedules|schedule\s+list|list\s+schedules)(?:@\w+)?\s*\??\s*$/i;
@@ -115,6 +140,10 @@ const SCHEDULE_COMMAND = /^\/schedule(?:@\w+)?\b/i;
 /** `/pair <code>`, or `/pair@bot_name <code>` as Telegram sends a command picked from the menu. */
 const PAIR = /^\/pair(?:@\w+)?(?:\s+(.*))?$/is;
 const COMMAND = /^\/\w+/;
+/** `/new`, or `new` alone, starts a fresh conversation; `/new <words>` starts one with those words. */
+const NEW_CONVERSATION = /^\s*(?:\/new(?:@\w+)?(?:\s+([\s\S]*))?|new\s*)$/i;
+/** How many of its messages about Tasks the bot remembers, for the owner's replies to them. */
+const ANSWERS_KEPT = 500;
 /** `skills` or `/skills` lists the Skill Library. */
 const SKILLS = /^\s*\/?skills(?:@\w+)?\s*\??\s*$/i;
 /** `skills disable trip-planner` and the like: the bot can't change the library, and says where to. */
@@ -136,11 +165,41 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   const bot = new TelegramBot(options.api, options.token);
   /** Which message shows each open proposal, so a decision anywhere takes its buttons away. */
   const proposals = new Map<string, { readonly chatId: string; readonly messageId: number }>();
+  /** Which message shows each fact the Assistant proposed, by `taskId:proposalId`, so a decision anywhere takes its buttons away. */
+  const rememberMessages = new Map<string, { readonly chatId: string; readonly messageId: number }>();
   let stopped = false;
   /** Albums still arriving, by `media_group_id`: their parts so far, and the wait for the next. */
   const albums = new Map<string, { readonly parts: TelegramMessage[]; timer: ReturnType<typeof setTimeout> }>();
   /** Albums being handled, one at a time, so stop can wait for them. */
   let handlingAlbums: Promise<void> = Promise.resolve();
+  /** The Task each of the bot's messages about one is for, by message id, newest last: a reply to one continues its conversation, and `save as skill` in reply to one saves its answer. */
+  const taskMessages = new Map<number, string>();
+  /** The owner said `/new`: their next message starts a fresh conversation. */
+  let freshNext = false;
+  /** Which message shows each Task's Skill offer, and which kind, so a decision anywhere takes its buttons away (spec #264). */
+  const skillOfferMessages = new Map<string, { readonly chatId: string; readonly messageId: number; readonly kind: string }>();
+
+  function rememberTaskMessage(messageId: number | undefined, taskId: string): void {
+    if (messageId === undefined) return;
+    taskMessages.set(messageId, taskId);
+    for (const id of [...taskMessages.keys()].slice(0, Math.max(0, taskMessages.size - ANSWERS_KEPT))) taskMessages.delete(id);
+  }
+
+  /**
+   * The conversation the owner's message continues: the one of the bot's
+   * message it replies to, a fresh one after `/new`, or, said nothing, the
+   * Foreman's rule (the latest within 30 minutes of its answer).
+   */
+  function conversationFor(replyTo: number | undefined): { readonly conversation?: { readonly task: string } | "new" } {
+    const taskId = replyTo === undefined ? undefined : taskMessages.get(replyTo);
+    if (taskId !== undefined) {
+      freshNext = false;
+      return { conversation: { task: taskId } };
+    }
+    if (!freshNext) return {};
+    freshNext = false;
+    return { conversation: "new" };
+  }
 
   const owner = () => {
     const id = options.owner()?.trim();
@@ -171,6 +230,13 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       }
     }
   }
+
+  // Each Task's "working on it" message, edited as it works (assistant-progress.ts).
+  const taskStatuses = taskStatusMessages(async ({ chatId, messageId }, text) => {
+    if (stopped) return;
+    const edited = await bot.editMessageText(chatId, messageId, text);
+    if (!edited.ok) log(`Telegram didn't update a Task's status message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
+  });
 
   async function report(id: string, label: string): Promise<void> {
     // With no owner yet there is no one to tell, as in Slack.
@@ -215,7 +281,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       gather(album, message);
       return;
     }
-    await onOwnerMessage(message.chat.id, text, sentFiles([message]));
+    await onOwnerMessage(message.chat.id, text, sentFiles([message]), message.reply_to_message?.message_id);
   }
 
   /**
@@ -238,28 +304,44 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const { parts } = waiting;
     const text = parts.map((part) => (part.text ?? part.caption)?.trim() ?? "").find((caption) => caption !== "") ?? "";
     handlingAlbums = handlingAlbums
-      .then(() => onOwnerMessage(parts[0]!.chat.id, text, sentFiles(parts)))
+      .then(() => onOwnerMessage(parts[0]!.chat.id, text, sentFiles(parts), parts.find((part) => part.reply_to_message !== undefined)?.reply_to_message?.message_id))
       .catch((error: unknown) => log(`The Telegram bot couldn't handle an album: ${withoutTokens(reason(error))}`));
   }
 
   /** The owner's message, alone or an album gathered into one: its text, and its files. */
-  async function onOwnerMessage(chatId: number, text: string, files: readonly SentFile[]): Promise<void> {
-    if (text === "" && files.length === 0) {
+  async function onOwnerMessage(chatId: number, said: string, files: readonly SentFile[], replyTo?: number): Promise<void> {
+    if (said === "" && files.length === 0) {
       await send(chatId, TELEGRAM_WORDS.textOnly, "the text-only reply");
+      return;
+    }
+    const fresh = NEW_CONVERSATION.exec(said);
+    const text = fresh === null ? said : (fresh[1] ?? "").trim();
+    if (fresh !== null) freshNext = true;
+    if (fresh !== null && text === "" && files.length === 0) {
+      await send(chatId, TELEGRAM_WORDS.newConversation, "the new-conversation reply");
       return;
     }
     const note = parseChatNote(text, "Telegram", (options.now ?? (() => new Date()))());
     if (note !== undefined || files.length > 0) {
-      await onNoteOrFile(chatId, text, note, files);
+      await onNoteOrFile(chatId, text, note, files, replyTo);
       return;
     }
+    const facts = parseFactCommand(text);
+    if (facts !== undefined) {
+      // The owner's facts, changed in the Assistant's zone with no Task (spec #266, #260).
+      await send(chatId, await factCommandReply((request) => foreman.assistantFacts(request), facts), "a reply about the owner's facts");
+      return;
+    }
+    if (await onSaveAsSkill(text, chatId, replyTo)) return;
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
+    if (await onWatchCommand(text, chatId)) return;
     if (await onSkillsCommand(text, chatId)) return;
+    if (await onTodoCommand(text, chatId)) return;
     if (COMMAND.test(text)) {
       await send(chatId, TELEGRAM_WORDS.help, "the help reply");
       return;
     }
-    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
+    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", ...conversationFor(replyTo) });
     if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
   }
 
@@ -269,7 +351,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
    * Task carrying them, unless it is audio alone, which the Assistant can't
    * hear. A file that can't be read stops the whole message.
    */
-  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, sent: readonly SentFile[]): Promise<void> {
+  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, sent: readonly SentFile[], replyTo: number | undefined): Promise<void> {
     const cantListen = note === undefined ? audioOnlyReply(text, sent) : undefined;
     if (cantListen !== undefined) {
       await send(chatId, cantListen, "the can't-listen reply");
@@ -285,7 +367,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       files.push(read);
     }
     if (note === undefined) {
-      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", attachments: files });
+      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", attachments: files, ...conversationFor(replyTo) });
       if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
       return;
     }
@@ -351,6 +433,73 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     return true;
   }
 
+  /**
+   * The owner's `save as skill [name]` (spec #264): a Task drafts a Skill
+   * from the answer they replied to, or else the latest one here; the
+   * draft then waits for their approval. False when the text is something else.
+   */
+  async function onSaveAsSkill(text: string, chatId: number, replyTo: number | undefined): Promise<boolean> {
+    const parsed = parseSaveAsSkill(text);
+    if (parsed === undefined) return false;
+    if ("error" in parsed) {
+      await send(chatId, renderSaveAsSkillRefusal(parsed.error), "why an answer couldn't be saved as a Skill");
+      return true;
+    }
+    const replied = replyTo === undefined ? undefined : taskMessages.get(replyTo);
+    const taskId = replied ?? foreman.assistantTasks().filter((task) => toTelegram(task) && task.skillDraft === undefined).at(-1)?.id;
+    if (taskId === undefined) {
+      await send(chatId, NO_ANSWER_TO_SAVE, "that there's no answer to save as a Skill");
+      return true;
+    }
+    const result = await foreman.execute({ type: "SaveAsSkill", taskId, ...(parsed.name !== undefined && { name: parsed.name }), from: "telegram" });
+    if (!result.ok) await send(chatId, renderSaveAsSkillRefusal(result.error), "why an answer couldn't be saved as a Skill");
+    return true;
+  }
+
+  /**
+   * The owner's `watches` (or `/watches`), `watch pause|resume|delete N`, or
+   * `watch <source> … then …` (spec #262), which waits for their approval,
+   * here and in the Inbox. False when the text is none of them.
+   */
+  async function onWatchCommand(text: string, chatId: number): Promise<boolean> {
+    const command = watchChatCommand(text);
+    if (command === undefined) return false;
+    if (command.kind === "list") {
+      await send(chatId, renderWatches(foreman.watches()), "the list of watches");
+      return true;
+    }
+    if (command.kind === "change") {
+      const before = foreman.watches().find((watch) => watch.number === Number(command.watchId));
+      const result = await foreman.execute({ type: "ChangeWatch", watchId: command.watchId, change: command.change, from: "telegram" });
+      const after = foreman.watches().find((watch) => watch.number === Number(command.watchId)) ?? before;
+      const reply = result.ok && after ? renderWatchChanged(command.change, after) : renderWatchChangeRefusal(command.watchId, result.ok ? "" : result.error);
+      await send(chatId, reply, "how a watch changed");
+      return true;
+    }
+    const result = await foreman.execute({ type: "WatchFromChat", words: command.words, from: "telegram" });
+    if (!result.ok) await send(chatId, renderWatchRefusal(result.error), "why a watch couldn't be made");
+    return true;
+  }
+
+  /**
+   * The owner's `todo <text>`, which adds a to-do with no model, or `todos`,
+   * which lists the open ones with Done and Snooze buttons (spec #263).
+   * False when the text is neither.
+   */
+  async function onTodoCommand(text: string, chatId: number): Promise<boolean> {
+    if (isTodoList(text)) {
+      const list = renderTodos(foreman.todos(), foreman.todayForTodos());
+      await send(chatId, list.text, "the list of to-dos", list.keyboard);
+      return true;
+    }
+    const words = todoWords(text);
+    if (words === undefined) return false;
+    const result = await foreman.execute({ type: "AddTodo", text: words.text, ...(words.due !== undefined && { due: words.due }), from: "telegram" });
+    const added = result.ok ? foreman.todos().find((todo) => todo.id === result.todoId) : undefined;
+    await send(chatId, added !== undefined ? renderTodoAdded(added) : renderTodoRefusal(result.ok ? "" : result.error), "how a to-do was added");
+    return true;
+  }
+
   /** The owner's `skills`, or an attempt to change the library, which only its page does. False when the text is neither. */
   async function onSkillsCommand(text: string, chatId: number): Promise<boolean> {
     if (SKILL_CHANGE.test(text)) {
@@ -377,6 +526,26 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     if (owner() === undefined || sender !== owner()) {
       await answer(TELEGRAM_WORDS.ownerOnlyButton);
       await report(sender, telegramSenderLabel(press.from));
+      return;
+    }
+    const remembering = parseRememberData(press.data);
+    if (remembering !== undefined) {
+      const result = await foreman.execute({ type: "DecideRememberProposal", ...remembering, from: "telegram" });
+      await answer(!result.ok ? result.error : remembering.remember ? `Remembered${result.factNumber === undefined ? "" : ` as fact ${result.factNumber}`}.` : "Not remembered.");
+      return;
+    }
+    const offered = parseSkillOfferData(press.data);
+    if (offered !== undefined) {
+      const result = await foreman.execute({ type: "DecideSkillOffer", ...offered, from: "telegram" });
+      const offer = foreman.assistantTasks().find((task) => task.id === offered.taskId)?.skillOffer;
+      await answer(!result.ok ? result.error : offer === undefined ? "Done." : skillOfferLine(offer));
+      return;
+    }
+    const todo = parseTodoData(press.data);
+    if (todo !== undefined) {
+      const changed = await foreman.execute({ type: "ChangeTodo", todoId: todo.todoId, change: todo.change, from: "telegram" });
+      const after = changed.ok ? foreman.todos().find((candidate) => candidate.id === todo.todoId) : undefined;
+      await answer(after !== undefined ? renderTodoChanged(after) : changed.ok ? "Done." : changed.error);
       return;
     }
     const choice = parseDecisionData(press.data);
@@ -412,7 +581,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         // Only Tasks asked on Telegram, and runs of schedules sent to it, are answered there; the UI's Assistant page shows them all.
         if (!toTelegram(event.task)) return;
         const scheduled = event.task.scheduleId === undefined ? undefined : foreman.schedules().find((schedule) => schedule.id === event.task.scheduleId);
-        await send(
+        const messageId = await send(
           ownerId,
           event.type !== "AssistantTaskStarted"
             ? renderTaskEnded(event.task)
@@ -421,14 +590,69 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
               : renderScheduledTaskStarted(event.task.text, scheduled, event.task.late === true),
           event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
         );
+        // A reply to any of these continues the Task's conversation, and `save as skill` in reply to one saves its answer.
+        rememberTaskMessage(messageId, event.task.id);
+        // Only the plain "working on it" message shows progress: a scheduled run's names its schedule.
+        if (event.type === "AssistantTaskStarted") {
+          if (messageId !== undefined && event.task.scheduleId === undefined) taskStatuses.sent(event.task, { chatId: ownerId, messageId });
+        } else await taskStatuses.ended(event.task);
+        // Each fact it proposed, as its own message under the answer, with Remember and No.
+        for (const proposal of event.type === "AssistantTaskFinished" ? (event.task.rememberProposals ?? []) : []) {
+          if (proposal.status !== "Waiting") continue;
+          const messageId = await send(ownerId, renderRememberProposal(proposal), "a fact the Assistant proposed", rememberKeyboard(event.task, proposal));
+          if (messageId !== undefined) rememberMessages.set(`${event.task.id}:${proposal.id}`, { chatId: ownerId, messageId });
+        }
+        // A schedule's suggestion to save its request as a Skill, with Draft it and No.
+        const offer = event.type === "AssistantTaskFinished" ? event.task.skillOffer : undefined;
+        if (offer?.status === "Waiting") {
+          const offerId = await send(ownerId, renderSkillOffer(offer), "a Skill offer", skillOfferKeyboard(event.task, offer));
+          if (offerId !== undefined) skillOfferMessages.set(event.task.id, { chatId: ownerId, messageId: offerId, kind: offer.kind });
+        }
         return;
       }
+      case "AssistantSkillOfferChanged": {
+        // A decided offer loses its buttons; a new one (Switch the schedule to the Skill?) is sent.
+        const { task } = event;
+        const offer = task.skillOffer;
+        if (offer === undefined || !toTelegram(task) || stopped) return;
+        const posted = skillOfferMessages.get(task.id);
+        if (posted !== undefined && posted.kind === offer.kind) {
+          if (offer.status === "Waiting") return;
+          skillOfferMessages.delete(task.id);
+          const edited = await bot.editMessageText(posted.chatId, posted.messageId, renderSkillOffer(offer));
+          if (!edited.ok) log(`Telegram didn't update a Skill offer's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
+          return;
+        }
+        if (offer.status !== "Waiting") return;
+        const sent = await send(ownerId, renderSkillOffer(offer), "a Skill offer", skillOfferKeyboard(task, offer));
+        if (sent !== undefined) skillOfferMessages.set(task.id, { chatId: ownerId, messageId: sent, kind: offer.kind });
+        return;
+      }
+      case "AssistantRememberDecided": {
+        const key = `${event.task.id}:${event.proposalId}`;
+        const posted = rememberMessages.get(key);
+        const proposal = event.task.rememberProposals?.find((candidate) => candidate.id === event.proposalId);
+        if (posted === undefined || proposal === undefined || stopped) return;
+        rememberMessages.delete(key);
+        const edited = await bot.editMessageText(posted.chatId, posted.messageId, renderRememberProposal(proposal));
+        if (!edited.ok) log(`Telegram didn't update a proposed fact's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
+        return;
+      }
+      case "AssistantTaskQueued":
+        // The owner wrote while the conversation's Task was at work: their message waits for its answer.
+        if (toTelegram(event.task)) rememberTaskMessage(await send(ownerId, ASSISTANT_QUEUED, "that the message is queued"), event.task.id);
+        return;
+      case "AssistantTaskProgressed":
+        if (toTelegram(event.task)) await taskStatuses.progressed(event.task, event.at);
+        return;
       case "AssistantNoticePosted":
         await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest, urgent news or a one-off notice)");
         return;
       case "InboxItemOpened": {
         if (!isProposal(event.item)) return;
-        const messageId = await send(ownerId, renderProposal(event.item), "a proposal to approve", proposalKeyboard(event.item));
+        // A proposed Skill too long to read whole here is decided in the Inbox: no buttons under part of it.
+        const keyboard = event.item.kind === "AssistantSkill" && !skillFitsTelegram(event.item) ? undefined : proposalKeyboard(event.item);
+        const messageId = await send(ownerId, renderProposal(event.item), "a proposal to approve", keyboard);
         if (messageId !== undefined) proposals.set(event.item.id, { chatId: ownerId, messageId });
         return;
       }

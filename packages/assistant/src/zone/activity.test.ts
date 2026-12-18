@@ -347,7 +347,7 @@ describe("the access log: one entry per lookup, the shape and never the contents
       send: (message) => sent.push(message),
     });
     await zone.handle({ type: "StartTask", taskId: "t1", text: "x" });
-    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: "t1", result: "Done." });
+    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: "t1", result: "Done.", read: { private: true, external: true } });
   });
 });
 

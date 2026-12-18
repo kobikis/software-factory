@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { ScheduledTaskRequest } from "./assistant-tasks.ts";
-import type { ChangeSchedule, CommandResult, CreateSchedule, ResolveInboxItem, ScheduleFromChat } from "./commands.ts";
+import type { AssistantTaskView, ScheduledTaskRequest } from "./assistant-tasks.ts";
+import type { ChangeSchedule, CommandResult, CreateSchedule, DeleteTrackedSeries, ResolveInboxItem, ScheduleFromChat } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import type { ScheduleItem } from "./inbox.ts";
 import type { SlackThread, Surface } from "./orders.ts";
@@ -15,6 +15,7 @@ import {
   type ScheduleRule,
   type ScheduleSkipCheck,
 } from "./schedule-rules.ts";
+import { recordTracked, takeTrackedValues, trackedDate, trackedForTask, trackedLine, type TrackedSeries } from "./tracked-values.ts";
 
 /**
  * Waiting for the owner's approval in the Inbox (asked for in chat), Active,
@@ -27,8 +28,8 @@ export type ScheduleSendTo = "slack" | "telegram";
 
 const SEND_TO: readonly ScheduleSendTo[] = ["slack", "telegram"];
 
-/** What changed a schedule, as ScheduleChanged says. A rejected or deleted schedule is gone. */
-export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted";
+/** What changed a schedule, as ScheduleChanged says. A rejected or deleted schedule is gone; a switched one asks for a Skill now (spec #264). */
+export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted" | "switched";
 
 /** A schedule's latest run: it started a Task, or its skip check found nothing. */
 export interface ScheduleRunView {
@@ -66,6 +67,11 @@ export interface ScheduleView {
   /** ISO-8601: when an Active schedule runs next. */
   readonly nextRunAt?: string;
   readonly lastRun?: ScheduleRunView;
+  /**
+   * The values its runs track (spec #261), each with its points, oldest
+   * first, in the order they were first tracked. Missing when it tracks none.
+   */
+  readonly tracked?: readonly TrackedSeries[];
 }
 
 /** Schedules' part of the factory's checkpoint. */
@@ -187,6 +193,7 @@ export function createSchedules(host: SchedulesHost) {
         ...(current.sendTo && { sendTo: current.sendTo }),
         scheduleId: current.id,
         late: due.late,
+        tracked: trackedForTask(current.tracked),
       });
       const saved = save({ ...current, lastRun: { at: due.at, outcome: "Ran", taskId, ...(due.late && { late: true as const }) } });
       await host.emit({ type: "ScheduleRan", at: due.at, schedule: saved, taskId, late: due.late });
@@ -353,6 +360,48 @@ export function createSchedules(host: SchedulesHost) {
       arm(approved);
       await changed(approved, "approved");
       return { ok: true };
+    },
+    /**
+     * A scheduled run's answer (spec #261): its tracked values are taken out
+     * and kept on the schedule, dated with the day the run started in the
+     * schedule's time zone, and each series that got one has its factory
+     * line. Another Task's answer is left as it is. Called in the Foreman's queue.
+     */
+    async track(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly lines: readonly string[] }> {
+      if (task.scheduleId === undefined) return { answer, lines: [] };
+      const taken = takeTrackedValues(answer);
+      const schedule = schedules.get(task.scheduleId);
+      if (!schedule || taken.values.length === 0) return { answer: taken.answer, lines: [] };
+      const date = trackedDate(new Date(task.startedAt), schedule.timeZone);
+      const { series, recorded } = recordTracked(schedule.tracked, taken.values, date);
+      if (recorded.length === 0) return { answer: taken.answer, lines: [] };
+      const saved = save({ ...schedule, tracked: series });
+      await host.emit({ type: "ScheduleTracked", at: host.now(), schedule: saved, change: "recorded", names: recorded });
+      const lines = recorded.map((name) => trackedLine(series.find((one) => one.name === name)!, date));
+      return { answer: taken.answer, lines };
+    },
+    /** The owner deletes one tracked value of a schedule, with its points. */
+    async deleteTracked(command: DeleteTrackedSeries): Promise<CommandResult<DeleteTrackedSeries>> {
+      if (!isSurface(command.from)) return { ok: false, error: "A change to a schedule must say which Surface it came from." };
+      const schedule = find(command.scheduleId);
+      if (!schedule) return { ok: false, error: "There is no such schedule." };
+      const kept = (schedule.tracked ?? []).filter((series) => series.name !== command.name);
+      if (kept.length === (schedule.tracked ?? []).length) return { ok: false, error: "That schedule tracks no such value." };
+      const saved = save(kept.length === 0 ? without(schedule, "tracked") : { ...schedule, tracked: kept });
+      await host.emit({ type: "ScheduleTracked", at: host.now(), schedule: saved, change: "deleted", names: [command.name] });
+      return { ok: true, scheduleId: schedule.id };
+    },
+    /**
+     * The owner switched the schedule to a Skill they approved (spec #264):
+     * its text becomes theirs again, a short one asking for that Skill. One
+     * waiting for approval, or a one-off that ran, isn't switched.
+     */
+    async switchText(scheduleId: string, text: string): Promise<CommandResult<ChangeSchedule>> {
+      const schedule = schedules.get(scheduleId);
+      if (!schedule) return { ok: false, error: "That schedule is gone." };
+      if (schedule.status === "Waiting") return { ok: false, error: "That schedule waits for your approval in the Inbox." };
+      if (schedule.status === "Finished") return { ok: false, error: "That schedule was a one-off, and it has run." };
+      return changed(save({ ...schedule, text }), "switched");
     },
     /** Tasks may start again (a drain was cancelled): each Active schedule's timer is set again, so a run that waited starts now. */
     resume(): void {

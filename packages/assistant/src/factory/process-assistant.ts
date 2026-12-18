@@ -16,6 +16,9 @@ import type {
   AssistantMemoryQuery,
   AssistantNoteAnswer,
   AssistantNoteRequest,
+  AssistantFact,
+  AssistantFactRequest,
+  AssistantFactsAnswer,
   AssistantMcpCallRequest,
   AssistantMcpConnection,
   AssistantMcpRefreshTokenRenewal,
@@ -34,6 +37,8 @@ import { isAssistantModelName, isTaskBudgetUsd, type AssistantModelName } from "
 import { ollamaModelProblem } from "../local-model.ts";
 import {
   CHAT_ATTACHMENTS_MAX_COUNT,
+  FACT_MAX_LENGTH,
+  FACTS_MAX,
   MEMORY_PAGE_LIMIT,
   NoteRefusal,
   parseAccessEntry,
@@ -317,7 +322,7 @@ interface Running {
   /** Memory requests sent to the process, waiting for its answer: kept only until it comes. */
   readonly memoryRequests: Map<string, { readonly limit: number; resolve(answer: MemoryAnswer): void; reject(error: Error): void }>;
   /** The owner's note actions sent to the process, waiting for its answer: kept only until it comes. */
-  readonly noteRequests: Map<string, { resolve(answer: AssistantNoteAnswer): void; reject(error: Error): void }>;
+  readonly noteRequests: Map<string, { resolve(answer: ZoneAnswer): void; reject(error: Error): void }>;
   /** Whether it reads the owner's GitHub, and its notifications, as it said when it started or since. */
   github?: AssistantGitHubState;
   /** What answers the owner, and on Claude with which model and budget, as the process said when it started. */
@@ -331,6 +336,17 @@ export interface AssistantRunning {
   readonly taskBudgetUsd?: number;
   /** On a local model: its name as Ollama lists it. */
   readonly localModel?: string;
+}
+
+/** What the process says to one of the owner's note or fact actions; they wait in one map. */
+type ZoneAnswer = AssistantNoteAnswer | AssistantFactsAnswer;
+
+/** The facts the process sent, taken field by field: at most FACTS_MAX, each cut to FACT_MAX_LENGTH; anything malformed is dropped. */
+function factsOf(facts: unknown): AssistantFact[] {
+  return (Array.isArray(facts) ? facts : []).slice(0, FACTS_MAX).flatMap((fact: unknown) => {
+    const { id, text } = (typeof fact === "object" && fact !== null ? fact : {}) as Record<string, unknown>;
+    return typeof id === "string" && id !== "" && typeof text === "string" ? [{ id, text: [...text].slice(0, FACT_MAX_LENGTH).join("") }] : [];
+  });
 }
 
 /** What the process says to a memory request: a page, or what a change did. */
@@ -463,6 +479,10 @@ export class ProcessAssistant implements AssistantPort {
       ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
       // The owner's files for this Task only: the Assistant deletes them when it ends.
       ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
+      // A schedule's run: the values it tracks so far, even none (spec #261).
+      ...(request.tracked !== undefined && { tracked: request.tracked }),
+      // The conversation's earlier turns: words the factory already showed the owner, never anything else of the factory's.
+      ...(request.earlier !== undefined && { earlier: request.earlier }),
     });
   }
 
@@ -740,6 +760,27 @@ export class ProcessAssistant implements AssistantPort {
         then(value);
       };
       running.noteRequests.set(requestId, { resolve: settle(resolveAnswer as (answer: AssistantNoteAnswer) => void), reject: settle(rejectAnswer) });
+      running.child!.send({ ...request, requestId });
+    });
+  }
+
+  /**
+   * One of the owner's fact actions, done in its process (starting it if need be): every fact comes back, taken
+   * field by field and capped, handed on and not kept. With no answer in time, it fails, as a note action does.
+   */
+  async facts(request: AssistantFactRequest): Promise<AssistantFactsAnswer> {
+    const running = await this.#ensureRunning();
+    const requestId = `fact-${++this.#memoryRequests}`;
+    return new Promise((resolveAnswer, rejectAnswer) => {
+      const timer = setTimeout(() => {
+        running.noteRequests.delete(requestId);
+        rejectAnswer(new Error(NOTE_REQUEST_NO_ANSWER));
+      }, this.#options.noteRequestTimeoutMs ?? NOTE_REQUEST_TIMEOUT_MS);
+      const settle = <T>(then: (value: T) => void) => (value: T) => {
+        clearTimeout(timer);
+        then(value);
+      };
+      running.noteRequests.set(requestId, { resolve: settle(resolveAnswer as (answer: ZoneAnswer) => void), reject: settle(rejectAnswer) });
       running.child!.send({ ...request, requestId });
     });
   }
@@ -1147,6 +1188,13 @@ export class ProcessAssistant implements AssistantPort {
         else if (message.type === "NoteAnswered") waiting?.resolve({ note: message.note });
         else if (message.type === "NoteDeleted") waiting?.resolve({ deleted: message.deleted === true });
         else waiting?.resolve({ attachment: message.attachment, data: message.data });
+        return;
+      }
+      if (message.type === "FactsAnswered" || message.type === "FactRequestFailed") {
+        const waiting = noteRequests.get(message.requestId);
+        noteRequests.delete(message.requestId);
+        if (message.type === "FactRequestFailed") waiting?.reject(new Error(String(message.reason)));
+        else waiting?.resolve({ facts: factsOf(message.facts), ...(typeof message.factId === "string" && { factId: message.factId }) });
         return;
       }
       if (message.type === "RequestNotUnderstood") {

@@ -1,13 +1,15 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { mcpModelToolName, shortSkillVersion, type TaskCost } from "../protocol.ts";
+import { mcpModelToolName, shortSkillVersion, type TaskCost, type TaskEarlierTurns } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups, RecalledNote, TaskAttachment } from "./runtime.ts";
+import { factsPrompt } from "./facts.ts";
 import { suggestedRepos } from "./outbound.ts";
 import { privateReads } from "./private-reads.ts";
 import { mcpResultText } from "./tools.ts";
+import { trackedSeriesLine } from "./tracked.ts";
 
 /** What each canned Task costs. */
 export const CANNED_TASK_COST: TaskCost = {
@@ -17,6 +19,9 @@ export const CANNED_TASK_COST: TaskCost = {
   cacheReadInputTokens: 0,
   estimatedUsd: 0.01,
 };
+
+/** The one step the canned Assistant reports for every Task. */
+export const CANNED_STEP = "Thinking it over (canned)";
 
 /** "suggest an Order: <request> repo:<owner/name or folder path>" makes the canned Assistant suggest that Order. */
 const SUGGEST = /^\s*suggest an order:\s*/i;
@@ -28,6 +33,9 @@ const REPO = /\s*\brepo:(\S+)/gi;
 const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
 /** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
 const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]*))?$/i;
+
+/** "action items: <text> [due YYYY-MM-DD] | <text>…" makes the canned Assistant write each as a `<todo>` line (spec #263). */
+const ACTION_ITEMS = /^\s*action items:\s*([\s\S]+)$/i;
 
 /** "look up github: <search>" makes the canned Assistant search GitHub. */
 const LOOK_UP = /^\s*look up github\s*(?::\s*([\s\S]*))?$/i;
@@ -87,6 +95,54 @@ const LOOK_UP_NOTIFICATIONS = /^\s*look up github notifications\s*$/i;
  * "recall note", "note recall" or the tool's own name `note_recall` work too, and the colon may be left out.
  */
 const RECALL_NOTES = /^\s*(?:recall notes?|note[_ ]recall)(?:\s*:\s*|\s+|$)([\s\S]*)$/i;
+
+/**
+ * "track: <name> = <number> [unit]; …" makes the canned Assistant track those values, as the model would on a
+ * schedule's run (spec #261): it says which earlier values it was given, and ends with a `<tracked>` line for each.
+ */
+const TRACK = /^\s*track:\s*([\s\S]+)$/i;
+const TRACKED_VALUE = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)(?:\s+(\S+))?$/;
+
+/** "show my facts" makes the canned Assistant answer with the end of the system prompt a real one gets: the owner's facts. */
+const SHOW_FACTS = /^\s*show my facts\s*$/i;
+
+/**
+ * "propose remembering: <fact>" (a `|` between several) makes it end its answer with a `<remember>` block for each,
+ * as the model may when the owner says something lasting (facts.ts, REMEMBER_INSTRUCTIONS).
+ */
+const PROPOSE_REMEMBERING = /^\s*propose remembering\s*:\s*([\s\S]+)$/i;
+
+/**
+ * The factory's request to draft a Skill (spec #264, the foreman's skill-drafts.ts): the canned Assistant
+ * answers with one `<skill>` block, named as asked or from the request's words.
+ */
+const DRAFT_SKILL = /^Draft an Assistant Skill \(a SKILL\.md\)/;
+
+/** A drafted SKILL.md, as the canned Assistant writes one from the factory's drafting request. */
+function cannedSkillDraft(prompt: string): string {
+  const named = /^Name it exactly: (\S+)$/m.exec(prompt)?.[1];
+  let request = "";
+  try {
+    request = String(JSON.parse(/^Request: (".*")$/m.exec(prompt)?.[1] ?? '""'));
+  } catch {
+    request = "";
+  }
+  const words = request.replace(/\s+/g, " ").trim();
+  const name = named ?? (words.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 6).join("-").slice(0, 64) || "canned-skill");
+  return [
+    "A Skill drafted by the canned Assistant.",
+    "<skill>",
+    "---",
+    `name: ${name}`,
+    `description: Answers "${words}" the way an earlier answer did.`,
+    "---",
+    `# ${name}`,
+    "",
+    `When the owner asks: ${words}`,
+    "Answer the way the earlier answer did, with what is true now.",
+    "</skill>",
+  ].join("\n");
+}
 
 /** One recalled note: its title, its text, and each attachment's name (with its kind and caption). */
 function noteText({ title, body, attachments }: RecalledNote): string {
@@ -226,18 +282,47 @@ export class CannedResearchRuntime implements AssistantRuntime {
   }
 
   /** Its answer, ending with which Attachments reached it (name, kind, and the bytes that arrived), so a test can tell. */
-  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = []): Promise<string> {
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = [], earlier?: TaskEarlierTurns): Promise<string> {
+    // One fixed step, before it waits, so a test sees a Task's live line while it works.
+    lookups?.progressed?.({ step: CANNED_STEP });
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);
-    const answer = await this.#answer(text, lookups);
+    const latest = earlier?.turns.at(-1);
+    // Which earlier turn reached it, so a test can tell a follow-up carried its conversation.
+    const answer = `${await this.#answer(text, lookups)}${latest === undefined ? "" : `\nEarlier in this conversation (${earlier!.turns.length} ${earlier!.turns.length === 1 ? "turn" : "turns"}): "${latest.text}"`}`;
     if (attachments.length === 0) return answer;
     const received = attachments.map(({ name, kind, bytes }) => `${name} (${kind}, ${bytes === undefined ? "no bytes" : `${bytes.length} bytes`})`);
     return `${answer}\nAttachments received: ${received.join(", ")}.`;
   }
 
+  /** The earlier values it was given, and a `<tracked>` line for each value in the cue. */
+  #track(lookups: Lookups | undefined, values: string): string {
+    const given = lookups?.tracked ?? [];
+    const lines = values.split(";").flatMap((value) => {
+      const [, name, number, unit] = TRACKED_VALUE.exec(value.trim()) ?? [];
+      if (name === undefined || number === undefined) return [];
+      return [`<tracked name="${name}"${unit === undefined ? "" : ` unit="${unit}"`}>${number}</tracked>`];
+    });
+    return [
+      "Canned tracked values: the canned Assistant looks nothing up.",
+      given.length === 0 ? "Earlier values I was given: none." : "Earlier values I was given:",
+      ...given.map(trackedSeriesLine),
+      ...lines,
+    ].join("\n");
+  }
+
   async #answer(text: string, lookups: Lookups | undefined): Promise<string> {
+    const track = TRACK.exec(text);
+    if (track) return this.#track(lookups, track[1]!);
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    if (DRAFT_SKILL.test(text)) return cannedSkillDraft(text);
+    if (SHOW_FACTS.test(text)) return factsPrompt(lookups?.facts) || "You have no facts.";
+    const remembering = PROPOSE_REMEMBERING.exec(text);
+    if (remembering) {
+      const blocks = remembering[1]!.split("|").map((fact) => `<remember>${fact.trim()}</remember>`);
+      return `Noted.\n${blocks.join("\n")}`;
+    }
     const orderStatus = ORDER_STATUS.exec(text);
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
     const recallNotes = RECALL_NOTES.exec(text);
@@ -271,6 +356,14 @@ export class CannedResearchRuntime implements AssistantRuntime {
       const [, target, body] = send;
       const action = { kind: "send", target: target!.trim(), summary: `Send a message to ${target!.trim()}`, body: body!.trim() };
       return `Drafted it; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify(action)}</outbound-action>`;
+    }
+    const actionItems = ACTION_ITEMS.exec(text);
+    if (actionItems) {
+      const lines = actionItems[1]!.split("|").map((item) => {
+        const dated = /^(.*?)\s+due\s+(\d{4}-\d{2}-\d{2})\s*$/i.exec(item.trim());
+        return dated === null ? `<todo>${item.trim()}</todo>` : `<todo due="${dated[2]}">${dated[1]!.trim()}</todo>`;
+      });
+      return ["Here are your action items.", ...lines].join("\n");
     }
     const useSkill = USE_SKILL.exec(text);
     if (useSkill) return this.#useSkill(lookups, useSkill[1]!.toLowerCase());

@@ -142,9 +142,15 @@ export {
 } from "./slack-app.ts";
 export { assistantReachSummary } from "./assistant-connectors.ts";
 export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { ASSISTANT_QUEUED, conversationOf, conversationSummaries } from "./assistant-conversations.ts";
+export type { AssistantConversationSummary } from "./assistant-conversations.ts";
+export { assistantChecklistCount, assistantTaskStatusLine, assistantTaskStepsSummary, taskDurationText } from "./assistant-task-progress.ts";
+export { assistantTaskFactoryLines } from "./assistant-factory-lines.ts";
 export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
+export { FACT_MAX_LENGTH, FACTS_MAX, FACTS_PRIVACY_NOTE, REMEMBER_BUTTONS, rememberProposalLine } from "./assistant-facts.ts";
+export { parseFactCommand } from "./chat-facts.ts";
 export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,
@@ -169,6 +175,12 @@ export {
   scheduleWords,
 } from "./schedule-rules.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
+export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
+export { isTodoList, TODO_TEXT_LIMIT, todoWords } from "./todo-lines.ts";
+export { parseSaveAsSkill, SAVE_AS_SKILL, SKILL_OFFER_BUTTONS, skillOfferLine } from "./skill-drafts.ts";
+export { describeWatchSource, describeWatchThen, WATCH_FORMS, watchChatCommand } from "./watch-rules.ts";
+export { WATCHES_LIST_END, watchChangedText, watchesHeading, watchesText, watchStatusText } from "./watch-view.ts";
+export { isShownOpen, localDate, todoDueText, todosInOrder } from "./todo-view.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";

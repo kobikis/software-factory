@@ -104,18 +104,23 @@ export function gatewayMcpReads(post: McpFetchFn, gatewayUrl: string, key: strin
  * The reads over a fixed mailbox and calendar, for tests: answered as if
  * through MCP connections named `gmail` and `calendar` with their tools On,
  * with the arguments the gateway would send. Mail matches the query's
- * sender, words, unread and since the way Gmail's search would; events are
+ * sender, words (with `from:` and `subject:`), unread and since the way Gmail's search would; events are
  * those starting in the range.
  */
 export function inMemoryMcpReads(world: { readonly mail?: readonly MailMessage[]; readonly events?: readonly CalendarEvent[] } = {}): McpReads {
   const mail = structuredClone(world.mail ?? []);
   const events = structuredClone(world.events ?? []);
-  const has = (haystack: string, words: string | undefined) =>
+  // Gmail's `from:` and `subject:` look at the sender and the subject; any other word anywhere.
+  const matchesGmailWords = (message: MailMessage, words: string | undefined) =>
     (words ?? "")
       .toLowerCase()
       .split(/\s+/)
       .filter((word) => word !== "")
-      .every((word) => haystack.toLowerCase().includes(word));
+      .every((word) => {
+        const operator = /^(from|subject):(.+)$/.exec(word);
+        if (operator) return (operator[1] === "from" ? message.from : message.subject).toLowerCase().includes(operator[2]!);
+        return `${message.from} ${message.subject} ${message.snippet}`.toLowerCase().includes(word);
+      });
   return {
     mail: async (query) => ({
       ok: true,
@@ -123,7 +128,7 @@ export function inMemoryMcpReads(world: { readonly mail?: readonly MailMessage[]
       tool: GMAIL_MCP_SEARCH_TOOL,
       arguments: gmailSearchArguments(query),
       items: mail
-        .filter((message) => has(`${message.from} ${message.subject} ${message.snippet}`, query.text))
+        .filter((message) => matchesGmailWords(message, query.text))
         .filter((message) => !query.from || message.from.toLowerCase().includes(query.from.toLowerCase()))
         .filter((message) => !query.unreadOnly || message.unread)
         .filter((message) => !query.since || message.receivedAt >= query.since)

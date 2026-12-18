@@ -268,7 +268,8 @@ describe("runs of a schedule set up in the owner's DM", () => {
 
     await vi.waitFor(() =>
       expect(slack.messages()).toEqual([
-        expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts, text: "Asked the Assistant. It's working on it." }),
+        // The "working on it" message, edited once the Task ended.
+        expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts, text: "Done in 0s" }),
         expect.objectContaining({ channel: "DOWNER", threadTs: payload.event.ts, text: "*Assistant:* Nothing today." }),
       ]),
     );

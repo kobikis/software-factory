@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ForemanEvent } from "./events.ts";
-import type { AssistantHeartbeatReport, AssistantPort, Clock, Timer } from "./ports/index.ts";
+import type { AssistantHeartbeatReport, AssistantPort, AssistantWatchCheck, Clock, Timer } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 
 /**
@@ -23,8 +23,11 @@ export function defaultAssistantHeartbeat(timeZone: string): AssistantHeartbeatS
 /** Something the Assistant tells the owner unasked, on every Surface. Plain JSON so it can cross the wire. */
 export interface AssistantNotice {
   readonly id: string;
-  /** The morning digest, urgent news from a heartbeat, or a one-off word from the factory (after an upgrade, say). */
-  readonly kind: "Digest" | "Urgent" | "Notice";
+  /**
+   * The morning digest, urgent news from a heartbeat, a one-off word from the factory (after an upgrade, say),
+   * or a watch's firing (spec #262): factory text holding an item's subject and sender, shown as plain text.
+   */
+  readonly kind: "Digest" | "Urgent" | "Notice" | "Watch";
   readonly text: string;
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly at: string;
@@ -94,6 +97,12 @@ export interface AssistantHeartbeatHost {
   checkMcpConnections?(): Promise<void>;
   /** Whether the owner wants the morning digest (Settings); on unless it says no. Off, the digest time is a plain check-in. */
   digestOn?(): boolean;
+  /** The factory's own section under the digest (the open to-dos, spec #263), if it has one. */
+  digestTodos?(): string | undefined;
+  /** The owner's Active watches, checked with each heartbeat (spec #262). */
+  watchChecks?(): readonly AssistantWatchCheck[];
+  /** What the heartbeat's watches found, as the Assistant's process reported it (unread: the host reads it strictly). Runs in the Foreman's queue. */
+  watched?(findings: unknown): Promise<void>;
 }
 
 /**
@@ -108,7 +117,12 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
   let timer: Timer | undefined;
   const post = (kind: AssistantNotice["kind"], text: string) => host.post(kind, text);
 
-  const digestFailed = (reason: string) => post("Digest", `The Assistant couldn't put together today's digest: ${reason}`);
+  /** The digest with the factory's own section under it, if any: never from a model. */
+  const withTodos = (text: string) => {
+    const todos = host.digestTodos?.();
+    return todos === undefined ? text : `${text}\n\n${todos}`;
+  };
+  const digestFailed = (reason: string) => post("Digest", withTodos(`The Assistant couldn't put together today's digest: ${reason}`));
 
   async function onReport(report: AssistantHeartbeatReport, digest: boolean): Promise<void> {
     if (report.type === "HeartbeatFailed") {
@@ -116,16 +130,18 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
       else console.error(`The Assistant's heartbeat failed: ${report.reason}`);
       return;
     }
-    if (digest && report.digest !== undefined) await post("Digest", report.digest);
+    if (digest && report.digest !== undefined) await post("Digest", withTodos(report.digest));
     if (report.urgent.length > 0) await post("Urgent", report.urgent.join("\n"));
+    if (report.watched !== undefined) await host.watched?.(report.watched);
   }
 
   async function beat(digest: boolean): Promise<void> {
     scheduleNext();
     const mcp = host.checkMcpConnections?.().catch((error: unknown) => console.error("The factory couldn't check the MCP connections with the heartbeat", error));
     try {
+      const watches = host.watchChecks?.() ?? [];
       await host.assistant.heartbeat(
-        { heartbeatId: randomUUID(), at: host.now(), digest, timeZone: schedule.timeZone },
+        { heartbeatId: randomUUID(), at: host.now(), digest, timeZone: schedule.timeZone, ...(watches.length > 0 && { watches }) },
         (report) => host.serially(() => onReport(report, digest)),
       );
     } catch (error) {

@@ -1,5 +1,6 @@
 import {
   agentModeLines,
+  assistantTaskFactoryLines,
   type RunningAgentMode,
   type AssistantMemoryPage,
   MEMORY_EXTERNAL_LABEL,
@@ -12,7 +13,6 @@ import {
   type AssistantTaskView,
   skillListings,
   skillsUsedText,
-  mcpSkippedText,
   SKILL_LIBRARY_READ_ONLY,
   SETTINGS_PAGES,
   CONNECTION_SETTINGS_PAGES,
@@ -89,6 +89,12 @@ import {
   scheduleWhen,
   type ScheduleView,
   type ScheduleChange,
+  describeWatchSource,
+  describeWatchThen,
+  watchChangedText,
+  watchesText,
+  type WatchChange,
+  type WatchView,
 } from "@software-factory/foreman";
 import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
@@ -216,10 +222,10 @@ export function renderAssistantMemoryRefusal(error: string): string {
   return `Couldn't read the Assistant's memory: ${escapeMrkdwn(error)}`;
 }
 
-/** The factory's lines under a Task's answer: each MCP connection it skipped, its Cost and the Skills it used. */
+/** The lines under a Task's answer: each MCP connection it skipped and the factory's lines (assistant-factory-lines.ts), its Cost and the Skills it used. */
 function assistantTaskFooter(task: AssistantTaskView): string[] {
   return [
-    ...(task.skippedConnections ?? []).map((connection) => `_${escapeMrkdwn(mcpSkippedText(connection))}_`),
+    ...assistantTaskFactoryLines(task).map((line) => `_${escapeMrkdwn(line)}_`),
     ...(task.status !== "Failed" && task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []),
     ...(task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`]),
   ];
@@ -358,6 +364,25 @@ const SCHEDULE_CHANGED: Readonly<Record<ScheduleChange, string>> = { pause: "Pau
 /** A schedule the owner paused, resumed or deleted from Slack. */
 export function renderScheduleChanged(change: ScheduleChange, schedule: ScheduleView): string {
   return `${SCHEDULE_CHANGED[change]} schedule #${schedule.number}: ${escapeMrkdwn(schedule.text)}`;
+}
+
+/** `watches`: every watch, where it looks, what it does and where it stands (spec #262). Item titles are untrusted: escaped, as text. */
+export function renderWatches(watches: readonly WatchView[]): string {
+  return escapeMrkdwn(watchesText(watches));
+}
+
+/** A watch the owner paused, resumed or deleted from Slack. */
+export function renderWatchChanged(change: WatchChange, watch: WatchView): string {
+  return escapeMrkdwn(watchChangedText(change, watch));
+}
+
+/** Why a watch couldn't be made or changed: the expected forms, for words the factory couldn't read. */
+export function renderWatchRefusal(error: string): string {
+  return `Couldn't make that watch: ${escapeMrkdwn(error)}`;
+}
+
+export function renderWatchChangeRefusal(name: string, error: string): string {
+  return `Couldn't change watch #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
 }
 
 export function renderScheduleChangeRefusal(name: string, error: string): string {
@@ -528,6 +553,7 @@ function inboxHeadline(item: InboxItem): string {
     case "ClaudeAccount":
     case "AssistantAction":
     case "OrderSuggestion":
+    case "AssistantSkill":
     case "CreateRepo":
     case "DeliveryRefused":
     case "PostMergeChecks":
@@ -535,6 +561,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
     case "Schedule":
+    case "Watch":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -640,6 +667,14 @@ function inboxDetail(item: InboxItem): string {
         SECTION_LIMIT,
       );
     }
+    case "AssistantSkill":
+      return truncate(
+        [
+          `*Skill:* \`${escapeMrkdwn(item.name)}\`: ${escapeMrkdwn(item.description)}`,
+          "_The Assistant drafted it; the whole SKILL.md is below, as it would be saved. Nothing reaches Assistant skills unless you approve._",
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
     case "Schedule":
@@ -648,6 +683,15 @@ function inboxDetail(item: InboxItem): string {
           `*Task:* ${escapeMrkdwn(item.text)}`,
           `*When:* ${escapeMrkdwn(scheduleWhen(item))}`,
           `_Asked for in ${ORIGIN_NAMES[item.from]}. It never runs until you approve; nothing the Assistant reads can make a schedule._`,
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
+    case "Watch":
+      return truncate(
+        [
+          `*Looks at:* ${escapeMrkdwn(describeWatchSource(item.source))}`,
+          `*Then:* ${escapeMrkdwn(describeWatchThen(item.then))}`,
+          `_Asked for in ${ORIGIN_NAMES[item.from]}. It's never checked until you approve, and its first check only records what's already there; nothing the Assistant reads can make a watch._`,
         ].join("\n"),
         SECTION_LIMIT,
       );
@@ -839,6 +883,8 @@ export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = 
       ...section(inboxDetail(item)),
       ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
       ...(item.kind === "AssistantAction" && item.action.mcp !== undefined ? textBlocks(mcpActionText(item.action.mcp).text ?? "") : []),
+      // A proposed Skill's whole SKILL.md, as code blocks, so none of it is read as formatting.
+      ...(item.kind === "AssistantSkill" ? textBlocks(item.skill) : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       ...section(`_${prompt}_`),

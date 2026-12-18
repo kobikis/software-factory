@@ -63,7 +63,8 @@ describe("the owner talks to the Assistant from Telegram", () => {
     await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it."]));
 
     await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing urgent. Dana asked about Friday.");
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: Nothing urgent. Dana asked about Friday."]));
+    // The "working on it" message ends saying how long the Task took; the answer is its own message.
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Assistant: Nothing urgent. Dana asked about Friday."]));
   });
 
   it("says why a Task failed, and answers only Tasks asked on Telegram", async () => {
@@ -76,7 +77,7 @@ describe("the owner talks to the Assistant from Telegram", () => {
     await ports.assistant.answer(ports.assistant.tasks[1]!.taskId, "An answer for the UI");
 
     await vi.waitFor(() =>
-      expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "The Assistant couldn't do that: The Assistant has no credentials."]),
+      expect(toOwner()).toEqual(["Failed after 0s", "The Assistant couldn't do that: The Assistant has no credentials."]),
     );
     expect(toOwner().join("\n")).not.toContain("An answer for the UI");
   });
@@ -321,7 +322,7 @@ describe("when Telegram doesn't answer", () => {
     telegram.failSends(1);
     await ports.assistant.answer(ports.assistant.tasks[0]!.taskId, "Nothing urgent.");
 
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: Nothing urgent."]));
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Assistant: Nothing urgent."]));
     expect(logged).toEqual([]);
   });
 
@@ -336,7 +337,45 @@ describe("when Telegram doesn't answer", () => {
     expect(logged.join("\n")).not.toContain("Dana");
 
     telegram.message(OWNER, "And now?");
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Asked the Assistant. It's working on it."]));
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Asked the Assistant. It's working on it."]));
+  });
+});
+
+describe("the owner's watches, from Telegram", () => {
+  it("makes a watch from the owner's words, waits for approval with buttons, then tells each new item in the chat", async () => {
+    const { ports, foreman, telegram, toOwner } = await factory({ heartbeat: true });
+
+    telegram.message(OWNER, 'watch "Invoices from Dana" mail from:dana@x.com subject:invoice then tell me');
+
+    await vi.waitFor(() => expect(telegram.messages(OWNER.id).at(-1)?.text).toMatch(/^Watch this\? Invoices from Dana/));
+    const proposal = telegram.messages(OWNER.id).at(-1)!;
+    expect(proposal.text).toContain("Looks at Gmail: from:dana@x.com subject:invoice");
+    telegram.press(OWNER, proposal.messageId, proposal.buttons![0]![0]!.callback_data);
+    await vi.waitFor(() => expect(foreman.watches()[0]).toMatchObject({ status: "Active", from: "telegram" }));
+
+    const watchId = foreman.watches()[0]!.id;
+    await ports.clock.advance(30 * 60_000);
+    await ports.assistant.reportHeartbeat({ watched: [{ watchId, items: [{ id: "m1", title: "Invoice 41", from: "Dana" }] }] });
+    await ports.clock.advance(30 * 60_000);
+    await ports.assistant.reportHeartbeat({ watched: [{ watchId, items: [{ id: "m2", title: "Invoice 42", from: "Dana" }, { id: "m1", title: "Invoice 41", from: "Dana" }] }] });
+
+    await vi.waitFor(() => expect(toOwner()).toContain("From the Assistant: Watch 'Invoices from Dana': Invoice 42 from Dana"));
+    expect(toOwner().join("\n")).not.toContain("Invoice 41");
+    expect(ports.assistant.tasks).toEqual([]);
+  });
+
+  it("lists and changes watches, and sends the expected forms back for words it can't read", async () => {
+    const { foreman, telegram, toOwner, items } = await factory();
+    telegram.message(OWNER, "/watch github review_requested kobikis/turncall then tell me");
+    await vi.waitFor(() => expect(items("Watch")).toHaveLength(1));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: items("Watch")[0]!.id, decision: "approve", from: "ui" });
+
+    telegram.message(OWNER, "/watches");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toMatch(/^Watches \(1\):\n#1 GitHub review_requested on kobikis\/turncall: /));
+    telegram.message(OWNER, "watch delete 1");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toBe("Deleted watch #1: GitHub review_requested on kobikis/turncall."));
+    telegram.message(OWNER, "watch my inbox please");
+    await vi.waitFor(() => expect(toOwner().at(-1)).toMatch(/^Couldn't make that watch: .*Say it like/));
   });
 });
 

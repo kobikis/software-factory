@@ -54,7 +54,7 @@ describe("the Assistant's order_status tool", () => {
 
     expect(asked).toEqual([undefined]);
     expect(sent.find((message) => message.type === "OrderStatusAsked")).toEqual({ type: "OrderStatusAsked", taskId: "t1", requestId: expect.any(String) });
-    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: "t1", result: STATUS });
+    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: "t1", result: STATUS, read: { private: true } });
   });
 
   it("names the Order it asks about, and the access log records the lookup", async () => {
@@ -74,7 +74,7 @@ describe("the Assistant's order_status tool", () => {
 
     await zone.handle({ type: "StartTask", taskId: "t1", text: "Status?" });
 
-    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: "t1", result: "The factory didn't answer with the Order's status in time." });
+    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: "t1", result: "The factory didn't answer with the Order's status in time.", read: { private: true } });
   });
 
   it("can't change anything: the ask carries an Order id only, and an answer carries text only", () => {

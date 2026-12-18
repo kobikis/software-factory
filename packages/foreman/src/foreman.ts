@@ -4,6 +4,9 @@ import { watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
+import { createTodos, type TodoView } from "./todos.ts";
+import { createAssistantSkillProposals } from "./assistant-skill-proposals.ts";
+import { createWatches, type WatchView } from "./watches.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
@@ -22,11 +25,19 @@ import type {
   LinkSlackThread,
   ResolveConflict,
   ResolveInboxItem,
+  SaveAsSkill,
+  DecideSkillOffer,
   SetOrderCap,
   StartAssistantTask,
+  DecideRememberProposal,
   CreateSchedule,
   ScheduleFromChat,
   ChangeSchedule,
+  DeleteTrackedSeries,
+  WatchFromChat,
+  ChangeWatch,
+  AddTodo,
+  ChangeTodo,
   StartOrder,
   UpdateSettings,
   Drain,
@@ -107,6 +118,8 @@ import type {
   AssistantMemoryPage,
   AssistantNoteAnswer,
   AssistantNoteRequest,
+  AssistantFactRequest,
+  AssistantFactsAnswer,
   CommitSummary,
   ForemanPorts,
   PlanLimit,
@@ -394,6 +407,12 @@ export interface Foreman {
   postAssistantNotice(text: string): Promise<void>;
   /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
   schedules(): readonly ScheduleView[];
+  /** The owner's to-dos, in the order they were added: open ones (snoozed or not) and those done in the last 7 days. */
+  todos(): readonly TodoView[];
+  /** Today in the owner's time zone, as `YYYY-MM-DD`: which to-dos are snoozed or overdue. */
+  todayForTodos(): string;
+  /** The owner's watches (spec #262), in the order they were made, each with its last firing and error. */
+  watches(): readonly WatchView[];
   /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
   assistantGitHub(): AssistantGitHubState | undefined;
   /**
@@ -417,6 +436,8 @@ export interface Foreman {
   assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
   /** One of the owner's note actions (ADR-0021), done by the Assistant in its zone and kept nowhere in the factory. Rejects with the zone's reason. */
   assistantNotes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
+  /** One of the owner's fact actions (spec #266, #260), done by the Assistant in its zone; resolves with every fact, in order, and keeps none. Rejects with the zone's reason. */
+  assistantFacts(request: AssistantFactRequest): Promise<AssistantFactsAnswer>;
   /**
    * Each connection (Slack, GitHub for the Assistant, the Assistant's model)
    * and its state, as the server last reported it with setConnectionState.
@@ -703,6 +724,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       assistant: assistantTasks.snapshot(),
       assistantNotices: assistantNotices.all(),
       schedules: schedules.snapshot(),
+      todos: todos.snapshot(),
+      watches: watches.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
         // `<order id>#<ticket id>`; a Ticket of another repo's id has a # of its own.
@@ -974,8 +997,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
 
+  /** The owner's to-dos (spec #263): from `todo …`, the To-dos tab and Assistant answers. */
+  const todos = createTodos({ now, emit, timeZone: options.timeZone ?? "UTC" });
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
+    // A scheduled run's tracked values, kept on its schedule (spec #261).
+    takeTracked: (task, answer) => schedules.track(task, answer),
+    takeTodos: (task, answer) => todos.fromAnswer(task, answer),
+    takeSkill: (task, answer, skillsUsed) => skillProposals.onAnswer(task, answer, skillsUsed),
     skills: () => skills.deliver("assistant"),
     mcpTools: () => mcpConnections.taskTools(),
     now,
@@ -987,6 +1016,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox: () => [...inbox.values()],
     // Called inside the Foreman's queue, while it resolves the owner's decision.
     startOrder: (command) => startOrder(command, "assistant"),
+    // A queued message doesn't start while the factory drains: no new Task does.
+    refusesNewTasks: () => (drain.draining() ? DRAIN_TASK_REFUSAL : undefined),
   });
 
   /**
@@ -1012,10 +1043,33 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     mayStart: () => !drain.draining(),
   });
 
+  /** Proposed Assistant skills (spec #264): `save as skill`, a schedule's suggestion, and the Inbox item that adds one. */
+  const skillProposals = createAssistantSkillProposals({
+    openInboxItem: openInboxItemReturning,
+    closeInboxItem,
+    skills,
+    task: (taskId) => assistantTasks.task(taskId),
+    tasks: () => assistantTasks.tasks(),
+    changeTask: (task) => assistantTasks.changeTask(task),
+    startSkillDraft: (fields, draft) => assistantTasks.startSkillDraft(fields, draft),
+    schedule: (scheduleId) => schedules.all().find((schedule) => schedule.id === scheduleId),
+    switchSchedule: (scheduleId, text) => schedules.switchText(scheduleId, text),
+    refusesTasks: () => (drain.draining() ? DRAIN_TASK_REFUSAL : undefined),
+  });
+
   const assistantNotices = createAssistantNotices({ now, emit });
+  const watches = createWatches({
+    ...context,
+    timeZone: options.timeZone ?? "UTC",
+    // Called inside the Foreman's queue; the Task's text is the owner's instruction and the item's id, never read as a command.
+    startTask: (request) => assistantTasks.startWatched(request),
+    // While the factory drains, an ask watch's new items wait for its first check after the restart.
+    mayStartTasks: () => !drain.draining(),
+    notify: (text) => assistantNotices.post("Watch", text),
+  });
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
+      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest, digestTodos: () => todos.digestSection(), watchChecks: () => watches.checks(), watched: (findings) => watches.checked(findings) },
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
@@ -1030,7 +1084,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ),
   );
   const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
-  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
+  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially, forgotten: (entryId) => assistantTasks.forgotten(entryId) });
   const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
   const finishChecks = createFinishChecks({ ...context, ports, ticketTracker });
@@ -2289,6 +2343,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantNotices.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
+    todos.restore(checkpoint.todos);
+    watches.restore(checkpoint.watches);
     await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
@@ -2846,6 +2902,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     MergeGate: (item, command) => mergeGate.resolve(item, command),
     AssistantAction: (item, command) => assistantTasks.resolve(item, command),
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
+    AssistantSkill: (item, command) => skillProposals.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     PostMergeChecks: (item, command) => mergeGate.resolvePostMergeChecks(item, command),
@@ -2854,6 +2911,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),
     RunFailed: (item, command) => resolveRunFailed(item, command),
     Schedule: (item, command) => schedules.resolve(item, command),
+    Watch: (item, command) => watches.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
@@ -3122,6 +3180,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   function execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
     // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
     if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
+    // Remember saves a fact in the Assistant's zone, which may take a moment: outside the queue too.
+    if (isDecideRememberProposal(command)) return recovered.then(() => assistantTasks.decideRemember(command)) as Promise<CommandResult<C>>;
     // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
     if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
     // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
@@ -3181,6 +3241,22 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.fromChat(command as ScheduleFromChat);
           case "ChangeSchedule":
             return schedules.change(command as ChangeSchedule);
+          case "DeleteTrackedSeries":
+            return schedules.deleteTracked(command as DeleteTrackedSeries);
+          case "SaveAsSkill":
+            return skillProposals.saveAsSkill(command as SaveAsSkill);
+          case "DecideSkillOffer":
+            return skillProposals.decideOffer(command as DecideSkillOffer);
+          case "WatchFromChat":
+            return watches.fromChat(command as WatchFromChat);
+          case "ChangeWatch":
+            return watches.change(command as ChangeWatch);
+          case "AddTodo":
+            if (!isSurface((command as AddTodo).from)) return { ok: false, error: "A to-do must say which Surface it came from." };
+            return todos.add(command as AddTodo);
+          case "ChangeTodo":
+            if (!isSurface((command as ChangeTodo).from)) return { ok: false, error: "A to-do's change must say which Surface it came from." };
+            return todos.change(command as ChangeTodo);
           case "ClearAssistantActivity":
             if (!isSurface((command as ClearAssistantActivity).from)) {
               return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
@@ -3256,6 +3332,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     schedules() {
       return schedules.all();
     },
+    todos() {
+      return todos.all();
+    },
+    todayForTodos() {
+      return todos.today();
+    },
+    watches() {
+      return watches.all();
+    },
     connections() {
       return connections.all();
     },
@@ -3286,6 +3371,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantNotes(request) {
       return ports.assistant.notes(request);
     },
+    assistantFacts(request) {
+      return ports.assistant.facts(request);
+    },
     assistantActivity() {
       return assistantActivity.entries();
     },
@@ -3294,6 +3382,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return recovered;
     },
   };
+}
+
+function isDecideRememberProposal(command: unknown): command is DecideRememberProposal {
+  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "DecideRememberProposal";
 }
 
 function isStartAssistantTask(command: unknown): command is StartAssistantTask {

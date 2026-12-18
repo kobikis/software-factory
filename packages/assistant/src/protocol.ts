@@ -44,7 +44,68 @@ export interface StartTaskMessage {
   readonly mcp?: readonly TaskMcpConnection[];
   /** Files the owner sent with the message (GLOSSARY: Attachment). The zone checks them, and deletes them when the Task ends. */
   readonly attachments?: readonly ChatAttachment[];
+  /**
+   * Set on a schedule's run only (spec #261), empty when the schedule tracks
+   * nothing yet: the values it tracks, each with its latest points. The model
+   * is told how to add values only then.
+   */
+  readonly tracked?: readonly TaskTrackedSeries[];
+  /** The earlier turns of the Task's conversation, when it continues one. */
+  readonly earlier?: TaskEarlierTurns;
 }
+
+/** At most this many earlier turns cross with a Task. Twin: CONVERSATION_TURNS in the Foreman's assistant-conversations.ts. */
+export const EARLIER_TURNS_LIMIT = 10;
+/** And at most this many characters of each turn's words and of its answer. Twin: CONVERSATION_CHARS. */
+export const EARLIER_TURN_CHARS = 24_000;
+
+/**
+ * A conversation's earlier turns as a Task gets them (README "Assistant
+ * conversations"): oldest first, how many older ones were left out, and
+ * whether an earlier Task of it read the owner's private data, so this one
+ * starts as having read it (ADR-0017). `external`: what the Task carries was
+ * written after reading untrusted content though no turn says so (a Skill's
+ * draft of such an answer), so it starts as having read it. Twin:
+ * AssistantEarlierTurns in the Foreman's ports/assistant.ts.
+ */
+export interface TaskEarlierTurns {
+  readonly turns: readonly TaskEarlierTurn[];
+  readonly leftOut: number;
+  readonly readPrivate?: true;
+  readonly external?: true;
+}
+
+/** One earlier turn: the owner's words, and the answer or why it failed; attachments by name only. `external`: the answer was written after reading untrusted content. */
+export interface TaskEarlierTurn {
+  readonly text: string;
+  readonly answer?: string;
+  readonly failure?: string;
+  readonly attachments?: readonly string[];
+  readonly external?: true;
+}
+
+/** What a Task read, said as it ends, for its conversation's later turns: private data, external content, or that memory was paused so it wasn't remembered. */
+export interface TaskRead {
+  readonly private?: true;
+  readonly external?: true;
+  readonly unremembered?: true;
+}
+
+/**
+ * One value a schedule tracks, as its next run gets it: the name and unit an
+ * earlier run gave it, and its latest points, oldest first. Twin:
+ * TrackedSeries in the Foreman's tracked-values.ts.
+ */
+export interface TaskTrackedSeries {
+  readonly name: string;
+  readonly unit?: string;
+  readonly points: readonly { readonly date: string; readonly value: number }[];
+}
+
+/** How much of a schedule's tracked values a run takes: a mirror of the Foreman's TRACKED_LIMITS, which a test holds the same. */
+export const TASK_TRACKED_LIMITS = { name: 60, unit: 10, points: 14, series: 20 } as const;
+/** What a tracked name or unit may not hold: control and line-breaking characters, bidi overrides, and anything that could pass for markup. Twin: NOT_TEXT in the Foreman's tracked-values.ts. */
+const TRACKED_NOT_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069<>]/;
 /** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
 export interface ChatAttachment {
   readonly name: string;
@@ -151,7 +212,44 @@ export interface HeartbeatMessage {
   readonly digest: boolean;
   /** The owner's IANA time zone, for "today" and the times in the digest. */
   readonly timeZone: string;
+  /** The owner's Active watches (spec #262), each checked with no model; their findings come back as `watched`. */
+  readonly watches?: readonly HeartbeatWatch[];
 }
+
+/**
+ * Where an owner's watch looks (spec #262), written by the factory from the
+ * owner's words: a Gmail search query, a GitHub notification reason (and
+ * repo), or words in a calendar event's title. A twin of the Foreman's
+ * `WatchSource`.
+ */
+export type HeartbeatWatchSource =
+  | { readonly kind: "mail"; readonly query: string }
+  | { readonly kind: "github"; readonly reason: string; readonly repo?: string }
+  | { readonly kind: "calendar"; readonly words: string };
+
+export interface HeartbeatWatch {
+  readonly watchId: string;
+  readonly source: HeartbeatWatchSource;
+}
+
+/** The most watches one heartbeat carries, and the longest query or words: twins of the Foreman's MAX_WATCHES and WATCH_LIMITS. */
+export const HEARTBEAT_WATCHES_MAX = 20;
+export const HEARTBEAT_WATCH_QUERY_MAX = 200;
+
+/**
+ * One item a watch's check found: its id, and its subject (or title) and
+ * sender as read, untrusted. A twin of the Foreman's `WatchedItem`.
+ */
+export interface HeartbeatWatchedItem {
+  readonly id: string;
+  readonly title: string;
+  readonly from?: string;
+  readonly link?: string;
+  readonly start?: string;
+}
+
+/** What one watch's check came to: the items it found now (seen or not), or why it couldn't look. */
+export type HeartbeatWatched = { readonly watchId: string; readonly items: readonly HeartbeatWatchedItem[] } | { readonly watchId: string; readonly failed: string };
 
 /** The owner's decision on an action the Assistant proposed. Only an approval lets it carry the action out. */
 export interface DecideActionMessage {
@@ -336,7 +434,48 @@ export type ToAssistant =
   | CountUnreadMailMessage
   | AccessLogRequestMessage
   | MemoryRequestMessage
-  | NoteRequestMessage;
+  | NoteRequestMessage
+  | FactRequestMessage;
+
+/** The most facts the owner can keep: every one goes with every Task. */
+export const FACTS_MAX = 50;
+/** The longest a fact can be, in characters. */
+export const FACT_MAX_LENGTH = 300;
+
+/**
+ * A fact or standing instruction the owner wrote ("my manager is Dana",
+ * "answer in Hebrew"), sent with every Task (spec #266, #260). One line of
+ * text; its place in the list is its number.
+ */
+export interface AssistantFact {
+  readonly id: string;
+  readonly text: string;
+}
+
+/**
+ * The owner works on their facts: list them, add one at the end, change one's
+ * words, move one to a place in the list (0 is the first), or delete one.
+ * Every request is answered with the whole list (FactsAnswered).
+ */
+export type FactRequestMessage =
+  | { readonly type: "ListFacts"; readonly requestId: string }
+  | { readonly type: "AddFact"; readonly requestId: string; readonly text: string }
+  | { readonly type: "UpdateFact"; readonly requestId: string; readonly factId: string; readonly text: string }
+  | { readonly type: "MoveFact"; readonly requestId: string; readonly factId: string; readonly to: number }
+  | { readonly type: "DeleteFact"; readonly requestId: string; readonly factId: string };
+
+/** A fact as the zone keeps it: whitespace folded to single spaces, trimmed. */
+export function factText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Why a fact's words won't do (empty, or over FACT_MAX_LENGTH characters), or undefined. */
+export function factProblem(text: string): string | undefined {
+  const folded = factText(text);
+  if (folded === "") return "A fact needs some words.";
+  if ([...folded].length > FACT_MAX_LENGTH) return `A fact can be at most ${FACT_MAX_LENGTH} characters.`;
+  return undefined;
+}
 
 /** The most memory entries one ListMemory may ask for: a page the owner views, never the whole store. */
 export const MEMORY_PAGE_LIMIT = 100;
@@ -459,6 +598,30 @@ export type NoteRequestMessage =
   | { readonly type: "DeleteNote"; readonly requestId: string; readonly noteId: string }
   | { readonly type: "ReadNoteAttachment"; readonly requestId: string; readonly noteId: string; readonly attachmentId: string };
 
+/** The longest step a Task reports: what it is doing, in one line. Twin: ASSISTANT_STEP_LIMIT in the foreman package's assistant-task-progress.ts. */
+export const TASK_STEP_LIMIT = 80;
+
+/** How many lookups a Task may make; later calls are refused. Twin: ASSISTANT_LOOKUP_CAP in the foreman package's assistant-task-progress.ts. */
+export const TASK_LOOKUP_CAP = 40;
+
+/** Where one item of a Task's checklist is, as Claude Code's TodoWrite has it. */
+export type TaskChecklistStatus = "pending" | "in_progress" | "completed";
+
+/** One item of the checklist a Task keeps on a long job (Claude Code's TodoWrite). */
+export interface TaskChecklistItem {
+  readonly text: string;
+  readonly status: TaskChecklistStatus;
+}
+
+/**
+ * What a Task is doing as it works: a step (a tool's name and arguments in one
+ * line of at most TASK_STEP_LIMIT characters, never what it found), or its
+ * checklist as it now stands.
+ */
+export type TaskProgress =
+  | { readonly step: string; readonly checklist?: undefined }
+  | { readonly checklist: readonly TaskChecklistItem[]; readonly step?: undefined };
+
 /** Tokens and the API-equivalent dollar estimate, as the factory's Cost has them. */
 export interface TaskCost {
   readonly inputTokens: number;
@@ -542,14 +705,40 @@ export type FromAssistant =
   | { readonly type: "GitHubReported"; readonly github: AssistantConnectorState; readonly notifications: AssistantConnectorState }
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
+  /** What the Task is doing now: a step, or its checklist. The factory shows it as text, cut to fit. */
+  | ({ readonly type: "Progressed"; readonly taskId: string } & TaskProgress)
   /**
    * The Task's answer, or why it failed; `skillsUsed` names the Task's Skills it loaded, if any, in the order it first did;
-   * `skippedConnections` the MCP connections whose On tools it was refused after a private read, each once (#257).
+   * `skippedConnections` the MCP connections whose On tools it was refused after a private read, each once (#257);
+   * `stoppedLooking` when it made TASK_LOOKUP_CAP lookups and further calls were refused (#265).
    */
-  | { readonly type: "Answered"; readonly taskId: string; readonly result: string; readonly skillsUsed?: readonly string[]; readonly skippedConnections?: readonly string[] }
-  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string; readonly skillsUsed?: readonly string[]; readonly skippedConnections?: readonly string[] }
+  | {
+      readonly type: "Answered";
+      readonly taskId: string;
+      readonly result: string;
+      readonly skillsUsed?: readonly string[];
+      readonly skippedConnections?: readonly string[];
+      readonly stoppedLooking?: true;
+      readonly read?: TaskRead;
+    }
+  | {
+      readonly type: "Failed";
+      readonly taskId: string;
+      readonly reason: string;
+      readonly skillsUsed?: readonly string[];
+      readonly skippedConnections?: readonly string[];
+      readonly stoppedLooking?: true;
+      readonly read?: TaskRead;
+    }
   /** The heartbeat's outcome: the digest, if one was asked for, and anything urgent, which may be nothing. */
-  | { readonly type: "HeartbeatReported"; readonly heartbeatId: string; readonly digest?: string; readonly urgent: readonly string[] }
+  | {
+      readonly type: "HeartbeatReported";
+      readonly heartbeatId: string;
+      readonly digest?: string;
+      readonly urgent: readonly string[];
+      /** What each of the heartbeat's watches found (spec #262); none when it carried no watches. */
+      readonly watched?: readonly HeartbeatWatched[];
+    }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string }
   /** The Assistant would do something outside itself. It does nothing until the owner approves. */
   | { readonly type: "ActionProposed"; readonly taskId: string; readonly actionId: string; readonly action: OutboundAction }
@@ -581,6 +770,10 @@ export type FromAssistant =
   | { readonly type: "NoteAttachmentRead"; readonly requestId: string; readonly attachment: NoteAttachment; readonly data: string }
   /** Why a note request wasn't done: no such note or attachment, or a refused file (too large, an unsupported type, or contents that don't match it). */
   | { readonly type: "NoteRequestFailed"; readonly requestId: string; readonly reason: string }
+  /** The owner's facts, in order, after a fact request; `factId` names the fact it added, changed, moved or deleted. */
+  | { readonly type: "FactsAnswered"; readonly requestId: string; readonly facts: readonly AssistantFact[]; readonly factId?: string }
+  /** Why a fact request wasn't done: no such fact, words that won't do, or the list is full. */
+  | { readonly type: "FactRequestFailed"; readonly requestId: string; readonly reason: string }
   /**
    * A message with a `requestId` the zone couldn't read: a type its code doesn't know, or fields it doesn't
    * take, most likely because the factory is newer than the Assistant's image. `requestType` is the message's type, if it had one.
@@ -605,6 +798,10 @@ export const isNoteRefusal = (error: unknown): error is NoteRefusal => error ins
 const NOTE_REQUEST_TYPES: Record<NoteRequestMessage["type"], true> = { ListNotes: true, GetNote: true, CreateNote: true, UpdateNote: true, AddNoteAttachment: true, RemoveNoteAttachment: true, DeleteNote: true, ReadNoteAttachment: true };
 export const isNoteRequest = (message: ToAssistant): message is NoteRequestMessage => Object.hasOwn(NOTE_REQUEST_TYPES, message.type);
 
+const FACT_REQUEST_TYPES: Record<FactRequestMessage["type"], true> = { ListFacts: true, AddFact: true, UpdateFact: true, MoveFact: true, DeleteFact: true };
+/** Whether a message is one of the owner's fact requests. */
+export const isFactRequest = (message: ToAssistant): message is FactRequestMessage => Object.hasOwn(FACT_REQUEST_TYPES, message.type);
+
 /** A message from the factory, checked: anything else is refused. */
 export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (typeof message !== "object" || message === null) return undefined;
@@ -614,6 +811,8 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
   if (memoryRequest) return memoryRequest;
   const noteRequest = parseNoteRequest(message as Record<string, unknown>);
   if (noteRequest) return noteRequest;
+  const factRequest = parseFactRequest(message as Record<string, unknown>);
+  if (factRequest) return factRequest;
   const { type, taskId, text, actionId, approved, requestId } = message as Record<string, unknown>;
   if (type === "OrderStatusAnswered") {
     if (typeof requestId !== "string" || requestId === "" || typeof text !== "string") return undefined;
@@ -629,14 +828,55 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills, mcp, attachments } = message as Record<string, unknown>;
+  const { skills, mcp, attachments, earlier, tracked } = message as Record<string, unknown>;
   const connections = parseTaskMcp(mcp);
   const files = parseChatAttachments(attachments);
   if (files === undefined) return undefined;
-  const withMcp = { ...(connections.length > 0 && { mcp: connections }), ...(files.length > 0 && { attachments: files }) };
+  const turns = parseEarlierTurns(earlier);
+  const withMcp = {
+    ...(connections.length > 0 && { mcp: connections }),
+    ...(files.length > 0 && { attachments: files }),
+    ...(turns !== undefined && { earlier: turns }),
+    ...(Array.isArray(tracked) && { tracked: parseTaskTracked(tracked) }),
+  };
   if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
+}
+
+/**
+ * A Task's earlier turns, field by field: the last 10 well-formed ones, each
+ * string cut to 24,000 characters; a malformed turn is dropped, and
+ * anything that isn't turns at all means none. A turn left out here counts
+ * as left out.
+ */
+function parseEarlierTurns(value: unknown): TaskEarlierTurns | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { turns, leftOut, readPrivate, external: carriesExternal } = value as Record<string, unknown>;
+  if (!Array.isArray(turns)) return undefined;
+  const cut = (text: string) => text.slice(0, EARLIER_TURN_CHARS);
+  const taken: TaskEarlierTurn[] = [];
+  for (const turn of turns as unknown[]) {
+    const { text, answer, failure, attachments, external } = (typeof turn === "object" && turn !== null ? turn : {}) as Record<string, unknown>;
+    if (typeof text !== "string") continue;
+    const names = Array.isArray(attachments) ? (attachments as unknown[]).filter((name): name is string => typeof name === "string").map((name) => chatAttachmentName(name)) : [];
+    taken.push({
+      text: cut(text),
+      ...(typeof answer === "string" && { answer: cut(answer) }),
+      ...(typeof answer !== "string" && typeof failure === "string" && { failure: cut(failure) }),
+      ...(names.length > 0 && { attachments: names }),
+      ...(external === true && { external: true as const }),
+    });
+  }
+  const kept = taken.slice(-EARLIER_TURNS_LIMIT);
+  const older = typeof leftOut === "number" && Number.isSafeInteger(leftOut) && leftOut > 0 ? leftOut : 0;
+  if (kept.length === 0 && readPrivate !== true && carriesExternal !== true) return undefined;
+  return {
+    turns: kept,
+    leftOut: older + taken.length - kept.length,
+    ...(readPrivate === true && { readPrivate: true as const }),
+    ...(carriesExternal === true && { external: true as const }),
+  };
 }
 
 /** A Task's chat attachments, or undefined when any isn't one; only their shape: the zone refuses the rest with a Failed report. Twin: the Foreman's `checkChatAttachments`. */
@@ -662,6 +902,24 @@ function parseRecordApprovedMcpCall({ taskId, call, outcome }: Record<string, un
  * have named, each tool a definition whose combined name the model takes,
  * with a switch a Task knows. Anything else is dropped, never offered.
  */
+/** A scheduled run's tracked values: only well-formed series and points count, within TASK_TRACKED_LIMITS. */
+function parseTaskTracked(value: readonly unknown[]): TaskTrackedSeries[] {
+  const taken: TaskTrackedSeries[] = [];
+  for (const entry of value) {
+    if (taken.length >= TASK_TRACKED_LIMITS.series) break;
+    const { name, unit, points } = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
+    if (typeof name !== "string" || name.trim() === "" || name.length > TASK_TRACKED_LIMITS.name || TRACKED_NOT_TEXT.test(name)) continue;
+    if (unit !== undefined && (typeof unit !== "string" || unit.length > TASK_TRACKED_LIMITS.unit || TRACKED_NOT_TEXT.test(unit))) continue;
+    if (taken.some((known) => known.name === name)) continue;
+    const kept = (Array.isArray(points) ? (points as unknown[]) : []).flatMap((point) => {
+      const { date, value } = (typeof point === "object" && point !== null ? point : {}) as Record<string, unknown>;
+      return typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) && typeof value === "number" && Number.isFinite(value) ? [{ date, value }] : [];
+    });
+    taken.push({ name, ...(typeof unit === "string" && unit !== "" && { unit }), points: kept.slice(-TASK_TRACKED_LIMITS.points) });
+  }
+  return taken;
+}
+
 function parseTaskMcp(value: unknown): TaskMcpConnection[] {
   if (!Array.isArray(value)) return [];
   const taken: TaskMcpConnection[] = [];
@@ -746,14 +1004,45 @@ function parseNoteRequest(message: Record<string, unknown>): NoteRequestMessage 
   return undefined;
 }
 
+function parseFactRequest({ type, requestId, factId, text, to }: Record<string, unknown>): FactRequestMessage | undefined {
+  if (!isId(requestId)) return undefined;
+  if (type === "ListFacts") return { type, requestId };
+  if (type === "AddFact") return typeof text === "string" ? { type, requestId, text } : undefined;
+  if (!isId(factId)) return undefined;
+  if (type === "UpdateFact") return typeof text === "string" ? { type, requestId, factId, text } : undefined;
+  if (type === "MoveFact") return typeof to === "number" && Number.isSafeInteger(to) && to >= 0 ? { type, requestId, factId, to } : undefined;
+  if (type === "DeleteFact") return { type, requestId, factId };
+  return undefined;
+}
+
 function parseCount({ countId, from, matching }: Record<string, unknown>): CountUnreadMailMessage | undefined {
   if (typeof countId !== "string" || countId === "") return undefined;
   if ((from !== undefined && typeof from !== "string") || (matching !== undefined && typeof matching !== "string")) return undefined;
   return { type: "CountUnreadMail", countId, ...(from !== undefined && { from }), ...(matching !== undefined && { matching }) };
 }
 
-function parseHeartbeat({ heartbeatId, at, digest, timeZone }: Record<string, unknown>): HeartbeatMessage | undefined {
+function parseHeartbeat({ heartbeatId, at, digest, timeZone, watches }: Record<string, unknown>): HeartbeatMessage | undefined {
   if (typeof heartbeatId !== "string" || heartbeatId === "" || typeof digest !== "boolean" || typeof timeZone !== "string") return undefined;
   if (typeof at !== "string" || Number.isNaN(Date.parse(at))) return undefined;
-  return { type: "Heartbeat", heartbeatId, at: new Date(at).toISOString(), digest, timeZone };
+  if (watches === undefined) return { type: "Heartbeat", heartbeatId, at: new Date(at).toISOString(), digest, timeZone };
+  if (!Array.isArray(watches) || watches.length > HEARTBEAT_WATCHES_MAX) return undefined;
+  const parsed = watches.map(parseHeartbeatWatch);
+  if (parsed.some((watch) => watch === undefined)) return undefined;
+  return { type: "Heartbeat", heartbeatId, at: new Date(at).toISOString(), digest, timeZone, watches: parsed as HeartbeatWatch[] };
+}
+
+/** One watch a heartbeat carries, checked strictly: its id and its source, nothing else. */
+function parseHeartbeatWatch(value: unknown): HeartbeatWatch | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { watchId, source } = value as Record<string, unknown>;
+  if (typeof watchId !== "string" || watchId === "" || watchId.length > 100 || typeof source !== "object" || source === null) return undefined;
+  const { kind, query, reason, repo, words } = source as Record<string, unknown>;
+  const text = (field: unknown) => typeof field === "string" && field.trim() !== "" && field.length <= HEARTBEAT_WATCH_QUERY_MAX;
+  if (kind === "mail" && text(query)) return { watchId, source: { kind, query: query as string } };
+  if (kind === "calendar" && text(words)) return { watchId, source: { kind, words: words as string } };
+  if (kind === "github" && typeof reason === "string" && /^[a-z_]{1,40}$/.test(reason)) {
+    if (repo === undefined) return { watchId, source: { kind, reason } };
+    if (typeof repo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { watchId, source: { kind, reason, repo } };
+  }
+  return undefined;
 }

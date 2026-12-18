@@ -5,6 +5,7 @@ import {
   Bot,
   Brain,
   CalendarClock,
+  Eye,
   CirclePause,
   CircleHelp,
   FileText,
@@ -16,6 +17,7 @@ import {
   PackageOpen,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
   UserX,
   Wallet,
   type LucideIcon,
@@ -45,6 +47,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   MergeGate: GitMerge,
   AssistantAction: Bot,
   OrderSuggestion: Lightbulb,
+  AssistantSkill: Sparkles,
   CreateRepo: FolderPlus,
   DeliveryRefused: AlertTriangle,
   PostMergeChecks: AlertTriangle,
@@ -52,6 +55,7 @@ const KIND_ICONS: Readonly<Record<InboxItemKind, LucideIcon>> = {
   SandboxBuildFailed: AlertTriangle,
   SandboxDockerfileOldForm: AlertTriangle,
   Schedule: CalendarClock,
+  Watch: Eye,
   UnknownSender: UserX,
 };
 

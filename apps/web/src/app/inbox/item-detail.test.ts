@@ -152,6 +152,20 @@ const SAMPLES: Readonly<
     // The rewrite's Target Repo fields can take more repos, for a multi-repo Order.
     controls: ["Add a Target Repo", "Start Order", "Dismiss…"],
   },
+  AssistantSkill: {
+    item: {
+      id: "i21",
+      openedAt: base.openedAt,
+      kind: "AssistantSkill",
+      title: "Proposed Assistant Skill: flight-check",
+      taskId: "t3",
+      name: "flight-check",
+      description: "Checks TLV–BKK fares for June.",
+      skill: "---\nname: flight-check\ndescription: Checks TLV–BKK fares for June.\n---\nList the **three** cheapest.\n",
+    },
+    shows: ["flight-check", "Checks TLV–BKK fares for June.", "List the **three** cheapest.", "Nothing reaches the Skill Library unless you approve"],
+    controls: ["Approve", "Reject…"],
+  },
   CreateRepo: {
     item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },
     shows: ["kobikis/new", "a private repo"],
@@ -270,6 +284,21 @@ const SAMPLES: Readonly<
   Schedule: {
     item: { id: "i20", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },
     shows: ["Summarise my mail", "every Monday at 08:00 (Asia/Jerusalem)", "Asked for in Slack", "It never runs until you approve"],
+    controls: ["Approve", "Reject…"],
+  },
+  Watch: {
+    item: {
+      id: "i21",
+      openedAt: base.openedAt,
+      kind: "Watch",
+      title: "Approve a watch: Invoices from Dana",
+      watchId: "w1",
+      name: "Invoices from Dana",
+      source: { kind: "mail", query: "from:dana@x.com subject:invoice" },
+      then: { kind: "ask", instruction: "summarise it" },
+      from: "telegram",
+    },
+    shows: ["Looks at Gmail: from:dana@x.com subject:invoice", "Then: ask the Assistant: summarise it", "Asked for in Telegram", "never checked until you approve"],
     controls: ["Approve", "Reject…"],
   },
   UnknownSender: {

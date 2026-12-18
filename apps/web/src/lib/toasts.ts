@@ -26,9 +26,17 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   CreateSchedule: { done: "Schedule saved", doing: "save the schedule" },
   ScheduleFromChat: { done: "Schedule waits for your approval in the Inbox", doing: "schedule that" },
   ChangeSchedule: { done: "Schedule changed", doing: "change the schedule" },
+  DeleteTrackedSeries: { done: "Tracked value deleted", doing: "delete the tracked value" },
+  WatchFromChat: { done: "Watch waits for your approval in the Inbox", doing: "make that watch" },
+  ChangeWatch: { done: "Watch changed", doing: "change the watch" },
+  AddTodo: { done: "To-do added", doing: "add the to-do" },
+  ChangeTodo: { done: "To-do changed", doing: "change the to-do" },
   ForgetAssistantMemory: { done: "Forgotten", doing: "forget it" },
   ForgetAllAssistantMemory: { done: "The Assistant forgot everything", doing: "forget everything" },
   PauseAssistantMemory: { done: "Memory changed", doing: "change the memory switch" },
+  DecideRememberProposal: { done: "Decided", doing: "decide on the fact" },
+  SaveAsSkill: { done: "Drafting a Skill: it waits for your approval in the Inbox", doing: "save it as a Skill" },
+  DecideSkillOffer: { done: "Decided", doing: "decide that" },
   AddMcpConnection: { done: "MCP connection added", doing: "add the MCP connection" },
   EditMcpConnection: { done: "MCP connection saved", doing: "save the MCP connection" },
   RemoveMcpConnection: { done: "MCP connection removed", doing: "remove the MCP connection" },
@@ -48,7 +56,11 @@ export function commandToast(command: ForemanCommand, result: CommandResult): To
       ? command.paused
         ? { done: "Memory paused: no new memories", doing: "pause memory" }
         : { done: "Memory on again", doing: "turn memory back on" }
-      : COMMAND_WORDS[command.type];
+      : command.type === "DecideRememberProposal"
+        ? command.remember
+          ? { done: "Remembered", doing: "remember the fact" }
+          : { done: "Not remembered", doing: "decide on the fact" }
+        : COMMAND_WORDS[command.type];
   return result.ok ? { kind: "success", title: words.done } : { kind: "error", title: `Couldn't ${words.doing}`, description: result.error };
 }
 

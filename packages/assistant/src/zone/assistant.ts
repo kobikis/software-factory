@@ -1,9 +1,12 @@
 import { holdChatAttachments } from "./chat-attachments.ts";
 import { mcpArgumentsProblem, type McpProposedCall } from "../gateway-protocol.ts";
 import {
+  isFactRequest,
   isNoteRequest,
   parseToAssistant,
   type AccessLogRequestMessage,
+  type AssistantFact,
+  type FactRequestMessage,
   type CountUnreadMailMessage,
   type FromAssistant,
   type HeartbeatMessage,
@@ -11,14 +14,19 @@ import {
   type NoteRequestMessage,
   type StartTaskMessage,
   type TaskCost,
+  type TaskProgress,
 } from "../protocol.ts";
+import { checkWatches } from "./watch-checks.ts";
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
+import { withoutAnswerBlocks } from "./answer-blocks.ts";
+import type { AssistantFacts } from "./facts.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
 import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
+import { privateReads } from "./private-reads.ts";
 import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
@@ -32,6 +40,8 @@ export interface AssistantOptions {
   readonly memory: AssistantMemory;
   /** The owner's Assistant notes, apart from the memory. Without them, note requests fail and there is no `note_recall`. */
   readonly notes?: AssistantNotes;
+  /** The owner's facts and standing instructions (facts.ts), sent with every Task. Without them, fact requests fail and Tasks get none. */
+  readonly facts?: AssistantFacts;
   /** Where a Task's chat attachments are kept while it runs, each Task's in its own folder, deleted when it ends. Without it they are held in memory only. */
   readonly chatAttachmentsDir?: string;
   /** The owner's GitHub, read-only. By default it isn't connected. */
@@ -154,6 +164,7 @@ export function createAssistant({
   runtime,
   memory,
   notes,
+  facts,
   chatAttachmentsDir,
   github = NO_GITHUB,
   githubNotifications,
@@ -213,15 +224,21 @@ export function createAssistant({
     try {
       const forHeartbeat = watched({ source: "heartbeat", sourceId: message.heartbeatId });
       const forDigest = watched({ source: "digest", sourceId: message.heartbeatId });
+      // Mail and the calendar through the owner's MCP connections to Google (spec #225).
+      const connectors = watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now);
       const outcome = await heartbeat(message, {
-        // Mail and the calendar through the owner's MCP connections to Google (spec #225).
-        connectors: watchMcpReads(mcpReads, accessLog, { source: "heartbeat", sourceId: message.heartbeatId }, now),
+        connectors,
         digestConnectors: watchMcpReads(mcpReads, accessLog, { source: "digest", sourceId: message.heartbeatId }, now),
         githubNotifications: forHeartbeat.githubNotifications,
         digestGitHubNotifications: forDigest.githubNotifications,
         memory,
       });
-      send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome });
+      // The owner's watches (spec #262): checked with no model, through the same reads as the heartbeat.
+      const watchFindings =
+        message.watches === undefined || message.watches.length === 0
+          ? undefined
+          : await checkWatches(message.watches, { ...connectors, githubNotifications: forHeartbeat.githubNotifications }, new Date(message.at));
+      send({ type: "HeartbeatReported", heartbeatId: message.heartbeatId, ...outcome, ...(watchFindings && { watched: watchFindings }) });
     } catch (error) {
       send({ type: "HeartbeatFailed", heartbeatId: message.heartbeatId, reason: error instanceof Error ? error.message : String(error) });
     }
@@ -268,7 +285,8 @@ export function createAssistant({
       }
       let forgotten = 0;
       if (message.type === "ForgetMemory") forgotten = await memory.forget(message.entryId);
-      if (message.type === "ForgetAllMemory") forgotten = await memory.forgetAll();
+      // Forget everything forgets the owner's facts too; Pause memory doesn't touch them.
+      if (message.type === "ForgetAllMemory") forgotten = (await memory.forgetAll()) + ((await facts?.clear()) ?? 0);
       if (message.type === "PauseMemory") await memory.setPaused(message.paused);
       send({ type: "MemoryChanged", requestId, forgotten, paused: await memory.paused() });
     } catch (error) {
@@ -315,6 +333,32 @@ export function createAssistant({
     }
   }
 
+  /** The owner works on their facts, outside any Task and only from the factory: each request is answered with the whole list. */
+  async function onFacts(message: FactRequestMessage): Promise<void> {
+    const { requestId } = message;
+    try {
+      if (facts === undefined) throw new Error("The Assistant keeps no facts here.");
+      let fact: AssistantFact | undefined;
+      if (message.type === "AddFact") fact = await facts.add(message.text);
+      if (message.type === "UpdateFact") fact = await facts.update(message.factId, message.text);
+      if (message.type === "MoveFact") fact = await facts.move(message.factId, message.to);
+      if (message.type === "DeleteFact") fact = await facts.remove(message.factId);
+      send({ type: "FactsAnswered", requestId, facts: await facts.list(), ...(fact !== undefined && { factId: fact.id }) });
+    } catch (error) {
+      send({ type: "FactRequestFailed", requestId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /** The owner's facts for a Task's system prompt; none when they can't be read (the Task still runs, and the log says why). */
+  async function factsForTask(): Promise<readonly string[]> {
+    try {
+      return (await facts?.list())?.map((fact) => fact.text) ?? [];
+    } catch (error) {
+      console.error("The Assistant couldn't read the owner's facts", error);
+      return [];
+    }
+  }
+
   /** Says so to a message the zone couldn't read that waits for an answer, so the factory doesn't wait for one forever. */
   function notUnderstood(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
@@ -335,6 +379,7 @@ export function createAssistant({
       if (task.type === "CountUnreadMail") return onCount(task);
       if (task.type === "ReadAccessLog" || task.type === "ClearAccessLog") return onAccessLog(task);
       if (isNoteRequest(task)) return onNotes(task);
+      if (isFactRequest(task)) return onFacts(task);
       if (task.type !== "StartTask") return onMemory(task);
       const at = now().toISOString();
       let cost: TaskCost | undefined;
@@ -342,10 +387,15 @@ export function createAssistant({
         cost = latest;
         send({ type: "CostReported", taskId: task.taskId, cost: latest });
       };
-      let external = false;
+      // An answer of the conversation's that was written after reading untrusted content is in this Task's context too.
+      let external = task.earlier?.external === true || task.earlier?.turns.some((turn) => turn.external === true) === true;
       const readExternal = () => {
         external = true;
       };
+      const privateBefore = task.earlier?.readPrivate === true ? { privateBefore: true as const } : {};
+      // Whether the Task made its lookups and a further call was refused (task-steps.ts).
+      // Set from the runtime's callback, so TypeScript can't see it change.
+      let stoppedLooking = false as boolean;
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
       // The MCP connections whose On tools were refused after a private read, each once.
@@ -362,15 +412,30 @@ export function createAssistant({
       // A refused file starts no research: the owner is told why, and can send it again.
       if ("refused" in files) return send({ type: "Failed", taskId: task.taskId, reason: files.refused });
       let outcome: { result: string } | { failure: string };
+      // Noting whether the Task reads the owner's private data, for its conversation's later turns (ADR-0017).
+      const reads = privateReads({
+        ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
+        ...privateBefore,
+      });
+      let remembered = false;
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
         const lookups = {
-          ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
+          ...reads.lookups,
+          ...privateBefore,
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose, skippedMcp: (connection: string) => void skipped.add(connection) }),
+          // A schedule's run: the values it tracks so far (spec #261).
+          ...(task.tracked !== undefined && { tracked: task.tracked }),
+          // What it is doing as it works: names and arguments only, never what it found.
+          progressed: (progress: TaskProgress) => send({ type: "Progressed", taskId: task.taskId, ...progress }),
+          stoppedLooking: () => {
+            stoppedLooking = true;
+          },
+          facts: await factsForTask(),
         };
-        const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
+        const research = await runtime.research(task.text, reportCost, lookups, files.attachments, task.earlier);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
@@ -383,17 +448,30 @@ export function createAssistant({
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
+          remembered = true;
+          // Memory keeps the answer as the owner saw it: without the facts it proposed or its to-do lines, which the factory takes out.
+          const kept = "result" in outcome ? { result: withoutAnswerBlocks(outcome.result) } : outcome;
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...kept, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);
       }
-      const used = { ...(skillsUsed.size > 0 && { skillsUsed: [...skillsUsed] }), ...(skipped.size > 0 && { skippedConnections: [...skipped] }) };
+      const used = {
+        ...(skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {}),
+        ...(skipped.size > 0 ? { skippedConnections: [...skipped] } : {}),
+        ...(stoppedLooking ? { stoppedLooking: true as const } : {}),
+      };
+      const said = {
+        ...(reads.read() && { private: true as const }),
+        ...(external && { external: true as const }),
+        ...(!remembered && { unremembered: true as const }),
+      };
+      const read = Object.keys(said).length > 0 ? { read: said } : {};
       send(
         "result" in outcome
-          ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }
-          : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used },
+          ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used, ...read }
+          : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used, ...read },
       );
     },
   };

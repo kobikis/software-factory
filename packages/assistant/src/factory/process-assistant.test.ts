@@ -45,11 +45,26 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     await instance.startTask({ taskId: "t1", text: "TOML parsers for Node" }, onReport);
 
     await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
-    expect(reports[0]).toMatchObject({ type: "CostReported", taskId: "t1", cost: { estimatedUsd: 0.01 } });
+    // The canned Assistant's one step, then its Cost, then its answer.
+    expect(reports[0]).toEqual({ type: "Progressed", taskId: "t1", step: "Thinking it over (canned)" });
+    expect(reports[1]).toMatchObject({ type: "CostReported", taskId: "t1", cost: { estimatedUsd: 0.01 } });
     expect((reports.at(-1) as { result: string }).result).toContain("TOML parsers for Node");
     const info = instance.processInfo()!;
     expect(info.pid).not.toBe(process.pid);
     expect(info.cwd).toBe(join(dataDir, "workspace"));
+  });
+
+  it("hands a schedule's run its tracked values, which the canned Assistant reads back (spec #261)", async () => {
+    const { instance } = assistant({}, mode);
+    const { reports, onReport } = collect();
+    const tracked = [{ name: "TLV–BKK June", unit: "$", points: [{ date: "2026-12-16", value: 650 }] }];
+
+    await instance.startTask({ taskId: "t1", text: "track: TLV–BKK June = 612 $", tracked }, onReport);
+
+    await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
+    const { result } = reports.at(-1) as { result: string };
+    expect(result).toContain('- name "TLV–BKK June", unit "$": 2026-12-16 650');
+    expect(result).toContain('<tracked name="TLV–BKK June" unit="$">612</tracked>');
   });
 
   it("hands a chat message's image and audio to the runtime, and keeps neither once the Task ends", async () => {
@@ -213,7 +228,8 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     process.kill(instance.processInfo()!.pid, "SIGKILL");
 
     await vi.waitFor(() =>
-      expect(first.reports).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant's process stopped." }]),
+      // The canned Assistant's one step may arrive before its process dies: it ends no Task.
+      expect(first.reports.filter((report) => report.type !== "Progressed")).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant's process stopped." }]),
     );
     const second = collect();
     await instance.startTask({ taskId: "t2", text: "again" }, second.onReport);
@@ -234,7 +250,8 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
     const after = instance.processInfo()?.pid;
     expect(after).toBeGreaterThan(0);
     expect(after).not.toBe(before);
-    expect(first.reports).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant restarted with its new connections, so it stopped this Task." }]);
+    // The canned Assistant's one step may arrive before the restart: it ends no Task.
+    expect(first.reports.filter((report) => report.type !== "Progressed")).toEqual([{ type: "Failed", taskId: "t1", reason: "The Assistant restarted with its new connections, so it stopped this Task." }]);
     // The new process has no canned delay: it answers straight away, and the old process's exit doesn't touch its Task.
     const second = collect();
     await instance.startTask({ taskId: "t2", text: "again" }, second.onReport);

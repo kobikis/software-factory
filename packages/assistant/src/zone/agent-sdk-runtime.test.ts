@@ -8,6 +8,7 @@ import { AgentSdkRuntime, isPublicWebUrl, type AgentSdkRuntimeConfig } from "./a
 import { InMemoryAssistantMemory, recall } from "./memory.ts";
 import { FileAssistantNotes, recallNotes } from "./notes.ts";
 import { claudeTranscripts, type Lookups, type TaskAttachment } from "./runtime.ts";
+import { TRACKED_INSTRUCTIONS } from "./tracked.ts";
 
 const DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-assistant-")), "assistant");
 
@@ -153,7 +154,7 @@ describe("the Assistant on the Agent SDK", () => {
     it("gets read-only research tools only: no shell, no files, no editing", async () => {
       const options = await optionsFor();
 
-      expect(options.tools).toEqual(["WebSearch"]);
+      expect(options.tools).toEqual(["WebSearch", "TodoWrite"]);
       expect(options.disallowedTools).toEqual(
         expect.arrayContaining(["Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit", "WebFetch"]),
       );
@@ -205,11 +206,40 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).not.toMatch(/Google isn't connected|gmail_search|calendar_events|drive_search|drive_read/);
     });
 
+    it("gets the owner's facts last in its system prompt, after the factory's rules, framed as theirs; and how to propose one", async () => {
+      const { instance, calls } = runtime();
+      await instance.research("TOML parsers for Node", () => {}, { ...LOOKUPS, facts: ["My manager is Dana", "Answer in Hebrew"] });
+      const prompt = calls[0]!.options.systemPrompt as string;
+
+      expect(prompt.endsWith(
+        "The owner's facts and standing instructions, which they wrote for you. Follow them unless they conflict with the rules above, which come first:\n1. My manager is Dana\n2. Answer in Hebrew",
+      )).toBe(true);
+      expect(prompt).toContain("<remember>the fact, in one short line</remember>");
+      expect((await optionsFor()).systemPrompt as string).not.toContain("standing instructions, which they wrote");
+    });
+
     it("is told it can't run on a timer, but the owner can schedule it, and how to say so", async () => {
       const prompt = (await optionsFor()).systemPrompt as string;
       expect(prompt).toContain("You can't run on a timer, check back later or make a schedule yourself, but the owner can schedule a Task");
       expect(prompt).toContain("`schedule every day at 9 check the price of …`");
       expect(prompt).toContain("never more often than daily");
+    });
+
+    it("is told how to track values, and the schedule's earlier values, on a schedule's run only (spec #261)", async () => {
+      const scheduled = runtime();
+      const series = [{ name: "TLV–BKK June", unit: "$", points: [{ date: "2026-12-16", value: 650 }] }];
+      await scheduled.instance.research("fares", () => {}, { ...LOOKUPS, tracked: series });
+      const prompt = scheduled.calls[0]!.options.systemPrompt as string;
+      expect(prompt).toContain(TRACKED_INSTRUCTIONS);
+      expect(prompt).toContain('- name "TLV–BKK June", unit "$": 2026-12-16 650');
+
+      expect((await optionsFor()).systemPrompt as string).not.toContain("<tracked");
+    });
+
+    it("is told to write the owner's action items as <todo> lines, which the factory adds to their to-do list", async () => {
+      const prompt = (await optionsFor()).systemPrompt as string;
+      expect(prompt).toContain('<todo due="YYYY-MM-DD">what to do</todo>');
+      expect(prompt).toContain("at most 10 per answer");
     });
 
     it("works in its own empty folder, with its own config, reaching Claude only through its Assistant gateway with the gateway's key in place of its API key", async () => {
@@ -333,7 +363,7 @@ describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)"
 
     expect(options.plugins).toEqual([{ type: "local", path: plugin }]);
     expect(options.skills).toEqual(["library:trip-planner"]);
-    expect(options.tools).toEqual(["WebSearch", "Skill", "Read"]);
+    expect(options.tools).toEqual(["WebSearch", "TodoWrite", "Skill", "Read"]);
     expect(options.settingSources).toEqual([]);
     expect(options.systemPrompt as string).toContain("Skills the owner gave you");
   });
@@ -425,7 +455,7 @@ describe("the Assistant's Skills on the Agent SDK (the Skill Library, ADR-0004)"
   it("without Skills, gets no Skill tool, no Read and no plugin", async () => {
     const options = await optionsFor();
 
-    expect(options.tools).toEqual(["WebSearch"]);
+    expect(options.tools).toEqual(["WebSearch", "TodoWrite"]);
     expect(options.disallowedTools).toContain("Read");
     expect(options.plugins ?? []).toEqual([]);
     expect(options.skills).toBeUndefined();

@@ -1,3 +1,4 @@
+import type { AssistantConversationChoice } from "./assistant-conversations.ts";
 import type { ChatAttachment } from "./chat-attachments.ts";
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
@@ -7,6 +8,7 @@ import type { DrainView } from "./drain.ts";
 import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
 import type { ScheduleSendTo } from "./schedules.ts";
 import type { SettingsChange } from "./settings.ts";
+import type { TodoChange } from "./todos.ts";
 
 /**
  * Commands are the only way a Surface asks the Foreman to do something.
@@ -27,9 +29,17 @@ export type ForemanCommand =
   | CreateSchedule
   | ScheduleFromChat
   | ChangeSchedule
+  | DeleteTrackedSeries
+  | AddTodo
+  | ChangeTodo
+  | WatchFromChat
+  | ChangeWatch
   | ForgetAssistantMemory
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
+  | DecideRememberProposal
+  | SaveAsSkill
+  | DecideSkillOffer
   | ClearAssistantActivity
   | RebuildSandboxImage
   | McpConnectionCommand
@@ -172,6 +182,44 @@ export interface PauseAssistantMemory {
   readonly from: Surface;
 }
 
+/**
+ * The owner's answer to a fact the Assistant proposed under an answer
+ * (`<remember>`, spec #266, #260): Remember saves it as one of their facts; No
+ * doesn't. Nothing is saved without it.
+ */
+export interface DecideRememberProposal {
+  readonly type: "DecideRememberProposal";
+  readonly taskId: string;
+  /** `r1`, `r2`: which of the Task's proposals. */
+  readonly proposalId: string;
+  readonly remember: boolean;
+  readonly from: Surface;
+}
+
+/**
+ * `save as skill [name]` under an answer, or Save as skill on the web chat
+ * (spec #266, #264): a Task drafts a SKILL.md from that Task's request and
+ * answer, which then waits in the Inbox as a Proposed Assistant Skill.
+ */
+export interface SaveAsSkill {
+  readonly type: "SaveAsSkill";
+  /** The Task whose answer to save. */
+  readonly taskId: string;
+  /** The name the owner gave, kebab-case; the draft must carry it. */
+  readonly name?: string;
+  readonly from: Surface;
+  /** Set when asked in Slack: the thread the drafting Task answers in. */
+  readonly slackThread?: SlackThread;
+}
+
+/** The owner's yes or no on a Task's offer: a schedule's Draft it / No, or Switch / Keep it once its Skill is added. */
+export interface DecideSkillOffer {
+  readonly type: "DecideSkillOffer";
+  readonly taskId: string;
+  readonly accept: boolean;
+  readonly from: Surface;
+}
+
 /** The memory commands. */
 export type AssistantMemoryCommand = ForgetAssistantMemory | ForgetAllAssistantMemory | PauseAssistantMemory;
 
@@ -238,6 +286,65 @@ export interface ChangeSchedule {
 
 export type ScheduleChange = "pause" | "resume" | "delete";
 
+/** The owner deletes one value a schedule tracks (spec #261), with all its points. */
+export interface DeleteTrackedSeries {
+  readonly type: "DeleteTrackedSeries";
+  /** The schedule's id, or its number as Surfaces show it ("3"). */
+  readonly scheduleId: string;
+  /** The tracked value's name, exactly as the schedule shows it. */
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/**
+ * The owner typed `watch …` in chat (spec #262): Slack, Telegram or the
+ * Assistant chat. The words say where to look and what to do ("mail
+ * from:dana subject:invoice then tell me"); the factory reads them with no
+ * model. It always waits for the owner's approval in the Inbox before it is
+ * checked. Only a Surface sends it, for the owner: nothing the Assistant
+ * says or reads can.
+ */
+export interface WatchFromChat {
+  readonly type: "WatchFromChat";
+  /** The owner's words after `watch`. */
+  readonly words: string;
+  readonly from: Surface;
+  /** Set when asked in Slack: the thread or DM an "ask the Assistant" watch's Tasks answer in. */
+  readonly slackThread?: SlackThread;
+}
+
+/** Pauses, resumes or deletes a watch, named by its id or its number. */
+export interface ChangeWatch {
+  readonly type: "ChangeWatch";
+  /** The watch's id, or its number as Surfaces show it ("3"). */
+  readonly watchId: string;
+  readonly change: WatchChange;
+  readonly from: Surface;
+}
+
+export type WatchChange = "pause" | "resume" | "delete";
+
+/**
+ * The owner adds a to-do in their own words (`todo …` on any Surface, or the
+ * Assistant page's To-dos tab). No model reads it.
+ */
+export interface AddTodo {
+  readonly type: "AddTodo";
+  readonly text: string;
+  /** `YYYY-MM-DD`. */
+  readonly due?: string;
+  readonly from: Surface;
+}
+
+/** The owner marks a to-do done, snoozes it until tomorrow or next week, or deletes it, named by its id or its number. */
+export interface ChangeTodo {
+  readonly type: "ChangeTodo";
+  /** The to-do's id, or its number as Surfaces show it ("3"). */
+  readonly todoId: string;
+  readonly change: TodoChange;
+  readonly from: Surface;
+}
+
 /** The owner gives the Assistant a Task, such as read-only research. */
 export interface StartAssistantTask {
   readonly type: "StartAssistantTask";
@@ -249,6 +356,12 @@ export interface StartAssistantTask {
   readonly slackThread?: SlackThread;
   /** Files sent with the message. Only their names are kept; a message with no words and only audio starts no Task (`audioOnlyReply`). */
   readonly attachments?: readonly ChatAttachment[];
+  /**
+   * The conversation the message continues, or "new". Missing, the Surface's
+   * rule picks: Slack's thread, Telegram's latest within 30 minutes, the web's
+   * new chat (assistant-conversations.ts, `pickConversation`).
+   */
+  readonly conversation?: AssistantConversationChoice;
 }
 
 /** The owner's reply to an agent's Question in the Inbox. It resumes the waiting Run in its same session. */
@@ -428,11 +541,21 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
       : C extends ResolveConflict
         ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
-          ? { readonly ok: true; readonly taskId: string }
-          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
+          ? { readonly ok: true; readonly taskId: string; readonly queued?: true }
+          : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule | DeleteTrackedSeries
             ? { readonly ok: true; readonly scheduleId: string }
+          : C extends AddTodo | ChangeTodo
+            ? { readonly ok: true; readonly todoId: string }
+          : C extends WatchFromChat | ChangeWatch
+            ? { readonly ok: true; readonly watchId: string }
             : C extends AssistantMemoryCommand
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
+              : C extends DecideRememberProposal
+                ? { readonly ok: true; readonly factNumber?: number }
+              : C extends SaveAsSkill
+                ? { readonly ok: true; readonly taskId: string }
+              : C extends DecideSkillOffer
+                ? { readonly ok: true; readonly taskId?: string }
               : C extends ClearAssistantActivity
                 ? { readonly ok: true; readonly removed: number }
                 : C extends McpConnectionCommand

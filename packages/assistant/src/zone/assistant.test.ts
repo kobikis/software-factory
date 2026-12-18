@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FromAssistant, TaskCost } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
-import { CANNED_TASK_COST, CannedResearchRuntime } from "./canned-runtime.ts";
+import { CANNED_STEP, CANNED_TASK_COST, CannedResearchRuntime } from "./canned-runtime.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 import type { AssistantRuntime } from "./runtime.ts";
 
@@ -53,6 +53,7 @@ describe("the Assistant's request interface", () => {
     await zone.handle({ type: "StartTask", taskId: "t1", text: "my last email" });
 
     expect(sent).toEqual([
+      { type: "Progressed", taskId: "t1", step: CANNED_STEP },
       { type: "CostReported", taskId: "t1", cost: CANNED_TASK_COST },
       {
         type: "Answered",
@@ -88,6 +89,16 @@ describe("the Assistant's request interface", () => {
         cost: COST,
       },
     ]);
+  });
+
+  it("remembers a Task's answer without the facts it proposed or its to-do lines, and still sends them to the factory", async () => {
+    const answer = "Hi Dana.\n<todo>Reply to the landlord</todo>\n<remember>The owner's name is Dana.</remember>";
+    const { zone, memory, sent } = assistant(scriptedRuntime(() => answer));
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "I'm Dana" });
+
+    expect(sent).toContainEqual({ type: "Answered", taskId: "t1", result: answer });
+    expect((await memory.tasks()).map((task) => ("result" in task ? task.result : undefined))).toEqual(["Hi Dana."]);
   });
 
   it("refuses anything but a Task from the factory", async () => {

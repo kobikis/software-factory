@@ -2,6 +2,47 @@ export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS 
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
+export type * from "./assistant-conversations.ts";
+export { ASSISTANT_QUEUED, CONVERSATION_CHARS, CONVERSATION_TURNS, conversationOf, conversationSummaries, PAUSED_CONVERSATION_MS, TELEGRAM_CONVERSATION_MS } from "./assistant-conversations.ts";
+export { assistantTaskFactoryLines, withFactoryLine } from "./assistant-factory-lines.ts";
+export {
+  ASSISTANT_LOOKUP_CAP,
+  ASSISTANT_STEP_LIMIT,
+  assistantChecklistCount,
+  assistantTaskStatusLine,
+  assistantTaskStepsSummary,
+  STOPPED_LOOKING_LINE,
+  taskDurationText,
+} from "./assistant-task-progress.ts";
+export {
+  FACT_MAX_LENGTH,
+  FACTS_MAX,
+  FACTS_PRIVACY_NOTE,
+  REMEMBER_BUTTONS,
+  REMEMBER_PROPOSALS_MAX,
+  rememberProposalLine,
+  takeRememberProposals,
+  type RememberProposalView,
+} from "./assistant-facts.ts";
+export {
+  asksForSkill,
+  checkSkillDraft,
+  parseSaveAsSkill,
+  SAVE_AS_SKILL,
+  skillAddedLine,
+  skillDraftedLine,
+  skillDraftPrompt,
+  skillDraftRefusedLine,
+  SKILL_DRAFT_LEAD,
+  SKILL_DRAFT_LIMITS,
+  SKILL_OFFER_BUTTONS,
+  skillOfferLine,
+  SKILL_SUGGESTION_RUNS,
+  takeSkillDraft,
+  useSkillText,
+} from "./skill-drafts.ts";
+export type * from "./skill-drafts.ts";
+export { factCommandReply, parseFactCommand, type AskFacts, type FactCommand } from "./chat-facts.ts";
 export { CHAT_NOTE_TITLE_MAX_LENGTH, parseChatNote } from "./chat-notes.ts";
 export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 export {
@@ -35,7 +76,18 @@ export {
   scheduleWords,
 } from "./schedule-rules.ts";
 export type * from "./schedule-rules.ts";
+export type * from "./todos.ts";
+export { MAX_OPEN_TODOS } from "./todos.ts";
+export { isShownOpen, localDate, normalisedTodoText, todoDueText, todosInOrder } from "./todo-view.ts";
+export { isTodoList, parseTodoLines, TODO_TEXT_LIMIT, TODOS_PER_ANSWER, todoWords } from "./todo-lines.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
+export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
+export type * from "./tracked-values.ts";
+export type * from "./watches.ts";
+export { MAX_WATCHES, WATCH_FAILURES_TO_PAUSE, WATCH_FIRINGS_PER_DAY } from "./watches.ts";
+export type * from "./watch-rules.ts";
+export { describeWatchSource, describeWatchThen, GITHUB_WATCH_REASONS, parseWatchWords, WATCH_FORMS, WATCH_LIMITS, watchChatCommand } from "./watch-rules.ts";
+export { WATCHES_LIST_END, watchChangedText, watchesHeading, watchesText, watchStatusText } from "./watch-view.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export {

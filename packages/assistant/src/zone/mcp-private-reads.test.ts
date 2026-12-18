@@ -152,7 +152,9 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
   });
 
   it("don't close on the connection's own answers, nor on public reads (a web page, a web search)", async () => {
-    const { decisions } = await task([NOTES_CALL, NOTES_CALL, ["mcp__assistant__web_fetch", { url: "https://example.com/" }], ["WebSearch", { query: "plans" }], NOTES_CALL], [NOTES]);
+    // The third call asks for other words: a third call with the same arguments is refused as going round in circles.
+    const again = ["mcp__assistant__notes__search_notes", { query: "more plans" }] as const;
+    const { decisions } = await task([NOTES_CALL, NOTES_CALL, ["mcp__assistant__web_fetch", { url: "https://example.com/" }], ["WebSearch", { query: "plans" }], again], [NOTES]);
 
     expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "allow", "allow", "allow", "allow"]);
   });
@@ -172,9 +174,9 @@ describe("an MCP connection's On tools after a private read (ADR-0017)", () => {
       .mockRejectedValueOnce(new NotConnectedError("The Assistant gateway isn't running."))
       .mockResolvedValueOnce({ isError: true, content: [{ type: "text", text: "No such ticket." }] })
       .mockResolvedValue({ isError: false, content: [{ type: "text", text: "Found it." }] });
-    const lookup = ["mcp__assistant__tickets__lookup_ticket", { id: "T-1" }] as const;
+    const lookup = (id: string) => ["mcp__assistant__tickets__lookup_ticket", { id }] as const;
 
-    const { decisions } = await task([lookup, lookup, lookup, NOTES_CALL], [NOTES, TICKETS], { caller });
+    const { decisions } = await task([lookup("T-1"), lookup("T-2"), lookup("T-3"), NOTES_CALL], [NOTES, TICKETS], { caller });
 
     expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "allow", "allow", "allow"]);
   });
@@ -211,13 +213,13 @@ describe("a Task whose On tool was closed after a private read (#257)", () => {
     const { decisions, ended } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], NOTES_CALL, lookup, NOTES_CALL], [NOTES, TICKETS]);
 
     expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "deny", "deny", "deny"]);
-    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", skippedConnections: ["notes", "tickets"] });
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", skippedConnections: ["notes", "tickets"], read: { private: true, external: true } });
   });
 
   it("answers with none when nothing was closed", async () => {
     const { ended } = await task([NOTES_CALL, ["mcp__assistant__github_search", { query: "repo:o/r" }]], [NOTES]);
 
-    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done." });
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", read: { private: true, external: true } });
   });
 
   it("doesn't count an Ask tool's proposal as skipped", async () => {

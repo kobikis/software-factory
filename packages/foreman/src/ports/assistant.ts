@@ -1,6 +1,8 @@
+import type { TrackedSeries } from "../tracked-values.ts";
 import type { ChatAttachment } from "../chat-attachments.ts";
 import type { Cost } from "./agent-runner.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
+import type { WatchedItem, WatchSource } from "../watch-rules.ts";
 
 /**
  * The Assistant, as the factory reaches it: a separate process in its own
@@ -82,6 +84,12 @@ export interface AssistantPort {
   changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome>;
   /** Does one of the owner's note actions (ADR-0021) in the Assistant's zone, starting it if need be; rejects with the zone's reason. Nothing is kept here. */
   notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
+  /**
+   * Does one of the owner's fact actions (spec #266, #260) in the Assistant's
+   * zone, starting it if need be, and resolves with every fact in order;
+   * rejects with the zone's reason. Nothing is kept here.
+   */
+  facts(request: AssistantFactRequest): Promise<AssistantFactsAnswer>;
   /**
    * The owner's MCP connections (ADR-0017), whole: the Assistant gateway
    * holds them from now on. The factory sends them when it starts and again
@@ -317,6 +325,26 @@ export type AssistantNoteAnswer<R extends AssistantNoteRequest = AssistantNoteRe
       ? { readonly attachment: AssistantNoteAttachment; readonly data: string }
       : { readonly note: AssistantNote };
 
+/** A fact or standing instruction the owner wrote, sent with every Task (GLOSSARY: Assistant fact). Its place in the list is its number. */
+export interface AssistantFact {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** The owner's fact actions, as the Assistant's zone takes them. `to` is a place in the list, 0 the first. */
+export type AssistantFactRequest =
+  | { readonly type: "ListFacts" }
+  | { readonly type: "AddFact"; readonly text: string }
+  | { readonly type: "UpdateFact"; readonly factId: string; readonly text: string }
+  | { readonly type: "MoveFact"; readonly factId: string; readonly to: number }
+  | { readonly type: "DeleteFact"; readonly factId: string };
+
+/** Every fact, in order, after a fact action; `factId` names the one it added, changed, moved or deleted. */
+export interface AssistantFactsAnswer {
+  readonly facts: readonly AssistantFact[];
+  readonly factId?: string;
+}
+
 /** Unread mail to count: from a sender (part of the address or name), matching some words, or both. */
 export interface AssistantMailQuery {
   readonly from?: string;
@@ -391,7 +419,22 @@ export interface AssistantHeartbeatRequest {
   readonly digest: boolean;
   /** The owner's IANA time zone. */
   readonly timeZone: string;
+  /** The owner's Active watches to check with no model (spec #262); none when there are none. */
+  readonly watches?: readonly AssistantWatchCheck[];
 }
+
+/** One watch a heartbeat checks: its id and where it looks. */
+export interface AssistantWatchCheck {
+  readonly watchId: string;
+  readonly source: WatchSource;
+}
+
+/**
+ * What one watch's check came to, as the Assistant's process says it: every
+ * item it found now, seen or not, or why it couldn't look. It crosses from
+ * the Assistant's process, so the Foreman reads it strictly.
+ */
+export type AssistantWatched = { readonly watchId: string; readonly items: readonly WatchedItem[] } | { readonly watchId: string; readonly failed: string };
 
 /** What a heartbeat found: the digest when one was asked for, and urgent news, which is usually none. */
 export type AssistantHeartbeatReport =
@@ -400,6 +443,8 @@ export type AssistantHeartbeatReport =
       readonly heartbeatId: string;
       readonly digest?: string;
       readonly urgent: readonly string[];
+      /** What each of the heartbeat's watches found. */
+      readonly watched?: readonly AssistantWatched[];
     }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string };
 
@@ -423,6 +468,40 @@ export interface AssistantTaskRequest {
   readonly mcp?: readonly AssistantTaskMcpConnection[];
   /** Files the owner sent with the message, for this Task only: the Assistant deletes them when it ends. Missing when there are none. */
   readonly attachments?: readonly ChatAttachment[];
+  /**
+   * Set on a schedule's run only (spec #261), empty when it tracks nothing
+   * yet: each value the schedule tracks, with its last TRACKED_LIMITS.inPrompt
+   * points, so "since yesterday" comes from data. The Assistant is told how to
+   * add values only when this is set. Twin: TaskTrackedSeries in the assistant package's protocol.ts.
+   */
+  readonly tracked?: readonly TrackedSeries[];
+  /** The earlier turns of the Task's conversation (assistant-conversations.ts, `earlierTurns`). Missing for a new conversation and a scheduled run. */
+  readonly earlier?: AssistantEarlierTurns;
+}
+
+/**
+ * A conversation's earlier turns as a Task gets them: oldest first, capped,
+ * with how many older ones were left out. `readPrivate`: an earlier Task of
+ * the conversation read the owner's private data, so this one starts as
+ * having read it (ADR-0017). `external`: what the Task carries was written
+ * after reading untrusted content though no turn says so (a Skill's draft
+ * of such an answer), so it starts as having read it too. Twin:
+ * TaskEarlierTurns in the assistant package's protocol.ts.
+ */
+export interface AssistantEarlierTurns {
+  readonly turns: readonly AssistantEarlierTurn[];
+  readonly leftOut: number;
+  readonly readPrivate?: true;
+  readonly external?: true;
+}
+
+/** One earlier turn: the owner's words, and the Assistant's answer or why it failed; attachments by name only. `external`: the answer was written after reading untrusted content. */
+export interface AssistantEarlierTurn {
+  readonly text: string;
+  readonly answer?: string;
+  readonly failure?: string;
+  readonly attachments?: readonly string[];
+  readonly external?: true;
 }
 
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
@@ -442,6 +521,7 @@ export interface AssistantTaskMcpTool extends McpToolDefinition {
 
 export type AssistantReport =
   | AssistantCostReport
+  | AssistantProgressReport
   | AssistantAnswer
   | AssistantFailure
   | AssistantActionProposal
@@ -454,6 +534,24 @@ export interface AssistantCostReport {
   readonly cost: Cost;
 }
 
+/**
+ * What the Task is doing now: a step (a tool's name and arguments in one line,
+ * never what it found), or its checklist as it now stands. It crosses from
+ * another trust zone (ADR-0004): the Foreman takes it only as capped text.
+ */
+export interface AssistantProgressReport {
+  readonly type: "Progressed";
+  readonly taskId: string;
+  readonly step?: string | undefined;
+  readonly checklist?: readonly AssistantChecklistItem[] | undefined;
+}
+
+/** One item of the checklist a Task keeps on a long job. Twin: TaskChecklistItem in the assistant package's protocol.ts. */
+export interface AssistantChecklistItem {
+  readonly text: string;
+  readonly status: "pending" | "in_progress" | "completed";
+}
+
 /** The Task is done; `result` is the Assistant's answer for the owner. */
 export interface AssistantAnswer {
   readonly type: "Answered";
@@ -461,8 +559,12 @@ export interface AssistantAnswer {
   readonly result: string;
   /** The names of the Task's Skills it loaded, as the Assistant says: the Foreman keeps only the Task's own. */
   readonly skillsUsed?: readonly string[];
+  /** What the Task read, for its conversation's later turns (AssistantTaskRead). */
+  readonly read?: AssistantTaskRead;
   /** The MCP connections whose On tools it was refused after a private read, as the Assistant says: the Foreman keeps only the Task's own. */
   readonly skippedConnections?: readonly string[];
+  /** It made its lookups (ASSISTANT_LOOKUP_CAP) and further calls were refused. */
+  readonly stoppedLooking?: true;
 }
 
 export interface AssistantFailure {
@@ -473,6 +575,20 @@ export interface AssistantFailure {
   readonly skillsUsed?: readonly string[];
   /** As on an answer: a Task may fail after a tool was refused. */
   readonly skippedConnections?: readonly string[];
+  readonly stoppedLooking?: true;
+  readonly read?: AssistantTaskRead;
+}
+
+/**
+ * What the Assistant says of a Task as it ends, for the later turns of its
+ * conversation: it read the owner's private data (`private`), it read
+ * untrusted content (`external`), or it wasn't remembered because memory is
+ * paused (`unremembered`). Only `true` counts.
+ */
+export interface AssistantTaskRead {
+  readonly private?: boolean;
+  readonly external?: boolean;
+  readonly unremembered?: boolean;
 }
 
 /** Something the Assistant would send, create or change outside itself. */

@@ -271,7 +271,7 @@ describe("the canned runtime, reading private data before an MCP call (#257)", (
     const { sent } = await task(new CannedResearchRuntime(), { mcp: [{ ...NOTES, mayReceiveReads: true }], caller, text: CUE });
 
     expect(caller).toHaveBeenCalledTimes(1);
-    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: expect.any(String), result: "I read my memory, then notes · search_notes answered:\nPlans: ship it." });
+    expect(sent.at(-1)).toEqual({ type: "Answered", taskId: expect.any(String), result: "I read my memory, then notes · search_notes answered:\nPlans: ship it.", read: { private: true, external: true } });
   });
 });
 

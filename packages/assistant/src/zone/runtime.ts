@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
+import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskEarlierTurns, TaskMcpConnection, TaskProgress, TaskSkills, TaskTrackedSeries } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -79,11 +79,39 @@ export interface Lookups {
    */
   readonly loadedSkill?: ((name: string) => void) | undefined;
   /**
+   * An earlier Task of the Task's conversation read the owner's private data,
+   * which its context now holds (ADR-0017): the Task starts as having read it,
+   * so its closing MCP On tools, and the local model's web, are closed from
+   * the start (private-reads.ts).
+   */
+  readonly privateBefore?: true | undefined;
+  /**
+   * The owner's facts and standing instructions, in their order (facts.ts):
+   * not a lookup but the end of the system prompt, after the factory's own
+   * rules (`factsPrompt`). Not a private read (ADR-0017).
+   */
+  readonly facts?: readonly string[] | undefined;
+  /**
+   * Tells the Task what it is doing as it works (task-steps.ts): each tool
+   * call as a step, by its name and arguments, never its result, or the
+   * checklist the model keeps (TodoWrite). A runtime calls it as it goes.
+   */
+  readonly progressed?: ((progress: TaskProgress) => void) | undefined;
+  /** Tells the Task it made TASK_LOOKUP_CAP lookups and its next call was refused. A runtime calls it at most once. */
+  readonly stoppedLooking?: (() => void) | undefined;
+  /**
    * Tells the Task that a call to one of this MCP connection's On tools was
    * refused because the Task had read private data (private-reads.ts): the
    * factory adds a line under the answer saying it was skipped (#257).
    */
   readonly skippedMcp?: ((connection: string) => void) | undefined;
+  /**
+   * Set on a schedule's run only (spec #261), empty when it tracks nothing
+   * yet: the values the schedule tracks, with their latest points. Not a
+   * lookup: the runtime adds TRACKED_INSTRUCTIONS and `trackedPrompt` to the
+   * system prompt (tracked.ts). Without it, neither.
+   */
+  readonly tracked?: readonly TaskTrackedSeries[] | undefined;
 }
 
 /**
@@ -158,7 +186,8 @@ export interface AssistantRuntime {
    * in total, as it learns it. Throws with a reason the owner can read when
    * the Task can't be done. `attachments` are the files the owner sent with
    * the request: the model sees each image, and only the name and caption of
-   * audio or video.
+   * audio or video. `earlier` are the earlier turns of the conversation the
+   * request continues: the model reads them before it (conversation.ts).
    */
-  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups, attachments?: readonly TaskAttachment[]): Promise<string>;
+  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups, attachments?: readonly TaskAttachment[], earlier?: TaskEarlierTurns): Promise<string>;
 }

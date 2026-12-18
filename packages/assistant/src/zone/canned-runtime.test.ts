@@ -126,3 +126,44 @@ describe("the canned Assistant, asked to recall the owner's notes (Ticket #241)"
     expect(await recall("recall notes: passport")).toBe("I can't read your notes here.");
   });
 });
+
+describe("the canned Assistant, asked for action items (spec #263)", () => {
+  it("writes each as a <todo> line, with its due date when given", async () => {
+    expect(await ask("action items: Reply to Dana due 2026-12-21 | Pay the electricity bill")).toBe(
+      'Here are your action items.\n<todo due="2026-12-21">Reply to Dana</todo>\n<todo>Pay the electricity bill</todo>',
+    );
+  });
+});
+
+describe("the canned Assistant, asked to draft a Skill (spec #264)", () => {
+  const prompt = (name?: string) =>
+    [
+      "Draft an Assistant Skill (a SKILL.md) from the request and the answer below, so the same request can be answered the same way again.",
+      "Write the whole file inside one <skill> block.",
+      ...(name === undefined ? [] : [`Name it exactly: ${name}`]),
+      'Request: "Check TLV–BKK fares\\nfor June, please!"',
+      'Answer: "Cheapest: $612."',
+    ].join("\n");
+
+  it("writes one <skill> block, named from the request", async () => {
+    expect(await ask(prompt())).toBe(
+      [
+        "A Skill drafted by the canned Assistant.",
+        "<skill>",
+        "---",
+        "name: check-tlv-bkk-fares-for-june",
+        'description: Answers "Check TLV–BKK fares for June, please!" the way an earlier answer did.',
+        "---",
+        "# check-tlv-bkk-fares-for-june",
+        "",
+        "When the owner asks: Check TLV–BKK fares for June, please!",
+        "Answer the way the earlier answer did, with what is true now.",
+        "</skill>",
+      ].join("\n"),
+    );
+  });
+
+  it("uses the name the owner gave", async () => {
+    expect(await ask(prompt("fare-watch"))).toContain("name: fare-watch\n");
+  });
+});

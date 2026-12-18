@@ -1,9 +1,21 @@
 "use client";
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
-import type { AssistantApprovalView, AssistantTaskView, ChatAttachment } from "@software-factory/foreman";
-import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, scheduleWords } from "@software-factory/foreman/client";
-import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
+import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView, TodoView } from "@software-factory/foreman";
+import {
+  ASSISTANT_QUEUED,
+  conversationSummaries,
+  isGitHubLink,
+  mcpSkippedText,
+  ORIGIN_NAMES,
+  parseFactCommand,
+  REMEMBER_BUTTONS,
+  rememberProposalLine,
+  scheduleWords,
+  todoWords,
+  watchChatCommand,
+} from "@software-factory/foreman/client";
+import { CircleAlert, Clock, FileIcon, LoaderCircle, MessageSquarePlus, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
@@ -17,17 +29,37 @@ import { submitOnEnter } from "@/lib/field-submit";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
-import { taskActivityHref } from "./assistant-tab";
+import { askAssistant } from "./assistant-request";
+import { taskActivityHref, taskAnchor } from "./assistant-tab";
+import { chatHref, chatTasks, conversationTitle } from "./assistant-conversations";
+import { AssistantTaskProgress } from "./assistant-task-progress";
+import { SaveAsSkill, SkillOffer } from "./assistant-skill-offer";
+import { WATCHES_HEADING } from "./assistant-watches";
 
 /**
- * The Assistant chat: every Assistant Task, from either Surface, oldest first,
- * and the box to ask a new one, pinned to the bottom. ↵ asks; ⇧↵ or Ctrl+↵ starts a new line, as in Slack.
+ * The Assistant chat, and the box to ask, pinned to the bottom. ↵ asks; ⇧↵ or
+ * Ctrl+↵ starts a new line, as in Slack. With a conversation open (`?chat=`),
+ * it shows that conversation and the box continues it; New chat closes it,
+ * and then the chat shows every Task, from every Surface, oldest first, and
+ * the box starts a new conversation. Past conversations are listed to reopen.
  */
-export function AssistantChat() {
-  const { assistantTasks, schedules, status } = useForemanOrders();
+export function AssistantChat({ initialChat }: { initialChat?: string | undefined }) {
+  const { assistantTasks: everyTask, schedules, todos, status } = useForemanOrders();
+  const [open, setOpen] = useState<string | undefined>(initialChat);
+  const assistantTasks = chatTasks(everyTask, open);
+  /** Opens a conversation, or none (New chat); the address says which, so a reload keeps it. */
+  function openChat(next: string | undefined) {
+    setOpen(next);
+    setError(null);
+    window.history.replaceState(null, "", chatHref(next));
+  }
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The reply to a fact command (`remember …`, `facts`, `forget fact 3`), which starts no Task.
+  const [factReply, setFactReply] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // The to-do `todo …` just added, by id: the chat says so, with its number once it arrives.
+  const [addedTodo, setAddedTodo] = useState<string | undefined>(undefined);
   // Attachments for the next message, already read and checked, each with its size: each goes with the Task and only its name is kept.
   const [files, setFiles] = useState<readonly Picked[]>([]);
   // What a screen reader hears when files join the next message (a refusal is the alert's).
@@ -52,13 +84,63 @@ export function AssistantChat() {
     if (sending) return;
     setSending(true);
     setError(null);
+    setAddedTodo(undefined);
+    setFactReply(null);
+    // `remember …`, `facts` and `forget fact 3` change the owner's facts, as in Slack and Telegram: no Task, no model.
+    if (files.length === 0 && parseFactCommand(text) !== undefined) {
+      const reply = await askAssistant<{ reply: string }>("/api/assistant/facts/chat", { text });
+      if (reply.ok) {
+        setFactReply(reply.reply);
+        setText("");
+      } else setError(reply.error);
+      setSending(false);
+      return;
+    }
+    // `todo …` adds a to-do in the owner's words (spec #263); the Assistant never sees it.
+    const todo = files.length === 0 ? todoWords(text) : undefined;
+    if (todo !== undefined) {
+      const added = await sendCommand({ type: "AddTodo", text: todo.text, ...(todo.due !== undefined && { due: todo.due }), from: "ui" });
+      if (added.ok && "todoId" in added) {
+        setText("");
+        setAddedTodo(added.todoId);
+      } else if (!added.ok) setError(added.error);
+      setSending(false);
+      return;
+    }
+    // `watch …`, `watches` and `watch pause 2` (spec #262): the owner's watches, read by the factory with no model; the Assistant never sees them.
+    const watch = files.length === 0 ? watchChatCommand(text) : undefined;
+    if (watch !== undefined) {
+      if (watch.kind === "list") {
+        setText("");
+        document.getElementById(WATCHES_HEADING)?.scrollIntoView({ block: "start" });
+      } else {
+        const done = await sendCommand(
+          watch.kind === "create" ? { type: "WatchFromChat", words: watch.words, from: "ui" } : { type: "ChangeWatch", watchId: watch.watchId, change: watch.change, from: "ui" },
+        );
+        if (done.ok) setText("");
+        else setError(done.error);
+      }
+      setSending(false);
+      return;
+    }
     // `schedule every monday 8:00 …` is the owner asking for a schedule, which waits for their approval in the Inbox; the Assistant never sees it.
     const words = scheduleWords(text);
     const result = await sendCommand(
-      words === undefined ? { type: "StartAssistantTask", text, from: "ui", ...(files.length > 0 && { attachments: files.map(({ attachment }) => attachment) }) } : { type: "ScheduleFromChat", words, from: "ui" },
+      words === undefined
+        ? {
+            type: "StartAssistantTask",
+            text,
+            from: "ui",
+            ...(files.length > 0 && { attachments: files.map(({ attachment }) => attachment) }),
+            // The open conversation continues; with none open, this message starts one.
+            conversation: open === undefined ? "new" : { id: open },
+          }
+        : { type: "ScheduleFromChat", words, from: "ui" },
     );
     if (result.ok) {
       setText("");
+      // A new conversation is known by its first Task: it is the one open now.
+      if (words === undefined && open === undefined && "taskId" in result) openChat(result.taskId);
       if (words === undefined) {
         setFiles([]);
         setAnnouncement("");
@@ -100,22 +182,35 @@ export function AssistantChat() {
   return (
     <section aria-labelledby="assistant-tasks-heading" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
       <header className="flex items-center justify-between gap-3 pb-2">
-        <Eyebrow id="assistant-tasks-heading">
-          Tasks
-        </Eyebrow>
-        <span className="text-xs text-muted-foreground" data-testid="assistant-status">
-          {status}
+        <Eyebrow id="assistant-tasks-heading">{open === undefined ? "Tasks" : "Conversation"}</Eyebrow>
+        <span className="flex items-center gap-3">
+          {open !== undefined && (
+            <Button type="button" variant="outline" size="sm" onClick={() => openChat(undefined)}>
+              <MessageSquarePlus aria-hidden />
+              New chat
+            </Button>
+          )}
+          <span className="text-xs text-muted-foreground" data-testid="assistant-status">
+            {status}
+          </span>
         </span>
       </header>
+      <PastConversations tasks={everyTask} open={open} onOpen={openChat} />
       <div className="flex-1">
         {assistantTasks.length === 0 ? (
           <p className="m-0 rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-            No Assistant Tasks yet. Ask it something below, or mention it in Slack.
+            {open === undefined ? "No Assistant Tasks yet. Ask it something below, or mention it in Slack." : "Nothing in this conversation yet."}
           </p>
         ) : (
           <ol aria-label="Assistant Tasks" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
             {assistantTasks.map((task) => (
-              <AssistantTask key={task.id} task={task} scheduleNumber={schedules.find((schedule) => schedule.id === task.scheduleId)?.number} />
+              <AssistantTask
+                key={task.id}
+                task={task}
+                scheduleNumber={schedules.find((schedule) => schedule.id === task.scheduleId)?.number}
+                // A drafting Task is a conversation of its own: with one open, the chat follows it there.
+                onDrafting={open === undefined ? undefined : openChat}
+              />
             ))}
           </ol>
         )}
@@ -134,7 +229,11 @@ export function AssistantChat() {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={submitOnEnter}
           rows={3}
-          placeholder="Ask the Assistant to look something up, or: schedule every monday 8:00 summarise my mail"
+          placeholder={
+            open === undefined
+              ? "Start a new conversation: ask the Assistant to look something up, or: schedule every monday 8:00 summarise my mail"
+              : "Continue this conversation: the Assistant sees its earlier turns"
+          }
           aria-describedby="assistant-ask-hint"
           className="resize-y"
         />
@@ -155,6 +254,12 @@ export function AssistantChat() {
         <p role="status" className="sr-only">
           {announcement}
         </p>
+        {factReply && (
+          <p role="status" aria-label="Facts reply" className="m-0 rounded-lg border border-border-subtle bg-card px-3 py-2 text-sm whitespace-pre-wrap">
+            {factReply}
+          </p>
+        )}
+        {addedTodo !== undefined && <AddedTodo todo={todos.find((candidate) => candidate.id === addedTodo)} />}
         {error && (
           <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
             <CircleAlert aria-hidden className="size-4 shrink-0" />
@@ -187,6 +292,18 @@ export function AssistantChat() {
   );
 }
 
+/** What `todo …` in the chat did: the to-do it added, once it arrives, and where the list is. */
+function AddedTodo({ todo }: { todo: TodoView | undefined }) {
+  return (
+    <p role="status" className="m-0 text-sm text-muted-foreground">
+      {todo === undefined ? "Added the to-do." : `Added to-do #${todo.number}: ${todo.text}`}{" "}
+      <Link href="/assistant?tab=todos" className="text-link underline underline-offset-2">
+        To-dos
+      </Link>
+    </p>
+  );
+}
+
 /** A file picked for the next message: as the Task takes it, and its size in bytes. */
 type Picked = { readonly attachment: ChatAttachment; readonly size: number };
 /** A picked file as the Task takes it: its name, its type and its bytes as base64. */
@@ -200,15 +317,24 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status), task.skillOffer?.status ?? "", task.factoryLines?.length ?? ""].join(":"),
     )
     .join("|");
 }
 
 /** One Task: the owner's words as typed, then the Assistant's answer or failure as Markdown, and what it proposed. */
-export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
+export function AssistantTask({
+  task,
+  scheduleNumber,
+  onDrafting,
+}: {
+  task: AssistantTaskView;
+  scheduleNumber: number | undefined;
+  /** A Task started to draft a Skill from this one, by its id. */
+  onDrafting?: ((taskId: string) => void) | undefined;
+}) {
   return (
-    <li className="flex flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
+    <li id={taskAnchor(task.id)} className="flex scroll-mt-4 flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
       <Message
         avatar={<User aria-hidden className="size-3.5" />}
         avatarClass="bg-primary text-primary-foreground"
@@ -216,6 +342,7 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           <>
             <strong className="font-semibold text-foreground">Owner</strong> · via {ORIGIN_NAMES[task.from]}
             {task.scheduleId !== undefined && <> · scheduled{scheduleNumber !== undefined && ` (#${scheduleNumber})`}</>}
+            {task.watchId !== undefined && <> · from a watch</>}
             {task.late && <> · late: missed while the factory was off</>}
             <time dateTime={task.startedAt}> · {new Date(task.startedAt).toLocaleString()}</time>
           </>
@@ -239,6 +366,15 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
         meta={
           <>
             <strong className="font-semibold text-foreground">Assistant</strong>
+            {task.status === "Queued" && (
+              <>
+                {" · "}
+                <span className="inline-flex items-center gap-1 align-middle text-muted-foreground">
+                  <Clock aria-hidden className="size-3" />
+                  {ASSISTANT_QUEUED}
+                </span>
+              </>
+            )}
             {task.status === "Working" && (
               <>
                 {" · "}
@@ -261,6 +397,7 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </>
         }
       >
+        <AssistantTaskProgress task={task} />
         {task.result !== undefined && <Markdown source={task.result} renderLink={webLink} compact className="text-sm leading-relaxed" testId="assistant-answer" />}
         {task.failure !== undefined && (
           <div role="status" className="flex items-start gap-1.5 text-sm text-failed">
@@ -275,7 +412,22 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
             ))}
           </ul>
         )}
+        {task.factoryLines?.map((line, index) => (
+          // The factory's own lines under the answer (assistant-factory-lines.ts): text, never Markdown.
+          <p key={`${index}:${line}`} data-testid="assistant-factory-line" className="m-0 text-xs text-muted-foreground italic">
+            {line}
+          </p>
+        ))}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
+        {task.rememberProposals && task.rememberProposals.length > 0 && (
+          <ul aria-label="Facts it proposed" className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {task.rememberProposals.map((proposal) => (
+              <RememberProposal key={proposal.id} taskId={task.id} proposal={proposal} />
+            ))}
+          </ul>
+        )}
+        {task.skillOffer && <SkillOffer taskId={task.id} offer={task.skillOffer} onDrafting={onDrafting} />}
+        <SaveAsSkill task={task} onDrafting={onDrafting} />
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.approvals.map((approval) => (
@@ -285,6 +437,42 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
         )}
       </Message>
     </li>
+  );
+}
+
+/**
+ * Past conversations, the latest active first, each named by its first
+ * message: opening one shows it in the chat, and the box continues it.
+ */
+function PastConversations({ tasks, open, onOpen }: { tasks: readonly AssistantTaskView[]; open: string | undefined; onOpen: (id: string) => void }) {
+  const conversations = conversationSummaries(tasks);
+  if (conversations.length === 0) return null;
+  return (
+    <details className="mb-3 rounded-xl border border-border-subtle bg-card px-3 py-2 text-sm">
+      <summary className="cursor-pointer text-muted-foreground">Past conversations ({conversations.length})</summary>
+      <ul aria-label="Past conversations" className="m-0 mt-2 flex max-h-72 list-none flex-col gap-0.5 overflow-y-auto p-0">
+        {conversations.map((conversation) => (
+          <li key={conversation.id}>
+            <button
+              type="button"
+              aria-current={conversation.id === open ? "true" : undefined}
+              onClick={() => onOpen(conversation.id)}
+              className={cn(
+                "flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-secondary",
+                conversation.id === open && "bg-secondary font-medium",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{conversationTitle(conversation.first)}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                via {ORIGIN_NAMES[conversation.first.from]}
+                {conversation.tasks > 1 && ` · ${conversation.tasks} messages`}
+                <time dateTime={conversation.latest.startedAt}> · {new Date(conversation.latest.startedAt).toLocaleString()}</time>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -300,6 +488,41 @@ function Message({ avatar, avatarClass, meta, children }: { avatar: ReactNode; a
         <div className="flex flex-col gap-2 leading-relaxed">{children}</div>
       </div>
     </div>
+  );
+}
+
+/** A fact the Assistant proposed (`<remember>`): the model's words as text, with Remember and No until the owner decides. */
+function RememberProposal({ taskId, proposal }: { taskId: string; proposal: RememberProposalView }) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function decide(remember: boolean) {
+    setSending(true);
+    const result = await sendCommand({ type: "DecideRememberProposal", taskId, proposalId: proposal.id, remember, from: "ui" });
+    setSending(false);
+    setError(result.ok ? null : result.error);
+  }
+  return (
+    <li
+      aria-label={rememberProposalLine(proposal)}
+      className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-background px-3 py-2 text-sm", proposal.status === "Waiting" && "border-needs-you/40")}
+    >
+      <span className="min-w-0 flex-1 break-words">{rememberProposalLine(proposal)}</span>
+      {proposal.status === "Waiting" && (
+        <span className="flex items-center gap-2">
+          <Button size="xs" disabled={sending} onClick={() => void decide(true)}>
+            {REMEMBER_BUTTONS.yes}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={sending} onClick={() => void decide(false)}>
+            {REMEMBER_BUTTONS.no}
+          </Button>
+        </span>
+      )}
+      {error && (
+        <span role="alert" className="w-full text-failed">
+          {error}
+        </span>
+      )}
+    </li>
   );
 }
 

@@ -12,9 +12,11 @@ import { AssistantReach } from "./assistant-reach";
 import { AssistantSchedules } from "./assistant-schedules";
 import { assistantTab } from "./assistant-tab";
 import { AssistantTabs } from "./assistant-tabs";
+import { AssistantTodos } from "./assistant-todos";
+import { AssistantWatches } from "./assistant-watches";
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
-  const { tab, task } = await searchParams;
+  const { tab, task, chat } = await searchParams;
   // Memory moved to Assistant settings.
   if (tab === "memory") redirect(`${SETTINGS_PAGES.assistant.path}#memory`);
   return (
@@ -24,15 +26,16 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
         panels={{
           chat: (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_auto]">
-              <AssistantChat />
+              <AssistantChat initialChat={typeof chat === "string" && chat !== "" ? chat : undefined} />
               <SidePanel
                 panel={PANELS.assistantSide}
                 shortcut={SHORTCUTS.assistantSideToggle}
-                label="Schedules, digest and urgent news"
+                label="Schedules, watches, digest and urgent news"
                 className="lg:sticky lg:top-6"
                 contentClassName="gap-5"
               >
                 <AssistantSchedules />
+                <AssistantWatches />
                 <AssistantNotices />
                 <AssistantReach />
               </SidePanel>
@@ -40,6 +43,7 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
           ),
           activity: <AssistantActivity taskId={typeof task === "string" ? task : undefined} />,
           notes: <AssistantNotes />,
+          todos: <AssistantTodos />,
         }}
       />
     </Page>

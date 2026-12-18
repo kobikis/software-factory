@@ -16,9 +16,9 @@ The Assistant's Claude runtime is the Claude Agent SDK, which runs Claude Code a
 
 **The Claude Agent SDK (chosen).** `AgentSdkRuntime` passes these options:
 
-- `tools: ["WebSearch"]`, so no other built-in tool is offered;
+- `tools: ["WebSearch", "TodoWrite"]`, so no other built-in tool is offered (TodoWrite, added by #265, is Claude Code's checklist for a long job: it keeps the list in the model's context and reads or changes nothing);
 - `disallowedTools` for the withheld tools;
-- `canUseTool`, which checks every call against the allow-list;
+- `canUseTool`, which checks every call against the allow-list, then refuses a third call of a tool with the same arguments, and any call after a Task's 40th (#265);
 - `settingSources: []` and `strictMcpConfig: true`, so none of the owner's own Claude settings, hooks, plugins or MCP servers load.
 
 Claude Code takes `ANTHROPIC_BASE_URL`, so Claude calls go through the Assistant gateway and no token is ever in the Assistant's process (ADR-0004 amendment). For the Skill Library, the SDK's `plugins` option, the Skill tool and a `canUseTool` rule that allows `Read` only under the Skills path are all it takes (#131).

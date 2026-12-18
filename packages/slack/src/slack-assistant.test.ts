@@ -70,7 +70,8 @@ describe("Assistant Tasks in Slack", () => {
 
     await vi.waitFor(() =>
       expect(slack.messages()).toEqual([
-        expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: "Asked the Assistant. It's working on it." }),
+        // The "working on it" message, edited once the Task ended.
+        expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: "Done in 0s" }),
         expect.objectContaining({
           channel: "CWORK",
           threadTs: payload.event.ts,

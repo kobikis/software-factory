@@ -165,6 +165,10 @@ _Avoid_: Order, chore, errand
 An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
 _Avoid_: Cron job, reminder, routine
 
+**To-do**:
+Something the owner has to do, on the owner's to-do list, which the factory keeps. The owner adds one with `todo …` on any Surface or on the Assistant page's To-dos tab; the Assistant adds the action items it finds by writing `<todo>` lines in an answer, which the factory reads strictly and counts in a factory line. Only the owner marks one Done, snoozes it or deletes it. Open ones are in the morning digest.
+_Avoid_: Task (an Assistant Task is a request to the Assistant), action item, reminder
+
 **Assistant gateway**:
 The Assistant's own process, beside it, that holds the Assistant's credentials (for GitHub, its MCP connections and Claude) and forwards only the reads, model calls and public web pages the Assistant is allowed, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). It stays on the Mac when the Assistant runs in its container, as the container's only way out. Its one write is a GitHub comment or issue the owner approved, which the factory hands it, never the Assistant (ADR-0015). Not the Sandbox gateway, which serves agent sandboxes.
 _Avoid_: Credential gateway, proxy
@@ -181,6 +185,10 @@ _Avoid_: Brain, history, context
 A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. The Assistant reaches Google's Gmail, Calendar and Drive only through MCP connections to Google's own servers, never a Google connection of its own. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
 _Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in GitHub readers), MCP server
 
+**Assistant fact**:
+A short fact or standing instruction the owner writes ("my manager is Dana", "answer in Hebrew"), sent with every Assistant Task at the end of its system prompt, after the factory's rules. At most 50, 300 characters each, in the owner's order. Only the owner adds one; the Assistant may propose one under an answer, kept only if the owner taps Remember. It isn't a private read: it is the owner's instruction, and it can end up in web searches and MCP calls, so secrets belong in an Assistant note instead. Forget everything forgets them.
+_Avoid_: Memory, preference, profile
+
 **Assistant note**:
 Something the owner saves for the Assistant to recall in any later Task: a title, text with links, and any Attachments. It counts as the owner's own words, though a page fetched from one of its links is still external. It lives in the Assistant's trust zone, apart from Assistant memory. Only the owner adds one.
 _Avoid_: Memory, knowledge base, document
@@ -188,6 +196,10 @@ _Avoid_: Memory, knowledge base, document
 **Attachment**:
 An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption. An Attachment on a message lasts only for that Task: afterwards the Assistant remembers its name and nothing else.
 _Avoid_: Upload, media, file
+
+**Conversation**:
+The Assistant Tasks that follow on from each other: a Slack thread, a Telegram exchange (replies, or messages within 30 minutes of the last answer, until `/new`), or one web chat. Each Task of one gets the earlier turns (the owner's words and the Assistant's answers, capped) as context, and a message written while one of its Tasks is at work is queued until it is answered. A scheduled run is a conversation of its own.
+_Avoid_: Thread (Slack's), session, chat history
 
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.

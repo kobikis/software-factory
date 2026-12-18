@@ -151,5 +151,6 @@ test("an Assistant Task asked in Slack is answered in its thread and shows in th
   await expect(task).toContainText(`Canned research on "${request}"`);
   await expect
     .poll(async () => (await fakeSlack(api)).messages.filter((message) => message.threadTs === ts).map((message) => message.text))
-    .toEqual(["Asked the Assistant. It's working on it.", `*Assistant:* Canned research on "${request}": the canned Assistant looks nothing up. Set ASSISTANT_RUNTIME=agent-sdk for real research.\n_Cost: $0.01 · 1.2k tokens_`]);
+    // The "working on it" message ends saying how long the Task took; the answer is its own message.
+    .toEqual([expect.stringMatching(/^Done in \d+s$/), `*Assistant:* Canned research on "${request}": the canned Assistant looks nothing up. Set ASSISTANT_RUNTIME=agent-sdk for real research.\n_Cost: $0.01 · 1.2k tokens_`]);
 });
