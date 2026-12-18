@@ -1,4 +1,5 @@
 import type { AssistantTaskView } from "./assistant-tasks.ts";
+import { mcpSkippedText } from "./mcp-connection-words.ts";
 
 /**
  * Factory lines: short lines the factory itself writes under an Assistant
@@ -11,4 +12,15 @@ export function withFactoryLine<T extends AssistantTaskView>(task: T, line: stri
   const lines = task.factoryLines ?? [];
   if (lines.includes(line)) return task;
   return { ...task, factoryLines: [...lines, line] };
+}
+
+/**
+ * Every line the factory shows under a Task's answer, in order: first one for
+ * each MCP connection it skipped after a private read (#257, `mcpSkippedText`),
+ * then its factory lines. Slack and Telegram render these, then the Cost and
+ * Skills used; the web shows the skipped connections as their own list, then
+ * the factory lines. All built from the Task, never from the answer's text.
+ */
+export function assistantTaskFactoryLines(task: AssistantTaskView): readonly string[] {
+  return [...(task.skippedConnections ?? []).map(mcpSkippedText), ...(task.factoryLines ?? [])];
 }

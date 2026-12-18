@@ -2,7 +2,7 @@ export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS 
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
-export { withFactoryLine } from "./assistant-factory-lines.ts";
+export { assistantTaskFactoryLines, withFactoryLine } from "./assistant-factory-lines.ts";
 export {
   ASSISTANT_LOOKUP_CAP,
   ASSISTANT_STEP_LIMIT,
@@ -456,6 +456,8 @@ export {
   MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   mcpOAuthText,
+  mcpSameOperatorNote,
+  mcpSkippedText,
   mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,

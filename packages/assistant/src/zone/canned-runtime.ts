@@ -1,11 +1,12 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { shortSkillVersion, type TaskCost } from "../protocol.ts";
+import { mcpModelToolName, shortSkillVersion, type TaskCost } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { AssistantRuntime, Lookups, RecalledNote, TaskAttachment } from "./runtime.ts";
 import { suggestedRepos } from "./outbound.ts";
+import { privateReads } from "./private-reads.ts";
 import { mcpResultText } from "./tools.ts";
 
 /** What each canned Task costs. */
@@ -71,6 +72,12 @@ const USE_SKILL = /\buse the ([a-z0-9]+(?:-[a-z0-9]+)*) skill\b/i;
 
 /** "call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant call one of the Task's MCP tools, as the model would: an Ask tool's call is proposed. */
 const CALL_MCP = /^\s*call mcp\s+([a-z0-9-]+)\s+(\S+)\s*(?::\s*([\s\S]*))?$/i;
+
+/**
+ * "read memory, then call mcp <connection> <tool>: <JSON arguments>" makes the canned Assistant read its memory (a
+ * private read) and then call the tool, through the same close-after-a-private-read rule as the Claude runtime (#257).
+ */
+const CALL_MCP_AFTER_READ = /^\s*read memory,?\s*then\s+(call mcp\s[\s\S]*)$/i;
 
 /** "order status" (or "order status <id>") makes the canned Assistant read an Order's status from the factory, as the model would with order_status. */
 const ORDER_STATUS = /^\s*order status\s*(?::?\s*(\S+))?\s*$/i;
@@ -192,6 +199,17 @@ export class CannedResearchRuntime implements AssistantRuntime {
     }
   }
 
+  /** Its memory read first, then one of the Task's MCP tools called unless the private read closed it (private-reads.ts). */
+  async #callMcpAfterRead(lookups: Lookups | undefined, cue: string): Promise<string> {
+    const [, connection = "", tool = "", args = ""] = CALL_MCP.exec(cue) ?? [];
+    if (lookups === undefined) return this.#callMcp(lookups, connection.toLowerCase(), tool, args);
+    const reads = privateReads(lookups, lookups.mcpTools);
+    await reads.lookups.recall(connection);
+    const refused = reads.closed(mcpModelToolName(connection.toLowerCase(), tool));
+    if (refused !== undefined) return `I read my memory, then ${tool} on ${connection.toLowerCase()} was refused: ${refused}`;
+    return `I read my memory, then ${await this.#callMcp(reads.lookups, connection.toLowerCase(), tool, args)}`;
+  }
+
   /** The owner's notes matching the words, read through the Task's own (access-logged) `recallNotes`, or why it can't. */
   async #recallNotes(lookups: Lookups | undefined, words: string): Promise<string> {
     if (lookups?.recallNotes === undefined) return "I can't read your notes here.";
@@ -229,6 +247,8 @@ export class CannedResearchRuntime implements AssistantRuntime {
     if (orderStatus) return lookups?.orderStatus === undefined ? "I can't read an Order's status here." : lookups.orderStatus(orderStatus[1]);
     const recallNotes = RECALL_NOTES.exec(text);
     if (recallNotes) return this.#recallNotes(lookups, recallNotes[1]!.trim());
+    const afterRead = CALL_MCP_AFTER_READ.exec(text);
+    if (afterRead) return this.#callMcpAfterRead(lookups, afterRead[1]!);
     const callMcp = CALL_MCP.exec(text);
     if (callMcp) return this.#callMcp(lookups, callMcp[1]!.toLowerCase(), callMcp[2]!, callMcp[3] ?? "");
     const read = GITHUB_READ.exec(text);

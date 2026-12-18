@@ -56,6 +56,13 @@ export interface AssistantTaskView {
    */
   readonly skillsUsed?: readonly SkillVersion[];
   /**
+   * The MCP connections whose On tools the Assistant was refused in this
+   * Task because it had read private data (ADR-0017, #257), each once: every
+   * Surface adds a line under the answer saying each was skipped, and where
+   * to allow it (`mcpSkippedText`). Missing when none was.
+   */
+  readonly skippedConnections?: readonly string[];
+  /**
    * What it did as it worked, its latest ASSISTANT_STEPS_KEPT steps, oldest
    * first (assistant-task-progress.ts): each a tool's name and arguments in
    * one line, never what it found. Missing until it reports one.
@@ -92,6 +99,17 @@ function skillsUsedOf(task: AssistantTaskView, named: unknown): Pick<AssistantTa
     if (skill !== undefined && !used.includes(skill)) used.push(skill);
   }
   return used.length > 0 ? { skillsUsed: used } : {};
+}
+
+/**
+ * The connections the Assistant says it was refused after a private read.
+ * What it says crosses from another trust zone, so only names of the
+ * connections the Task was given count, each once.
+ */
+function skippedOf(given: ReadonlySet<string> | undefined, named: unknown): Pick<AssistantTaskView, "skippedConnections"> {
+  if (!Array.isArray(named) || given === undefined) return {};
+  const skipped = [...new Set(named.filter((name): name is string => typeof name === "string" && given.has(name)))];
+  return skipped.length > 0 ? { skippedConnections: skipped } : {};
 }
 
 /** A Task's Skills as read from the Skill Library, or why they couldn't be. */
@@ -139,6 +157,8 @@ export function createAssistantTasks(host: AssistantTasksHost) {
   const tasks = new Map<string, AssistantTaskView>();
   /** When each working Task's last AssistantTaskProgressed went out, in ms, so there is at most one every ASSISTANT_PROGRESS_EVENT_MS. */
   const progressedAt = new Map<string, number>();
+  /** The names of the MCP connections each working Task was given. */
+  const givenConnections = new Map<string, ReadonlySet<string>>();
   const approvals = createAssistantApprovals({ ...host, task: (taskId) => tasks.get(taskId), saveTask: save });
 
   function save<T extends AssistantTaskView>(task: T): T {
@@ -146,8 +166,9 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     return task;
   }
 
-  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed">, stoppedLooking = false) {
+  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections">, stoppedLooking = false) {
     progressedAt.delete(task.id);
+    givenConnections.delete(task.id);
     const changed = { ...task, ...change, endedAt: host.now() };
     // The factory's own line under the answer when the Task made all its lookups.
     const ended = save(stoppedLooking && changed.status === "Done" ? withFactoryLine(changed, STOPPED_LOOKING_LINE) : changed);
@@ -181,10 +202,18 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         return;
       }
       case "Answered":
-        if (task.status === "Working") await end(task, { status: "Done", result: report.result, ...skillsUsedOf(task, report.skillsUsed) }, report.stoppedLooking === true);
+        if (task.status === "Working") {
+          await end(
+            task,
+            { status: "Done", result: report.result, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
+            report.stoppedLooking === true,
+          );
+        }
         return;
       case "Failed":
-        if (task.status === "Working") await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed) });
+        if (task.status === "Working") {
+          await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) });
+        }
         return;
       case "ActionProposed":
       case "OrderSuggested":
@@ -208,6 +237,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       return task.id;
     }
     const mcp = host.mcpTools();
+    givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(
         { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }) },

@@ -49,6 +49,7 @@ describe("adding an MCP connection (ADR-0017)", () => {
       url: "https://mcp.notes.example/mcp",
       signIn: "none",
       enabled: true,
+      operator: "notes.example",
       status: "connected",
       checkedAt: "2026-12-10T10:00:00.000Z",
       localModel: false,
@@ -421,7 +422,7 @@ describe("a Task's MCP tools (ADR-0017)", () => {
     expect(ports.assistant.tasks.at(-1)).toEqual({
       taskId: expect.any(String),
       text: "What did I note about plans?",
-      mcp: [{ name: "notes", tools: [{ ...SEARCH, switch: "on" }, { ...CREATE, switch: "ask" }] }],
+      mcp: [{ name: "notes", operator: "notes.example", tools: [{ ...SEARCH, switch: "on" }, { ...CREATE, switch: "ask" }] }],
     });
   });
 

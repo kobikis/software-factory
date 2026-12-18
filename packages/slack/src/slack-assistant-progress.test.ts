@@ -23,6 +23,20 @@ describe("factory lines in Slack", () => {
     expect(JSON.stringify(message.blocks)).toContain('"italic":true');
   });
 
+  it("puts the skipped connections first, then the factory lines, then the Cost, in the text and the blocks alike", () => {
+    const task = {
+      ...answered,
+      skippedConnections: ["notes"],
+      cost: { inputTokens: 1000, outputTokens: 200, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.01 },
+    };
+    for (const text of [renderAssistantTaskEnded(task), JSON.stringify(renderAssistantTaskEndedMessage(task).blocks)]) {
+      const at = (part: string) => text.indexOf(part);
+      expect(at("notes")).toBeGreaterThan(at("Found it."));
+      expect(at("Stopped looking")).toBeGreaterThan(at("notes"));
+      expect(at("Cost:")).toBeGreaterThan(at("Stopped looking"));
+    }
+  });
+
   it("escapes a factory line as text", () => {
     const text = renderAssistantTaskEnded({ ...answered, factoryLines: ["Added <!channel> *2* to-dos."] });
     expect(text).not.toContain("<!channel>");
