@@ -57,7 +57,7 @@ import {
   type McpRefusal,
   type McpToolsReport,
 } from "../gateway-protocol.ts";
-import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, type AssistantContainers } from "./assistant-container.ts";
+import { ASSISTANT_IMAGE, assistantContainerSpec, ContainerUnavailable, DockerAssistantContainers, STALE_IMAGE, type AssistantContainers } from "./assistant-container.ts";
 import {
   GATEWAY_HELD_VARIABLES,
   gatewayConfigFromEnv,
@@ -70,6 +70,7 @@ import {
 } from "./process-gateway.ts";
 import { defaultSkillsDir, pruneSkillsPlugins, writeSkillsPlugin } from "./skills-plugin.ts";
 import { containerZone, forkedZone, type AssistantZone } from "./zone-channel.ts";
+import { zoneCode } from "./zone-code.ts";
 
 /**
  * The Assistant process's entry point, a file beside this one. Worked out
@@ -273,6 +274,8 @@ export interface ProcessAssistantOptions {
   readonly githubWriteTimeoutMs?: number;
   /** How long to wait for the gateway to say what came of an approved MCP call (tests). */
   readonly mcpCallTimeoutMs?: number;
+  /** How long to wait for the Assistant to answer one of the owner's note requests (tests). */
+  readonly noteRequestTimeoutMs?: number;
   /** How the Assistant's Docker container starts (ASSISTANT_ISOLATION=docker): Docker by default, a fake in tests. */
   readonly containers?: AssistantContainers;
   /** The Assistant's image (software-factory-assistant by default). */
@@ -300,6 +303,8 @@ interface Running {
   info?: { pid: number; cwd: string };
   /** Why its Tasks fail when it stops; set when the factory stops it on purpose. */
   stopReason?: string;
+  /** Its container started from an image older than the factory's code: what the card says while it runs. */
+  staleImage?: string;
   /** What this process was asked and hasn't answered yet: each process keeps its own, so one stopping never touches another's. */
   readonly reporters: Map<string, (report: AssistantReport) => Promise<void>>;
   readonly heartbeatReporters: Map<string, (report: AssistantHeartbeatReport) => Promise<void>>;
@@ -360,6 +365,15 @@ type AccessLogAnswer = { readonly entries: readonly AssistantAccessEntry[] } | {
 
 /** How long the factory waits for the Assistant to read or clear its access log. */
 const ACCESS_LOG_TIMEOUT_MS = 15_000;
+/** How long a note request may take: long enough for a 25 MB attachment (~33 MB as base64) to cross, be checked and be written. */
+const NOTE_REQUEST_TIMEOUT_MS = 60_000;
+const NOTE_REQUEST_NO_ANSWER = "The Assistant didn't answer the note request in time.";
+
+/** Why a request the Assistant said it didn't understand failed: most likely its image holds older code than the factory's. */
+function notUnderstood(requestType: unknown): string {
+  const named = typeof requestType === "string" && /^[A-Za-z]{1,64}$/.test(requestType) ? ` (${requestType})` : "";
+  return `The Assistant didn't understand this request${named}: its image is probably older than the factory's code. Rebuild it with \`make assistant-image\`, then restart.`;
+}
 /** The most entries the factory takes from one read: a month of lookups, with room to spare. */
 const MAX_ACCESS_ENTRIES = 20_000;
 /** The longest Order status text the factory hands the Assistant. */
@@ -379,6 +393,16 @@ const RUNTIMES: readonly AssistantRuntimeName[] = ["canned", "agent-sdk", "ollam
 function exited(child: ChildProcess | undefined): Promise<void> {
   if (child === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolveExit) => child.once("exit", () => resolveExit()));
+}
+
+/** The zone code of the factory's own copy, to compare with the image's label; undefined (and no comparison) if it can't be read. */
+function factoryZoneCode(): string | undefined {
+  try {
+    return zoneCode();
+  } catch (error) {
+    console.error(`The factory couldn't hash the Assistant's code to check its image: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
 }
 
 /** Waits for the Assistant to stop, wherever it runs, if it hasn't. */
@@ -699,12 +723,23 @@ export class ProcessAssistant implements AssistantPort {
     return (await this.#askMemory(message, 0)) as AssistantMemoryChangeOutcome;
   }
 
-  /** One of the owner's note actions, done in its process (starting it if need be); its answer is handed on and not kept. */
+  /**
+   * One of the owner's note actions, done in its process (starting it if need be); its answer is handed on and not kept.
+   * With no answer in time (an image too old to answer at all), it fails, and an answer after that is dropped.
+   */
   async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
     const running = await this.#ensureRunning();
     const requestId = `note-${++this.#memoryRequests}`;
     return new Promise((resolveAnswer, rejectAnswer) => {
-      running.noteRequests.set(requestId, { resolve: resolveAnswer as (answer: AssistantNoteAnswer) => void, reject: rejectAnswer });
+      const timer = setTimeout(() => {
+        running.noteRequests.delete(requestId);
+        rejectAnswer(new Error(NOTE_REQUEST_NO_ANSWER));
+      }, this.#options.noteRequestTimeoutMs ?? NOTE_REQUEST_TIMEOUT_MS);
+      const settle = <T>(then: (value: T) => void) => (value: T) => {
+        clearTimeout(timer);
+        then(value);
+      };
+      running.noteRequests.set(requestId, { resolve: settle(resolveAnswer as (answer: AssistantNoteAnswer) => void), reject: settle(rejectAnswer) });
       running.child!.send({ ...request, requestId });
     });
   }
@@ -930,7 +965,7 @@ export class ProcessAssistant implements AssistantPort {
                 stdio: ["ignore", "inherit", "inherit", "ipc"],
               }),
             );
-      this.#setIsolation({ mode: isolation });
+      this.#setIsolation({ mode: isolation, ...(running.staleImage !== undefined && { problem: running.staleImage }) });
       this.#follow(running, running.child, markReady, markFailed);
     };
     start().catch((error: unknown) => {
@@ -954,8 +989,14 @@ export class ProcessAssistant implements AssistantPort {
     const containers = (this.#containers ??= this.#options.containers ?? new DockerAssistantContainers());
     const image = this.#options.image ?? ASSISTANT_IMAGE;
     const gatewayPort = access?.url === undefined ? undefined : Number(new URL(access.url).port);
-    await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
+    const prepared = await containers.prepare({ ...(gatewayPort !== undefined && { gatewayPort }), image });
     if (this.#running !== running) throw new Error("The Assistant was stopped before it started.");
+    // An image built from older zone code (or before images said which) still starts; the card and the log say to rebuild it.
+    const ours = factoryZoneCode();
+    if (ours !== undefined && prepared.code !== ours) {
+      running.staleImage = STALE_IMAGE;
+      console.error(STALE_IMAGE);
+    }
     const dataDir = resolve(this.#options.dataDir);
     // Mounted read-only, so it must be there first; each Task's Skills appear in it as they are written.
     const skillsDir = this.#skillsDir;
@@ -1106,6 +1147,16 @@ export class ProcessAssistant implements AssistantPort {
         else if (message.type === "NoteAnswered") waiting?.resolve({ note: message.note });
         else if (message.type === "NoteDeleted") waiting?.resolve({ deleted: message.deleted === true });
         else waiting?.resolve({ attachment: message.attachment, data: message.data });
+        return;
+      }
+      if (message.type === "RequestNotUnderstood") {
+        // Whichever request waits on this id fails, with the likely cause; nothing else the message says is read.
+        const requestId = String(message.requestId);
+        const waiting = noteRequests.get(requestId) ?? memoryRequests.get(requestId) ?? accessRequests.get(requestId);
+        noteRequests.delete(requestId);
+        memoryRequests.delete(requestId);
+        accessRequests.delete(requestId);
+        waiting?.reject(new Error(notUnderstood(message.requestType)));
         return;
       }
       if (message.type === "ActionSettled") {

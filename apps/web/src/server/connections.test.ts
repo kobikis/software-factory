@@ -1,4 +1,4 @@
-import { assistantProcessEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
+import { assistantProcessEnv, gatewayConfigFromEnv, STALE_IMAGE } from "@software-factory/assistant";
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -410,6 +410,14 @@ describe("where the Assistant runs (Run the Assistant in)", () => {
     const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: reason } });
 
     expect(state).toMatchObject({ name: "assistant-model", state: "needs-attention", problem: reason, details: { runtime: "canned", isolation: "docker" } });
+  });
+
+  it("needs attention, saying to rebuild it, while the Assistant runs from an image older than the factory's code", async () => {
+    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" }));
+
+    const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: STALE_IMAGE } });
+
+    expect(state).toMatchObject({ state: "needs-attention", problem: "The Assistant's image is older than the factory's code. Rebuild it with `make assistant-image`, then restart." });
   });
 
   it("needs attention when the Assistant runs somewhere other than where it is set", async () => {

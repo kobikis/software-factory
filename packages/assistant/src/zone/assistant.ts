@@ -315,11 +315,19 @@ export function createAssistant({
     }
   }
 
+  /** Says so to a message the zone couldn't read that waits for an answer, so the factory doesn't wait for one forever. */
+  function notUnderstood(message: unknown): void {
+    if (typeof message !== "object" || message === null) return;
+    const { requestId, type } = message as Record<string, unknown>;
+    if (typeof requestId !== "string" || requestId === "") return;
+    send({ type: "RequestNotUnderstood", requestId, ...(typeof type === "string" && { requestType: type.slice(0, 100) }) });
+  }
+
   return {
     /** Handles one message from the factory. Messages cross a process boundary, so nothing about them is trusted. */
     async handle(message: unknown): Promise<void> {
       const task = parseToAssistant(message);
-      if (!task) return;
+      if (!task) return notUnderstood(message);
       if (task.type === "OrderStatusAnswered") return void statusAsks.get(task.requestId)?.(task.text);
       if (task.type === "Heartbeat") return onHeartbeat(task);
       if (task.type === "DecideAction") return outbox.decide(task);

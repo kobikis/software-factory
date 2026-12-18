@@ -204,6 +204,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.
+- **Notes:** keep notes for it (text with links, and images, audio or video) on the Notes tab, or send `note …` in Slack or Telegram. A search, yours or the Assistant's, matches words in a note's title, text, captions and attachment file names.
 - **Skills:** add a Skill to **Assistant skills** on **Assistant settings**, enable it, and ask for it in plain words, such as "use the trip-planner skill". Each Task gets the Skills that were on when it started, read-only, and may read their files but nothing else on disk. Skills with scripts never reach it, since it has no shell. They are written next to its data folder (`<data folder>-skills`), and its container mounts that folder read-only.
 - **MCP connections:** link it to other apps that offer an MCP server (a notes or task app, say) on **Assistant settings**. You see each tool the app offers and set it to off, ask first, or on.
 - **Model:** it can use Claude, or a model running on your Mac with [Ollama](https://ollama.com), so what it reads never leaves the machine. On Claude it needs an Anthropic API key of its own, from the Claude Console, set on **Assistant settings → The Assistant's model** (or as `ASSISTANT_ANTHROPIC_API_KEY` in the env file). The card checks it with Claude before you save it.
@@ -214,7 +215,7 @@ It's kept apart from the coding agents and the factory's tokens. Its own tokens 
 
 | Choice | What it means |
 | --- | --- |
-| **Docker container** (recommended) | It can't read your files (only its own data folder, and its Skills read-only) and can reach nothing on the network but its gateway. Build its image once with `make assistant-image`. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
+| **Docker container** (recommended) | It can't read your files (only its own data folder, and its Skills read-only) and can reach nothing on the network but its gateway. Build its image with `make assistant-image`, and again after updating the factory: if the image holds older code than the factory, it still runs, but the card says **Needs attention** and asks you to rebuild it. If Docker isn't running or the image is missing, the card says **Needs attention** and Tasks fail with that reason; it never quietly runs on your Mac instead. |
 | **A process on this Mac** (the default) | A separate process with only its own settings. Needs no Docker. |
 
 `ASSISTANT_ISOLATION=docker` (or `process`) in the settings file wins over the card.
@@ -293,6 +294,7 @@ All of these are in **Factory settings**.
 | A Run fails with "The factory has no Claude credential" | No API key on the Claude for the factory card or in the settings file. | Paste one on **Factory settings → Claude for the factory**, then retry. |
 | The factory came back with pretend agents | Nothing chose real agents: no saved choice on **Factory settings → Agents** and nothing in the settings file. | Choose **Real agents** there, then **Restart now**. Your real Orders come back. |
 | The Assistant's card says **Needs attention** about Docker | It's set to run in its container, but Docker isn't running or the image isn't built. | Start Docker Desktop, or run `make assistant-image`. Or choose **A process on this Mac**. |
+| The Assistant's card says its image is older than the factory's code | The factory was updated since the image was built, so the Assistant may not understand some requests (a note, say). | Run `make assistant-image`, then save the card again (or restart the factory). |
 | A Ticket failed 3 times | The agents couldn't get it right. | The Inbox offers **Retry** or **Take over**. |
 | A Ticket "stopped early" | Two attempts in a row failed the same way (the same tests, the same conflict), so a third would too. | Read the reason in the Inbox, then **Retry anyway**, **Resolve the conflict** or **Take over**. |
 | A sandbox image build failed | Your repo's `.sandcastle/Dockerfile` or its Warm step didn't build. | The Inbox item has the build log. Fix the file on main and press **Retry**, or use the base image for now. |

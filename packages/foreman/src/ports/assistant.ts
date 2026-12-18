@@ -297,7 +297,7 @@ export interface AssistantNote {
 
 /** The owner's note actions, as the Assistant's zone takes them. A file's bytes cross as base64. */
 export type AssistantNoteRequest =
-  /** The newest `limit` notes (1 to 100), or with `search`, the best matches in titles, bodies and captions. */
+  /** The newest `limit` notes (1 to 100), or with `search`, the best matches in titles, bodies, captions and attachment file names. */
   | { readonly type: "ListNotes"; readonly search?: string; readonly limit: number }
   | { readonly type: "GetNote"; readonly noteId: string }
   | { readonly type: "CreateNote"; readonly title: string; readonly body: string }

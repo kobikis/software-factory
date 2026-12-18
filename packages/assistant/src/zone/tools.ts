@@ -162,7 +162,7 @@ export function assistantTools({ github, githubNotifications, recall, recallNote
       : [
           lookupTool(
             "note_recall",
-            "Find the owner's own notes that match some words, in their titles, text and attachment captions: at most 5, best match first. Each comes with its title, its text, and each attachment's name, kind (image, audio or video) and caption; each image comes after them, in order.",
+            "Find the owner's own notes that match some words, in their titles, text, and attachments' captions and file names: at most 5, best match first. Each comes with its title, its text, and each attachment's name, kind (image, audio or video) and caption; each image comes after them, in order.",
             { query: z.string().describe("Words to look for.") },
             // The notes as text, then each image as image content; audio and video only by name and caption.
             async (args) => {

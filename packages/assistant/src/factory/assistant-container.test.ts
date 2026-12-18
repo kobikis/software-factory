@@ -193,6 +193,17 @@ describe("making ready the Assistant's network and its relay to the gateway", ()
     expect(calls.filter((call) => call[0] !== "version")).toEqual([]);
   });
 
+  it("reads which zone code the image holds from its label, or none when it has no label", async () => {
+    const withLabels = (labels: string) =>
+      scriptedDocker((args) => (args[0] === "image" && args[1] === "inspect" ? labels : args[0] === "network" && args[1] === "inspect" ? "true\n" : ""));
+    const labelled = withLabels(`${JSON.stringify({ "software-factory.assistant-code": "abc123", other: "x" })}\n`);
+    const unlabelled = withLabels("null\n");
+
+    expect(await prepare(labelled.docker)).toEqual({ code: "abc123" });
+    expect(labelled.calls).toContainEqual(["image", "inspect", "--format", "{{json .Config.Labels}}", ASSISTANT_IMAGE]);
+    expect(await prepare(unlabelled.docker)).toEqual({ code: undefined });
+  });
+
   it("says plainly when the image is missing, naming how to build it", async () => {
     const { docker } = scriptedDocker((args) => {
       if (args[0] === "image" && args[1] === "inspect") throw new Error("No such image");

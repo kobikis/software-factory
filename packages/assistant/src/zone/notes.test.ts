@@ -76,6 +76,21 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     expect(listed.type === "NotesListed" && [listed.total, listed.notes.map((note) => note.title)]).toEqual([3, ["Boiler code", "Garage"]]);
   });
 
+  it("finds a note by words in its attachments' file names, split at _ - and ., never by the extension", async () => {
+    const { ask, noteFrom } = zoneWith();
+    const form = await noteFrom({ type: "CreateNote", title: "", body: "" });
+    await noteFrom({ type: "AddNoteAttachment", noteId: form.id, name: "שאלון אלכוהול.png", mimeType: "image/png", data: base64(PNG) });
+    const scan = await noteFrom({ type: "CreateNote", title: "Scan", body: "" });
+    await noteFrom({ type: "AddNoteAttachment", noteId: scan.id, name: "tax_return-2026.final.png", mimeType: "image/png", data: base64(PNG) });
+    const found = async (search: string) => {
+      const listed = await ask({ type: "ListNotes", search, limit: 10 });
+      return listed.type === "NotesListed" && listed.notes.map((note) => note.id);
+    };
+    expect(await found("שאלון")).toEqual([form.id]);
+    expect(await found("return final")).toEqual([scan.id]);
+    expect(await found("png")).toEqual([]);
+  });
+
   it("updates the title, body and an attachment's caption, leaving the rest and moving updatedAt", async () => {
     const { noteFrom } = zoneWith();
     const note = await noteFrom({ type: "CreateNote", title: "Garden", body: "Tomatoes" });
@@ -94,6 +109,26 @@ describe("the owner's Assistant notes, across the zone's boundary", () => {
     expect(both.attachments).toEqual([{ id, name: "map.png", kind: "image", mimeType: "image/png", size: PNG.length, caption: "" }, { id, name: "memo.ogg", kind: "audio", mimeType: "audio/ogg", size: OGG.length, caption: "" }]);
     const read = await ask({ type: "ReadNoteAttachment", noteId: note.id, attachmentId: both.attachments[1]!.id });
     expect(read).toEqual({ type: "NoteAttachmentRead", requestId: expect.any(String), attachment: both.attachments[1], data: base64(OGG) });
+  });
+});
+
+describe("a request the zone doesn't understand (from a factory newer than its code)", () => {
+  it("answers it, naming the request's type, instead of leaving the factory waiting", async () => {
+    const { zone, sent } = zoneWith();
+    await zone.handle({ type: "ArchiveNote", requestId: "r-new", noteId: "n1" });
+    await zone.handle({ type: "CreateNote", requestId: "r-odd", title: 42 });
+    expect(sent).toEqual([
+      { type: "RequestNotUnderstood", requestId: "r-new", requestType: "ArchiveNote" },
+      { type: "RequestNotUnderstood", requestId: "r-odd", requestType: "CreateNote" },
+    ]);
+  });
+
+  it("answers nothing to a message with no request id to answer", async () => {
+    const { zone, sent } = zoneWith();
+    await zone.handle({ type: "ArchiveNote", noteId: "n1" });
+    await zone.handle({ type: "ArchiveNote", requestId: "" });
+    await zone.handle("not a message");
+    expect(sent).toEqual([]);
   });
 });
 
