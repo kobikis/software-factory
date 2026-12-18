@@ -296,7 +296,7 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
 function AddedTodo({ todo }: { todo: TodoView | undefined }) {
   return (
     <p role="status" className="m-0 text-sm text-muted-foreground">
-      {todo === undefined ? "Added the to-do." : `Added to-do #${todo.number}: ${todo.text}`}{" "}
+      {todo === undefined ? "Added the to-do." : `Added to-do #${todo.number}: ${todo.text}${todo.due === undefined ? "" : ` (due ${todo.due})`}`}{" "}
       <Link href="/assistant?tab=todos" className="text-link underline underline-offset-2">
         To-dos
       </Link>
