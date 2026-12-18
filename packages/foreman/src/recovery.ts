@@ -12,6 +12,7 @@ import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SchedulesState } from "./schedules.ts";
 import type { TodosState } from "./todos.ts";
+import type { WatchesState } from "./watches.ts";
 import type { McpConnectionsState } from "./mcp-connections.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
 import type { OrderBlockedState } from "./order-blocked.ts";
@@ -54,6 +55,7 @@ export interface Checkpoint {
   readonly schedules?: SchedulesState;
   /** The owner's to-dos (spec #263); missing from an older checkpoint. */
   readonly todos?: TodosState;
+  readonly watches?: WatchesState;
   /**
    * The summary of each Running or InReview Ticket's latest finished
    * Implementer pass, by `<order id>#<ticket id>`, so a held next step can be

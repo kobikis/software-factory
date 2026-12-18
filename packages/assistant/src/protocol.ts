@@ -207,7 +207,44 @@ export interface HeartbeatMessage {
   readonly digest: boolean;
   /** The owner's IANA time zone, for "today" and the times in the digest. */
   readonly timeZone: string;
+  /** The owner's Active watches (spec #262), each checked with no model; their findings come back as `watched`. */
+  readonly watches?: readonly HeartbeatWatch[];
 }
+
+/**
+ * Where an owner's watch looks (spec #262), written by the factory from the
+ * owner's words: a Gmail search query, a GitHub notification reason (and
+ * repo), or words in a calendar event's title. A twin of the Foreman's
+ * `WatchSource`.
+ */
+export type HeartbeatWatchSource =
+  | { readonly kind: "mail"; readonly query: string }
+  | { readonly kind: "github"; readonly reason: string; readonly repo?: string }
+  | { readonly kind: "calendar"; readonly words: string };
+
+export interface HeartbeatWatch {
+  readonly watchId: string;
+  readonly source: HeartbeatWatchSource;
+}
+
+/** The most watches one heartbeat carries, and the longest query or words: twins of the Foreman's MAX_WATCHES and WATCH_LIMITS. */
+export const HEARTBEAT_WATCHES_MAX = 20;
+export const HEARTBEAT_WATCH_QUERY_MAX = 200;
+
+/**
+ * One item a watch's check found: its id, and its subject (or title) and
+ * sender as read, untrusted. A twin of the Foreman's `WatchedItem`.
+ */
+export interface HeartbeatWatchedItem {
+  readonly id: string;
+  readonly title: string;
+  readonly from?: string;
+  readonly link?: string;
+  readonly start?: string;
+}
+
+/** What one watch's check came to: the items it found now (seen or not), or why it couldn't look. */
+export type HeartbeatWatched = { readonly watchId: string; readonly items: readonly HeartbeatWatchedItem[] } | { readonly watchId: string; readonly failed: string };
 
 /** The owner's decision on an action the Assistant proposed. Only an approval lets it carry the action out. */
 export interface DecideActionMessage {
@@ -689,7 +726,14 @@ export type FromAssistant =
       readonly read?: TaskRead;
     }
   /** The heartbeat's outcome: the digest, if one was asked for, and anything urgent, which may be nothing. */
-  | { readonly type: "HeartbeatReported"; readonly heartbeatId: string; readonly digest?: string; readonly urgent: readonly string[] }
+  | {
+      readonly type: "HeartbeatReported";
+      readonly heartbeatId: string;
+      readonly digest?: string;
+      readonly urgent: readonly string[];
+      /** What each of the heartbeat's watches found (spec #262); none when it carried no watches. */
+      readonly watched?: readonly HeartbeatWatched[];
+    }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string }
   /** The Assistant would do something outside itself. It does nothing until the owner approves. */
   | { readonly type: "ActionProposed"; readonly taskId: string; readonly actionId: string; readonly action: OutboundAction }
@@ -967,8 +1011,28 @@ function parseCount({ countId, from, matching }: Record<string, unknown>): Count
   return { type: "CountUnreadMail", countId, ...(from !== undefined && { from }), ...(matching !== undefined && { matching }) };
 }
 
-function parseHeartbeat({ heartbeatId, at, digest, timeZone }: Record<string, unknown>): HeartbeatMessage | undefined {
+function parseHeartbeat({ heartbeatId, at, digest, timeZone, watches }: Record<string, unknown>): HeartbeatMessage | undefined {
   if (typeof heartbeatId !== "string" || heartbeatId === "" || typeof digest !== "boolean" || typeof timeZone !== "string") return undefined;
   if (typeof at !== "string" || Number.isNaN(Date.parse(at))) return undefined;
-  return { type: "Heartbeat", heartbeatId, at: new Date(at).toISOString(), digest, timeZone };
+  if (watches === undefined) return { type: "Heartbeat", heartbeatId, at: new Date(at).toISOString(), digest, timeZone };
+  if (!Array.isArray(watches) || watches.length > HEARTBEAT_WATCHES_MAX) return undefined;
+  const parsed = watches.map(parseHeartbeatWatch);
+  if (parsed.some((watch) => watch === undefined)) return undefined;
+  return { type: "Heartbeat", heartbeatId, at: new Date(at).toISOString(), digest, timeZone, watches: parsed as HeartbeatWatch[] };
+}
+
+/** One watch a heartbeat carries, checked strictly: its id and its source, nothing else. */
+function parseHeartbeatWatch(value: unknown): HeartbeatWatch | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { watchId, source } = value as Record<string, unknown>;
+  if (typeof watchId !== "string" || watchId === "" || watchId.length > 100 || typeof source !== "object" || source === null) return undefined;
+  const { kind, query, reason, repo, words } = source as Record<string, unknown>;
+  const text = (field: unknown) => typeof field === "string" && field.trim() !== "" && field.length <= HEARTBEAT_WATCH_QUERY_MAX;
+  if (kind === "mail" && text(query)) return { watchId, source: { kind, query: query as string } };
+  if (kind === "calendar" && text(words)) return { watchId, source: { kind, words: words as string } };
+  if (kind === "github" && typeof reason === "string" && /^[a-z_]{1,40}$/.test(reason)) {
+    if (repo === undefined) return { watchId, source: { kind, reason } };
+    if (typeof repo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { watchId, source: { kind, reason, repo } };
+  }
+  return undefined;
 }

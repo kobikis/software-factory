@@ -65,6 +65,11 @@ export { isTodoList, parseTodoLines, TODO_TEXT_LIMIT, TODOS_PER_ANSWER, todoWord
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
 export type * from "./tracked-values.ts";
+export type * from "./watches.ts";
+export { MAX_WATCHES, WATCH_FAILURES_TO_PAUSE, WATCH_FIRINGS_PER_DAY } from "./watches.ts";
+export type * from "./watch-rules.ts";
+export { describeWatchSource, describeWatchThen, GITHUB_WATCH_REASONS, parseWatchWords, WATCH_FORMS, WATCH_LIMITS, watchChatCommand } from "./watch-rules.ts";
+export { watchChangedText, watchesText, watchStatusText } from "./watch-view.ts";
 export type * from "./commands.ts";
 export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export {

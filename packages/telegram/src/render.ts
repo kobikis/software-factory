@@ -26,6 +26,13 @@ import {
   type OrderSuggestionItem,
   type ScheduleChange,
   type ScheduleItem,
+  type WatchItem,
+  type WatchChange,
+  type WatchView,
+  describeWatchSource,
+  describeWatchThen,
+  watchChangedText,
+  watchesText,
   type ScheduleView,
   scheduleLastResult,
   scheduleNextRun,
@@ -49,7 +56,7 @@ export const TELEGRAM_WORDS = {
   /** The same words for a wrong, expired or used code, so a guess learns nothing. */
   pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (General settings) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
   textOnly: "I read text, photos, files, audio and video only. Send your request as one of those.",
-  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. A reply to one of its answers, or a message within 30 minutes of the last one, continues that conversation; /new starts a fresh one. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. \"todo …\" adds a to-do and \"todos\" lists yours, with Done and Snooze buttons. \"remember …\" keeps a fact it gets with every question; \"facts\" lists them. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
+  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. A reply to one of its answers, or a message within 30 minutes of the last one, continues that conversation; /new starts a fresh one. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. To hear when something happens, send watch, where to look and then what to do, e.g. \"watch github review_requested owner/repo then tell me\"; \"watches\" lists yours. \"todo …\" adds a to-do and \"todos\" lists yours, with Done and Snooze buttons. \"remember …\" keeps a fact it gets with every question; \"facts\" lists them. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
   /** `/new`, or `new` alone: the owner's next message starts a fresh conversation. */
   newConversation: "New conversation: your next message starts fresh.",
   /** A button pressed by someone other than the owner. */
@@ -164,12 +171,20 @@ export function renderApprovalSettled(approval: AssistantApprovalView & { readon
   return `${lead}${[...detail].slice(0, Math.max(0, room)).join("")}${APPROVAL_DETAIL_CUT}${link}`;
 }
 
-type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem;
+type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem | WatchItem;
 
-/** What the Assistant proposes, or a schedule the owner asked for, as the owner reads it above the buttons. */
+/** What the Assistant proposes, or a schedule or watch the owner asked for, as the owner reads it above the buttons. */
 export function renderProposal(item: ProposalItem): string {
   if (item.kind === "Schedule") {
     return [`Schedule this? ${scheduleWhen(item)}`, `Each run asks the Assistant: ${item.text}`, "It never runs before you approve."].join("\n");
+  }
+  if (item.kind === "Watch") {
+    return [
+      `Watch this? ${item.name}`,
+      `Looks at ${describeWatchSource(item.source)}`,
+      `Then: ${describeWatchThen(item.then)}`,
+      "It's never checked before you approve, and its first check only records what's already there.",
+    ].join("\n");
   }
   if (item.kind === "AssistantAction" && item.action.github !== undefined) {
     // Field by field, the text whole and as it would be posted: plain text, so none of it is read as formatting (ADR-0015).
@@ -259,6 +274,23 @@ export function renderScheduleChanged(change: ScheduleChange, schedule: Schedule
 
 export function renderScheduleChangeRefusal(name: string, error: string): string {
   return `Couldn't change schedule #${name}: ${error}`;
+}
+
+/** `watches`: every watch, as plain text (spec #262). */
+export function renderWatches(watches: readonly WatchView[]): string {
+  return watchesText(watches);
+}
+
+export function renderWatchChanged(change: WatchChange, watch: WatchView): string {
+  return watchChangedText(change, watch);
+}
+
+export function renderWatchChangeRefusal(name: string, error: string): string {
+  return `Couldn't change watch #${name}: ${error}`;
+}
+
+export function renderWatchRefusal(error: string): string {
+  return `Couldn't make that watch: ${error}`;
 }
 
 export function renderScheduleRefusal(error: string): string {

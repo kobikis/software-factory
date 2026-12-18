@@ -13,6 +13,7 @@ import {
   isSettledApproval,
   rejectionComment,
   scheduleWords,
+  watchChatCommand,
   isTodoList,
   todoWords,
   type TodoChange,
@@ -53,6 +54,10 @@ import {
   renderScheduleChangeRefusal,
   renderScheduleRefusal,
   renderSchedules,
+  renderWatchChanged,
+  renderWatchChangeRefusal,
+  renderWatchRefusal,
+  renderWatches,
   REWRITE_ACTION,
   RESOLVE_CONFLICT_ACTION,
   rewriteModal,
@@ -260,6 +265,11 @@ const SLACK_FILES_MAX_BYTES = 25 * 1024 * 1024;
 /** `claim 482913`: the one-time code the Slack card shows, to claim the factory. */
 const CLAIM = /^\s*claim\s+#?(\d{4,12})\s*$/i;
 
+/** Slack's links (`<mailto:a@b.com|a@b.com>`, `<https://…|label>`, `<https://…>`) as the owner typed them. */
+function slackLinksAsTyped(text: string): string {
+  return text.replace(/<(?:mailto:)?([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<((?:https?|mailto):[^<>|]+)>/g, (_, link: string) => link.replace(/^mailto:/, ""));
+}
+
 /** What someone tried: asking the Assistant, changing the factory, or a read-only question. */
 type Attempt = keyof typeof OWNER_ONLY_REPLIES;
 
@@ -448,6 +458,9 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       case "ScheduleSkipped":
       // A run's tracked values reach Slack as the Tracked lines under its answer.
       case "ScheduleTracked":
+      // A watch's approval reaches Slack as an Inbox item, its firings as Assistant notices or Tasks.
+      case "WatchCreated":
+      case "WatchChanged":
       // Forgetting and pausing are answered where the owner asked.
       case "AssistantMemoryChanged":
         // Cap pauses reach Slack as Inbox items; the rest is for the UI's live views.
@@ -464,9 +477,9 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     return owner()?.trim() || factoryChannel;
   }
 
-  /** An item the Assistant raised: an action, an Order suggestion or a schedule to approve. */
+  /** An item the Assistant raised: an action, an Order suggestion, or a schedule or watch to approve. */
   function isAssistantItem(item: InboxItem): boolean {
-    return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule";
+    return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule" || item.kind === "Watch";
   }
 
   /**
@@ -478,13 +491,15 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   function taskPlace(task: AssistantTaskView): { readonly channel: string; readonly threadTs?: string } | undefined {
     // A run of a schedule made on the Assistant page with Send to Slack DM: a new message in the owner's DM.
     if (!task.slackThread) return task.sendTo === "slack" ? { channel: assistantChannel() } : undefined;
-    if (task.scheduleId !== undefined && task.slackThread.channel.startsWith("D")) return { channel: task.slackThread.channel };
+    // A watch's Task (spec #262) too: each firing is news of its own.
+    if ((task.scheduleId !== undefined || task.watchId !== undefined) && task.slackThread.channel.startsWith("D")) return { channel: task.slackThread.channel };
     return task.slackThread;
   }
 
   /** Where an item goes: the Slack place of the Assistant Task it came from, or the thread of the schedule it approves, when asked in Slack. */
   function assistantThread(item: InboxItem) {
     if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
+    if (item.kind === "Watch") return foreman.watches().find((watch) => watch.id === item.watchId)?.slackThread;
     if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
     const task = foreman.assistantTasks().find((candidate) => candidate.id === item.taskId);
     return task && taskPlace(task);
@@ -800,6 +815,38 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   }
 
   /**
+   * `watches`, `watch pause|resume|delete <n>`, or `watch <source> … then …`
+   * (spec #262; it waits for the owner's approval in the Inbox), from a
+   * mention or a DM; replies go to `where`. False when the text is none of
+   * them. Watches are the owner's: anyone else is refused, listing included.
+   */
+  async function onWatchCommand(text: string, where: { readonly channel: string; readonly threadTs: string }, userId: string | undefined): Promise<boolean> {
+    // Slack links an email address or a URL the owner typed: the watch takes the words they typed.
+    const command = watchChatCommand(slackLinksAsTyped(text));
+    // "watch … repo:owner/name" is an Order (a watch app, say), not a watch.
+    if (command === undefined || (command.kind === "create" && TARGET_REPO.test(text))) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    if (command.kind === "list") {
+      await slack.postMessage({ ...where, text: renderWatches(foreman.watches()) });
+      return true;
+    }
+    if (command.kind === "change") {
+      const before = foreman.watches().find((watch) => watch.number === Number(command.watchId));
+      const result = await foreman.execute({ type: "ChangeWatch", watchId: command.watchId, change: command.change, from: "slack" });
+      const after = foreman.watches().find((watch) => watch.number === Number(command.watchId)) ?? before;
+      await slack.postMessage({
+        ...where,
+        text: result.ok && after ? renderWatchChanged(command.change, after) : renderWatchChangeRefusal(command.watchId, result.ok ? "" : result.error),
+      });
+      return true;
+    }
+    // The owner's own words, from Slack: the Foreman holds the watch for their approval in the Inbox.
+    const result = await foreman.execute({ type: "WatchFromChat", words: command.words, from: "slack", slackThread: where });
+    if (!result.ok) await slack.postMessage({ ...where, text: renderWatchRefusal(result.error) });
+    return true;
+  }
+
+  /**
    * `todo <text>` adds a to-do in the owner's words, with no model; `todos`
    * lists the open ones with Done and Snooze buttons (spec #263). From a
    * mention or a DM; replies go to `where`, but a list asked for in a channel
@@ -873,6 +920,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         return;
       }
       if (await onScheduleCommand(text.replace(ASK, ""), where, event.user)) return;
+      if (await onWatchCommand(text.replace(ASK, ""), where, event.user)) return;
       if (await onTodoCommand(text.replace(ASK, ""), false, where, event.user)) return;
       if (ASK.test(text) || parseChatNote(text, "Slack", now()) !== undefined) {
         if (await fromOwner(event.user, "assistant", where)) await toAssistant(text.replace(ASK, "").trim(), event.files ?? [], where);
@@ -938,6 +986,9 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       if (direct && files.length === 0 && (await onFactCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
       if (direct && (await onSkillsCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
+        return;
+      }
+      if (direct && (await onWatchCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
       }
       if (direct && (await onTodoCommand(unescapeMrkdwn(said), true, { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) {

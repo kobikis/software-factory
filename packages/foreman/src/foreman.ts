@@ -5,6 +5,7 @@ import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbe
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createTodos, type TodoView } from "./todos.ts";
+import { createWatches, type WatchView } from "./watches.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
@@ -30,6 +31,8 @@ import type {
   ScheduleFromChat,
   ChangeSchedule,
   DeleteTrackedSeries,
+  WatchFromChat,
+  ChangeWatch,
   AddTodo,
   ChangeTodo,
   StartOrder,
@@ -405,6 +408,8 @@ export interface Foreman {
   todos(): readonly TodoView[];
   /** Today in the owner's time zone, as `YYYY-MM-DD`: which to-dos are snoozed or overdue. */
   todayForTodos(): string;
+  /** The owner's watches (spec #262), in the order they were made, each with its last firing and error. */
+  watches(): readonly WatchView[];
   /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
   assistantGitHub(): AssistantGitHubState | undefined;
   /**
@@ -717,6 +722,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       assistantNotices: assistantNotices.all(),
       schedules: schedules.snapshot(),
       todos: todos.snapshot(),
+      watches: watches.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
         // `<order id>#<ticket id>`; a Ticket of another repo's id has a # of its own.
@@ -1034,9 +1040,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   });
 
   const assistantNotices = createAssistantNotices({ now, emit });
+  const watches = createWatches({
+    ...context,
+    timeZone: options.timeZone ?? "UTC",
+    // Called inside the Foreman's queue; the Task's text is the owner's instruction and the item's id, never read as a command.
+    startTask: (request) => assistantTasks.startWatched(request),
+    notify: (text) => assistantNotices.post("Watch", text),
+  });
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest, digestTodos: () => todos.digestSection() },
+      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest, digestTodos: () => todos.digestSection(), watchChecks: () => watches.checks(), watched: (findings) => watches.checked(findings) },
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
@@ -2311,6 +2324,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
     todos.restore(checkpoint.todos);
+    watches.restore(checkpoint.watches);
     await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
@@ -2876,6 +2890,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),
     RunFailed: (item, command) => resolveRunFailed(item, command),
     Schedule: (item, command) => schedules.resolve(item, command),
+    Watch: (item, command) => watches.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
@@ -3207,6 +3222,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.change(command as ChangeSchedule);
           case "DeleteTrackedSeries":
             return schedules.deleteTracked(command as DeleteTrackedSeries);
+          case "WatchFromChat":
+            return watches.fromChat(command as WatchFromChat);
+          case "ChangeWatch":
+            return watches.change(command as ChangeWatch);
           case "AddTodo":
             if (!isSurface((command as AddTodo).from)) return { ok: false, error: "A to-do must say which Surface it came from." };
             return todos.add(command as AddTodo);
@@ -3293,6 +3312,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     todayForTodos() {
       return todos.today();
+    },
+    watches() {
+      return watches.all();
     },
     connections() {
       return connections.all();
