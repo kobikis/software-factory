@@ -45,8 +45,9 @@ export const TRACKED_LIMITS = {
   series: 20,
 } as const;
 
-const BLOCK = /<tracked\b([^>]*)>([\s\S]*?)<\/tracked>/g;
-const ATTRIBUTE = /\s+([a-z]+)="([^"]*)"/gy;
+// In any case, as the zone leaves it out of memory (answer-blocks.ts).
+const BLOCK = /<tracked\b([^>]*)>([\s\S]*?)<\/tracked>/gi;
+const ATTRIBUTE = /\s+([a-z]+)="([^"]*)"/giy;
 const NUMBER = /^-?\d+(?:\.\d+)?$/;
 // Control and line-breaking characters, bidi overrides, and anything that could pass for markup. Twin: TRACKED_NOT_TEXT in the assistant package's protocol.ts.
 const NOT_TEXT = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069<>]/;
@@ -58,7 +59,8 @@ function attributes(raw: string): { name: string; unit?: string } | undefined {
   ATTRIBUTE.lastIndex = 0;
   let at = 0;
   for (let match = ATTRIBUTE.exec(raw); match !== null; match = ATTRIBUTE.exec(raw)) {
-    const [, key = "", value = ""] = match;
+    const [, written = "", value = ""] = match;
+    const key = written.toLowerCase();
     if ((key !== "name" && key !== "unit") || found.has(key)) return undefined;
     found.set(key, value);
     at = ATTRIBUTE.lastIndex;

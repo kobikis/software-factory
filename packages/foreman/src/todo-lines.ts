@@ -13,7 +13,7 @@ export interface TodoLine {
 /** Any `<todo …>…</todo>`: every one is taken out of the answer, read or not. */
 const TAG = /<todo\b([^>]*)>([\s\S]*?)<\/todo>/gi;
 /** The only attribute a to-do may have: a due date, exactly. */
-const ATTRIBUTES = /^\s*(?:due="(\d{4}-\d{2}-\d{2})"\s*)?$/;
+const ATTRIBUTES = /^\s*(?:due="(\d{4}-\d{2}-\d{2})"\s*)?$/i;
 /** Where a tag was, while the lines it leaves empty are found. */
 const CUT = "\u0000";
 

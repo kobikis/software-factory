@@ -28,7 +28,8 @@ export interface RememberProposalView {
   readonly factNumber?: number;
 }
 
-const REMEMBER_BLOCK = /<remember>([\s\S]*?)<\/remember>/g;
+// In any case, as the zone leaves it out of memory (answer-blocks.ts).
+const REMEMBER_BLOCK = /<remember>([\s\S]*?)<\/remember>/gi;
 
 /** A fact's words as the zone keeps them: whitespace folded to single spaces, trimmed. */
 export function factText(text: string): string {
