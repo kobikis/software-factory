@@ -52,4 +52,9 @@ test("a scheduled run's tracked value shows under its answer and as a chart on i
   await row.getByRole("button", { name: `Delete the tracked value ${name}…` }).click();
   await row.getByRole("group", { name: `Delete the tracked value ${name}?` }).getByRole("button", { name: "Delete", exact: true }).click();
   await expect(row.getByTestId("tracked-chart")).toHaveCount(0);
+
+  // The one-off schedule is Finished; it goes too, so the side column stays short for other tests.
+  await row.getByRole("button", { name: /^Delete schedule/ }).click();
+  await row.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(row).toHaveCount(0);
 });

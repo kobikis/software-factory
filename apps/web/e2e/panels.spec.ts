@@ -25,7 +25,8 @@ async function drag(page: Page, handle: Locator, dx: number): Promise<void> {
   const box = await handle.boundingBox();
   if (!box) throw new Error("handle not on screen");
   const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
+  // Near its top: a tall side column (schedules, charts, notices) runs past the window, and the mouse only reaches what's in view.
+  const y = box.y + Math.min(box.height / 2, 100);
   await page.mouse.move(x, y);
   await page.mouse.down();
   await page.mouse.move(x + dx / 2, y, { steps: 4 });
