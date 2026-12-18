@@ -331,7 +331,7 @@ export type WatchChange = "pause" | "resume" | "delete";
 export interface AddTodo {
   readonly type: "AddTodo";
   readonly text: string;
-  /** `YYYY-MM-DD`. */
+  /** `YYYY-MM-DD`, or the owner's day words ("friday", "tomorrow", "next week", "25 dec"), read as a day in their time zone (#270). */
   readonly due?: string;
   readonly from: Surface;
 }

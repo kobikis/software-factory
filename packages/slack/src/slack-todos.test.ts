@@ -77,6 +77,15 @@ describe("the owner's to-dos in Slack", () => {
     expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: "Added to-do #1: Buy milk &amp; eggs (due 2026-12-05)" })]);
   });
 
+  it("reads a day word at the end as when it's due, in the owner's time zone (#270)", async () => {
+    const { slack, commands } = await setup();
+
+    await slack.receive(directMessage("todo renew the passport next week"));
+
+    expect(commands).toEqual([{ type: "AddTodo", text: "renew the passport", due: "next week", from: "slack" }]);
+    expect(slack.messages()).toEqual([expect.objectContaining({ channel: "DOWNER", text: "Added to-do #1: renew the passport (due 2026-12-07)" })]);
+  });
+
   it("adds one from a mention, rather than starting an Order", async () => {
     const { slack, commands } = await setup();
     const payload = mention(slack.botUserId, "todo Renew the passport");

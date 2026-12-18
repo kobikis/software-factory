@@ -89,3 +89,16 @@ test("`todo …` in the Assistant chat adds a to-do without asking the Assistant
   await form.getByRole("button", { name: "Add to-do" }).click();
   await expect(form.getByRole("alert")).toContainText("That's already on your to-do list");
 });
+
+test("`todo … friday` in the Assistant chat reads the day word as when it's due (#270)", async ({ page }) => {
+  const text = `Call the bank ${randomUUID()}`;
+  await openTab(page, "Chat");
+
+  await page.getByLabel("Ask the Assistant").fill(`todo ${text} Friday`);
+  await page.getByRole("button", { name: "Ask" }).click();
+
+  const added = page.getByRole("status").filter({ hasText: `Added to-do #` });
+  await expect(added).toContainText(new RegExp(`: ${text} \\(due \\d{4}-\\d{2}-\\d{2}\\)`));
+  await page.getByRole("tab", { name: "To-dos" }).click();
+  await expect(todoRow(page, "Open to-dos", text)).toContainText("due");
+});

@@ -58,17 +58,82 @@ export function parseTodoLines(answer: string): { readonly answer: string; reado
   return { answer: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim(), todos };
 }
 
+/** Days of the week by `getUTCDay()`, each with the short names the owner may use. */
+const WEEKDAY_WORDS: readonly (readonly string[])[] = [
+  ["sunday", "sun"],
+  ["monday", "mon"],
+  ["tuesday", "tue", "tues"],
+  ["wednesday", "wed"],
+  ["thursday", "thu", "thur", "thurs"],
+  ["friday", "fri"],
+  ["saturday", "sat"],
+];
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"] as const;
+const WEEKDAY = WEEKDAY_WORDS.flat().join("|");
+const MONTH = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+const DAY_OF_MONTH = "(\\d{1,2})(?:st|nd|rd|th)?";
+/** A day and month, either way round: "25 dec", "dec 25th". */
+const DAY_AND_MONTH = new RegExp(`^(?:${DAY_OF_MONTH}\\s+(${MONTH})|(${MONTH})\\s+${DAY_OF_MONTH})$`, "i");
+/**
+ * The day words a `todo` may end with, after at least one other word: today,
+ * tomorrow, a weekday or next week (each optionally after "on", "by" or
+ * "due"), or "due" and a date ("2026-12-25", "25 dec", "dec 25").
+ */
+const TRAILING_DAY = new RegExp(
+  `^(.*?\\S)\\s+(?:(?:(?:on|by|due)\\s+)?(today|tomorrow|${WEEKDAY}|next\\s+week)|due\\s+(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:${MONTH})|(?:${MONTH})\\s+\\d{1,2}(?:st|nd|rd|th)?))\\s*\\.?$`,
+  "is",
+);
+const DAY_MS = 24 * 3_600_000;
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * The day that a to-do's day words name, from `today` (`YYYY-MM-DD` in the
+ * owner's time zone), as `YYYY-MM-DD` (#270): "today", "tomorrow", a weekday
+ * ("friday", "fri": the next one after today, so today's own is a week on),
+ * "next week" (the Monday after today, as Snooze means it), a day and month
+ * ("25 dec", "dec 25": this year's, or next year's once it has passed) or a
+ * date. Undefined for anything else, or a date that isn't a calendar day.
+ */
+export function dueDay(words: string, today: string): string | undefined {
+  const said = words.replace(/\s+/g, " ").trim().toLowerCase();
+  if (isCalendarDate(said)) return said;
+  if (said === "today") return today;
+  if (said === "tomorrow") return addDays(today, 1);
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+  if (said === "next week") return addDays(today, ((8 - weekday) % 7) || 7);
+  const named = WEEKDAY_WORDS.findIndex((names) => names.includes(said));
+  if (named >= 0) return addDays(today, ((named - weekday + 7) % 7) || 7);
+  const date = DAY_AND_MONTH.exec(said);
+  if (date === null) return undefined;
+  const month = MONTHS.findIndex((name) => (date[2] ?? date[3])!.startsWith(name)) + 1;
+  const day = Number(date[1] ?? date[4]);
+  const on = (year: number) => `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const thisYear = on(Number(today.slice(0, 4)));
+  const due = thisYear >= today ? thisYear : on(Number(today.slice(0, 4)) + 1);
+  return isCalendarDate(due) ? due : undefined;
+}
+
 /**
  * The owner's `todo <text>` in chat (any Surface): the words after `todo`,
- * with a trailing `due YYYY-MM-DD` taken as the due date. Undefined when the
- * message isn't one. `todos` (the list) isn't one.
+ * with day words at the end taken as when it's due (#270): "today",
+ * "tomorrow", a weekday, "next week" (each may follow "on", "by" or "due"),
+ * or "due" and a date ("due 2026-12-25", "due 25 dec"). Only when a word is
+ * left before them, so `todo friday` is the to-do "friday". `due` is those
+ * words, lower case, for the Foreman to read as a day in the owner's time
+ * zone (`dueDay`). Undefined when the message isn't one. `todos` (the list) isn't one.
  */
 export function todoWords(message: string): { readonly text: string; readonly due?: string } | undefined {
   const match = /^\s*\/?todo(?:@\w+)?(?:[\s:,-]+([\s\S]*))?$/i.exec(message);
   if (match === null) return undefined;
   const words = (match[1] ?? "").trim();
-  const due = /^(.*?)\s+due\s+(\d{4}-\d{2}-\d{2})$/is.exec(words);
-  return due === null ? { text: words } : { text: due[1]!.trim(), due: due[2]! };
+  const when = TRAILING_DAY.exec(words);
+  // "todo by friday" leaves no words of its own before the day.
+  if (when === null || /^(?:on|by|due)$/i.test(when[1]!)) return { text: words };
+  const due = (when[2] ?? when[3]!).replace(/\s+/g, " ").replace(/(\d)(?:st|nd|rd|th)\b/i, "$1").toLowerCase();
+  return { text: when[1]!.trim(), due };
 }
 
 /** The owner's `todos` (or `/todos`, `todo list`): list the open to-dos. */
