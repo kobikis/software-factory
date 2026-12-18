@@ -28,7 +28,7 @@ import type {
  * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
- * pauses, Claude's account refusing the work, the merge Gate, the Assistant's actions and Order suggestions, and a
+ * pauses, Claude's account refusing the work, the merge Gate, the Assistant's actions, Order suggestions and proposed Skills, and a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel, a schedule asked for in chat,
  * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, and a sandbox image
@@ -52,6 +52,7 @@ export type InboxItem =
   | MergeGateItem
   | AssistantActionItem
   | OrderSuggestionItem
+  | AssistantSkillItem
   | CreateRepoItem
   | DeliveryRefusedItem
   | PostMergeChecksItem
@@ -82,6 +83,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   MergeGate: "Merge Gate",
   AssistantAction: "Assistant action",
   OrderSuggestion: "Order suggestion",
+  AssistantSkill: "Proposed Assistant Skill",
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
   PostMergeChecks: "Checks after merge",
@@ -518,6 +520,24 @@ export interface OrderSuggestionItem extends InboxItemBase {
 }
 
 /**
+ * A Skill the Assistant drafted (spec #266, #264), from an answer the owner
+ * said to save as a Skill or a schedule's request: the whole SKILL.md, as
+ * the factory checked it. Approving adds it to Assistant skills, enabled;
+ * rejecting drops it. Nothing reaches the Skill Library without the approval.
+ */
+export interface AssistantSkillItem extends InboxItemBase {
+  readonly kind: "AssistantSkill";
+  /** The Assistant Task that drafted it. */
+  readonly taskId: string;
+  readonly name: string;
+  readonly description: string;
+  /** The whole SKILL.md, as the model wrote it and the factory checked it: shown as text, never Markdown. */
+  readonly skill: string;
+  /** Set when a schedule's suggestion asked for it: approving then offers to switch that schedule to the Skill. */
+  readonly scheduleId?: string;
+}
+
+/**
  * A new Order's GitHub Target Repo doesn't exist. The factory asks before
  * creating it, so a typo doesn't make a stray repo. Approving (Create) makes
  * it private, with a README on main and the request as its description, and
@@ -759,6 +779,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   ClaudeAccount: { approve: "Resume", reject: "Stop" },
   AssistantAction: { approve: "Approve", reject: "Reject" },
   OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
+  AssistantSkill: { approve: "Approve", reject: "Reject" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   PostMergeChecks: { approve: "Go on", reject: "Stop" },
@@ -798,6 +819,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   MergeGate: "mergeGate",
   AssistantAction: "choose",
   OrderSuggestion: "suggestion",
+  AssistantSkill: "choose",
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   PostMergeChecks: "choose",
@@ -828,6 +850,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
   AssistantAction: "Approve it, or reject it.",
   OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
+  AssistantSkill: "Approve adds it to Assistant skills, enabled, so later Tasks can use it; Reject drops it. Nothing reaches the Skill Library unless you approve.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
   PostMergeChecks:
@@ -1069,6 +1092,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
   AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
   OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
+  AssistantSkill: { Approved: "Added to Assistant skills", Rejected: "Rejected" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   PostMergeChecks: { Approved: "Went on", Rejected: "Stopped" },

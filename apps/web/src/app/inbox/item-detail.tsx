@@ -367,6 +367,17 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           <Para>No Order starts unless you approve. Only the request and the Target Repo below reach the factory.</Para>
         </div>
       );
+    case "AssistantSkill":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para>
+            The Assistant drafted the Skill <code className="font-mono text-sm">{item.name}</code>: {item.description}
+          </Para>
+          {/* The model's file, whole and as text: exactly what Approve saves (spec #264). */}
+          <TextCard testId="proposed-skill">{item.skill}</TextCard>
+          <Para>Approve adds it to Assistant skills, enabled. Nothing reaches the Skill Library unless you approve.</Para>
+        </div>
+      );
     case "CreateRepo":
       return (
         <Para>

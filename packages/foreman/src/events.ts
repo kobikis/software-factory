@@ -47,6 +47,7 @@ export type ForemanEvent =
   | AssistantTaskFailed
   | AssistantApprovalChanged
   | AssistantRememberDecided
+  | AssistantSkillOfferChanged
   | AssistantNoticePosted
   | ConnectionChanged
   | AssistantGitHubReported
@@ -277,6 +278,15 @@ export interface AssistantApprovalChanged extends AssistantTaskEvent {
 export interface AssistantRememberDecided extends AssistantTaskEvent {
   readonly type: "AssistantRememberDecided";
   readonly proposalId: string;
+}
+
+/**
+ * A Task's Skill offer (spec #266, #264) appeared after its answer (Switch
+ * the schedule to the Skill?, once the Skill is added) or was decided; or a
+ * factory line was added under a drafting Task's answer. `task.skillOffer` holds it.
+ */
+export interface AssistantSkillOfferChanged extends AssistantTaskEvent {
+  readonly type: "AssistantSkillOfferChanged";
 }
 
 interface AssistantTaskEvent {

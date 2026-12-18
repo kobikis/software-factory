@@ -32,6 +32,8 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   ForgetAllAssistantMemory: { done: "The Assistant forgot everything", doing: "forget everything" },
   PauseAssistantMemory: { done: "Memory changed", doing: "change the memory switch" },
   DecideRememberProposal: { done: "Decided", doing: "decide on the fact" },
+  SaveAsSkill: { done: "Drafting a Skill: it waits for your approval in the Inbox", doing: "save it as a Skill" },
+  DecideSkillOffer: { done: "Decided", doing: "decide that" },
   AddMcpConnection: { done: "MCP connection added", doing: "add the MCP connection" },
   EditMcpConnection: { done: "MCP connection saved", doing: "save the MCP connection" },
   RemoveMcpConnection: { done: "MCP connection removed", doing: "remove the MCP connection" },

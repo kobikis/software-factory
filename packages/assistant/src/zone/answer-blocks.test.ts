@@ -7,6 +7,10 @@ describe("withoutAnswerBlocks", () => {
     expect(withoutAnswerBlocks("Call her back <todo>Call Dana</todo>today.")).toBe("Call her back today.");
   });
 
+  it("takes a drafted Skill's <skill> block out too (spec #264)", () => {
+    expect(withoutAnswerBlocks("A Skill for fares.\n<skill>\n---\nname: a\n---\nDo it.\n</skill>")).toBe("A Skill for fares.");
+  });
+
   it("leaves an answer without any as it is", () => {
     expect(withoutAnswerBlocks("  Just an answer.\n")).toBe("  Just an answer.\n");
   });

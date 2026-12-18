@@ -22,6 +22,24 @@ export {
   takeRememberProposals,
   type RememberProposalView,
 } from "./assistant-facts.ts";
+export {
+  asksForSkill,
+  checkSkillDraft,
+  parseSaveAsSkill,
+  SAVE_AS_SKILL,
+  skillAddedLine,
+  skillDraftedLine,
+  skillDraftPrompt,
+  skillDraftRefusedLine,
+  SKILL_DRAFT_LEAD,
+  SKILL_DRAFT_LIMITS,
+  SKILL_OFFER_BUTTONS,
+  skillOfferLine,
+  SKILL_SUGGESTION_RUNS,
+  takeSkillDraft,
+  useSkillText,
+} from "./skill-drafts.ts";
+export type * from "./skill-drafts.ts";
 export { factCommandReply, parseFactCommand, type AskFacts, type FactCommand } from "./chat-facts.ts";
 export { CHAT_NOTE_TITLE_MAX_LENGTH, parseChatNote } from "./chat-notes.ts";
 export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";

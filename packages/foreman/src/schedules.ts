@@ -27,8 +27,8 @@ export type ScheduleSendTo = "slack" | "telegram";
 
 const SEND_TO: readonly ScheduleSendTo[] = ["slack", "telegram"];
 
-/** What changed a schedule, as ScheduleChanged says. A rejected or deleted schedule is gone. */
-export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted";
+/** What changed a schedule, as ScheduleChanged says. A rejected or deleted schedule is gone; a switched one asks for a Skill now (spec #264). */
+export type ScheduleChangeKind = "approved" | "rejected" | "paused" | "resumed" | "deleted" | "switched";
 
 /** A schedule's latest run: it started a Task, or its skip check found nothing. */
 export interface ScheduleRunView {
@@ -353,6 +353,18 @@ export function createSchedules(host: SchedulesHost) {
       arm(approved);
       await changed(approved, "approved");
       return { ok: true };
+    },
+    /**
+     * The owner switched the schedule to a Skill they approved (spec #264):
+     * its text becomes theirs again, a short one asking for that Skill. One
+     * waiting for approval, or a one-off that ran, isn't switched.
+     */
+    async switchText(scheduleId: string, text: string): Promise<CommandResult<ChangeSchedule>> {
+      const schedule = schedules.get(scheduleId);
+      if (!schedule) return { ok: false, error: "That schedule is gone." };
+      if (schedule.status === "Waiting") return { ok: false, error: "That schedule waits for your approval in the Inbox." };
+      if (schedule.status === "Finished") return { ok: false, error: "That schedule was a one-off, and it has run." };
+      return changed(save({ ...schedule, text }), "switched");
     },
     /** Tasks may start again (a drain was cancelled): each Active schedule's timer is set again, so a run that waited starts now. */
     resume(): void {

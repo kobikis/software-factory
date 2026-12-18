@@ -20,6 +20,7 @@ import { sendCommand } from "../send-command";
 import { askAssistant } from "./assistant-request";
 import { taskActivityHref, taskAnchor } from "./assistant-tab";
 import { AssistantTaskProgress } from "./assistant-task-progress";
+import { SaveAsSkill, SkillOffer } from "./assistant-skill-offer";
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
@@ -247,7 +248,7 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status), task.skillOffer?.status ?? "", task.factoryLines?.length ?? ""].join(":"),
     )
     .join("|");
 }
@@ -337,6 +338,8 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
             ))}
           </ul>
         )}
+        {task.skillOffer && <SkillOffer taskId={task.id} offer={task.skillOffer} />}
+        <SaveAsSkill task={task} />
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.approvals.map((approval) => (

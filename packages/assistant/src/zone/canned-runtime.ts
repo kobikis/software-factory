@@ -104,6 +104,38 @@ const SHOW_FACTS = /^\s*show my facts\s*$/i;
  */
 const PROPOSE_REMEMBERING = /^\s*propose remembering\s*:\s*([\s\S]+)$/i;
 
+/**
+ * The factory's request to draft a Skill (spec #264, the foreman's skill-drafts.ts): the canned Assistant
+ * answers with one `<skill>` block, named as asked or from the request's words.
+ */
+const DRAFT_SKILL = /^Draft an Assistant Skill \(a SKILL\.md\)/;
+
+/** A drafted SKILL.md, as the canned Assistant writes one from the factory's drafting request. */
+function cannedSkillDraft(prompt: string): string {
+  const named = /^Name it exactly: (\S+)$/m.exec(prompt)?.[1];
+  let request = "";
+  try {
+    request = String(JSON.parse(/^Request: (".*")$/m.exec(prompt)?.[1] ?? '""'));
+  } catch {
+    request = "";
+  }
+  const words = request.replace(/\s+/g, " ").trim();
+  const name = named ?? (words.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").split("-").slice(0, 6).join("-").slice(0, 64) || "canned-skill");
+  return [
+    "A Skill drafted by the canned Assistant.",
+    "<skill>",
+    "---",
+    `name: ${name}`,
+    `description: Answers "${words}" the way an earlier answer did.`,
+    "---",
+    `# ${name}`,
+    "",
+    `When the owner asks: ${words}`,
+    "Answer the way the earlier answer did, with what is true now.",
+    "</skill>",
+  ].join("\n");
+}
+
 /** One recalled note: its title, its text, and each attachment's name (with its kind and caption). */
 function noteText({ title, body, attachments }: RecalledNote): string {
   const files = attachments.map(({ name, kind, caption }) => `${name} (${caption === "" ? kind : `${kind}, ${caption}`})`);
@@ -256,6 +288,7 @@ export class CannedResearchRuntime implements AssistantRuntime {
 
   async #answer(text: string, lookups: Lookups | undefined): Promise<string> {
     if (LOOK_UP_NOTIFICATIONS.test(text)) return this.#listNotifications(lookups?.githubNotifications);
+    if (DRAFT_SKILL.test(text)) return cannedSkillDraft(text);
     if (SHOW_FACTS.test(text)) return factsPrompt(lookups?.facts) || "You have no facts.";
     const remembering = PROPOSE_REMEMBERING.exec(text);
     if (remembering) {

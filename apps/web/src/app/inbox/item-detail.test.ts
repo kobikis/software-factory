@@ -152,6 +152,20 @@ const SAMPLES: Readonly<
     // The rewrite's Target Repo fields can take more repos, for a multi-repo Order.
     controls: ["Add a Target Repo", "Start Order", "Dismiss…"],
   },
+  AssistantSkill: {
+    item: {
+      id: "i21",
+      openedAt: base.openedAt,
+      kind: "AssistantSkill",
+      title: "Proposed Assistant Skill: flight-check",
+      taskId: "t3",
+      name: "flight-check",
+      description: "Checks TLV–BKK fares for June.",
+      skill: "---\nname: flight-check\ndescription: Checks TLV–BKK fares for June.\n---\nList the **three** cheapest.\n",
+    },
+    shows: ["flight-check", "Checks TLV–BKK fares for June.", "List the **three** cheapest.", "Nothing reaches the Skill Library unless you approve"],
+    controls: ["Approve", "Reject…"],
+  },
   CreateRepo: {
     item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },
     shows: ["kobikis/new", "a private repo"],

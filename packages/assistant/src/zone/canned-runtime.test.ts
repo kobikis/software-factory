@@ -134,3 +134,36 @@ describe("the canned Assistant, asked for action items (spec #263)", () => {
     );
   });
 });
+
+describe("the canned Assistant, asked to draft a Skill (spec #264)", () => {
+  const prompt = (name?: string) =>
+    [
+      "Draft an Assistant Skill (a SKILL.md) from the request and the answer below, so the same request can be answered the same way again.",
+      "Write the whole file inside one <skill> block.",
+      ...(name === undefined ? [] : [`Name it exactly: ${name}`]),
+      'Request: "Check TLV–BKK fares\\nfor June, please!"',
+      'Answer: "Cheapest: $612."',
+    ].join("\n");
+
+  it("writes one <skill> block, named from the request", async () => {
+    expect(await ask(prompt())).toBe(
+      [
+        "A Skill drafted by the canned Assistant.",
+        "<skill>",
+        "---",
+        "name: check-tlv-bkk-fares-for-june",
+        'description: Answers "Check TLV–BKK fares for June, please!" the way an earlier answer did.',
+        "---",
+        "# check-tlv-bkk-fares-for-june",
+        "",
+        "When the owner asks: Check TLV–BKK fares for June, please!",
+        "Answer the way the earlier answer did, with what is true now.",
+        "</skill>",
+      ].join("\n"),
+    );
+  });
+
+  it("uses the name the owner gave", async () => {
+    expect(await ask(prompt("fare-watch"))).toContain("name: fare-watch\n");
+  });
+});

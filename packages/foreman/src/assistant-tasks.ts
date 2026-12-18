@@ -12,6 +12,7 @@ import type { AssistantPort, AssistantReport, Cost } from "./ports/index.ts";
 import type { AssistantChecklistItem, AssistantTaskMcpConnection } from "./ports/assistant.ts";
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
+import type { SkillDraftView, SkillOfferView } from "./skill-drafts.ts";
 import { errorText } from "./text.ts";
 
 export type AssistantTaskStatus = "Working" | "Done" | "Failed";
@@ -84,6 +85,14 @@ export interface AssistantTaskView {
    * Missing when it proposed none.
    */
   readonly rememberProposals?: readonly RememberProposalView[];
+  /**
+   * Set on a Task that drafts a Skill (spec #264): what it drafts from. Its
+   * request to the Assistant is the factory's drafting prompt; `text` keeps
+   * the owner's words (`save as skill …`).
+   */
+  readonly skillDraft?: SkillDraftView;
+  /** A question under the answer with two buttons: a schedule's Draft it / No, or Switch / Keep it once its Skill is added. */
+  readonly skillOffer?: SkillOfferView;
 }
 
 /** One step of a Task's work: when the factory heard of it, and what it was, in one line. */
@@ -148,6 +157,17 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
    * (spec #263): the answer without them, and the factory line saying how many.
    */
   takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
+  /**
+   * Proposed Skills (spec #264), first of all on an answer: a drafting
+   * Task's draft taken out (and proposed in the Inbox, or refused) with the
+   * factory line saying which, and a schedule's suggestion on its 5th good
+   * run. `skillsUsed` are the Skills the Task loaded.
+   */
+  takeSkill?(
+    task: AssistantTaskView,
+    answer: string,
+    skillsUsed: readonly SkillVersion[] | undefined,
+  ): Promise<{ readonly answer: string; readonly line?: string; readonly skillOffer?: SkillOfferView }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -178,7 +198,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     return task;
   }
 
-  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals">, stoppedLooking = false) {
+  async function end(
+    task: AssistantTaskView,
+    change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals" | "skillOffer">,
+    stoppedLooking = false,
+  ) {
     progressedAt.delete(task.id);
     givenConnections.delete(task.id);
     const changed = { ...task, ...change, endedAt: host.now() };
@@ -215,13 +239,24 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       }
       case "Answered": {
         if (task.status !== "Working") return;
+        const used = skillsUsedOf(task, report.skillsUsed);
+        // A drafted Skill comes out first, whole, before any other block is read in it (spec #264).
+        const skill = (await host.takeSkill?.(task, typeof report.result === "string" ? report.result : "", used.skillsUsed)) ?? { answer: report.result };
         // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
-        const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        const taken = (await host.takeTodos?.(task, skill.answer)) ?? { answer: skill.answer };
         // The facts it proposes are the owner's to keep or not: out of the answer, into proposals.
         const { result, proposals } = takeRememberProposals(typeof taken.answer === "string" ? taken.answer : "");
+        const lines = [skill.line, taken.line].filter((line): line is string => line !== undefined);
         await end(
-          taken.line === undefined ? task : withFactoryLine(task, taken.line),
-          { status: "Done", result, ...rememberProposalsOf(proposals), ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
+          lines.reduce(withFactoryLine, task),
+          {
+            status: "Done",
+            result,
+            ...rememberProposalsOf(proposals),
+            ...used,
+            ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
+            ...(skill.skillOffer !== undefined && { skillOffer: skill.skillOffer }),
+          },
           report.stoppedLooking === true,
         );
         return;
@@ -242,7 +277,13 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Hands the Assistant a checked Task, with its Skills (read already, or read
    * now), and tells every Surface. Returns the Task's id.
    */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatAttachment[] = []): Promise<string> {
+  async function begin(
+    fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late" | "skillDraft">,
+    read?: TaskSkillsRead,
+    files: readonly ChatAttachment[] = [],
+    prompt?: string,
+    withMcp = true,
+  ): Promise<string> {
     const skills = read ?? (await readSkills());
     const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
     const names = files.length > 0 ? { attachments: files.map(({ name }) => name) } : {};
@@ -252,11 +293,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
       return task.id;
     }
-    const mcp = host.mcpTools();
+    const mcp = withMcp ? host.mcpTools() : [];
     givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }) },
+        { taskId: task.id, text: prompt ?? task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }) },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {
@@ -357,6 +398,20 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         scheduleId: request.scheduleId,
         ...(request.late && { late: true as const }),
       });
+    },
+    /**
+     * A Task that drafts a Skill (spec #264): it shows the owner's words,
+     * and asks the Assistant `prompt`, the factory's drafting request. It
+     * gets no Skills (it writes one) and no MCP connection: its request carries an
+     * earlier answer, which may hold what a Task read in private (ADR-0017), and it needs no tool.
+     */
+    startSkillDraft(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo"> & { readonly skillDraft: SkillDraftView }, prompt: string): Promise<string> {
+      return begin(fields, [], [], prompt, false);
+    },
+    /** Saves a Task's newer view (its offer, a factory line) and tells every Surface. */
+    async changeTask(task: AssistantTaskView): Promise<void> {
+      save(task);
+      await host.emit({ type: "AssistantSkillOfferChanged", at: host.now(), task });
     },
     /** Every Assistant Task, oldest first. */
     tasks(): readonly AssistantTaskView[] {

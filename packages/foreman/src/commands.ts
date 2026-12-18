@@ -34,6 +34,8 @@ export type ForemanCommand =
   | ForgetAllAssistantMemory
   | PauseAssistantMemory
   | DecideRememberProposal
+  | SaveAsSkill
+  | DecideSkillOffer
   | ClearAssistantActivity
   | RebuildSandboxImage
   | McpConnectionCommand
@@ -187,6 +189,30 @@ export interface DecideRememberProposal {
   /** `r1`, `r2`: which of the Task's proposals. */
   readonly proposalId: string;
   readonly remember: boolean;
+  readonly from: Surface;
+}
+
+/**
+ * `save as skill [name]` under an answer, or Save as skill on the web chat
+ * (spec #266, #264): a Task drafts a SKILL.md from that Task's request and
+ * answer, which then waits in the Inbox as a Proposed Assistant Skill.
+ */
+export interface SaveAsSkill {
+  readonly type: "SaveAsSkill";
+  /** The Task whose answer to save. */
+  readonly taskId: string;
+  /** The name the owner gave, kebab-case; the draft must carry it. */
+  readonly name?: string;
+  readonly from: Surface;
+  /** Set when asked in Slack: the thread the drafting Task answers in. */
+  readonly slackThread?: SlackThread;
+}
+
+/** The owner's yes or no on a Task's offer: a schedule's Draft it / No, or Switch / Keep it once its Skill is added. */
+export interface DecideSkillOffer {
+  readonly type: "DecideSkillOffer";
+  readonly taskId: string;
+  readonly accept: boolean;
   readonly from: Surface;
 }
 
@@ -476,6 +502,10 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
               ? { readonly ok: true; readonly forgotten: number; readonly paused: boolean }
               : C extends DecideRememberProposal
                 ? { readonly ok: true; readonly factNumber?: number }
+              : C extends SaveAsSkill
+                ? { readonly ok: true; readonly taskId: string }
+              : C extends DecideSkillOffer
+                ? { readonly ok: true; readonly taskId?: string }
               : C extends ClearAssistantActivity
                 ? { readonly ok: true; readonly removed: number }
                 : C extends McpConnectionCommand

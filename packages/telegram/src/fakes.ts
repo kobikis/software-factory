@@ -123,6 +123,20 @@ export class FakeTelegram implements TelegramBotApi {
     });
   }
 
+  /** A user replies (Telegram's reply_to) to the bot's message `messageId` in their private chat. Returns the update's id. */
+  reply(from: FakeSender, text: string, messageId: number): number {
+    this.#chats.add(from.id);
+    return this.#push({
+      message: {
+        message_id: this.#nextMessage++,
+        from: { is_bot: false, first_name: from.first_name ?? "Someone", ...from },
+        chat: { id: from.id, type: "private" },
+        text,
+        reply_to_message: { message_id: messageId },
+      },
+    });
+  }
+
   /**
    * A user sends a file, captioned if given, in their private chat. A photo
    * comes in three sizes, smallest first, the largest being `bytes`. Returns the update's id.
