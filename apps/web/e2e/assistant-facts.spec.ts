@@ -28,6 +28,9 @@ test("the owner writes facts on Assistant settings and in the chat, every Task g
     const section = page.getByRole("region", { name: "Facts" });
     await expect(section).toContainText(PRIVACY);
     await expect(section).toContainText("No facts yet.");
+    // Nothing remembered and no facts: nothing to forget. One fact, even with no memories, is something.
+    const forgetEverything = page.getByRole("button", { name: "Forget everything…" });
+    await expect(forgetEverything).toBeDisabled();
 
     for (const fact of ["My manager is Dana", "Answer in Hebrew", "Prices in ILS too"]) {
       await section.getByLabel("New fact").fill(fact);
@@ -35,6 +38,7 @@ test("the owner writes facts on Assistant settings and in the chat, every Task g
       await expect(facts(page).filter({ hasText: fact })).toHaveCount(1);
     }
     await expect(section.getByLabel("New fact")).toHaveValue("");
+    await expect(forgetEverything).toBeEnabled();
     await section.getByRole("button", { name: "Move fact 3 up" }).click();
     await expect(facts(page)).toHaveText([/My manager is Dana/, /Prices in ILS too/, /Answer in Hebrew/]);
     await section.getByRole("button", { name: "Edit fact 1" }).click();
@@ -78,12 +82,13 @@ test("the owner writes facts on Assistant settings and in the chat, every Task g
     await expect(facts(page)).toHaveText([/My manager is Dana Levi/, /Answer in Hebrew/, /The cabin is in Metula/, /Kids are Noa and Ido/]);
 
     // Forget everything forgets the facts too.
-    await page.getByRole("button", { name: "Forget everything…" }).click();
+    await forgetEverything.click();
     const dialog = page.getByRole("dialog", { name: "Forget everything?" });
     await dialog.getByLabel("Type forget to confirm").fill("forget");
     await dialog.getByRole("button", { name: "Forget everything", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole("region", { name: "Facts" })).toContainText("No facts yet.");
+    await expect(forgetEverything).toBeDisabled();
   } finally {
     factory.stop();
   }

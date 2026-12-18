@@ -70,7 +70,7 @@ describe("facts on Telegram", () => {
 
     await ports.assistant.answer(asked.taskId, "In Metula.<remember>The cabin is in Metula</remember><remember>Prices in ILS too</remember>");
 
-    await vi.waitFor(() => expect(toOwner()).toEqual(["Asked the Assistant. It's working on it.", "Assistant: In Metula.", "Remember this? The cabin is in Metula", "Remember this? Prices in ILS too"]));
+    await vi.waitFor(() => expect(toOwner()).toEqual(["Done in 0s", "Assistant: In Metula.", "Remember this? The cabin is in Metula", "Remember this? Prices in ILS too"]));
     const [, , first, second] = telegram.messages(OWNER.id);
     expect(first!.buttons).toEqual([
       [

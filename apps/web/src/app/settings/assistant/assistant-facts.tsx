@@ -18,9 +18,10 @@ type Loaded = { readonly facts: readonly AssistantFact[] } | { readonly error: s
  * Memory's Facts (spec #266, #260): the short list of facts and standing
  * instructions the owner writes, sent with every Task, in their order. Add,
  * edit, delete and reorder; read from the Assistant's zone when shown, and
- * kept nowhere else.
+ * kept nowhere else. `onCount` hears how many there are whenever that is
+ * known, so Forget everything… can tell there is something to forget.
  */
-export function AssistantFacts() {
+export function AssistantFacts({ onCount }: { readonly onCount?: (count: number) => void } = {}) {
   const [loaded, setLoaded] = useState<Loaded>(undefined);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +55,10 @@ export function AssistantFacts() {
   }
 
   const facts = loaded && "facts" in loaded ? loaded.facts : undefined;
+  const count = facts?.length;
+  useEffect(() => {
+    if (count !== undefined) onCount?.(count);
+  }, [count, onCount]);
   return (
     <section aria-labelledby="facts-heading" className="flex min-w-0 flex-col gap-3 rounded-xl border border-border-subtle bg-card px-3.5 py-3">
       <div className="flex flex-col gap-0.5">

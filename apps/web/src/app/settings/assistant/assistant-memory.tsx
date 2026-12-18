@@ -49,6 +49,8 @@ export function AssistantMemory() {
   const reload = useCallback(() => setReloads((count) => count + 1), []);
   // Forget everything forgets the facts too: they are read again after it.
   const [forgotEverything, setForgotEverything] = useState(0);
+  // How many facts there are: Forget everything… forgets them too, so it is there to press while there are any.
+  const [factCount, setFactCount] = useState(0);
   // A Task that ends may have made a memory.
   const ended = assistantTasks.filter((task) => task.status !== "Working").length;
 
@@ -84,14 +86,14 @@ export function AssistantMemory() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <AssistantFacts key={forgotEverything} />
+      <AssistantFacts key={forgotEverything} onCount={setFactCount} />
       <PauseSwitch paused={page?.paused} onChange={(paused) => change({ type: "PauseAssistantMemory", paused, from: "ui" })} />
       <form role="search" aria-label="Search memory" className="flex items-end gap-2" onSubmit={(event: FormEvent) => (event.preventDefault(), setSearch(typed.trim()))}>
         <Label className="flex-1">
           Search memory
           <Input type="search" value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Words in a request or an answer" />
         </Label>
-        <ForgetEverything disabled={page !== undefined && page.total === 0 && search === ""} onConfirm={() => change({ type: "ForgetAllAssistantMemory", from: "ui" }).finally(() => setForgotEverything((count) => count + 1))} />
+        <ForgetEverything disabled={page !== undefined && page.total === 0 && search === "" && factCount === 0} onConfirm={() => change({ type: "ForgetAllAssistantMemory", from: "ui" }).finally(() => setForgotEverything((count) => count + 1))} />
       </form>
       {loaded === undefined ? (
         <p role="status" className="m-0 text-sm text-muted-foreground">

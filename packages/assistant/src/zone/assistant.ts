@@ -14,11 +14,12 @@ import {
   type NoteRequestMessage,
   type StartTaskMessage,
   type TaskCost,
+  type TaskProgress,
 } from "../protocol.ts";
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
-import type { AssistantFacts } from "./facts.ts";
+import { withoutRememberBlocks, type AssistantFacts } from "./facts.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
@@ -381,8 +382,13 @@ export function createAssistant({
       const readExternal = () => {
         external = true;
       };
+      // Whether the Task made its lookups and a further call was refused (task-steps.ts).
+      // Set from the runtime's callback, so TypeScript can't see it change.
+      let stoppedLooking = false as boolean;
       // The Task's Skills the model loaded, each once, in the order it first did.
       const skillsUsed = new Set<string>();
+      // The MCP connections whose On tools were refused after a private read, each once.
+      const skipped = new Set<string>();
       const proposals = mcpProposals(task);
       let files: Awaited<ReturnType<typeof holdChatAttachments>>;
       try {
@@ -401,7 +407,12 @@ export function createAssistant({
           ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
-          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose }),
+          ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose, skippedMcp: (connection: string) => void skipped.add(connection) }),
+          // What it is doing as it works: names and arguments only, never what it found.
+          progressed: (progress: TaskProgress) => send({ type: "Progressed", taskId: task.taskId, ...progress }),
+          stoppedLooking: () => {
+            stoppedLooking = true;
+          },
           facts: await factsForTask(),
         };
         const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
@@ -417,13 +428,19 @@ export function createAssistant({
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...outcome, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
+          // A fact it proposed isn't remembered with the answer: only the owner's Remember keeps it, as a fact.
+          const remembered = "result" in outcome ? { result: withoutRememberBlocks(outcome.result) } : outcome;
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...remembered, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {
         // The owner still gets the answer.
         console.error("The Assistant could not write its memory", error);
       }
-      const used = skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {};
+      const used = {
+        ...(skillsUsed.size > 0 ? { skillsUsed: [...skillsUsed] } : {}),
+        ...(skipped.size > 0 ? { skippedConnections: [...skipped] } : {}),
+        ...(stoppedLooking ? { stoppedLooking: true as const } : {}),
+      };
       send(
         "result" in outcome
           ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
+import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskProgress, TaskSkills } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -84,6 +84,20 @@ export interface Lookups {
    * rules (`factsPrompt`). Not a private read (ADR-0017).
    */
   readonly facts?: readonly string[] | undefined;
+  /**
+   * Tells the Task what it is doing as it works (task-steps.ts): each tool
+   * call as a step, by its name and arguments, never its result, or the
+   * checklist the model keeps (TodoWrite). A runtime calls it as it goes.
+   */
+  readonly progressed?: ((progress: TaskProgress) => void) | undefined;
+  /** Tells the Task it made TASK_LOOKUP_CAP lookups and its next call was refused. A runtime calls it at most once. */
+  readonly stoppedLooking?: (() => void) | undefined;
+  /**
+   * Tells the Task that a call to one of this MCP connection's On tools was
+   * refused because the Task had read private data (private-reads.ts): the
+   * factory adds a line under the answer saying it was skipped (#257).
+   */
+  readonly skippedMcp?: ((connection: string) => void) | undefined;
 }
 
 /**

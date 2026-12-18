@@ -142,6 +142,8 @@ export {
 } from "./slack-app.ts";
 export { assistantReachSummary } from "./assistant-connectors.ts";
 export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { assistantChecklistCount, assistantTaskStatusLine, assistantTaskStepsSummary, taskDurationText } from "./assistant-task-progress.ts";
+export { assistantTaskFactoryLines } from "./assistant-factory-lines.ts";
 export { isGitHubLink } from "./github-actions.ts";
 export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
@@ -254,6 +256,8 @@ export {
   MCP_TOOL_SWITCH_LABELS,
   MCP_TOOL_SWITCH_VALUES,
   mcpOAuthText,
+  mcpSameOperatorNote,
+  mcpSkippedText,
   mcpTokenHeaderText,
   mcpToolInputs,
   type McpToolInput,

@@ -2,7 +2,7 @@
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
 import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView } from "@software-factory/foreman";
-import { isGitHubLink, ORIGIN_NAMES, parseFactCommand, REMEMBER_BUTTONS, rememberProposalLine, scheduleWords } from "@software-factory/foreman/client";
+import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, parseFactCommand, REMEMBER_BUTTONS, rememberProposalLine, scheduleWords } from "@software-factory/foreman/client";
 import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -19,6 +19,7 @@ import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { askAssistant } from "./assistant-request";
 import { taskActivityHref } from "./assistant-tab";
+import { AssistantTaskProgress } from "./assistant-task-progress";
 
 /**
  * The Assistant chat: every Assistant Task, from either Surface, oldest first,
@@ -219,7 +220,7 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status)].join(":"),
     )
     .join("|");
 }
@@ -280,12 +281,20 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </>
         }
       >
+        <AssistantTaskProgress task={task} />
         {task.result !== undefined && <Markdown source={task.result} renderLink={webLink} compact className="text-sm leading-relaxed" testId="assistant-answer" />}
         {task.failure !== undefined && (
           <div role="status" className="flex items-start gap-1.5 text-sm text-failed">
             <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
             <Markdown source={`Couldn't do that: ${task.failure}`} renderLink={webLink} compact />
           </div>
+        )}
+        {task.skippedConnections && task.skippedConnections.length > 0 && (
+          <ul aria-label="Skipped MCP connections" className="m-0 flex list-none flex-col gap-1 p-0 text-xs leading-relaxed text-muted-foreground italic">
+            {task.skippedConnections.map((connection) => (
+              <li key={connection}>{mcpSkippedText(connection)}</li>
+            ))}
+          </ul>
         )}
         {task.factoryLines?.map((line, index) => (
           // The factory's own lines under the answer (assistant-factory-lines.ts): text, never Markdown.

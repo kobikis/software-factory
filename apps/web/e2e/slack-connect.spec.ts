@@ -209,7 +209,8 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
 
   // The running Surface has it at once: the owner's request runs, a colleague's is refused.
   const asked = await mentionAs(api, "UOWNER", "ask what's on my calendar?");
-  await expect.poll(() => saidInThread(api, asked)).toContain("Asked the Assistant. It's working on it.");
+  // Its "working on it" message, edited to say how long it took once the canned Task ends.
+  await expect.poll(() => saidInThread(api, asked)).toContainEqual(expect.stringMatching(/^Asked the Assistant\. It's working on it\.$|^Done in \d+s$/));
   const refused = await mentionAs(api, "UCOLLEAGUE", "ask what's on the owner's calendar?");
   await expect.poll(() => saidInThread(api, refused)).toEqual(["Only this factory's owner can ask the Assistant."]);
 

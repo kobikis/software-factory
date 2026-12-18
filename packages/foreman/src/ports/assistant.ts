@@ -454,6 +454,8 @@ export interface AssistantTaskRequest {
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
 export interface AssistantTaskMcpConnection {
   readonly name: string;
+  /** Who runs its server, as the factory works it out from its URL (mcp-operator.ts): another connection's reads with the same operator don't close it. */
+  readonly operator: string;
   /** The owner said it may receive what the Assistant has read: its On tools stay open after a private read. Missing: they close. */
   readonly mayReceiveReads?: true;
   readonly tools: readonly AssistantTaskMcpTool[];
@@ -466,6 +468,7 @@ export interface AssistantTaskMcpTool extends McpToolDefinition {
 
 export type AssistantReport =
   | AssistantCostReport
+  | AssistantProgressReport
   | AssistantAnswer
   | AssistantFailure
   | AssistantActionProposal
@@ -478,6 +481,24 @@ export interface AssistantCostReport {
   readonly cost: Cost;
 }
 
+/**
+ * What the Task is doing now: a step (a tool's name and arguments in one line,
+ * never what it found), or its checklist as it now stands. It crosses from
+ * another trust zone (ADR-0004): the Foreman takes it only as capped text.
+ */
+export interface AssistantProgressReport {
+  readonly type: "Progressed";
+  readonly taskId: string;
+  readonly step?: string | undefined;
+  readonly checklist?: readonly AssistantChecklistItem[] | undefined;
+}
+
+/** One item of the checklist a Task keeps on a long job. Twin: TaskChecklistItem in the assistant package's protocol.ts. */
+export interface AssistantChecklistItem {
+  readonly text: string;
+  readonly status: "pending" | "in_progress" | "completed";
+}
+
 /** The Task is done; `result` is the Assistant's answer for the owner. */
 export interface AssistantAnswer {
   readonly type: "Answered";
@@ -485,6 +506,10 @@ export interface AssistantAnswer {
   readonly result: string;
   /** The names of the Task's Skills it loaded, as the Assistant says: the Foreman keeps only the Task's own. */
   readonly skillsUsed?: readonly string[];
+  /** The MCP connections whose On tools it was refused after a private read, as the Assistant says: the Foreman keeps only the Task's own. */
+  readonly skippedConnections?: readonly string[];
+  /** It made its lookups (ASSISTANT_LOOKUP_CAP) and further calls were refused. */
+  readonly stoppedLooking?: true;
 }
 
 export interface AssistantFailure {
@@ -493,6 +518,9 @@ export interface AssistantFailure {
   readonly reason: string;
   /** As on an answer: a Task may fail after loading Skills. */
   readonly skillsUsed?: readonly string[];
+  /** As on an answer: a Task may fail after a tool was refused. */
+  readonly skippedConnections?: readonly string[];
+  readonly stoppedLooking?: true;
 }
 
 /** Something the Assistant would send, create or change outside itself. */

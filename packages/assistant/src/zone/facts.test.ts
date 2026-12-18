@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { FACT_MAX_LENGTH, FACTS_MAX, type AssistantFact, type FromAssistant } from "../protocol.ts";
 import { createAssistant } from "./assistant.ts";
 import { CannedResearchRuntime } from "./canned-runtime.ts";
-import { FileAssistantFacts } from "./facts.ts";
+import { FileAssistantFacts, withoutRememberBlocks } from "./facts.ts";
 import { InMemoryAssistantMemory } from "./memory.ts";
 
 /** A zone keeping its facts in a fresh data folder, on the canned runtime. */
@@ -119,5 +119,12 @@ describe("the owner's facts, across the zone's boundary", () => {
     const { ask } = zone();
     expect(await ask({ type: "MoveFact", factId: "f", to: -1 })).toMatchObject({ type: "RequestNotUnderstood", requestType: "MoveFact" });
     expect(await ask({ type: "AddFact", text: 5 })).toMatchObject({ type: "RequestNotUnderstood" });
+  });
+});
+
+describe("withoutRememberBlocks", () => {
+  it("takes every <remember> block out of an answer, and leaves one without any as it is", () => {
+    expect(withoutRememberBlocks("Noted.\n<remember>a</remember>\n<remember>b\nc</remember>\n")).toBe("Noted.");
+    expect(withoutRememberBlocks("  Just an answer.\n")).toBe("  Just an answer.\n");
   });
 });

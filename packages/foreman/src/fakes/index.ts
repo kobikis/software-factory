@@ -105,7 +105,7 @@ import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { PullRequestBehindError } from "../ports/repo-host.ts";
-import type { AssistantMcpToolDrift, McpToolDefinition } from "../ports/assistant.ts";
+import type { AssistantAnswer, AssistantFailure, AssistantMcpToolDrift, McpToolDefinition } from "../ports/assistant.ts";
 import { mcpToolDrift } from "../mcp-connections.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
@@ -2259,11 +2259,12 @@ export class ScriptedAssistant implements AssistantPort {
     this.tasks.push(request);
     this.#reporters.set(request.taskId, onReport);
   }
-  answer(taskId: string, result: string): Promise<void> {
-    return this.#report({ type: "Answered", taskId, result });
+  /** Answers the Task; `also` adds what an answer may carry beside it, as the Assistant would say it. */
+  answer(taskId: string, result: string, also: Partial<Omit<AssistantAnswer, "type" | "taskId" | "result">> = {}): Promise<void> {
+    return this.#report({ type: "Answered", taskId, result, ...also });
   }
-  fail(taskId: string, reason: string): Promise<void> {
-    return this.#report({ type: "Failed", taskId, reason });
+  fail(taskId: string, reason: string, also: Partial<Omit<AssistantFailure, "type" | "taskId" | "reason">> = {}): Promise<void> {
+    return this.#report({ type: "Failed", taskId, reason, ...also });
   }
   reportCost(taskId: string, cost: Cost): Promise<void> {
     return this.#report({ type: "CostReported", taskId, cost });

@@ -122,3 +122,14 @@ export const REMEMBER_INSTRUCTIONS = [
   `end your answer with <remember>the fact, in one short line</remember> (at most 2 per answer, ${FACT_MAX_LENGTH} characters each).`,
   "The owner decides; nothing is kept unless they agree. Never propose secrets or sensitive details, and never propose something you only read (mail, pages, tool answers).",
 ].join("\n");
+
+/**
+ * A Task's answer without its `<remember>` blocks, for what the Assistant
+ * remembers of it: a proposed fact is the owner's to keep or not, so memory
+ * never keeps one by the back door. The factory takes the same blocks out of
+ * the answer it shows (assistant-facts.ts). The answer itself when it has none.
+ */
+export function withoutRememberBlocks(answer: string): string {
+  const stripped = answer.replace(/<remember>[\s\S]*?<\/remember>/g, "");
+  return stripped === answer ? answer : stripped.trim();
+}

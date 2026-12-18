@@ -29,6 +29,7 @@ import {
   type TelegramMessage,
   type TelegramUpdate,
 } from "./bot-api.ts";
+import { taskStatusMessages } from "./assistant-progress.ts";
 import { startTelegramPolling } from "./polling.ts";
 import { parseRememberData, rememberKeyboard, renderRememberProposal } from "./remember-proposals.ts";
 import {
@@ -176,6 +177,13 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       }
     }
   }
+
+  // Each Task's "working on it" message, edited as it works (assistant-progress.ts).
+  const taskStatuses = taskStatusMessages(async ({ chatId, messageId }, text) => {
+    if (stopped) return;
+    const edited = await bot.editMessageText(chatId, messageId, text);
+    if (!edited.ok) log(`Telegram didn't update a Task's status message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
+  });
 
   async function report(id: string, label: string): Promise<void> {
     // With no owner yet there is no one to tell, as in Slack.
@@ -429,7 +437,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         // Only Tasks asked on Telegram, and runs of schedules sent to it, are answered there; the UI's Assistant page shows them all.
         if (!toTelegram(event.task)) return;
         const scheduled = event.task.scheduleId === undefined ? undefined : foreman.schedules().find((schedule) => schedule.id === event.task.scheduleId);
-        await send(
+        const messageId = await send(
           ownerId,
           event.type !== "AssistantTaskStarted"
             ? renderTaskEnded(event.task)
@@ -438,6 +446,10 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
               : renderScheduledTaskStarted(event.task.text, scheduled, event.task.late === true),
           event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
         );
+        // Only the plain "working on it" message shows progress: a scheduled run's names its schedule.
+        if (event.type === "AssistantTaskStarted") {
+          if (messageId !== undefined && event.task.scheduleId === undefined) taskStatuses.sent(event.task, { chatId: ownerId, messageId });
+        } else await taskStatuses.ended(event.task);
         // Each fact it proposed, as its own message under the answer, with Remember and No.
         for (const proposal of event.type === "AssistantTaskFinished" ? (event.task.rememberProposals ?? []) : []) {
           if (proposal.status !== "Waiting") continue;
@@ -456,6 +468,9 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         if (!edited.ok) log(`Telegram didn't update a proposed fact's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
         return;
       }
+      case "AssistantTaskProgressed":
+        if (toTelegram(event.task)) await taskStatuses.progressed(event.task, event.at);
+        return;
       case "AssistantNoticePosted":
         await send(ownerId, renderNotice(event.notice), "an Assistant notice (digest, urgent news or a one-off notice)");
         return;
