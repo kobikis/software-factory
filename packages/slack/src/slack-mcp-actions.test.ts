@@ -114,6 +114,18 @@ describe("an Assistant Task whose On tool was closed after a private read, in Sl
     expect(richTexts(slack.messages().at(-1)!.blocks)[0]).toBe(`*Assistant:* Two meetings today.\n${SKIPPED}\n_Cost: $0.12 · 1.5k tokens_`);
   });
 
+  it("goes in its own block, before the Cost, after a table that ends the answer", async () => {
+    const { ports, slack, taskId } = await withGmail();
+    await ports.assistant.reportCost(taskId, { inputTokens: 1000, outputTokens: 500, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0.12 });
+
+    await ports.assistant.answer(taskId, "Today:\n\n| Time | Meeting |\n|---|---|\n| 10:00 | Design review |", { skippedConnections: ["gmail"] });
+
+    await vi.waitFor(() => expect(slack.messages().at(-1)!.text).toContain(SKIPPED));
+    const blocks = slack.messages().at(-1)!.blocks!;
+    expect(blocks.map((block) => block.type)).toEqual(["rich_text", "table", "rich_text"]);
+    expect(richTexts(blocks)).toEqual(["*Assistant:* Today:", `${SKIPPED}\n_Cost: $0.12 · 1.5k tokens_`]);
+  });
+
   it("says so under a failure too", async () => {
     const { ports, slack, taskId } = await withGmail();
 
