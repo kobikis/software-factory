@@ -25,6 +25,7 @@ import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
 import { MCP_GATEWAY_DOWN, type McpCaller } from "./mcp-gateway.ts";
+import { privateReads } from "./private-reads.ts";
 import { MCP_READS_GATEWAY_DOWN, type McpReads } from "./mcp-reads.ts";
 import { createOutbox, noConnectorPerformer, type ActionPerformer } from "./outbound.ts";
 import type { AssistantRuntime, Lookups } from "./runtime.ts";
@@ -379,10 +380,12 @@ export function createAssistant({
         cost = latest;
         send({ type: "CostReported", taskId: task.taskId, cost: latest });
       };
-      let external = false;
+      // An answer of the conversation's that was written after reading untrusted content is in this Task's context too.
+      let external = task.earlier?.turns.some((turn) => turn.external === true) === true;
       const readExternal = () => {
         external = true;
       };
+      const privateBefore = task.earlier?.readPrivate === true ? { privateBefore: true as const } : {};
       // Whether the Task made its lookups and a further call was refused (task-steps.ts).
       // Set from the runtime's callback, so TypeScript can't see it change.
       let stoppedLooking = false as boolean;
@@ -402,10 +405,17 @@ export function createAssistant({
       // A refused file starts no research: the owner is told why, and can send it again.
       if ("refused" in files) return send({ type: "Failed", taskId: task.taskId, reason: files.refused });
       let outcome: { result: string } | { failure: string };
+      // Noting whether the Task reads the owner's private data, for its conversation's later turns (ADR-0017).
+      const reads = privateReads({
+        ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
+        ...privateBefore,
+      });
+      let remembered = false;
       try {
         // Watched by the access log, and marking the Task as having read external content when it reads GitHub, an MCP tool's answer or the web.
         const lookups = {
-          ...readingExternal(watched({ source: "task", sourceId: task.taskId }, { orderStatus: orderStatusFor(task.taskId) }), readExternal),
+          ...reads.lookups,
+          ...privateBefore,
           ...(task.skills !== undefined && task.skills.skills.length > 0 && { skills: task.skills, loadedSkill: (name: string) => void skillsUsed.add(name) }),
           // The pinned On and Ask tools of the owner's MCP connections, as the factory sent them with this Task.
           ...(task.mcp !== undefined && { mcpTools: task.mcp, proposeMcp: proposals.propose, skippedMcp: (connection: string) => void skipped.add(connection) }),
@@ -418,7 +428,7 @@ export function createAssistant({
           },
           facts: await factsForTask(),
         };
-        const research = await runtime.research(task.text, reportCost, lookups, files.attachments);
+        const research = await runtime.research(task.text, reportCost, lookups, files.attachments, task.earlier);
         outcome = { result: outbox.propose(task.taskId, research, proposals.calls) };
       } catch (error) {
         outcome = { failure: error instanceof Error ? error.message : String(error) };
@@ -431,9 +441,10 @@ export function createAssistant({
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
+          remembered = true;
           // Memory keeps the answer as the owner saw it: without the facts it proposed or its to-do lines, which the factory takes out.
-          const remembered = "result" in outcome ? { result: withoutAnswerBlocks(outcome.result) } : outcome;
-          await memory.remember({ taskId: task.taskId, text: task.text, at, ...remembered, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
+          const kept = "result" in outcome ? { result: withoutAnswerBlocks(outcome.result) } : outcome;
+          await memory.remember({ taskId: task.taskId, text: task.text, at, ...kept, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {
         // The owner still gets the answer.
@@ -444,10 +455,16 @@ export function createAssistant({
         ...(skipped.size > 0 ? { skippedConnections: [...skipped] } : {}),
         ...(stoppedLooking ? { stoppedLooking: true as const } : {}),
       };
+      const said = {
+        ...(reads.read() && { private: true as const }),
+        ...(external && { external: true as const }),
+        ...(!remembered && { unremembered: true as const }),
+      };
+      const read = Object.keys(said).length > 0 ? { read: said } : {};
       send(
         "result" in outcome
-          ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used }
-          : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used },
+          ? { type: "Answered", taskId: task.taskId, result: outcome.result, ...used, ...read }
+          : { type: "Failed", taskId: task.taskId, reason: outcome.failure, ...used, ...read },
       );
     },
   };

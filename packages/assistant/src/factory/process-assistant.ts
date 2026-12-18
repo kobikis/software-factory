@@ -481,6 +481,8 @@ export class ProcessAssistant implements AssistantPort {
       ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
       // A schedule's run: the values it tracks so far, even none (spec #261).
       ...(request.tracked !== undefined && { tracked: request.tracked }),
+      // The conversation's earlier turns: words the factory already showed the owner, never anything else of the factory's.
+      ...(request.earlier !== undefined && { earlier: request.earlier }),
     });
   }
 

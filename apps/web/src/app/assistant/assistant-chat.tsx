@@ -2,8 +2,19 @@
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
 import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView, TodoView } from "@software-factory/foreman";
-import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, parseFactCommand, REMEMBER_BUTTONS, rememberProposalLine, scheduleWords, todoWords } from "@software-factory/foreman/client";
-import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
+import {
+  ASSISTANT_QUEUED,
+  conversationSummaries,
+  isGitHubLink,
+  mcpSkippedText,
+  ORIGIN_NAMES,
+  parseFactCommand,
+  REMEMBER_BUTTONS,
+  rememberProposalLine,
+  scheduleWords,
+  todoWords,
+} from "@software-factory/foreman/client";
+import { CircleAlert, Clock, FileIcon, LoaderCircle, MessageSquarePlus, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Eyebrow } from "@/components/eyebrow";
@@ -19,14 +30,26 @@ import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { askAssistant } from "./assistant-request";
 import { taskActivityHref, taskAnchor } from "./assistant-tab";
+import { chatHref, chatTasks, conversationTitle } from "./assistant-conversations";
 import { AssistantTaskProgress } from "./assistant-task-progress";
 
 /**
- * The Assistant chat: every Assistant Task, from either Surface, oldest first,
- * and the box to ask a new one, pinned to the bottom. ↵ asks; ⇧↵ or Ctrl+↵ starts a new line, as in Slack.
+ * The Assistant chat, and the box to ask, pinned to the bottom. ↵ asks; ⇧↵ or
+ * Ctrl+↵ starts a new line, as in Slack. With a conversation open (`?chat=`),
+ * it shows that conversation and the box continues it; New chat closes it,
+ * and then the chat shows every Task, from every Surface, oldest first, and
+ * the box starts a new conversation. Past conversations are listed to reopen.
  */
-export function AssistantChat() {
-  const { assistantTasks, schedules, todos, status } = useForemanOrders();
+export function AssistantChat({ initialChat }: { initialChat?: string | undefined }) {
+  const { assistantTasks: everyTask, schedules, todos, status } = useForemanOrders();
+  const [open, setOpen] = useState<string | undefined>(initialChat);
+  const assistantTasks = chatTasks(everyTask, open);
+  /** Opens a conversation, or none (New chat); the address says which, so a reload keeps it. */
+  function openChat(next: string | undefined) {
+    setOpen(next);
+    setError(null);
+    window.history.replaceState(null, "", chatHref(next));
+  }
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   // The reply to a fact command (`remember …`, `facts`, `forget fact 3`), which starts no Task.
@@ -84,10 +107,21 @@ export function AssistantChat() {
     // `schedule every monday 8:00 …` is the owner asking for a schedule, which waits for their approval in the Inbox; the Assistant never sees it.
     const words = scheduleWords(text);
     const result = await sendCommand(
-      words === undefined ? { type: "StartAssistantTask", text, from: "ui", ...(files.length > 0 && { attachments: files.map(({ attachment }) => attachment) }) } : { type: "ScheduleFromChat", words, from: "ui" },
+      words === undefined
+        ? {
+            type: "StartAssistantTask",
+            text,
+            from: "ui",
+            ...(files.length > 0 && { attachments: files.map(({ attachment }) => attachment) }),
+            // The open conversation continues; with none open, this message starts one.
+            conversation: open === undefined ? "new" : { id: open },
+          }
+        : { type: "ScheduleFromChat", words, from: "ui" },
     );
     if (result.ok) {
       setText("");
+      // A new conversation is known by its first Task: it is the one open now.
+      if (words === undefined && open === undefined && "taskId" in result) openChat(result.taskId);
       if (words === undefined) {
         setFiles([]);
         setAnnouncement("");
@@ -129,17 +163,24 @@ export function AssistantChat() {
   return (
     <section aria-labelledby="assistant-tasks-heading" className="flex min-h-[calc(100dvh-160px)] min-w-0 flex-col">
       <header className="flex items-center justify-between gap-3 pb-2">
-        <Eyebrow id="assistant-tasks-heading">
-          Tasks
-        </Eyebrow>
-        <span className="text-xs text-muted-foreground" data-testid="assistant-status">
-          {status}
+        <Eyebrow id="assistant-tasks-heading">{open === undefined ? "Tasks" : "Conversation"}</Eyebrow>
+        <span className="flex items-center gap-3">
+          {open !== undefined && (
+            <Button type="button" variant="outline" size="sm" onClick={() => openChat(undefined)}>
+              <MessageSquarePlus aria-hidden />
+              New chat
+            </Button>
+          )}
+          <span className="text-xs text-muted-foreground" data-testid="assistant-status">
+            {status}
+          </span>
         </span>
       </header>
+      <PastConversations tasks={everyTask} open={open} onOpen={openChat} />
       <div className="flex-1">
         {assistantTasks.length === 0 ? (
           <p className="m-0 rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
-            No Assistant Tasks yet. Ask it something below, or mention it in Slack.
+            {open === undefined ? "No Assistant Tasks yet. Ask it something below, or mention it in Slack." : "Nothing in this conversation yet."}
           </p>
         ) : (
           <ol aria-label="Assistant Tasks" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
@@ -163,7 +204,11 @@ export function AssistantChat() {
           onChange={(e) => setText(e.target.value)}
           onKeyDown={submitOnEnter}
           rows={3}
-          placeholder="Ask the Assistant to look something up, or: schedule every monday 8:00 summarise my mail"
+          placeholder={
+            open === undefined
+              ? "Start a new conversation: ask the Assistant to look something up, or: schedule every monday 8:00 summarise my mail"
+              : "Continue this conversation: the Assistant sees its earlier turns"
+          }
           aria-describedby="assistant-ask-hint"
           className="resize-y"
         />
@@ -286,6 +331,15 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
         meta={
           <>
             <strong className="font-semibold text-foreground">Assistant</strong>
+            {task.status === "Queued" && (
+              <>
+                {" · "}
+                <span className="inline-flex items-center gap-1 align-middle text-muted-foreground">
+                  <Clock aria-hidden className="size-3" />
+                  {ASSISTANT_QUEUED}
+                </span>
+              </>
+            )}
             {task.status === "Working" && (
               <>
                 {" · "}
@@ -346,6 +400,42 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
         )}
       </Message>
     </li>
+  );
+}
+
+/**
+ * Past conversations, the latest active first, each named by its first
+ * message: opening one shows it in the chat, and the box continues it.
+ */
+function PastConversations({ tasks, open, onOpen }: { tasks: readonly AssistantTaskView[]; open: string | undefined; onOpen: (id: string) => void }) {
+  const conversations = conversationSummaries(tasks);
+  if (conversations.length === 0) return null;
+  return (
+    <details className="mb-3 rounded-xl border border-border-subtle bg-card px-3 py-2 text-sm">
+      <summary className="cursor-pointer text-muted-foreground">Past conversations ({conversations.length})</summary>
+      <ul aria-label="Past conversations" className="m-0 mt-2 flex max-h-72 list-none flex-col gap-0.5 overflow-y-auto p-0">
+        {conversations.map((conversation) => (
+          <li key={conversation.id}>
+            <button
+              type="button"
+              aria-current={conversation.id === open ? "true" : undefined}
+              onClick={() => onOpen(conversation.id)}
+              className={cn(
+                "flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left hover:bg-secondary",
+                conversation.id === open && "bg-secondary font-medium",
+              )}
+            >
+              <span className="min-w-0 flex-1 truncate">{conversationTitle(conversation.first)}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                via {ORIGIN_NAMES[conversation.first.from]}
+                {conversation.tasks > 1 && ` · ${conversation.tasks} messages`}
+                <time dateTime={conversation.latest.startedAt}> · {new Date(conversation.latest.startedAt).toLocaleString()}</time>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 

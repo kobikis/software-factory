@@ -1006,6 +1006,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     inbox: () => [...inbox.values()],
     // Called inside the Foreman's queue, while it resolves the owner's decision.
     startOrder: (command) => startOrder(command, "assistant"),
+    // A queued message doesn't start while the factory drains: no new Task does.
+    refusesNewTasks: () => (drain.draining() ? DRAIN_TASK_REFUSAL : undefined),
   });
 
   /**
@@ -1049,7 +1051,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ),
   );
   const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
-  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially });
+  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially, forgotten: (entryId) => assistantTasks.forgotten(entryId) });
   const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
   const finishChecks = createFinishChecks({ ...context, ports, ticketTracker });

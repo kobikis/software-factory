@@ -49,7 +49,9 @@ export const TELEGRAM_WORDS = {
   /** The same words for a wrong, expired or used code, so a guess learns nothing. */
   pairRefused: `That pairing code didn't work. Make a new one on the factory's Telegram card (General settings) and send it within ${TELEGRAM_PAIRING_MINUTES} minutes.`,
   textOnly: "I read text, photos, files, audio and video only. Send your request as one of those.",
-  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. \"todo …\" adds a to-do and \"todos\" lists yours, with Done and Snooze buttons. \"remember …\" keeps a fact it gets with every question; \"facts\" lists them. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
+  help: "Send me a message and the Assistant works on it; its answer comes here. So do its morning digest, urgent news and anything it wants your approval for. A reply to one of its answers, or a message within 30 minutes of the last one, continues that conversation; /new starts a fresh one. To have it do something later or regularly, send schedule and when, e.g. \"schedule every day at 9 check the price of …\"; \"schedules\" lists yours. \"todo …\" adds a to-do and \"todos\" lists yours, with Done and Snooze buttons. \"remember …\" keeps a fact it gets with every question; \"facts\" lists them. \"skills\" lists the Skill Library, which changes only in the factory UI. The factory's Orders and Gates stay in its UI and Slack.",
+  /** `/new`, or `new` alone: the owner's next message starts a fresh conversation. */
+  newConversation: "New conversation: your next message starts fresh.",
   /** A button pressed by someone other than the owner. */
   ownerOnlyButton: "Only this factory's owner can decide that.",
 } as const;

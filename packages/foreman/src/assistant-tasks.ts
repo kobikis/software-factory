@@ -14,8 +14,11 @@ import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { TrackedSeries } from "./tracked-values.ts";
 import { errorText } from "./text.ts";
+import { conversationBusy, conversationOf, earlierTurns, pickConversation } from "./assistant-conversations.ts";
+import type { AssistantTaskRead } from "./ports/assistant.ts";
 
-export type AssistantTaskStatus = "Working" | "Done" | "Failed";
+/** Queued: the owner wrote while a Task of the same conversation was at work; it starts once that one is answered. */
+export type AssistantTaskStatus = "Queued" | "Working" | "Done" | "Failed";
 
 /** What every Surface sees of an Assistant Task. Plain JSON so it can cross the wire. */
 export interface AssistantTaskView {
@@ -57,6 +60,20 @@ export interface AssistantTaskView {
    * started with, in the order it first loaded them. Missing when it loaded none.
    */
   readonly skillsUsed?: readonly SkillVersion[];
+  /**
+   * The conversation the Task belongs to (assistant-conversations.ts): the id
+   * of its first Task. Missing on a Task from before conversations, which is
+   * one on its own.
+   */
+  readonly conversationId?: string;
+  /** The Assistant said the Task read the owner's private data: later turns of its conversation start as having read it (ADR-0017). */
+  readonly readPrivate?: true;
+  /** The Assistant said the Task read untrusted content: later turns get its answer fenced as untrusted. */
+  readonly external?: true;
+  /** The Assistant didn't remember the Task (memory was paused): it is carried only while its conversation is in use. */
+  readonly unremembered?: true;
+  /** The owner made the Assistant forget it: it leaves its conversation's context too. */
+  readonly forgotten?: true;
   /**
    * The MCP connections whose On tools the Assistant was refused in this
    * Task because it had read private data (ADR-0017, #257), each once: every
@@ -109,6 +126,16 @@ function skillsUsedOf(task: AssistantTaskView, named: unknown): Pick<AssistantTa
   return used.length > 0 ? { skillsUsed: used } : {};
 }
 
+/** What the Assistant said the Task read, as the Task keeps it: only `true` counts. */
+function readOf(read: AssistantTaskRead | undefined): Pick<AssistantTaskView, "readPrivate" | "external" | "unremembered"> {
+  if (typeof read !== "object" || read === null) return {};
+  return {
+    ...(read.private === true && { readPrivate: true as const }),
+    ...(read.external === true && { external: true as const }),
+    ...(read.unremembered === true && { unremembered: true as const }),
+  };
+}
+
 /**
  * The connections the Assistant says it was refused after a private read.
  * What it says crosses from another trust zone, so only names of the
@@ -146,6 +173,8 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
   serially(task: () => Promise<void>): Promise<void>;
+  /** Why a queued message can't start now (the factory is draining), or undefined when it can. */
+  refusesNewTasks?(): string | undefined;
   /**
    * Takes the tracked values out of a scheduled run's answer and keeps them
    * on its schedule (spec #261): the answer without them, and the factory's
@@ -176,6 +205,8 @@ function isSlackThread(value: unknown): value is SlackThread {
  */
 export function createAssistantTasks(host: AssistantTasksHost) {
   const tasks = new Map<string, AssistantTaskView>();
+  /** The files of queued messages, held until each one's Task starts. Only their names are kept on the Task. */
+  const waiting = new Map<string, readonly ChatAttachment[]>();
   /** When each working Task's last AssistantTaskProgressed went out, in ms, so there is at most one every ASSISTANT_PROGRESS_EVENT_MS. */
   const progressedAt = new Map<string, number>();
   /** The names of the MCP connections each working Task was given. */
@@ -187,7 +218,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     return task;
   }
 
-  async function end(task: AssistantTaskView, change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals">, stoppedLooking = false) {
+  async function end(
+    task: AssistantTaskView,
+    change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals" | "readPrivate" | "external" | "unremembered">,
+    { next = true, stoppedLooking = false }: { readonly next?: boolean; readonly stoppedLooking?: boolean } = {},
+  ) {
     progressedAt.delete(task.id);
     givenConnections.delete(task.id);
     const changed = { ...task, ...change, endedAt: host.now() };
@@ -198,6 +233,21 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       at: ended.endedAt!,
       task: ended,
     });
+    if (next) await startQueued(conversationOf(ended));
+  }
+
+  /** The oldest message queued in the conversation, once its Task before it is answered: it starts now, with that answer among its earlier turns. */
+  async function startQueued(conversationId: string): Promise<void> {
+    const queued = [...tasks.values()].find((task) => task.status === "Queued" && conversationOf(task) === conversationId);
+    if (queued === undefined) return;
+    const files = waiting.get(queued.id) ?? [];
+    waiting.delete(queued.id);
+    const refused = host.refusesNewTasks?.();
+    if (refused !== undefined) {
+      await end(queued, { status: "Failed", failure: refused });
+      return;
+    }
+    await begin(queued, undefined, files, queued.id);
   }
 
   async function onReport(report: AssistantReport): Promise<void> {
@@ -232,14 +282,27 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         const tracked = (await host.takeTracked?.(task, result)) ?? { answer: result, lines: [] };
         await end(
           tracked.lines.reduce(withFactoryLine, taken.line === undefined ? task : withFactoryLine(task, taken.line)),
-          { status: "Done", result: tracked.answer, ...rememberProposalsOf(proposals), ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
-          report.stoppedLooking === true,
+          {
+            status: "Done",
+            result: tracked.answer,
+            ...rememberProposalsOf(proposals),
+            ...skillsUsedOf(task, report.skillsUsed),
+            ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
+            ...readOf(report.read),
+          },
+          { stoppedLooking: report.stoppedLooking === true },
         );
         return;
       }
       case "Failed":
         if (task.status === "Working") {
-          await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) });
+          await end(task, {
+            status: "Failed",
+            failure: report.reason,
+            ...skillsUsedOf(task, report.skillsUsed),
+            ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
+            ...readOf(report.read),
+          });
         }
         return;
       case "ActionProposed":
@@ -251,28 +314,55 @@ export function createAssistantTasks(host: AssistantTasksHost) {
 
   /**
    * Hands the Assistant a checked Task, with its Skills (read already, or read
-   * now), and tells every Surface. Returns the Task's id.
+   * now) and its conversation's earlier turns, and tells every Surface.
+   * Returns the Task's id.
    */
-  async function begin(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late">, read?: TaskSkillsRead, files: readonly ChatAttachment[] = [], tracked?: readonly TrackedSeries[]): Promise<string> {
+  async function begin(
+    fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late" | "conversationId">,
+    read?: TaskSkillsRead,
+    files: readonly ChatAttachment[] = [],
+    id: string = randomUUID(),
+    tracked?: readonly TrackedSeries[],
+  ): Promise<string> {
     const skills = read ?? (await readSkills());
     const given = skills instanceof Error || skills.length === 0 ? undefined : skills.map(({ name, version }) => ({ name, version }));
     const names = files.length > 0 ? { attachments: files.map(({ name }) => name) } : {};
-    const task = save({ id: randomUUID(), ...fields, ...names, status: "Working", startedAt: host.now(), ...(given && { skills: given }) });
+    const conversationId = fields.conversationId ?? id;
+    const task = save({ id, ...fields, conversationId, ...names, status: "Working", startedAt: host.now(), ...(given && { skills: given }) });
     await host.emit({ type: "AssistantTaskStarted", at: task.startedAt, task });
     if (skills instanceof Error) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
       return task.id;
     }
     const mcp = host.mcpTools();
+    // A scheduled run is a conversation of its own: it has no earlier turns.
+    const earlier = earlierTurns([...tasks.values()], conversationId, host.now());
     givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(
-        { taskId: task.id, text: task.text, ...(skills.length > 0 && { skills }), ...(mcp.length > 0 && { mcp }), ...(files.length > 0 && { attachments: files }), ...(tracked && { tracked }) },
+        {
+          taskId: task.id,
+          text: task.text,
+          ...(skills.length > 0 && { skills }),
+          ...(mcp.length > 0 && { mcp }),
+          ...(files.length > 0 && { attachments: files }),
+          ...(earlier !== undefined && { earlier }),
+          ...(tracked && { tracked }),
+        },
         (report) => host.serially(() => onReport(report)),
       );
     } catch (error) {
       await end(task, { status: "Failed", failure: `Couldn't reach the Assistant: ${errorText(error)}` });
     }
+    return task.id;
+  }
+
+  /** The owner's message to a conversation whose Task is still at work: it waits, files and all, and starts once that Task is answered. */
+  async function queue(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread"> & { readonly conversationId: string }, files: readonly ChatAttachment[]): Promise<string> {
+    const names = files.length > 0 ? { attachments: files.map(({ name }) => name) } : {};
+    const task = save({ id: randomUUID(), ...fields, ...names, status: "Queued", startedAt: host.now() });
+    if (files.length > 0) waiting.set(task.id, files);
+    await host.emit({ type: "AssistantTaskQueued", at: task.startedAt, task });
     return task.id;
   }
 
@@ -341,17 +431,15 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       if (command.slackThread !== undefined && !isSlackThread(command.slackThread)) {
         return { ok: false, error: "A Slack thread needs a channel and a thread ts." };
       }
-      const taskId = await begin(
-        {
-          text,
-          from: command.from,
-          ...(command.slackThread && {
-            slackThread: { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs },
-          }),
-        },
-        skills,
-        files,
-      );
+      const slackThread = command.slackThread && { channel: command.slackThread.channel, threadTs: command.slackThread.threadTs };
+      const picked = pickConversation([...tasks.values()], { from: command.from, ...(slackThread && { slackThread }), conversation: command.conversation }, host.now());
+      if ("error" in picked) return { ok: false, error: picked.error };
+      const fields = { text, from: command.from, ...(slackThread && { slackThread }) };
+      const { conversationId } = picked;
+      if (conversationId !== undefined && conversationBusy([...tasks.values()], conversationId)) {
+        return { ok: true, taskId: await queue({ ...fields, conversationId }, files), queued: true };
+      }
+      const taskId = await begin({ ...fields, ...(conversationId !== undefined && { conversationId }) }, skills, files);
       return { ok: true, taskId };
     },
     /**
@@ -371,12 +459,23 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         },
         undefined,
         [],
+        undefined,
         request.tracked ?? [],
       );
     },
     /** Every Assistant Task, oldest first. */
     tasks(): readonly AssistantTaskView[] {
       return [...tasks.values()];
+    },
+    /**
+     * The owner made the Assistant forget a Task (by its memory entry id,
+     * `task:<id>`) or everything: those Tasks leave their conversations'
+     * context too.
+     */
+    forgotten(entryId: string | "everything"): void {
+      for (const task of tasks.values()) {
+        if (task.forgotten !== true && (entryId === "everything" || entryId === `task:${task.id}`)) save({ ...task, forgotten: true });
+      }
     },
     /** The latest view of a Task, for an event about it. */
     task(taskId: string): AssistantTaskView | undefined {
@@ -401,8 +500,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
     async restore(state: AssistantTasksState): Promise<void> {
       for (const task of state.tasks) tasks.set(task.id, task);
       approvals.restore(state.proposed);
+      for (const task of state.tasks.filter((candidate) => candidate.status === "Queued")) {
+        await end(task, { status: "Failed", failure: "The factory restarted before the Assistant got to it. Ask again." }, { next: false });
+      }
       for (const task of state.tasks.filter((candidate) => candidate.status === "Working")) {
-        await end(task, { status: "Failed", failure: "The factory restarted while the Assistant was working on it. Ask again." });
+        await end(task, { status: "Failed", failure: "The factory restarted while the Assistant was working on it. Ask again." }, { next: false });
       }
       await approvals.interruptedWrites([...tasks.values()]);
     },

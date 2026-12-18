@@ -74,6 +74,8 @@ export interface TelegramMessage {
   readonly voice?: TelegramFileRef;
   /** Shared by the updates of one album: several files sent as one message, the caption on the first. */
   readonly media_group_id?: string;
+  /** The message this one replies to: only its id is read, to tell which answer the owner replied to. */
+  readonly reply_to_message?: { readonly message_id: number };
 }
 
 /** A press on an inline keyboard button (`CallbackQuery`). */

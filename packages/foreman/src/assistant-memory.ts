@@ -28,6 +28,8 @@ export function createAssistantMemoryReview(host: {
   /** Runs `work` in turn with the Foreman's other commands. */
   serially<T>(work: () => Promise<T>): Promise<T>;
   emit(event: ForemanEvent): Promise<void>;
+  /** The Assistant forgot a memory entry, or everything: its Tasks leave their conversations' context. Called in turn, before the event. */
+  forgotten?(entryId: string | "everything"): void;
 }) {
   /** The page the owner is viewing, read from the Assistant now. */
   function page(query: { readonly search?: string | undefined; readonly limit?: number | undefined }): Promise<AssistantMemoryPage> {
@@ -64,16 +66,18 @@ export function createAssistantMemoryReview(host: {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
     if (kind === "Forgot" && outcome.forgotten === 0) return { ok: false, error: FORGOTTEN_ALREADY };
-    await host.serially(() =>
-      host.emit({
+    await host.serially(() => {
+      if (kind === "Forgot" && command.type === "ForgetAssistantMemory") host.forgotten?.(command.entryId);
+      if (kind === "ForgotEverything") host.forgotten?.("everything");
+      return host.emit({
         type: "AssistantMemoryChanged",
         at: host.now(),
         change: kind,
         ...(command.type === "ForgetAssistantMemory" && { entryId: command.entryId }),
         forgotten: outcome.forgotten,
         from: command.from,
-      }),
-    );
+      });
+    });
     return { ok: true, forgotten: outcome.forgotten, paused: outcome.paused };
   }
 
