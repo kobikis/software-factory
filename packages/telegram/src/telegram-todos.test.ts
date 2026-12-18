@@ -46,6 +46,14 @@ describe("to-dos on Telegram", () => {
     expect(ports.assistant.tasks).toEqual([]);
   });
 
+  it("reads a day word at the end as when it's due, in the owner's time zone (#270)", async () => {
+    const { telegram, toOwner } = await factory();
+
+    telegram.message(OWNER, "todo call the bank Friday");
+
+    await vi.waitFor(() => expect(toOwner().map((message) => message.text)).toEqual(["Added to-do #1: call the bank (due 2026-12-04)"]));
+  });
+
   it("says why it couldn't add one", async () => {
     const { telegram, toOwner } = await factory();
 

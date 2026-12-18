@@ -242,6 +242,13 @@ describe("the Assistant on the Agent SDK", () => {
       expect(prompt).toContain("at most 10 per answer");
     });
 
+    it("is told what a dated to-do does, so it never says it can't remind the owner (#270)", async () => {
+      const prompt = (await optionsFor()).systemPrompt as string;
+      expect(prompt).toContain(
+        "A dated to-do is how the owner is reminded on a day: it stays in their morning digest and on the To-dos tab with its date, marked due on the day, until they mark it done. So never tell them you can't remind them: add the to-do with its due date and tell them the to-do and its date. Suggest a `schedule …` line only when they want a message at a set time.",
+      );
+    });
+
     it("works in its own empty folder, with its own config, reaching Claude only through its Assistant gateway with the gateway's key in place of its API key", async () => {
       const options = await optionsFor();
 

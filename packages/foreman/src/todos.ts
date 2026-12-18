@@ -4,7 +4,7 @@ import type { AddTodo, ChangeTodo, CommandResult } from "./commands.ts";
 import type { ForemanEvent } from "./events.ts";
 import type { Surface } from "./orders.ts";
 import { plural } from "./text.ts";
-import { isCalendarDate, parseTodoLines, TODO_TEXT_LIMIT, type TodoLine } from "./todo-lines.ts";
+import { dueDay, parseTodoLines, TODO_TEXT_LIMIT, type TodoLine } from "./todo-lines.ts";
 import { isShownOpen, localDate, normalisedTodoText, todoDueText, todosInOrder } from "./todo-view.ts";
 
 /** Open (snoozed or not) or Done. A deleted to-do is gone. */
@@ -61,15 +61,9 @@ export const TODO_KEPT_DAYS = 7;
 const DIGEST_TODOS = 20;
 const DAY_MS = 24 * 3_600_000;
 
-function addDays(date: string, days: number): string {
-  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
-}
-
 /** Tomorrow, or the Monday after today, as `YYYY-MM-DD`. */
 export function snoozeUntil(today: string, change: "snooze-tomorrow" | "snooze-next-week"): string {
-  if (change === "snooze-tomorrow") return addDays(today, 1);
-  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
-  return addDays(today, ((8 - weekday) % 7) || 7);
+  return dueDay(change === "snooze-tomorrow" ? "tomorrow" : "next week", today)!;
 }
 
 function addedLine(added: number, already: number, full: number): string | undefined {
@@ -131,9 +125,10 @@ export function createTodos(host: TodosHost) {
       const text = typeof command.text === "string" ? command.text.replace(/\s+/g, " ").trim() : "";
       if (text === "") return { ok: false, error: "A to-do needs some words." };
       if ([...text].length > TODO_TEXT_LIMIT) return { ok: false, error: `A to-do is at most ${TODO_TEXT_LIMIT} characters.` };
-      const due = typeof command.due === "string" && command.due.trim() !== "" ? command.due.trim() : undefined;
-      if ((command.due !== undefined && typeof command.due !== "string") || (due !== undefined && !isCalendarDate(due))) {
-        return { ok: false, error: "A to-do's due date is a day, as YYYY-MM-DD." };
+      const said = typeof command.due === "string" && command.due.trim() !== "" ? command.due : undefined;
+      const due = said === undefined ? undefined : dueDay(said, today());
+      if ((command.due !== undefined && typeof command.due !== "string") || (said !== undefined && due === undefined)) {
+        return { ok: false, error: "A to-do's due date is a day: YYYY-MM-DD, today, tomorrow, a weekday, next week, or a date like 25 dec." };
       }
       prune();
       const already = duplicateOf(text);

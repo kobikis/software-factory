@@ -28,6 +28,8 @@ async function add(foreman: Foreman, text: string, fields: Record<string, unknow
   return foreman.todos().find((todo) => todo.id === added.todoId)!;
 }
 
+const DUE_REFUSAL = "A to-do's due date is a day: YYYY-MM-DD, today, tomorrow, a weekday, next week, or a date like 25 dec.";
+
 const open = (foreman: Foreman) => foreman.todos().filter((todo) => todo.status === "Open").map((todo) => todo.text);
 
 describe("to-dos from the Assistant's answer", () => {
@@ -88,6 +90,28 @@ describe("the owner's to-dos", () => {
     expect(todo.taskId).toBeUndefined();
   });
 
+  it("reads the owner's day words as a day in their time zone (#270)", async () => {
+    // 00:30 on Friday 18 December in Jerusalem, still Thursday in UTC.
+    const { foreman } = await factory(createFakePorts({ now: new Date("2026-12-17T22:30:00Z") }));
+
+    const dues = [];
+    for (const [text, due] of [["Call the bank", "friday"], ["Pay rent", "tomorrow"], ["Renew the passport", "next week"], ["Buy a gift", "25 dec"], ["Water the plants", "today"]]) {
+      dues.push((await add(foreman, text!, { due })).due);
+    }
+
+    expect(dues).toEqual(["2026-12-25", "2026-12-19", "2026-12-21", "2026-12-25", "2026-12-18"]);
+  });
+
+  it("reads them in the owner's time zone when it's behind UTC too", async () => {
+    // 21:00 on Thursday 17 December in Los Angeles, already Friday in UTC.
+    const ports = createFakePorts({ now: new Date("2026-12-18T05:00:00Z") });
+    const foreman = createForeman(ports, { timeZone: "America/Los_Angeles" });
+    await foreman.ready();
+
+    expect((await add(foreman, "Call the bank", { due: "friday" })).due).toBe("2026-12-18");
+    expect((await add(foreman, "Pay rent", { due: "Today" })).due).toBe("2026-12-17");
+  });
+
   it("refuses one with no words, too long, with a date that isn't one, or already on the list", async () => {
     const { foreman } = await factory();
     await add(foreman, "Book the dentist");
@@ -96,13 +120,17 @@ describe("the owner's to-dos", () => {
       foreman.execute({ type: "AddTodo", text: "  ", from: "ui" }),
       foreman.execute({ type: "AddTodo", text: "x".repeat(201), from: "ui" }),
       foreman.execute({ type: "AddTodo", text: "Fine", due: "2026-13-01", from: "ui" }),
+      foreman.execute({ type: "AddTodo", text: "Fine", due: "31 feb", from: "ui" }),
+      foreman.execute({ type: "AddTodo", text: "Fine", due: "someday", from: "ui" }),
       foreman.execute({ type: "AddTodo", text: "book the dentist", from: "ui" }),
     ]);
 
     expect(refusals.map((result) => (result.ok ? "ok" : result.error))).toEqual([
       "A to-do needs some words.",
       "A to-do is at most 200 characters.",
-      "A to-do's due date is a day, as YYYY-MM-DD.",
+      DUE_REFUSAL,
+      DUE_REFUSAL,
+      DUE_REFUSAL,
       "That's already on your to-do list (#1).",
     ]);
   });
