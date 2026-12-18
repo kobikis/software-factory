@@ -102,7 +102,7 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
     const reports: AssistantReport[] = [];
 
     await instance.startTask(
-      { taskId: "t1", text: 'call mcp notes search_notes: {"query":"plans"}', mcp: [{ name: "notes", tools: [{ ...FAKE_MCP_TOOLS[0]!, switch: "on" }] }] },
+      { taskId: "t1", text: 'call mcp notes search_notes: {"query":"plans"}', mcp: [{ name: "notes", operator: "notes.example", tools: [{ ...FAKE_MCP_TOOLS[0]!, switch: "on" }] }] },
       async (report) => void reports.push(report),
     );
 
@@ -123,7 +123,7 @@ describe.each(MODES)("MCP connections and the Assistant gateway, with the Assist
     const reports: AssistantReport[] = [];
 
     await instance.startTask(
-      { taskId: "t1", text: 'call mcp notes create_note: {"title":"Plan"}', mcp: [{ name: "notes", tools: [{ ...create, switch: "ask" }] }] },
+      { taskId: "t1", text: 'call mcp notes create_note: {"title":"Plan"}', mcp: [{ name: "notes", operator: "notes.example", tools: [{ ...create, switch: "ask" }] }] },
       async (report) => void reports.push(report),
     );
     await vi.waitFor(() => expect(reports.find((report) => report.type === "Answered")).toBeDefined(), { timeout: 20_000 });

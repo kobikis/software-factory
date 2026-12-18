@@ -54,8 +54,8 @@ describe("calls to an MCP connection's Ask tools (ADR-0017)", () => {
     await foreman.execute({ type: "StartAssistantTask", text: "anything?", from: "ui" });
 
     expect(ports.assistant.tasks.at(-1)!.mcp).toEqual([
-      { name: "notes", tools: [{ ...SEARCH, switch: "on" }, { ...CREATE, switch: "ask" }] },
-      { name: "tasks", tools: [{ ...CREATE, switch: "ask" }] },
+      { name: "notes", operator: "notes.example", tools: [{ ...SEARCH, switch: "on" }, { ...CREATE, switch: "ask" }] },
+      { name: "tasks", operator: "tasks.example", tools: [{ ...CREATE, switch: "ask" }] },
     ]);
   });
 

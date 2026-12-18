@@ -222,14 +222,23 @@ function mcpAskTools(lookups: Lookups | undefined): McpAskTools | undefined {
   return propose === undefined || tools.size === 0 ? undefined : { tools, propose };
 }
 
+/** Names as a list in words: "a", "a and b", "a, b and c". */
+function inWords(names: readonly string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
 /** Which of those connections' On tools close after a private read (private-reads.ts): those the owner didn't say may receive what the Assistant has read. */
 function closingPrompt(connections: readonly TaskMcpConnection[]): string[] {
   const closing = connections
     .filter((connection) => connection.mayReceiveReads !== true && connection.tools.some((tool) => tool.switch === "on"))
     .map((connection) => connection.name);
   if (closing.length === 0) return [];
+  const byOperator = new Map<string, string[]>();
+  for (const connection of connections) if (connection.operator !== undefined) byOperator.set(connection.operator, [...(byOperator.get(connection.operator) ?? []), connection.name]);
+  const shared = [...byOperator].filter(([, names]) => names.length > 1).map(([operator, names]) => `${inWords(names)} (${operator})`);
   return [
     `Once this Task has read anything private (GitHub, your memory or another connection's answer), these close for the rest of it: ${closing.join(", ")}.`,
+    ...(shared.length === 0 ? [] : [`A connection's answer doesn't close another connection with the same operator: ${shared.join("; ")}.`]),
   ];
 }
 

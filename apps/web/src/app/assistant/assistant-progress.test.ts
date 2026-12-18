@@ -27,6 +27,15 @@ describe("factory lines in the chat", () => {
   });
 });
 
+describe("lines under an answer in the chat", () => {
+  it("lists the skipped connections first, then the factory lines", () => {
+    const html = render({ ...answered, skippedConnections: ["notes"] });
+
+    expect(html.indexOf("Skipped MCP connections")).toBeGreaterThan(html.indexOf("Found it."));
+    expect(html.indexOf("Stopped looking")).toBeGreaterThan(html.indexOf("Skipped MCP connections"));
+  });
+});
+
 describe("a Task's progress in the chat", () => {
   const working: AssistantTaskView = {
     id: "t2",

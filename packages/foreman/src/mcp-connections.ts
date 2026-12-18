@@ -11,6 +11,7 @@ import type {
   SetMcpToolSwitch,
 } from "./commands.ts";
 import type { ForemanEvent, McpConnectionChange } from "./events.ts";
+import { mcpOperator } from "./mcp-operator.ts";
 import type { Surface } from "./orders.ts";
 import { timingSafeEqual } from "node:crypto";
 import {
@@ -168,6 +169,8 @@ export interface McpConnectionView {
   readonly enabled: boolean;
   /** The owner said it may receive what the Assistant has read, so its On tools never close after a private read. Missing: off, the default. */
   readonly mayReceiveReads?: true;
+  /** Who runs its server, from its URL (mcp-operator.ts): reads from a connection with the same operator don't close its On tools. */
+  readonly operator: string;
   readonly status: McpConnectionStatus;
   /** Why it needs attention, in words. */
   readonly problem?: string;
@@ -563,6 +566,7 @@ export function createMcpConnections(host: McpConnectionsHost) {
       ...(connection.header !== undefined && { header: connection.header }),
       enabled: connection.enabled,
       ...(connection.mayReceiveReads === true && { mayReceiveReads: true as const }),
+      operator: mcpOperator(connection.url),
       status,
       ...(connection.problem !== undefined && { problem: connection.problem.reason, refusal: connection.problem.refusal }),
       ...(problem !== undefined && { problem }),
@@ -1192,7 +1196,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
             ? [{ ...definitionOf(tool.pinned), switch: tool.switch }]
             : [],
         );
-        return tools.length === 0 ? [] : [{ name: connection.name, ...(connection.mayReceiveReads === true && { mayReceiveReads: true as const }), tools }];
+        if (tools.length === 0) return [];
+        return [{ name: connection.name, operator: mcpOperator(connection.url), ...(connection.mayReceiveReads === true && { mayReceiveReads: true as const }), tools }];
       });
     },
     snapshot(): McpConnectionsState {
