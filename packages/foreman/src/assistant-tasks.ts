@@ -14,12 +14,19 @@ import type { AssistantChecklistItem, AssistantTaskMcpConnection } from "./ports
 import type { DeliveredSkill } from "./skill-library.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { TrackedSeries } from "./tracked-values.ts";
+import type { SkillDraftView, SkillOfferView } from "./skill-drafts.ts";
 import { errorText } from "./text.ts";
 import { conversationBusy, conversationOf, earlierTurns, pickConversation } from "./assistant-conversations.ts";
 import type { AssistantTaskRead } from "./ports/assistant.ts";
 
 /** Queued: the owner wrote while a Task of the same conversation was at work; it starts once that one is answered. */
 export type AssistantTaskStatus = "Queued" | "Working" | "Done" | "Failed";
+
+/** What the factory asks of a Task that drafts a Skill: its drafting request, and whether the answer it learns from followed a private read. */
+export interface SkillDraftRequest {
+  readonly prompt: string;
+  readonly readPrivate: boolean;
+}
 
 /** What every Surface sees of an Assistant Task. Plain JSON so it can cross the wire. */
 export interface AssistantTaskView {
@@ -105,6 +112,14 @@ export interface AssistantTaskView {
    * Missing when it proposed none.
    */
   readonly rememberProposals?: readonly RememberProposalView[];
+  /**
+   * Set on a Task that drafts a Skill (spec #264): what it drafts from. Its
+   * request to the Assistant is the factory's drafting prompt; `text` keeps
+   * the owner's words (`save as skill …`).
+   */
+  readonly skillDraft?: SkillDraftView;
+  /** A question under the answer with two buttons: a schedule's Draft it / No, or Switch / Keep it once its Skill is added. */
+  readonly skillOffer?: SkillOfferView;
 }
 
 /** One step of a Task's work: when the factory heard of it, and what it was, in one line. */
@@ -189,6 +204,17 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
    * (spec #263): the answer without them, and the factory line saying how many.
    */
   takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
+  /**
+   * Proposed Skills (spec #264), first of all on an answer: a drafting
+   * Task's draft taken out (and proposed in the Inbox, or refused) with the
+   * factory line saying which, and a schedule's suggestion on its 5th good
+   * run. `skillsUsed` are the Skills the Task loaded.
+   */
+  takeSkill?(
+    task: AssistantTaskView,
+    answer: string,
+    skillsUsed: readonly SkillVersion[] | undefined,
+  ): Promise<{ readonly answer: string; readonly line?: string; readonly skillOffer?: SkillOfferView }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -223,7 +249,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
 
   async function end(
     task: AssistantTaskView,
-    change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals" | "readPrivate" | "external" | "unremembered">,
+    change: Pick<AssistantTaskView, "status" | "result" | "failure" | "skillsUsed" | "skippedConnections" | "rememberProposals" | "readPrivate" | "external" | "unremembered" | "skillOffer">,
     { next = true, stoppedLooking = false }: { readonly next?: boolean; readonly stoppedLooking?: boolean } = {},
   ) {
     progressedAt.delete(task.id);
@@ -277,21 +303,26 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       }
       case "Answered": {
         if (task.status !== "Working") return;
+        const used = skillsUsedOf(task, report.skillsUsed);
+        // A drafted Skill comes out first, whole, before any other block is read in it (spec #264).
+        const skill = (await host.takeSkill?.(task, typeof report.result === "string" ? report.result : "", used.skillsUsed)) ?? { answer: report.result };
         // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
-        const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        const taken = (await host.takeTodos?.(task, skill.answer)) ?? { answer: skill.answer };
         // The facts it proposes are the owner's to keep or not: out of the answer, into proposals.
         const { result, proposals } = takeRememberProposals(typeof taken.answer === "string" ? taken.answer : "");
         // A scheduled run's tracked values go on its schedule, with a Tracked line for each (spec #261).
         const tracked = (await host.takeTracked?.(task, result)) ?? { answer: result, lines: [] };
+        const lines = [skill.line, taken.line, ...tracked.lines].filter((line): line is string => line !== undefined);
         await end(
-          tracked.lines.reduce(withFactoryLine, taken.line === undefined ? task : withFactoryLine(task, taken.line)),
+          lines.reduce(withFactoryLine, task),
           {
             status: "Done",
             result: tracked.answer,
             ...rememberProposalsOf(proposals),
-            ...skillsUsedOf(task, report.skillsUsed),
+            ...used,
             ...skippedOf(givenConnections.get(task.id), report.skippedConnections),
             ...readOf(report.read),
+            ...(skill.skillOffer !== undefined && { skillOffer: skill.skillOffer }),
           },
           { stoppedLooking: report.stoppedLooking === true },
         );
@@ -321,10 +352,11 @@ export function createAssistantTasks(host: AssistantTasksHost) {
    * Returns the Task's id.
    */
   async function begin(
-    fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late" | "conversationId" | "watchId">,
+    fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo" | "scheduleId" | "late" | "conversationId" | "watchId" | "skillDraft">,
     read?: TaskSkillsRead,
     files: readonly ChatAttachment[] = [],
     id: string = randomUUID(),
+    draft?: SkillDraftRequest,
     tracked?: readonly TrackedSeries[],
   ): Promise<string> {
     const skills = read ?? (await readSkills());
@@ -337,15 +369,17 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       await end(task, { status: "Failed", failure: `Couldn't read the Skill Library: ${errorText(skills)}` });
       return task.id;
     }
-    const mcp = host.mcpTools();
-    // A scheduled run is a conversation of its own: it has no earlier turns.
-    const earlier = earlierTurns([...tasks.values()], conversationId, host.now());
+    // A Skill's draft gets no MCP connection: it needs no tool, and the answer it learns from may hold a private read.
+    const mcp = draft === undefined ? host.mcpTools() : [];
+    // A scheduled run is a conversation of its own: it has no earlier turns. Nor has a draft, but it starts as
+    // having read private data when the answer it learns from was written after such a read (ADR-0017).
+    const earlier = draft === undefined ? earlierTurns([...tasks.values()], conversationId, host.now()) : draft.readPrivate ? { turns: [], leftOut: 0, readPrivate: true as const } : undefined;
     givenConnections.set(task.id, new Set(mcp.map((connection) => connection.name)));
     try {
       await host.assistant.startTask(
         {
           taskId: task.id,
-          text: task.text,
+          text: draft?.prompt ?? task.text,
           ...(skills.length > 0 && { skills }),
           ...(mcp.length > 0 && { mcp }),
           ...(files.length > 0 && { attachments: files }),
@@ -463,6 +497,7 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         undefined,
         [],
         undefined,
+        undefined,
         request.tracked ?? [],
       );
     },
@@ -479,6 +514,21 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         ...(request.slackThread && { slackThread: request.slackThread }),
         watchId: request.watchId,
       });
+    },
+    /**
+     * A Task that drafts a Skill (spec #264): it shows the owner's words,
+     * and asks the Assistant `prompt`, the factory's drafting request. It
+     * gets no Skills (it writes one) and no MCP connection: its request carries an
+     * earlier answer, which may hold what a Task read in private (ADR-0017), and it needs no tool.
+     * It is a conversation of its own, with no earlier turns.
+     */
+    startSkillDraft(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo"> & { readonly skillDraft: SkillDraftView }, draft: SkillDraftRequest): Promise<string> {
+      return begin(fields, [], [], randomUUID(), draft);
+    },
+    /** Saves a Task's newer view (its offer, a factory line) and tells every Surface. */
+    async changeTask(task: AssistantTaskView): Promise<void> {
+      save(task);
+      await host.emit({ type: "AssistantSkillOfferChanged", at: host.now(), task });
     },
     /** Every Assistant Task, oldest first. */
     tasks(): readonly AssistantTaskView[] {

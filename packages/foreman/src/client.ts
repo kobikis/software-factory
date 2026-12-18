@@ -177,6 +177,7 @@ export {
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
 export { isTodoList, TODO_TEXT_LIMIT, todoWords } from "./todo-lines.ts";
+export { parseSaveAsSkill, SAVE_AS_SKILL, SKILL_OFFER_BUTTONS, skillOfferLine } from "./skill-drafts.ts";
 export { describeWatchSource, describeWatchThen, WATCH_FORMS, watchChatCommand } from "./watch-rules.ts";
 export { watchChangedText, watchesText, watchStatusText } from "./watch-view.ts";
 export { isShownOpen, localDate, todoDueText, todosInOrder } from "./todo-view.ts";

@@ -5,6 +5,7 @@ import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbe
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createTodos, type TodoView } from "./todos.ts";
+import { createAssistantSkillProposals } from "./assistant-skill-proposals.ts";
 import { createWatches, type WatchView } from "./watches.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
@@ -24,6 +25,8 @@ import type {
   LinkSlackThread,
   ResolveConflict,
   ResolveInboxItem,
+  SaveAsSkill,
+  DecideSkillOffer,
   SetOrderCap,
   StartAssistantTask,
   DecideRememberProposal,
@@ -1001,6 +1004,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // A scheduled run's tracked values, kept on its schedule (spec #261).
     takeTracked: (task, answer) => schedules.track(task, answer),
     takeTodos: (task, answer) => todos.fromAnswer(task, answer),
+    takeSkill: (task, answer, skillsUsed) => skillProposals.onAnswer(task, answer, skillsUsed),
     skills: () => skills.deliver("assistant"),
     mcpTools: () => mcpConnections.taskTools(),
     now,
@@ -1037,6 +1041,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startTask: (request) => assistantTasks.startScheduled(request),
     // While the factory drains, a run that falls due waits: it runs after the restart (late, if it is by then), or when the drain is cancelled.
     mayStart: () => !drain.draining(),
+  });
+
+  /** Proposed Assistant skills (spec #264): `save as skill`, a schedule's suggestion, and the Inbox item that adds one. */
+  const skillProposals = createAssistantSkillProposals({
+    openInboxItem: openInboxItemReturning,
+    closeInboxItem,
+    skills,
+    task: (taskId) => assistantTasks.task(taskId),
+    tasks: () => assistantTasks.tasks(),
+    changeTask: (task) => assistantTasks.changeTask(task),
+    startSkillDraft: (fields, draft) => assistantTasks.startSkillDraft(fields, draft),
+    schedule: (scheduleId) => schedules.all().find((schedule) => schedule.id === scheduleId),
+    switchSchedule: (scheduleId, text) => schedules.switchText(scheduleId, text),
+    refusesTasks: () => (drain.draining() ? DRAIN_TASK_REFUSAL : undefined),
   });
 
   const assistantNotices = createAssistantNotices({ now, emit });
@@ -2882,6 +2900,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     MergeGate: (item, command) => mergeGate.resolve(item, command),
     AssistantAction: (item, command) => assistantTasks.resolve(item, command),
     OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
+    AssistantSkill: (item, command) => skillProposals.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     PostMergeChecks: (item, command) => mergeGate.resolvePostMergeChecks(item, command),
@@ -3222,6 +3241,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.change(command as ChangeSchedule);
           case "DeleteTrackedSeries":
             return schedules.deleteTracked(command as DeleteTrackedSeries);
+          case "SaveAsSkill":
+            return skillProposals.saveAsSkill(command as SaveAsSkill);
+          case "DecideSkillOffer":
+            return skillProposals.decideOffer(command as DecideSkillOffer);
           case "WatchFromChat":
             return watches.fromChat(command as WatchFromChat);
           case "ChangeWatch":

@@ -248,6 +248,7 @@ function waitingOn(item: InboxItem, order: OrderView): string {
     case "SandboxDockerfileOldForm":
     case "AssistantAction":
     case "OrderSuggestion":
+    case "AssistantSkill":
     case "Schedule":
     case "Watch":
     case "UnknownSender":

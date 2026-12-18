@@ -16,6 +16,7 @@ import {
   watchChatCommand,
   isTodoList,
   todoWords,
+  parseSaveAsSkill,
   type TodoChange,
   SKILL_CHANGE_VERBS,
   type ScheduleChange,
@@ -30,6 +31,14 @@ import {
   type SurfaceForeman,
 } from "@software-factory/foreman";
 import { parseRememberValue, REMEMBER_NO_ACTION, REMEMBER_YES_ACTION, renderRememberProposal } from "./remember-proposals.ts";
+import {
+  NO_ANSWER_TO_SAVE,
+  parseSkillOfferValue,
+  renderSaveAsSkillRefusal,
+  renderSkillOffer,
+  SKILL_OFFER_NO_ACTION,
+  SKILL_OFFER_YES_ACTION,
+} from "./skill-offers.ts";
 import {
   ABANDON_OUTSIDE_THREAD,
   ANSWERED_BY_DM,
@@ -288,6 +297,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   const answers = new Map<string, string>();
   /** Which message shows each fact the Assistant proposed, by `taskId:proposalId`, so a decision anywhere takes its buttons away. */
   const rememberMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
+  /** Which message shows each Task's Skill offer, and which kind, so a decision anywhere takes its buttons away (spec #264). */
+  const skillOfferMessages = new Map<string, { readonly channel: string; readonly ts: string; readonly kind: string }>();
   // Each Task's "working on it" message, edited as it works (assistant-progress.ts).
   const taskStatuses = taskStatusMessages(slack, (message, error) => console.error(message, error));
   const loaded = loadInboxMessages();
@@ -412,6 +423,29 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
           const posted = await slack.postMessage({ ...where, ...renderRememberProposal(task, proposal) });
           rememberMessages.set(`${task.id}:${proposal.id}`, posted);
         }
+        // A schedule's suggestion to save its request as a Skill, with Draft it and No.
+        if (task.skillOffer?.status === "Waiting") {
+          const posted = await slack.postMessage({ ...where, ...renderSkillOffer(task, task.skillOffer) });
+          skillOfferMessages.set(task.id, { ...posted, kind: task.skillOffer.kind });
+        }
+        return;
+      }
+      case "AssistantSkillOfferChanged": {
+        // A decided offer loses its buttons; a new one (Switch the schedule to the Skill?) is posted under the answer.
+        const { task } = event;
+        const offer = task.skillOffer;
+        if (offer === undefined) return;
+        const posted = skillOfferMessages.get(task.id);
+        if (posted !== undefined && posted.kind === offer.kind) {
+          if (offer.status === "Waiting") return;
+          skillOfferMessages.delete(task.id);
+          await slack.updateMessage({ channel: posted.channel, ts: posted.ts, ...renderSkillOffer(task, offer) });
+          return;
+        }
+        const where = taskPlace(task);
+        if (where === undefined || offer.status !== "Waiting") return;
+        const sent = await slack.postMessage({ ...where, ...renderSkillOffer(task, offer) });
+        skillOfferMessages.set(task.id, { ...sent, kind: offer.kind });
         return;
       }
       case "AssistantRememberDecided": {
@@ -479,7 +513,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
 
   /** An item the Assistant raised: an action, an Order suggestion, or a schedule or watch to approve. */
   function isAssistantItem(item: InboxItem): boolean {
-    return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "Schedule" || item.kind === "Watch";
+    return item.kind === "AssistantAction" || item.kind === "OrderSuggestion" || item.kind === "AssistantSkill" || item.kind === "Schedule" || item.kind === "Watch";
   }
 
   /**
@@ -500,7 +534,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   function assistantThread(item: InboxItem) {
     if (item.kind === "Schedule") return foreman.schedules().find((schedule) => schedule.id === item.scheduleId)?.slackThread;
     if (item.kind === "Watch") return foreman.watches().find((watch) => watch.id === item.watchId)?.slackThread;
-    if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion") return undefined;
+    if (item.kind !== "AssistantAction" && item.kind !== "OrderSuggestion" && item.kind !== "AssistantSkill") return undefined;
     const task = foreman.assistantTasks().find((candidate) => candidate.id === item.taskId);
     return task && taskPlace(task);
   }
@@ -725,6 +759,50 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     return true;
   }
 
+  /**
+   * `save as skill [name]` (spec #264): a Task drafts a Skill from the
+   * latest answer in this thread (under an answer posted on its own, the
+   * latest of its conversation), or at a DM's top level the latest one in
+   * the DM. The draft then waits in the Inbox. False when the text is
+   * something else. The owner's alone.
+   */
+  async function onSaveAsSkill(text: string, where: { readonly channel: string; readonly threadTs: string }, inThread: boolean, userId: string | undefined): Promise<boolean> {
+    const parsed = parseSaveAsSkill(text);
+    if (parsed === undefined) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    if ("error" in parsed) {
+      await slack.postMessage({ ...where, text: renderSaveAsSkillRefusal(parsed.error) });
+      return true;
+    }
+    // Under an answer posted on its own (a DM's scheduled run, say), the latest answer of that answer's conversation.
+    const under = inThread ? answers.get(`${where.channel}:${where.threadTs}`) : undefined;
+    const tasks = foreman.assistantTasks().filter((task) => task.skillDraft === undefined);
+    const conversation = under === undefined ? undefined : tasks.find((task) => task.id === under)?.conversationId ?? under;
+    const answered = (
+      conversation === undefined
+        ? tasks.filter((task) => task.slackThread?.channel === where.channel && (!inThread || task.slackThread.threadTs === where.threadTs))
+        : tasks.filter((task) => (task.conversationId ?? task.id) === conversation)
+    ).at(-1);
+    if (answered === undefined) {
+      await slack.postMessage({ ...where, text: NO_ANSWER_TO_SAVE });
+      return true;
+    }
+    const result = await foreman.execute({ type: "SaveAsSkill", taskId: answered.id, ...(parsed.name !== undefined && { name: parsed.name }), from: "slack", slackThread: where });
+    if (!result.ok) await slack.postMessage({ ...where, text: renderSaveAsSkillRefusal(result.error) });
+    return true;
+  }
+
+  /** The owner's yes or no on a Task's Skill offer; the message changes when the Foreman says it's decided. */
+  async function onSkillOfferClick(click: ButtonClick): Promise<void> {
+    const taskId = parseSkillOfferValue(click.value);
+    const result =
+      taskId === undefined
+        ? { ok: false as const, error: "That button isn't one of the factory's." }
+        : await foreman.execute({ type: "DecideSkillOffer", taskId, accept: click.actionId === SKILL_OFFER_YES_ACTION, from: "slack" });
+    if (result.ok || click.channel === undefined) return;
+    await slack.postMessage({ channel: click.channel, ...(click.threadTs !== undefined && { threadTs: click.threadTs }), text: escapeMrkdwn(result.error) });
+  }
+
   /** The owner's Remember or No on a fact the Assistant proposed; the message changes when the Foreman says it's decided. */
   async function onRememberClick(click: ButtonClick): Promise<void> {
     const which = parseRememberValue(click.value);
@@ -914,6 +992,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       }
       if (await onMemoryCommand(text, false, where, event.user)) return;
       if (await onFactCommand(text, false, where, event.user)) return;
+      if (await onSaveAsSkill(text, where, event.thread_ts !== undefined, event.user)) return;
       if (await onSkillsCommand(text, where, event.user)) return;
       if (ACTIVITY.test(text)) {
         await activity(event.user, false, where);
@@ -984,6 +1063,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       // In a DM the owner reviews memory, schedules and the Skill Library without mentioning the factory.
       if (direct && (await onMemoryCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
       if (direct && files.length === 0 && (await onFactCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
+      if (direct && (await onSaveAsSkill(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.thread_ts !== undefined, event.user))) return;
       if (direct && (await onSkillsCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
@@ -1043,6 +1123,10 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       if (!(await fromOwner(click.userId, "change", click))) return;
       if (click.actionId === REMEMBER_YES_ACTION || click.actionId === REMEMBER_NO_ACTION) {
         await onRememberClick(click);
+        return;
+      }
+      if (click.actionId === SKILL_OFFER_YES_ACTION || click.actionId === SKILL_OFFER_NO_ACTION) {
+        await onSkillOfferClick(click);
         return;
       }
       const todoChange = TODO_ACTIONS[click.actionId];

@@ -13,8 +13,11 @@ import {
   type WatchItem,
   isTodoList,
   todoWords,
+  parseSaveAsSkill,
+  skillOfferLine,
   SKILL_CHANGE_VERBS,
   type AssistantActionItem,
+  type AssistantSkillItem,
   type AssistantTaskView,
   type ForemanEvent,
   type InboxItem,
@@ -37,6 +40,14 @@ import {
 import { taskStatusMessages } from "./assistant-progress.ts";
 import { startTelegramPolling } from "./polling.ts";
 import { parseRememberData, rememberKeyboard, renderRememberProposal } from "./remember-proposals.ts";
+import {
+  NO_ANSWER_TO_SAVE,
+  parseSkillOfferData,
+  renderSaveAsSkillRefusal,
+  renderSkillOffer,
+  skillFitsTelegram,
+  skillOfferKeyboard,
+} from "./skill-offers.ts";
 import { parseTodoData, renderTodoAdded, renderTodoChanged, renderTodoRefusal, renderTodos } from "./render-todos.ts";
 import {
   proposalKeyboard,
@@ -117,7 +128,7 @@ export interface TelegramBotHandle {
   stop(): Promise<void>;
 }
 
-type ProposalItem = AssistantActionItem | OrderSuggestionItem | ScheduleItem | WatchItem;
+type ProposalItem = AssistantActionItem | OrderSuggestionItem | AssistantSkillItem | ScheduleItem | WatchItem;
 
 /** `schedules`, `schedule list` or `/schedules` lists them. */
 const SCHEDULE_LIST = /^\s*\/?(?:schedules|schedule\s+list|list\s+schedules)(?:@\w+)?\s*\??\s*$/i;
@@ -161,10 +172,12 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   const albums = new Map<string, { readonly parts: TelegramMessage[]; timer: ReturnType<typeof setTimeout> }>();
   /** Albums being handled, one at a time, so stop can wait for them. */
   let handlingAlbums: Promise<void> = Promise.resolve();
-  /** The Task each of the bot's messages about one is for, by message id, newest last: a reply to one continues its conversation. */
+  /** The Task each of the bot's messages about one is for, by message id, newest last: a reply to one continues its conversation, and `save as skill` in reply to one saves its answer. */
   const taskMessages = new Map<number, string>();
   /** The owner said `/new`: their next message starts a fresh conversation. */
   let freshNext = false;
+  /** Which message shows each Task's Skill offer, and which kind, so a decision anywhere takes its buttons away (spec #264). */
+  const skillOfferMessages = new Map<string, { readonly chatId: string; readonly messageId: number; readonly kind: string }>();
 
   function rememberTaskMessage(messageId: number | undefined, taskId: string): void {
     if (messageId === undefined) return;
@@ -319,6 +332,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await send(chatId, await factCommandReply((request) => foreman.assistantFacts(request), facts), "a reply about the owner's facts");
       return;
     }
+    if (await onSaveAsSkill(text, chatId, replyTo)) return;
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
     if (await onWatchCommand(text, chatId)) return;
     if (await onSkillsCommand(text, chatId)) return;
@@ -420,6 +434,29 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   }
 
   /**
+   * The owner's `save as skill [name]` (spec #264): a Task drafts a Skill
+   * from the answer they replied to, or else the latest one here; the
+   * draft then waits for their approval. False when the text is something else.
+   */
+  async function onSaveAsSkill(text: string, chatId: number, replyTo: number | undefined): Promise<boolean> {
+    const parsed = parseSaveAsSkill(text);
+    if (parsed === undefined) return false;
+    if ("error" in parsed) {
+      await send(chatId, renderSaveAsSkillRefusal(parsed.error), "why an answer couldn't be saved as a Skill");
+      return true;
+    }
+    const replied = replyTo === undefined ? undefined : taskMessages.get(replyTo);
+    const taskId = replied ?? foreman.assistantTasks().filter((task) => toTelegram(task) && task.skillDraft === undefined).at(-1)?.id;
+    if (taskId === undefined) {
+      await send(chatId, NO_ANSWER_TO_SAVE, "that there's no answer to save as a Skill");
+      return true;
+    }
+    const result = await foreman.execute({ type: "SaveAsSkill", taskId, ...(parsed.name !== undefined && { name: parsed.name }), from: "telegram" });
+    if (!result.ok) await send(chatId, renderSaveAsSkillRefusal(result.error), "why an answer couldn't be saved as a Skill");
+    return true;
+  }
+
+  /**
    * The owner's `watches` (or `/watches`), `watch pause|resume|delete N`, or
    * `watch <source> … then …` (spec #262), which waits for their approval,
    * here and in the Inbox. False when the text is none of them.
@@ -497,6 +534,13 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await answer(!result.ok ? result.error : remembering.remember ? `Remembered${result.factNumber === undefined ? "" : ` as fact ${result.factNumber}`}.` : "Not remembered.");
       return;
     }
+    const offered = parseSkillOfferData(press.data);
+    if (offered !== undefined) {
+      const result = await foreman.execute({ type: "DecideSkillOffer", ...offered, from: "telegram" });
+      const offer = foreman.assistantTasks().find((task) => task.id === offered.taskId)?.skillOffer;
+      await answer(!result.ok ? result.error : offer === undefined ? "Done." : skillOfferLine(offer));
+      return;
+    }
     const todo = parseTodoData(press.data);
     if (todo !== undefined) {
       const changed = await foreman.execute({ type: "ChangeTodo", todoId: todo.todoId, change: todo.change, from: "telegram" });
@@ -546,7 +590,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
               : renderScheduledTaskStarted(event.task.text, scheduled, event.task.late === true),
           event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
         );
-        // A reply to any of these continues the Task's conversation.
+        // A reply to any of these continues the Task's conversation, and `save as skill` in reply to one saves its answer.
         rememberTaskMessage(messageId, event.task.id);
         // Only the plain "working on it" message shows progress: a scheduled run's names its schedule.
         if (event.type === "AssistantTaskStarted") {
@@ -558,6 +602,30 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
           const messageId = await send(ownerId, renderRememberProposal(proposal), "a fact the Assistant proposed", rememberKeyboard(event.task, proposal));
           if (messageId !== undefined) rememberMessages.set(`${event.task.id}:${proposal.id}`, { chatId: ownerId, messageId });
         }
+        // A schedule's suggestion to save its request as a Skill, with Draft it and No.
+        const offer = event.type === "AssistantTaskFinished" ? event.task.skillOffer : undefined;
+        if (offer?.status === "Waiting") {
+          const offerId = await send(ownerId, renderSkillOffer(offer), "a Skill offer", skillOfferKeyboard(event.task, offer));
+          if (offerId !== undefined) skillOfferMessages.set(event.task.id, { chatId: ownerId, messageId: offerId, kind: offer.kind });
+        }
+        return;
+      }
+      case "AssistantSkillOfferChanged": {
+        // A decided offer loses its buttons; a new one (Switch the schedule to the Skill?) is sent.
+        const { task } = event;
+        const offer = task.skillOffer;
+        if (offer === undefined || !toTelegram(task) || stopped) return;
+        const posted = skillOfferMessages.get(task.id);
+        if (posted !== undefined && posted.kind === offer.kind) {
+          if (offer.status === "Waiting") return;
+          skillOfferMessages.delete(task.id);
+          const edited = await bot.editMessageText(posted.chatId, posted.messageId, renderSkillOffer(offer));
+          if (!edited.ok) log(`Telegram didn't update a Skill offer's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
+          return;
+        }
+        if (offer.status !== "Waiting") return;
+        const sent = await send(ownerId, renderSkillOffer(offer), "a Skill offer", skillOfferKeyboard(task, offer));
+        if (sent !== undefined) skillOfferMessages.set(task.id, { chatId: ownerId, messageId: sent, kind: offer.kind });
         return;
       }
       case "AssistantRememberDecided": {
@@ -582,7 +650,9 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         return;
       case "InboxItemOpened": {
         if (!isProposal(event.item)) return;
-        const messageId = await send(ownerId, renderProposal(event.item), "a proposal to approve", proposalKeyboard(event.item));
+        // A proposed Skill too long to read whole here is decided in the Inbox: no buttons under part of it.
+        const keyboard = event.item.kind === "AssistantSkill" && !skillFitsTelegram(event.item) ? undefined : proposalKeyboard(event.item);
+        const messageId = await send(ownerId, renderProposal(event.item), "a proposal to approve", keyboard);
         if (messageId !== undefined) proposals.set(event.item.id, { chatId: ownerId, messageId });
         return;
       }

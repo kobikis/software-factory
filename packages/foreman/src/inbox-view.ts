@@ -59,6 +59,7 @@ export const INBOX_SIDES: Readonly<Record<InboxItemKind, InboxSide>> = {
   SandboxDockerfileOldForm: "factory",
   AssistantAction: "assistant",
   OrderSuggestion: "assistant",
+  AssistantSkill: "assistant",
   Schedule: "assistant",
   Watch: "assistant",
   UnknownSender: "shared",
@@ -94,6 +95,7 @@ export function inboxItemSubject(item: InboxItem, orders: readonly OrderView[]):
       return "Every Order";
     case "AssistantAction":
     case "OrderSuggestion":
+    case "AssistantSkill":
       return "The Assistant";
     case "Schedule":
       return "An Assistant schedule";

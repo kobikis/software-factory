@@ -553,6 +553,7 @@ function inboxHeadline(item: InboxItem): string {
     case "ClaudeAccount":
     case "AssistantAction":
     case "OrderSuggestion":
+    case "AssistantSkill":
     case "CreateRepo":
     case "DeliveryRefused":
     case "PostMergeChecks":
@@ -666,6 +667,14 @@ function inboxDetail(item: InboxItem): string {
         SECTION_LIMIT,
       );
     }
+    case "AssistantSkill":
+      return truncate(
+        [
+          `*Skill:* \`${escapeMrkdwn(item.name)}\`: ${escapeMrkdwn(item.description)}`,
+          "_The Assistant drafted it; the whole SKILL.md is below, as it would be saved. Nothing reaches Assistant skills unless you approve._",
+        ].join("\n"),
+        SECTION_LIMIT,
+      );
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
     case "Schedule":
@@ -874,6 +883,8 @@ export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = 
       ...section(inboxDetail(item)),
       ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
       ...(item.kind === "AssistantAction" && item.action.mcp !== undefined ? textBlocks(mcpActionText(item.action.mcp).text ?? "") : []),
+      // A proposed Skill's whole SKILL.md, as code blocks, so none of it is read as formatting.
+      ...(item.kind === "AssistantSkill" ? textBlocks(item.skill) : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       ...section(`_${prompt}_`),

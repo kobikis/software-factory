@@ -33,6 +33,7 @@ import { askAssistant } from "./assistant-request";
 import { taskActivityHref, taskAnchor } from "./assistant-tab";
 import { chatHref, chatTasks, conversationTitle } from "./assistant-conversations";
 import { AssistantTaskProgress } from "./assistant-task-progress";
+import { SaveAsSkill, SkillOffer } from "./assistant-skill-offer";
 import { WATCHES_HEADING } from "./assistant-watches";
 
 /**
@@ -203,7 +204,13 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
         ) : (
           <ol aria-label="Assistant Tasks" className="m-0 flex list-none flex-col rounded-xl border border-border-subtle bg-card p-0">
             {assistantTasks.map((task) => (
-              <AssistantTask key={task.id} task={task} scheduleNumber={schedules.find((schedule) => schedule.id === task.scheduleId)?.number} />
+              <AssistantTask
+                key={task.id}
+                task={task}
+                scheduleNumber={schedules.find((schedule) => schedule.id === task.scheduleId)?.number}
+                // A drafting Task is a conversation of its own: with one open, the chat follows it there.
+                onDrafting={open === undefined ? undefined : openChat}
+              />
             ))}
           </ol>
         )}
@@ -310,13 +317,22 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status), task.skillOffer?.status ?? "", task.factoryLines?.length ?? ""].join(":"),
     )
     .join("|");
 }
 
 /** One Task: the owner's words as typed, then the Assistant's answer or failure as Markdown, and what it proposed. */
-export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
+export function AssistantTask({
+  task,
+  scheduleNumber,
+  onDrafting,
+}: {
+  task: AssistantTaskView;
+  scheduleNumber: number | undefined;
+  /** A Task started to draft a Skill from this one, by its id. */
+  onDrafting?: ((taskId: string) => void) | undefined;
+}) {
   return (
     <li id={taskAnchor(task.id)} className="flex scroll-mt-4 flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
       <Message
@@ -410,6 +426,8 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
             ))}
           </ul>
         )}
+        {task.skillOffer && <SkillOffer taskId={task.id} offer={task.skillOffer} onDrafting={onDrafting} />}
+        <SaveAsSkill task={task} onDrafting={onDrafting} />
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.approvals.map((approval) => (

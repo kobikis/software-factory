@@ -143,6 +143,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   MergeGate: "needsYou",
   AssistantAction: "needsYou",
   OrderSuggestion: "needsYou",
+  AssistantSkill: "needsYou",
   CreateRepo: "needsYou",
   DeliveryRefused: "failed",
   PostMergeChecks: "failed",
