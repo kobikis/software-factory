@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskMcpConnection, TaskSkills } from "../protocol.ts";
+import type { AttachmentKind, AttachmentMimeType, TaskCost, TaskEarlierTurns, TaskMcpConnection, TaskSkills } from "../protocol.ts";
 import type { GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
 import type { McpCaller } from "./mcp-gateway.ts";
@@ -78,6 +78,13 @@ export interface Lookups {
    * tool: the Task's Skills used. A runtime calls it for each load.
    */
   readonly loadedSkill?: ((name: string) => void) | undefined;
+  /**
+   * An earlier Task of the Task's conversation read the owner's private data,
+   * which its context now holds (ADR-0017): the Task starts as having read it,
+   * so its closing MCP On tools, and the local model's web, are closed from
+   * the start (private-reads.ts).
+   */
+  readonly privateBefore?: true | undefined;
 }
 
 /**
@@ -152,7 +159,8 @@ export interface AssistantRuntime {
    * in total, as it learns it. Throws with a reason the owner can read when
    * the Task can't be done. `attachments` are the files the owner sent with
    * the request: the model sees each image, and only the name and caption of
-   * audio or video.
+   * audio or video. `earlier` are the earlier turns of the conversation the
+   * request continues: the model reads them before it (conversation.ts).
    */
-  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups, attachments?: readonly TaskAttachment[]): Promise<string>;
+  research(text: string, reportCost: (cost: TaskCost) => void, lookups: Lookups, attachments?: readonly TaskAttachment[], earlier?: TaskEarlierTurns): Promise<string>;
 }

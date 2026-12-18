@@ -14,10 +14,14 @@ import type { Lookups } from "./runtime.ts";
  * the rest of the Task unless the owner said it may receive what the
  * Assistant has read, or the only private reads were its own answers.
  * Ask tools never close: the owner sees every argument before it is sent.
+ * A Task of a conversation that already read private data starts as having
+ * read it (`Lookups.privateBefore`).
  */
 export function privateReads(lookups: Lookups, connections: readonly TaskMcpConnection[] = []) {
   /** Where the Task read private data: `undefined` for the owner's own data, or the MCP connection that answered. */
   const sources = new Set<string | undefined>();
+  // Carried over from the conversation: what an earlier Task read is in this one's context.
+  if (lookups.privateBefore === true) sources.add(undefined);
   const onTools = new Map<string, string>();
   for (const connection of connections) {
     if (connection.mayReceiveReads === true) continue;
@@ -61,6 +65,10 @@ export function privateReads(lookups: Lookups, connections: readonly TaskMcpConn
   return {
     /** The Task's lookups, each noting a successful private read. The runtime builds its tools from these. */
     lookups: watched,
+    /** Whether the Task has read the owner's private data (or started as having read it). */
+    read(): boolean {
+      return sources.size > 0;
+    },
     /** Why the model may no longer call `toolName` in this Task, or undefined when it still may (or it isn't a closing On tool). */
     closed(toolName: string): string | undefined {
       const connection = onTools.get(toolName);

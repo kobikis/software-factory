@@ -1,3 +1,4 @@
+import type { AssistantConversationChoice } from "./assistant-conversations.ts";
 import type { ChatAttachment } from "./chat-attachments.ts";
 import type { InboxDecision, MergeGateReturn } from "./inbox.ts";
 import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
@@ -249,6 +250,12 @@ export interface StartAssistantTask {
   readonly slackThread?: SlackThread;
   /** Files sent with the message. Only their names are kept; a message with no words and only audio starts no Task (`audioOnlyReply`). */
   readonly attachments?: readonly ChatAttachment[];
+  /**
+   * The conversation the message continues, or "new". Missing, the Surface's
+   * rule picks: Slack's thread, Telegram's latest within 30 minutes, the web's
+   * new chat (assistant-conversations.ts, `pickConversation`).
+   */
+  readonly conversation?: AssistantConversationChoice;
 }
 
 /** The owner's reply to an agent's Question in the Inbox. It resumes the waiting Run in its same session. */
@@ -428,7 +435,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
       : C extends ResolveConflict
         ? { readonly ok: true; readonly orderId: string }
         : C extends StartAssistantTask
-          ? { readonly ok: true; readonly taskId: string }
+          ? { readonly ok: true; readonly taskId: string; readonly queued?: true }
           : C extends CreateSchedule | ScheduleFromChat | ChangeSchedule
             ? { readonly ok: true; readonly scheduleId: string }
             : C extends AssistantMemoryCommand

@@ -1,4 +1,5 @@
 import {
+  ASSISTANT_QUEUED,
   audioOnlyReply,
   CHAT_ATTACHMENTS_MAX_COUNT,
   chatAttachmentsProblem,
@@ -219,6 +220,8 @@ export interface SlackSurface {
 }
 
 const MENTION = /<@[A-Z0-9]+>/g;
+/** How many answers posted on their own the Surface remembers, for replies under them. */
+const ANSWERS_KEPT = 500;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
 /** Every `repo:` in a mention: repeating it names several Target Repos (a multi-repo Order). */
 const TARGET_REPOS = /(?:^|\s)repo:(\S+)/gi;
@@ -262,14 +265,19 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   const slack = withRichText(slackApi);
   /** Where each Inbox item's message was posted, so it can be resolved in place. */
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
+  /** The Task each answer posted on its own (not in a thread) answers, by `channel:ts`, newest last: a reply under one continues its conversation. */
+  const answers = new Map<string, string>();
   const loaded = loadInboxMessages();
 
   async function loadInboxMessages(): Promise<void> {
     if (!messageStore) return;
     try {
-      const saved = (await messageStore.load()) as { inboxMessages?: Record<string, { channel: string; ts: string }> } | undefined;
+      const saved = (await messageStore.load()) as { inboxMessages?: Record<string, { channel: string; ts: string }>; answers?: Record<string, unknown> } | undefined;
       for (const [itemId, posted] of Object.entries(saved?.inboxMessages ?? {})) {
         if (typeof posted?.channel === "string" && typeof posted.ts === "string") inboxMessages.set(itemId, posted);
+      }
+      for (const [place, taskId] of Object.entries(saved?.answers ?? {})) {
+        if (typeof taskId === "string") answers.set(place, taskId);
       }
     } catch (error) {
       console.error("Slack Surface could not read where its Inbox messages are; resolved items will be posted anew", error);
@@ -279,10 +287,23 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   async function saveInboxMessages(): Promise<void> {
     if (!messageStore) return;
     try {
-      await messageStore.save({ inboxMessages: Object.fromEntries(inboxMessages) });
+      await messageStore.save({ inboxMessages: Object.fromEntries(inboxMessages), answers: Object.fromEntries(answers) });
     } catch (error) {
       console.error("Slack Surface could not save where its Inbox messages are", error);
     }
+  }
+
+  /** Keeps which Task an answer posted on its own is for: the latest few hundred. */
+  async function rememberAnswer(posted: { readonly channel: string; readonly ts: string }, taskId: string): Promise<void> {
+    answers.set(`${posted.channel}:${posted.ts}`, taskId);
+    for (const place of [...answers.keys()].slice(0, Math.max(0, answers.size - ANSWERS_KEPT))) answers.delete(place);
+    await saveInboxMessages();
+  }
+
+  /** The conversation a message in `thread` continues when the thread is under an answer posted on its own; otherwise the thread itself says. */
+  function conversationIn(thread: { readonly channel: string; readonly threadTs: string }): { readonly conversation: { readonly task: string } } | Record<string, never> {
+    const taskId = answers.get(`${thread.channel}:${thread.threadTs}`);
+    return taskId === undefined ? {} : { conversation: { task: taskId } };
   }
 
   async function render(event: ForemanEvent): Promise<void> {
@@ -333,6 +354,12 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       case "MessagePosted":
         await postToThread(event.order, event.message);
         return;
+      case "AssistantTaskQueued": {
+        // The owner wrote while the conversation's Task was at work: their message waits for its answer.
+        const where = taskPlace(event.task);
+        if (where) await slack.postMessage({ ...where, text: ASSISTANT_QUEUED });
+        return;
+      }
       case "AssistantTaskStarted":
       case "AssistantTaskFinished":
       case "AssistantTaskFailed": {
@@ -350,7 +377,9 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
           await slack.postMessage({ ...where, text: started });
           return;
         }
-        await slack.postMessage({ ...where, ...renderAssistantTaskEndedMessage(task) });
+        const posted = await slack.postMessage({ ...where, ...renderAssistantTaskEndedMessage(task) });
+        // An answer posted on its own starts a thread: a reply there continues its conversation.
+        if (where.threadTs === undefined) await rememberAnswer(posted, task.id);
         return;
       }
       case "AssistantNoticePosted":
@@ -533,7 +562,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
 
   /** Asks the Assistant, answering in `thread`. */
   async function ask(text: string, thread: { readonly channel: string; readonly threadTs: string }): Promise<void> {
-    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "slack", slackThread: thread });
+    await loaded;
+    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "slack", slackThread: thread, ...conversationIn(thread) });
     if (!result.ok) await slack.postMessage({ ...thread, text: renderAssistantRefusal(result.error) });
   }
 
@@ -554,7 +584,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     const files = await readFiles(shared);
     if (typeof files === "string") return void (await reply(files));
     if (note === undefined) {
-      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "slack", slackThread: thread, attachments: files });
+      await loaded;
+      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "slack", slackThread: thread, attachments: files, ...conversationIn(thread) });
       if (!result.ok) await reply(renderAssistantRefusal(result.error));
       return;
     }

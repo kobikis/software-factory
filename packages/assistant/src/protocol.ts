@@ -44,6 +44,42 @@ export interface StartTaskMessage {
   readonly mcp?: readonly TaskMcpConnection[];
   /** Files the owner sent with the message (GLOSSARY: Attachment). The zone checks them, and deletes them when the Task ends. */
   readonly attachments?: readonly ChatAttachment[];
+  /** The earlier turns of the Task's conversation, when it continues one. */
+  readonly earlier?: TaskEarlierTurns;
+}
+
+/** At most this many earlier turns cross with a Task. Twin: CONVERSATION_TURNS in the Foreman's assistant-conversations.ts. */
+export const EARLIER_TURNS_LIMIT = 10;
+/** And at most this many characters of each turn's words and of its answer. Twin: CONVERSATION_CHARS. */
+export const EARLIER_TURN_CHARS = 24_000;
+
+/**
+ * A conversation's earlier turns as a Task gets them (README "Assistant
+ * conversations"): oldest first, how many older ones were left out, and
+ * whether an earlier Task of it read the owner's private data, so this one
+ * starts as having read it (ADR-0017). Twin: AssistantEarlierTurns in the
+ * Foreman's ports/assistant.ts.
+ */
+export interface TaskEarlierTurns {
+  readonly turns: readonly TaskEarlierTurn[];
+  readonly leftOut: number;
+  readonly readPrivate?: true;
+}
+
+/** One earlier turn: the owner's words, and the answer or why it failed; attachments by name only. `external`: the answer was written after reading untrusted content. */
+export interface TaskEarlierTurn {
+  readonly text: string;
+  readonly answer?: string;
+  readonly failure?: string;
+  readonly attachments?: readonly string[];
+  readonly external?: true;
+}
+
+/** What a Task read, said as it ends, for its conversation's later turns: private data, external content, or that memory was paused so it wasn't remembered. */
+export interface TaskRead {
+  readonly private?: true;
+  readonly external?: true;
+  readonly unremembered?: true;
 }
 /** An Attachment on the owner's chat message, as it crosses: its name, the type it says it is, and its bytes as base64. Only its name is ever kept. Twin: ChatAttachment in the Foreman's chat-attachments.ts. */
 export interface ChatAttachment {
@@ -533,8 +569,8 @@ export type FromAssistant =
   /** What the Task has cost so far, in total. */
   | { readonly type: "CostReported"; readonly taskId: string; readonly cost: TaskCost }
   /** The Task's answer, or why it failed; `skillsUsed` names the Task's Skills it loaded, if any, in the order it first did. */
-  | { readonly type: "Answered"; readonly taskId: string; readonly result: string; readonly skillsUsed?: readonly string[] }
-  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string; readonly skillsUsed?: readonly string[] }
+  | { readonly type: "Answered"; readonly taskId: string; readonly result: string; readonly skillsUsed?: readonly string[]; readonly read?: TaskRead }
+  | { readonly type: "Failed"; readonly taskId: string; readonly reason: string; readonly skillsUsed?: readonly string[]; readonly read?: TaskRead }
   /** The heartbeat's outcome: the digest, if one was asked for, and anything urgent, which may be nothing. */
   | { readonly type: "HeartbeatReported"; readonly heartbeatId: string; readonly digest?: string; readonly urgent: readonly string[] }
   | { readonly type: "HeartbeatFailed"; readonly heartbeatId: string; readonly reason: string }
@@ -616,14 +652,45 @@ export function parseToAssistant(message: unknown): ToAssistant | undefined {
     return { type, actionId, approved };
   }
   if (type !== "StartTask" || typeof taskId !== "string" || taskId === "" || typeof text !== "string") return undefined;
-  const { skills, mcp, attachments } = message as Record<string, unknown>;
+  const { skills, mcp, attachments, earlier } = message as Record<string, unknown>;
   const connections = parseTaskMcp(mcp);
   const files = parseChatAttachments(attachments);
   if (files === undefined) return undefined;
-  const withMcp = { ...(connections.length > 0 && { mcp: connections }), ...(files.length > 0 && { attachments: files }) };
+  const turns = parseEarlierTurns(earlier);
+  const withMcp = { ...(connections.length > 0 && { mcp: connections }), ...(files.length > 0 && { attachments: files }), ...(turns !== undefined && { earlier: turns }) };
   if (skills === undefined) return { type, taskId, text, ...withMcp };
   const parsed = parseTaskSkills(skills);
   return parsed === undefined ? undefined : { type, taskId, text, skills: parsed, ...withMcp };
+}
+
+/**
+ * A Task's earlier turns, field by field: the last 10 well-formed ones, each
+ * string cut to 24,000 characters; a malformed turn is dropped, and
+ * anything that isn't turns at all means none. A turn left out here counts
+ * as left out.
+ */
+function parseEarlierTurns(value: unknown): TaskEarlierTurns | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { turns, leftOut, readPrivate } = value as Record<string, unknown>;
+  if (!Array.isArray(turns)) return undefined;
+  const cut = (text: string) => text.slice(0, EARLIER_TURN_CHARS);
+  const taken: TaskEarlierTurn[] = [];
+  for (const turn of turns as unknown[]) {
+    const { text, answer, failure, attachments, external } = (typeof turn === "object" && turn !== null ? turn : {}) as Record<string, unknown>;
+    if (typeof text !== "string") continue;
+    const names = Array.isArray(attachments) ? (attachments as unknown[]).filter((name): name is string => typeof name === "string").map((name) => chatAttachmentName(name)) : [];
+    taken.push({
+      text: cut(text),
+      ...(typeof answer === "string" && { answer: cut(answer) }),
+      ...(typeof answer !== "string" && typeof failure === "string" && { failure: cut(failure) }),
+      ...(names.length > 0 && { attachments: names }),
+      ...(external === true && { external: true as const }),
+    });
+  }
+  const kept = taken.slice(-EARLIER_TURNS_LIMIT);
+  const older = typeof leftOut === "number" && Number.isSafeInteger(leftOut) && leftOut > 0 ? leftOut : 0;
+  if (kept.length === 0 && readPrivate !== true) return undefined;
+  return { turns: kept, leftOut: older + taken.length - kept.length, ...(readPrivate === true && { readPrivate: true as const }) };
 }
 
 /** A Task's chat attachments, or undefined when any isn't one; only their shape: the zone refuses the rest with a Failed report. Twin: the Foreman's `checkChatAttachments`. */

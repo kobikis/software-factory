@@ -2,6 +2,8 @@ export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS 
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
+export type * from "./assistant-conversations.ts";
+export { ASSISTANT_QUEUED, CONVERSATION_CHARS, CONVERSATION_TURNS, conversationOf, conversationSummaries, PAUSED_CONVERSATION_MS, TELEGRAM_CONVERSATION_MS } from "./assistant-conversations.ts";
 export { CHAT_NOTE_TITLE_MAX_LENGTH, parseChatNote } from "./chat-notes.ts";
 export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 export {

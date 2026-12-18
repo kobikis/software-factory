@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { shortSkillVersion, type TaskCost } from "../protocol.ts";
+import { shortSkillVersion, type TaskCost, type TaskEarlierTurns } from "../protocol.ts";
 import { NotConnectedError } from "./not-connected.ts";
 import type { GitHubCiTally, GitHubConnector, GitHubFile, GitHubFolder, GitHubItem, GitHubUnreadable } from "./github-connector.ts";
 import { notificationLine, type GitHubNotificationsConnector } from "./github-notifications.ts";
@@ -208,11 +208,13 @@ export class CannedResearchRuntime implements AssistantRuntime {
   }
 
   /** Its answer, ending with which Attachments reached it (name, kind, and the bytes that arrived), so a test can tell. */
-  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = []): Promise<string> {
+  async research(text: string, reportCost: (cost: TaskCost) => void, lookups?: Lookups, attachments: readonly TaskAttachment[] = [], earlier?: TaskEarlierTurns): Promise<string> {
     if (this.#delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.#delayMs));
     if (this.#holdFile !== undefined) await untilExists(this.#holdFile);
     reportCost(CANNED_TASK_COST);
-    const answer = await this.#answer(text, lookups);
+    const latest = earlier?.turns.at(-1);
+    // Which earlier turn reached it, so a test can tell a follow-up carried its conversation.
+    const answer = `${await this.#answer(text, lookups)}${latest === undefined ? "" : `\nEarlier in this conversation (${earlier!.turns.length} ${earlier!.turns.length === 1 ? "turn" : "turns"}): "${latest.text}"`}`;
     if (attachments.length === 0) return answer;
     const received = attachments.map(({ name, kind, bytes }) => `${name} (${kind}, ${bytes === undefined ? "no bytes" : `${bytes.length} bytes`})`);
     return `${answer}\nAttachments received: ${received.join(", ")}.`;

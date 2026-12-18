@@ -40,6 +40,7 @@ export type ForemanEvent =
   | OrderReleased
   | TargetRepoAdded
   | SettingsChanged
+  | AssistantTaskQueued
   | AssistantTaskStarted
   | AssistantTaskFinished
   | AssistantTaskFailed
@@ -256,6 +257,11 @@ interface AssistantTaskEvent {
   readonly at: string;
   readonly task: AssistantTaskView;
   readonly order?: undefined;
+}
+
+/** The owner wrote to a conversation whose Task is still at work: this one waits for that answer (`task.status` is Queued). */
+export interface AssistantTaskQueued extends AssistantTaskEvent {
+  readonly type: "AssistantTaskQueued";
 }
 
 /** The owner gave the Assistant a Task, and it is working on it. */
