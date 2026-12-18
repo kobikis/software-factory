@@ -63,7 +63,7 @@ describe.each(MODES)("the Assistant's process, run as a %s", (mode) => {
 
     await vi.waitFor(() => expect(reports.at(-1)).toMatchObject({ type: "Answered", taskId: "t1" }));
     const { result } = reports.at(-1) as { result: string };
-    expect(result).toContain("- TLV–BKK June ($): 2026-12-16 650");
+    expect(result).toContain('- name "TLV–BKK June", unit "$": 2026-12-16 650');
     expect(result).toContain('<tracked name="TLV–BKK June" unit="$">612</tracked>');
   });
 
