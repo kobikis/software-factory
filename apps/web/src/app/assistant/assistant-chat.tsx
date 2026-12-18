@@ -1,8 +1,8 @@
 "use client";
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
-import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView } from "@software-factory/foreman";
-import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, parseFactCommand, REMEMBER_BUTTONS, rememberProposalLine, scheduleWords } from "@software-factory/foreman/client";
+import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView, TodoView } from "@software-factory/foreman";
+import { isGitHubLink, mcpSkippedText, ORIGIN_NAMES, parseFactCommand, REMEMBER_BUTTONS, rememberProposalLine, scheduleWords, todoWords } from "@software-factory/foreman/client";
 import { CircleAlert, FileIcon, LoaderCircle, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -18,7 +18,7 @@ import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
 import { askAssistant } from "./assistant-request";
-import { taskActivityHref } from "./assistant-tab";
+import { taskActivityHref, taskAnchor } from "./assistant-tab";
 import { AssistantTaskProgress } from "./assistant-task-progress";
 
 /**
@@ -26,12 +26,14 @@ import { AssistantTaskProgress } from "./assistant-task-progress";
  * and the box to ask a new one, pinned to the bottom. ↵ asks; ⇧↵ or Ctrl+↵ starts a new line, as in Slack.
  */
 export function AssistantChat() {
-  const { assistantTasks, schedules, status } = useForemanOrders();
+  const { assistantTasks, schedules, todos, status } = useForemanOrders();
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   // The reply to a fact command (`remember …`, `facts`, `forget fact 3`), which starts no Task.
   const [factReply, setFactReply] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // The to-do `todo …` just added, by id: the chat says so, with its number once it arrives.
+  const [addedTodo, setAddedTodo] = useState<string | undefined>(undefined);
   // Attachments for the next message, already read and checked, each with its size: each goes with the Task and only its name is kept.
   const [files, setFiles] = useState<readonly Picked[]>([]);
   // What a screen reader hears when files join the next message (a refusal is the alert's).
@@ -56,6 +58,7 @@ export function AssistantChat() {
     if (sending) return;
     setSending(true);
     setError(null);
+    setAddedTodo(undefined);
     setFactReply(null);
     // `remember …`, `facts` and `forget fact 3` change the owner's facts, as in Slack and Telegram: no Task, no model.
     if (files.length === 0 && parseFactCommand(text) !== undefined) {
@@ -64,6 +67,17 @@ export function AssistantChat() {
         setFactReply(reply.reply);
         setText("");
       } else setError(reply.error);
+      setSending(false);
+      return;
+    }
+    // `todo …` adds a to-do in the owner's words (spec #263); the Assistant never sees it.
+    const todo = files.length === 0 ? todoWords(text) : undefined;
+    if (todo !== undefined) {
+      const added = await sendCommand({ type: "AddTodo", text: todo.text, ...(todo.due !== undefined && { due: todo.due }), from: "ui" });
+      if (added.ok && "todoId" in added) {
+        setText("");
+        setAddedTodo(added.todoId);
+      } else if (!added.ok) setError(added.error);
       setSending(false);
       return;
     }
@@ -175,6 +189,7 @@ export function AssistantChat() {
             {factReply}
           </p>
         )}
+        {addedTodo !== undefined && <AddedTodo todo={todos.find((candidate) => candidate.id === addedTodo)} />}
         {error && (
           <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
             <CircleAlert aria-hidden className="size-4 shrink-0" />
@@ -207,6 +222,18 @@ export function AssistantChat() {
   );
 }
 
+/** What `todo …` in the chat did: the to-do it added, once it arrives, and where the list is. */
+function AddedTodo({ todo }: { todo: TodoView | undefined }) {
+  return (
+    <p role="status" className="m-0 text-sm text-muted-foreground">
+      {todo === undefined ? "Added the to-do." : `Added to-do #${todo.number}: ${todo.text}`}{" "}
+      <Link href="/assistant?tab=todos" className="text-link underline underline-offset-2">
+        To-dos
+      </Link>
+    </p>
+  );
+}
+
 /** A file picked for the next message: as the Task takes it, and its size in bytes. */
 type Picked = { readonly attachment: ChatAttachment; readonly size: number };
 /** A picked file as the Task takes it: its name, its type and its bytes as base64. */
@@ -228,7 +255,7 @@ function chatSignature(tasks: readonly AssistantTaskView[]): string {
 /** One Task: the owner's words as typed, then the Assistant's answer or failure as Markdown, and what it proposed. */
 export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskView; scheduleNumber: number | undefined }) {
   return (
-    <li className="flex flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
+    <li id={taskAnchor(task.id)} className="flex scroll-mt-4 flex-col gap-4 border-b border-border-subtle px-[18px] py-4 last:border-0">
       <Message
         avatar={<User aria-hidden className="size-3.5" />}
         avatarClass="bg-primary text-primary-foreground"

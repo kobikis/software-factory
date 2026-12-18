@@ -8,6 +8,8 @@ import {
   isSettledApproval,
   isTelegramDecidable,
   scheduleWords,
+  isTodoList,
+  todoWords,
   SKILL_CHANGE_VERBS,
   type AssistantActionItem,
   type AssistantTaskView,
@@ -32,6 +34,7 @@ import {
 import { taskStatusMessages } from "./assistant-progress.ts";
 import { startTelegramPolling } from "./polling.ts";
 import { parseRememberData, rememberKeyboard, renderRememberProposal } from "./remember-proposals.ts";
+import { parseTodoData, renderTodoAdded, renderTodoChanged, renderTodoRefusal, renderTodos } from "./render-todos.ts";
 import {
   proposalKeyboard,
   parseDecisionData,
@@ -274,6 +277,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     }
     if (await onScheduleCommand(text.replace(SCHEDULE_COMMAND, "schedule"), chatId)) return;
     if (await onSkillsCommand(text, chatId)) return;
+    if (await onTodoCommand(text, chatId)) return;
     if (COMMAND.test(text)) {
       await send(chatId, TELEGRAM_WORDS.help, "the help reply");
       return;
@@ -370,6 +374,25 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     return true;
   }
 
+  /**
+   * The owner's `todo <text>`, which adds a to-do with no model, or `todos`,
+   * which lists the open ones with Done and Snooze buttons (spec #263).
+   * False when the text is neither.
+   */
+  async function onTodoCommand(text: string, chatId: number): Promise<boolean> {
+    if (isTodoList(text)) {
+      const list = renderTodos(foreman.todos(), foreman.todayForTodos());
+      await send(chatId, list.text, "the list of to-dos", list.keyboard);
+      return true;
+    }
+    const words = todoWords(text);
+    if (words === undefined) return false;
+    const result = await foreman.execute({ type: "AddTodo", text: words.text, ...(words.due !== undefined && { due: words.due }), from: "telegram" });
+    const added = result.ok ? foreman.todos().find((todo) => todo.id === result.todoId) : undefined;
+    await send(chatId, added !== undefined ? renderTodoAdded(added) : renderTodoRefusal(result.ok ? "" : result.error), "how a to-do was added");
+    return true;
+  }
+
   /** The owner's `skills`, or an attempt to change the library, which only its page does. False when the text is neither. */
   async function onSkillsCommand(text: string, chatId: number): Promise<boolean> {
     if (SKILL_CHANGE.test(text)) {
@@ -402,6 +425,13 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     if (remembering !== undefined) {
       const result = await foreman.execute({ type: "DecideRememberProposal", ...remembering, from: "telegram" });
       await answer(!result.ok ? result.error : remembering.remember ? `Remembered${result.factNumber === undefined ? "" : ` as fact ${result.factNumber}`}.` : "Not remembered.");
+      return;
+    }
+    const todo = parseTodoData(press.data);
+    if (todo !== undefined) {
+      const changed = await foreman.execute({ type: "ChangeTodo", todoId: todo.todoId, change: todo.change, from: "telegram" });
+      const after = changed.ok ? foreman.todos().find((candidate) => candidate.id === todo.todoId) : undefined;
+      await answer(after !== undefined ? renderTodoChanged(after) : changed.ok ? "Done." : changed.error);
       return;
     }
     const choice = parseDecisionData(press.data);

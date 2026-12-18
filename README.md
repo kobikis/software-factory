@@ -170,7 +170,7 @@ The sidebar keeps the factory and the Assistant apart: the **Inbox** at the top,
 - **Deleting an Order**: a finished or abandoned Order has a **Delete Order** button on its page and its row in the Orders list. It disappears from the factory, and its leftovers on your Mac (agent sandboxes, the factory's local branches for it in each of its repos, test evidence) are removed. Its PRs, issues and branches on GitHub stay, its cost still counts in your totals, and the factory's log keeps a note that it existed. Abandon an open Order first. Only the web page can delete, not Slack or Telegram.
 - **Inbox**: everything waiting on you, from both sides. **All / Factory / Assistant** narrows it to one side; your browser remembers the choice.
 - **Brain**: what the factory remembers. Read-only.
-- **Assistant**: chat with your Assistant, see its digests, its schedules and what it looked up. What it remembers is in **Memory**, on **Assistant settings**.
+- **Assistant**: chat with your Assistant, see its digests, its schedules, your to-dos and what it looked up. What it remembers is in **Memory**, on **Assistant settings**.
 - **Skills**: extra know-how you give the agents, in two separate libraries. **Factory skills** (on **Factory settings**) are for the coding agents; **Assistant skills** (on **Assistant settings**) are for the Assistant.
   - Add one from a GitHub link, a folder or a zip, read every file, then switch it on. For a Factory skill, choose which agents get it. A new Skill stays off until you switch it on.
   - Files that run code are flagged. A Skill that runs code can't be an Assistant skill.
@@ -192,7 +192,7 @@ Connect it under **General settings → Slack**: the page walks you through maki
 
 ### Telegram
 
-Telegram is mostly for the Assistant. For your Orders it only sends a short notice, with a link, when one has been stopped on you for a minute (a question, a cost cap, a failed Ticket); you answer on the web page or in Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant (a photo, file or video goes with it, up to 20 MB; start a message with `note` to save it as an Assistant note instead), and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `skills` lists the Skill Library there and in Slack, read-only.
+Telegram is mostly for the Assistant. For your Orders it only sends a short notice, with a link, when one has been stopped on you for a minute (a question, a cost cap, a failed Ticket); you answer on the web page or in Slack. Connect it under **General settings → Telegram** with a bot token from @BotFather, then pair your account by sending the bot `/pair <code>` with the code the card shows. After that, any message you send the bot is a question for the Assistant (a photo, file or video goes with it, up to 20 MB; start a message with `note` to save it as an Assistant note instead), and its answers, morning digest, urgent news and approval requests come back there. Schedules work there too: send `schedule every day at 9 …`, approve it with the button, and `schedules` lists yours. `todo …` adds a to-do and `todos` lists the open ones, with **Done** and **Snooze** buttons. `skills` lists the Skill Library there and in Slack, read-only.
 
 Telegram chats aren't end-to-end encrypted, so Telegram can read them.
 
@@ -202,6 +202,7 @@ Ask it things on the Assistant page, in Slack, or in Telegram. It can search the
 
 - **Digest:** every weekday at 08:00 it sends a summary of your day; every 30 minutes it checks for anything urgent.
 - **Schedules:** have it do something later or regularly (once, daily, weekdays, chosen days, or monthly), for example `schedule every monday 8:00 summarise unread mail from my manager`, on the Assistant page, in Slack or in Telegram. If you ask it for something recurring, it tells you the line to send.
+- **To-dos:** the action items it finds (in your mail, say, or the digest) go on your to-do list, and the answer says "Added 3 to-dos."; add your own with `todo …` on the Assistant page, in Slack or in Telegram. The **To-dos** tab, and `todos` in Slack or Telegram, show the open ones with **Done** and **Snooze** (tomorrow or next week); the morning digest lists them, overdue first.
 - **Progress:** while it works you see what it's doing ("Reading Gmail (search_threads)"): a live line on the Assistant page, and in Slack and Telegram its "working on it" message changes in place until it says "Done in 2m 05s". On a long job it keeps a checklist ("2 of 5 done"). If it goes round in circles, it's stopped: the same lookup a third time is refused, and after 40 lookups it answers with what it has.
 - **Activity:** every lookup it made, so you can check what it read.
 - **Memory:** search what it remembers, forget things, or pause memory.

@@ -19,7 +19,8 @@ import {
 import { InMemoryAccessLog, recordApprovedMcpCall, watchLookups, watchMcpReads, type AccessContext, type AccessLog } from "./access-log.ts";
 import { NO_GITHUB, type GitHubConnector } from "./github-connector.ts";
 import type { GitHubNotificationsConnector } from "./github-notifications.ts";
-import { withoutRememberBlocks, type AssistantFacts } from "./facts.ts";
+import { withoutAnswerBlocks } from "./answer-blocks.ts";
+import type { AssistantFacts } from "./facts.ts";
 import { heartbeat } from "./heartbeat.ts";
 import { listMemory, recall, type AssistantMemory } from "./memory.ts";
 import { listNotes, recallNotes, type AssistantNotes } from "./notes.ts";
@@ -428,8 +429,8 @@ export function createAssistant({
       try {
         // While the owner has paused memory, the Task is answered and not remembered.
         if (!(await memory.paused())) {
-          // A fact it proposed isn't remembered with the answer: only the owner's Remember keeps it, as a fact.
-          const remembered = "result" in outcome ? { result: withoutRememberBlocks(outcome.result) } : outcome;
+          // Memory keeps the answer as the owner saw it: without the facts it proposed or its to-do lines, which the factory takes out.
+          const remembered = "result" in outcome ? { result: withoutAnswerBlocks(outcome.result) } : outcome;
           await memory.remember({ taskId: task.taskId, text: task.text, at, ...remembered, ...(cost && { cost }), ...(external ? { external: true as const } : {}), ...(files.names.length > 0 && { attachments: files.names }) });
         }
       } catch (error) {

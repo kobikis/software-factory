@@ -4,6 +4,7 @@ import { watchAssistantGitHub } from "./assistant-connectors.ts";
 import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
+import { createTodos, type TodoView } from "./todos.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
@@ -28,6 +29,8 @@ import type {
   CreateSchedule,
   ScheduleFromChat,
   ChangeSchedule,
+  AddTodo,
+  ChangeTodo,
   StartOrder,
   UpdateSettings,
   Drain,
@@ -397,6 +400,10 @@ export interface Foreman {
   postAssistantNotice(text: string): Promise<void>;
   /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
   schedules(): readonly ScheduleView[];
+  /** The owner's to-dos, in the order they were added: open ones (snoozed or not) and those done in the last 7 days. */
+  todos(): readonly TodoView[];
+  /** Today in the owner's time zone, as `YYYY-MM-DD`: which to-dos are snoozed or overdue. */
+  todayForTodos(): string;
   /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
   assistantGitHub(): AssistantGitHubState | undefined;
   /**
@@ -708,6 +715,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       assistant: assistantTasks.snapshot(),
       assistantNotices: assistantNotices.all(),
       schedules: schedules.snapshot(),
+      todos: todos.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
         // `<order id>#<ticket id>`; a Ticket of another repo's id has a # of its own.
@@ -979,8 +987,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
 
+  /** The owner's to-dos (spec #263): from `todo …`, the To-dos tab and Assistant answers. */
+  const todos = createTodos({ now, emit, timeZone: options.timeZone ?? "UTC" });
   const assistantTasks = createAssistantTasks({
     assistant: ports.assistant,
+    takeTodos: (task, answer) => todos.fromAnswer(task, answer),
     skills: () => skills.deliver("assistant"),
     mcpTools: () => mcpConnections.taskTools(),
     now,
@@ -1020,7 +1031,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const assistantNotices = createAssistantNotices({ now, emit });
   const assistantHeartbeat =
     options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest },
+      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest, digestTodos: () => todos.digestSection() },
       options.assistantHeartbeat,
     );
   assistantHeartbeat?.start();
@@ -2294,6 +2305,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     assistantNotices.restore(checkpoint.assistantNotices);
     await assistantTasks.restore(checkpoint.assistant);
     schedules.restore(checkpoint.schedules);
+    todos.restore(checkpoint.todos);
     await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
@@ -3188,6 +3200,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
             return schedules.fromChat(command as ScheduleFromChat);
           case "ChangeSchedule":
             return schedules.change(command as ChangeSchedule);
+          case "AddTodo":
+            if (!isSurface((command as AddTodo).from)) return { ok: false, error: "A to-do must say which Surface it came from." };
+            return todos.add(command as AddTodo);
+          case "ChangeTodo":
+            if (!isSurface((command as ChangeTodo).from)) return { ok: false, error: "A to-do's change must say which Surface it came from." };
+            return todos.change(command as ChangeTodo);
           case "ClearAssistantActivity":
             if (!isSurface((command as ClearAssistantActivity).from)) {
               return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
@@ -3262,6 +3280,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     schedules() {
       return schedules.all();
+    },
+    todos() {
+      return todos.all();
+    },
+    todayForTodos() {
+      return todos.today();
     },
     connections() {
       return connections.all();

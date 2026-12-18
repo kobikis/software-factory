@@ -33,6 +33,9 @@ const GITHUB_COMMENT = /^\s*comment on\s+([^\s#]+)#(\d+)\s*:\s*([\s\S]+)$/i;
 /** "open issue on <owner/name>: <title> | <text>" makes the canned Assistant propose that GitHub issue. */
 const GITHUB_ISSUE = /^\s*open issue on\s+(\S+)\s*:\s*([^|]+?)\s*(?:\|\s*([\s\S]*))?$/i;
 
+/** "action items: <text> [due YYYY-MM-DD] | <text>…" makes the canned Assistant write each as a `<todo>` line (spec #263). */
+const ACTION_ITEMS = /^\s*action items:\s*([\s\S]+)$/i;
+
 /** "look up github: <search>" makes the canned Assistant search GitHub. */
 const LOOK_UP = /^\s*look up github\s*(?::\s*([\s\S]*))?$/i;
 /**
@@ -292,6 +295,14 @@ export class CannedResearchRuntime implements AssistantRuntime {
       const [, target, body] = send;
       const action = { kind: "send", target: target!.trim(), summary: `Send a message to ${target!.trim()}`, body: body!.trim() };
       return `Drafted it; it waits for your approval in the Inbox.\n<outbound-action>${JSON.stringify(action)}</outbound-action>`;
+    }
+    const actionItems = ACTION_ITEMS.exec(text);
+    if (actionItems) {
+      const lines = actionItems[1]!.split("|").map((item) => {
+        const dated = /^(.*?)\s+due\s+(\d{4}-\d{2}-\d{2})\s*$/i.exec(item.trim());
+        return dated === null ? `<todo>${item.trim()}</todo>` : `<todo due="${dated[2]}">${dated[1]!.trim()}</todo>`;
+      });
+      return ["Here are your action items.", ...lines].join("\n");
     }
     const useSkill = USE_SKILL.exec(text);
     if (useSkill) return this.#useSkill(lookups, useSkill[1]!.toLowerCase());

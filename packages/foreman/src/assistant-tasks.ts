@@ -143,6 +143,11 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
   emit(event: ForemanEvent): Promise<void>;
   /** Runs work one at a time with the Foreman's commands and Run events. */
   serially(task: () => Promise<void>): Promise<void>;
+  /**
+   * Takes the to-dos out of a Task's answer and adds them to the owner's list
+   * (spec #263): the answer without them, and the factory line saying how many.
+   */
+  takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -208,17 +213,19 @@ export function createAssistantTasks(host: AssistantTasksHost) {
         await host.emit({ type: "AssistantTaskProgressed", at, task: progressed });
         return;
       }
-      case "Answered":
-        if (task.status === "Working") {
-          // The facts it proposes are the owner's to keep or not: out of the answer, into proposals.
-          const { result, proposals } = takeRememberProposals(typeof report.result === "string" ? report.result : "");
-          await end(
-            task,
-            { status: "Done", result, ...rememberProposalsOf(proposals), ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
-            report.stoppedLooking === true,
-          );
-        }
+      case "Answered": {
+        if (task.status !== "Working") return;
+        // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
+        const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        // The facts it proposes are the owner's to keep or not: out of the answer, into proposals.
+        const { result, proposals } = takeRememberProposals(typeof taken.answer === "string" ? taken.answer : "");
+        await end(
+          taken.line === undefined ? task : withFactoryLine(task, taken.line),
+          { status: "Done", result, ...rememberProposalsOf(proposals), ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
+          report.stoppedLooking === true,
+        );
         return;
+      }
       case "Failed":
         if (task.status === "Working") {
           await end(task, { status: "Failed", failure: report.reason, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) });
