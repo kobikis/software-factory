@@ -78,6 +78,11 @@ export interface WatchesHost extends Pick<ForemanContext, "now" | "emit" | "open
   readonly timeZone: string;
   /** Starts an "ask the Assistant" firing's Task; returns its id. */
   startTask(request: WatchedTaskRequest): Promise<string>;
+  /**
+   * Whether an "ask the Assistant" firing may start its Task now: not while
+   * the factory drains. Missing means always.
+   */
+  mayStartTasks?(): boolean;
   /** Tells the owner on every Surface: factory text, never a model's. */
   notify(text: string): Promise<void>;
 }
@@ -243,9 +248,11 @@ export function createWatches(host: WatchesHost) {
     const knownKeys = new Set(known);
     // Newest first as read, so the oldest new item fires first.
     const fresh = items.filter((_, at) => !knownKeys.has(keys[at]!)).toReversed();
-    seen.set(watch.id, [...known.filter((key) => !keys.includes(key)), ...keys].slice(-SEEN_KEPT));
     const recovered = (watch.failures ?? 0) > 0;
-    if (fresh.length === 0) {
+    // While the factory drains an ask watch starts no Task, and what it found stays new: its first check after the restart fires it.
+    const waits = watch.then.kind === "ask" && fresh.length > 0 && host.mayStartTasks?.() === false;
+    if (!waits) seen.set(watch.id, [...known.filter((key) => !keys.includes(key)), ...keys].slice(-SEEN_KEPT));
+    if (fresh.length === 0 || waits) {
       save(checked);
       if (recovered) await changed(checked, "checked");
       return;

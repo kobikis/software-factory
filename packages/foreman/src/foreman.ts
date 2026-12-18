@@ -1063,6 +1063,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     timeZone: options.timeZone ?? "UTC",
     // Called inside the Foreman's queue; the Task's text is the owner's instruction and the item's id, never read as a command.
     startTask: (request) => assistantTasks.startWatched(request),
+    // While the factory drains, an ask watch's new items wait for its first check after the restart.
+    mayStartTasks: () => !drain.draining(),
     notify: (text) => assistantNotices.post("Watch", text),
   });
   const assistantHeartbeat =

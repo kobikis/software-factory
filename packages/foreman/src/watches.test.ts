@@ -11,7 +11,8 @@ const DANA = "watch \"Invoices from Dana\" mail from:dana@x.com subject:invoice 
 
 // Thursday 3 December 2026, 07:00 in Jerusalem (05:00 UTC); the heartbeat every 30 minutes, the digest off.
 async function factory(ports: FakePorts = createFakePorts({ now: new Date("2026-12-03T05:00:00Z") })) {
-  const foreman = createForeman(ports, { timeZone: TZ, assistantHeartbeat: { everyMinutes: 30, digestAt: "23:59", timeZone: TZ } });
+  // A drain's restart is only counted: these tests restart by hand.
+  const foreman = createForeman(ports, { timeZone: TZ, assistantHeartbeat: { everyMinutes: 30, digestAt: "23:59", timeZone: TZ }, exitForRestart: () => undefined });
   await foreman.ready();
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
@@ -240,6 +241,29 @@ describe("changing a watch", () => {
     await fromChat(foreman, DANA);
     await foreman.execute({ type: "ChangeWatch", watchId: "1", change: "delete", from: "ui" });
     expect(foreman.inbox()).toEqual([]);
+  });
+});
+
+describe("while the factory drains", () => {
+  it("starts no Task for an ask watch, and its new item fires after the restart; a tell watch still tells", async () => {
+    const { ports, foreman } = await factory();
+    const ask = await approved(foreman, "watch mail subject:invoice then summarise it");
+    const tell = await approved(foreman);
+    await beat(ports, [{ watchId: ask, items: [] }, { watchId: tell, items: [] }]);
+    // Something at work, so the drain waits for it.
+    const working = await foreman.execute({ type: "StartAssistantTask", text: "A long one", from: "ui" });
+    expect(working.ok).toBe(true);
+    expect(await foreman.execute({ type: "Drain", from: "ui" })).toMatchObject({ ok: true });
+
+    await beat(ports, [{ watchId: ask, items: [mail("m1")] }, { watchId: tell, items: [mail("m2")] }]);
+
+    expect(foreman.assistantTasks().filter((task) => task.watchId !== undefined)).toEqual([]);
+    expect(notices(foreman)).toEqual(["Watch: Watch 'Invoices from Dana': Invoice m2 from Dana <dana@x.com>"]);
+
+    const after = await restart(ports);
+    await beat(after.ports, [{ watchId: ask, items: [mail("m1")] }, { watchId: tell, items: [mail("m2")] }]);
+    expect(after.foreman.assistantTasks().filter((task) => task.watchId !== undefined)).toEqual([expect.objectContaining({ watchId: ask, status: "Working" })]);
+    expect(after.ports.assistant.tasks).toEqual([expect.objectContaining({ text: "summarise it\n\nThe mail: Gmail message id m1." })]);
   });
 });
 
