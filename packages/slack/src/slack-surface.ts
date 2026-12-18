@@ -1040,7 +1040,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       }
       if (await onMemoryCommand(text, false, where, event.user)) return;
       if (await onFactCommand(text, false, where, event.user)) return;
-      if (await onListCommand(text.replace(ASK, ""), false, where, event.user)) return;
+      // `ask list …` is for the Assistant.
+      if (await onListCommand(text, false, where, event.user)) return;
       if (await onSaveAsSkill(text, where, event.thread_ts !== undefined, event.user)) return;
       if (await onSkillsCommand(text, where, event.user)) return;
       if (ACTIVITY.test(text)) {

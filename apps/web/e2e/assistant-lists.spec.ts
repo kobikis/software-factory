@@ -23,8 +23,6 @@ const reply = (page: Page) => page.getByRole("status", { name: "Lists reply" });
 test("`list …` in the web chat makes a list and a key–value list, changes a value and shows one entry, with no Task", async ({ page }) => {
   const run = word();
   await openChat(page);
-  const tasks = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem");
-  const before = await tasks.count();
 
   await say(page, `list groceries ${run}: milk, eggs, bread`);
   await expect(reply(page)).toHaveText(`groceries ${run}: added 3 (3 open)`);
@@ -48,8 +46,8 @@ test("`list …` in the web chat makes a list and a key–value list, changes a 
   await reply(page).getByRole("button", { name: "Delete" }).click();
   await expect(reply(page)).toHaveText(`Deleted phones-${run}.`);
 
-  // None of it reached the Assistant.
-  await expect(tasks).toHaveCount(before);
+  // None of it reached the Assistant (other tests share the server: only this test's words are looked for).
+  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: run })).toHaveCount(0);
 });
 
 test("the owner makes a list on the Notes tab, adds items and an entry, ticks one, edits a value and finds it by a key", async ({ page }) => {
@@ -65,15 +63,16 @@ test("the owner makes a list on the Notes tab, adds items and an entry, ticks on
   await expect(list.getByRole("heading", { name })).toBeFocused();
   await list.getByLabel("Add item").fill("passport, charger, hotel: 03-555 1234");
   await list.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(list.getByRole("list", { name: "Items" }).getByRole("checkbox")).toHaveCount(2);
+  await expect(list.getByRole("list", { name: "Items", exact: true }).getByRole("checkbox")).toHaveCount(2);
   await expect(list.getByLabel("Value of hotel")).toHaveValue("03-555 1234");
   await expectAccessibleInBothThemes(page);
 
-  await list.getByRole("checkbox", { name: "passport" }).check();
+  // The tick is saved, then the item moves under Done: a click, not check(), which wants the box ticked at once.
+  await list.getByRole("list", { name: "Items", exact: true }).getByRole("checkbox", { name: "passport" }).click();
   const done = list.getByRole("list", { name: "Done items" });
   await expect(done.getByRole("checkbox", { name: "passport" })).toBeChecked();
   await expect(list.getByRole("heading", { name: "Done (1)" })).toBeVisible();
-  await expect(list.getByRole("list", { name: "Items" }).getByRole("checkbox")).toHaveCount(1);
+  await expect(list.getByRole("list", { name: "Items", exact: true }).getByRole("checkbox")).toHaveCount(1);
 
   await list.getByLabel("Value of hotel").fill("03-555 9999");
   await list.getByLabel("Value of hotel").press("Enter");
