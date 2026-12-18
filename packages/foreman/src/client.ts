@@ -142,6 +142,8 @@ export {
 } from "./slack-app.ts";
 export { assistantReachSummary } from "./assistant-connectors.ts";
 export { isSettledApproval, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
+export { ASSISTANT_QUEUED, conversationOf, conversationSummaries } from "./assistant-conversations.ts";
+export type { AssistantConversationSummary } from "./assistant-conversations.ts";
 export { assistantChecklistCount, assistantTaskStatusLine, assistantTaskStepsSummary, taskDurationText } from "./assistant-task-progress.ts";
 export { assistantTaskFactoryLines } from "./assistant-factory-lines.ts";
 export { isGitHubLink } from "./github-actions.ts";

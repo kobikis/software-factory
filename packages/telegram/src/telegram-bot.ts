@@ -1,4 +1,5 @@
 import {
+  ASSISTANT_QUEUED,
   audioOnlyReply,
   factCommandReply,
   INBOX_OUTCOME_WORDS,
@@ -128,6 +129,10 @@ const SCHEDULE_COMMAND = /^\/schedule(?:@\w+)?\b/i;
 /** `/pair <code>`, or `/pair@bot_name <code>` as Telegram sends a command picked from the menu. */
 const PAIR = /^\/pair(?:@\w+)?(?:\s+(.*))?$/is;
 const COMMAND = /^\/\w+/;
+/** `/new`, or `new` alone, starts a fresh conversation; `/new <words>` starts one with those words. */
+const NEW_CONVERSATION = /^\s*(?:\/new(?:@\w+)?(?:\s+([\s\S]*))?|new\s*)$/i;
+/** How many of its messages about Tasks the bot remembers, for the owner's replies to them. */
+const ANSWERS_KEPT = 500;
 /** `skills` or `/skills` lists the Skill Library. */
 const SKILLS = /^\s*\/?skills(?:@\w+)?\s*\??\s*$/i;
 /** `skills disable trip-planner` and the like: the bot can't change the library, and says where to. */
@@ -156,6 +161,32 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
   const albums = new Map<string, { readonly parts: TelegramMessage[]; timer: ReturnType<typeof setTimeout> }>();
   /** Albums being handled, one at a time, so stop can wait for them. */
   let handlingAlbums: Promise<void> = Promise.resolve();
+  /** The Task each of the bot's messages about one is for, by message id, newest last: a reply to one continues its conversation. */
+  const taskMessages = new Map<number, string>();
+  /** The owner said `/new`: their next message starts a fresh conversation. */
+  let freshNext = false;
+
+  function rememberTaskMessage(messageId: number | undefined, taskId: string): void {
+    if (messageId === undefined) return;
+    taskMessages.set(messageId, taskId);
+    for (const id of [...taskMessages.keys()].slice(0, Math.max(0, taskMessages.size - ANSWERS_KEPT))) taskMessages.delete(id);
+  }
+
+  /**
+   * The conversation the owner's message continues: the one of the bot's
+   * message it replies to, a fresh one after `/new`, or, said nothing, the
+   * Foreman's rule (the latest within 30 minutes of its answer).
+   */
+  function conversationFor(replyTo: number | undefined): { readonly conversation?: { readonly task: string } | "new" } {
+    const taskId = replyTo === undefined ? undefined : taskMessages.get(replyTo);
+    if (taskId !== undefined) {
+      freshNext = false;
+      return { conversation: { task: taskId } };
+    }
+    if (!freshNext) return {};
+    freshNext = false;
+    return { conversation: "new" };
+  }
 
   const owner = () => {
     const id = options.owner()?.trim();
@@ -237,7 +268,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       gather(album, message);
       return;
     }
-    await onOwnerMessage(message.chat.id, text, sentFiles([message]));
+    await onOwnerMessage(message.chat.id, text, sentFiles([message]), message.reply_to_message?.message_id);
   }
 
   /**
@@ -260,19 +291,26 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
     const { parts } = waiting;
     const text = parts.map((part) => (part.text ?? part.caption)?.trim() ?? "").find((caption) => caption !== "") ?? "";
     handlingAlbums = handlingAlbums
-      .then(() => onOwnerMessage(parts[0]!.chat.id, text, sentFiles(parts)))
+      .then(() => onOwnerMessage(parts[0]!.chat.id, text, sentFiles(parts), parts.find((part) => part.reply_to_message !== undefined)?.reply_to_message?.message_id))
       .catch((error: unknown) => log(`The Telegram bot couldn't handle an album: ${withoutTokens(reason(error))}`));
   }
 
   /** The owner's message, alone or an album gathered into one: its text, and its files. */
-  async function onOwnerMessage(chatId: number, text: string, files: readonly SentFile[]): Promise<void> {
-    if (text === "" && files.length === 0) {
+  async function onOwnerMessage(chatId: number, said: string, files: readonly SentFile[], replyTo?: number): Promise<void> {
+    if (said === "" && files.length === 0) {
       await send(chatId, TELEGRAM_WORDS.textOnly, "the text-only reply");
+      return;
+    }
+    const fresh = NEW_CONVERSATION.exec(said);
+    const text = fresh === null ? said : (fresh[1] ?? "").trim();
+    if (fresh !== null) freshNext = true;
+    if (fresh !== null && text === "" && files.length === 0) {
+      await send(chatId, TELEGRAM_WORDS.newConversation, "the new-conversation reply");
       return;
     }
     const note = parseChatNote(text, "Telegram", (options.now ?? (() => new Date()))());
     if (note !== undefined || files.length > 0) {
-      await onNoteOrFile(chatId, text, note, files);
+      await onNoteOrFile(chatId, text, note, files, replyTo);
       return;
     }
     const facts = parseFactCommand(text);
@@ -289,7 +327,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       await send(chatId, TELEGRAM_WORDS.help, "the help reply");
       return;
     }
-    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram" });
+    const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", ...conversationFor(replyTo) });
     if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
   }
 
@@ -299,7 +337,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
    * Task carrying them, unless it is audio alone, which the Assistant can't
    * hear. A file that can't be read stops the whole message.
    */
-  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, sent: readonly SentFile[]): Promise<void> {
+  async function onNoteOrFile(chatId: number, text: string, note: { readonly title: string; readonly body: string } | undefined, sent: readonly SentFile[], replyTo: number | undefined): Promise<void> {
     const cantListen = note === undefined ? audioOnlyReply(text, sent) : undefined;
     if (cantListen !== undefined) {
       await send(chatId, cantListen, "the can't-listen reply");
@@ -315,7 +353,7 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
       files.push(read);
     }
     if (note === undefined) {
-      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", attachments: files });
+      const result = await foreman.execute({ type: "StartAssistantTask", text, from: "telegram", attachments: files, ...conversationFor(replyTo) });
       if (!result.ok) await send(chatId, renderAssistantRefusal(result.error), "why the Assistant couldn't take the message");
       return;
     }
@@ -508,6 +546,8 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
               : renderScheduledTaskStarted(event.task.text, scheduled, event.task.late === true),
           event.type === "AssistantTaskStarted" ? '"working on it"' : event.type === "AssistantTaskFinished" ? "the Assistant's answer" : "why the Assistant's Task failed",
         );
+        // A reply to any of these continues the Task's conversation.
+        rememberTaskMessage(messageId, event.task.id);
         // Only the plain "working on it" message shows progress: a scheduled run's names its schedule.
         if (event.type === "AssistantTaskStarted") {
           if (messageId !== undefined && event.task.scheduleId === undefined) taskStatuses.sent(event.task, { chatId: ownerId, messageId });
@@ -530,6 +570,10 @@ export function startTelegramBot(options: TelegramBotOptions): TelegramBotHandle
         if (!edited.ok) log(`Telegram didn't update a proposed fact's message (${edited.error_code ?? "no code"}): ${withoutTokens(edited.description ?? "")}`);
         return;
       }
+      case "AssistantTaskQueued":
+        // The owner wrote while the conversation's Task was at work: their message waits for its answer.
+        if (toTelegram(event.task)) rememberTaskMessage(await send(ownerId, ASSISTANT_QUEUED, "that the message is queued"), event.task.id);
+        return;
       case "AssistantTaskProgressed":
         if (toTelegram(event.task)) await taskStatuses.progressed(event.task, event.at);
         return;

@@ -50,6 +50,8 @@ test("the owner finds what the Assistant remembers of a Task, sees where it came
   await page.goto("/assistant");
   await expect(page.getByTestId("assistant-status")).toHaveText("Live");
   await askInChat(page, plain);
+  // A Task of its own: a follow-up in the same chat would carry the first one's words into its answer, and so its memory.
+  await page.getByRole("button", { name: "New chat" }).click();
   await page.getByLabel("Ask the Assistant").fill(fromMail);
   await page.getByRole("button", { name: "Ask" }).click();
   await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: fromMail })).toContainText("GitHub issues and PRs matching");

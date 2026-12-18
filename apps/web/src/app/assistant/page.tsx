@@ -16,7 +16,7 @@ import { AssistantTodos } from "./assistant-todos";
 import { AssistantWatches } from "./assistant-watches";
 
 export default async function AssistantPage({ searchParams }: PageProps<"/assistant">) {
-  const { tab, task } = await searchParams;
+  const { tab, task, chat } = await searchParams;
   // Memory moved to Assistant settings.
   if (tab === "memory") redirect(`${SETTINGS_PAGES.assistant.path}#memory`);
   return (
@@ -26,7 +26,7 @@ export default async function AssistantPage({ searchParams }: PageProps<"/assist
         panels={{
           chat: (
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_auto]">
-              <AssistantChat />
+              <AssistantChat initialChat={typeof chat === "string" && chat !== "" ? chat : undefined} />
               <SidePanel
                 panel={PANELS.assistantSide}
                 shortcut={SHORTCUTS.assistantSideToggle}

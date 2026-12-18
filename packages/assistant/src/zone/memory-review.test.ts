@@ -246,6 +246,8 @@ describe("searching, forgetting and pausing the Assistant's memory", () => {
       type: "Answered",
       taskId: "t1",
       result: "Findings on Testing the Assistant",
+      // Not remembered, so its conversation carries it only while in use.
+      read: { unremembered: true },
     });
     expect(await ask({ type: "ListMemory", limit: 20 })).toMatchObject({
       paused: true,

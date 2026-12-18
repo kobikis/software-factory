@@ -63,6 +63,7 @@ describe("github_search, on the canned runtime", () => {
       type: "Answered",
       taskId: "t1",
       result: 'GitHub issues and PRs matching "repo:octo-org/widgets is:pr is:open":\n• PR octo-org/widgets#14 Fix the crash on empty input (open, by sam) https://github.com/octo-org/widgets/pull/14',
+      read: { private: true, external: true },
     });
     expect(logged).toEqual([{ at: NOW.toISOString(), source: "task", sourceId: "t1", tool: "github_search", query: "repo:octo-org/widgets is:pr is:open · limit 5", results: 1 }]);
     expect(external).toBe(true);

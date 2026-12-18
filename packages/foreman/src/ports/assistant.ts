@@ -467,6 +467,29 @@ export interface AssistantTaskRequest {
   readonly mcp?: readonly AssistantTaskMcpConnection[];
   /** Files the owner sent with the message, for this Task only: the Assistant deletes them when it ends. Missing when there are none. */
   readonly attachments?: readonly ChatAttachment[];
+  /** The earlier turns of the Task's conversation (assistant-conversations.ts, `earlierTurns`). Missing for a new conversation and a scheduled run. */
+  readonly earlier?: AssistantEarlierTurns;
+}
+
+/**
+ * A conversation's earlier turns as a Task gets them: oldest first, capped,
+ * with how many older ones were left out. `readPrivate`: an earlier Task of
+ * the conversation read the owner's private data, so this one starts as
+ * having read it (ADR-0017). Twin: TaskEarlierTurns in the assistant package's protocol.ts.
+ */
+export interface AssistantEarlierTurns {
+  readonly turns: readonly AssistantEarlierTurn[];
+  readonly leftOut: number;
+  readonly readPrivate?: true;
+}
+
+/** One earlier turn: the owner's words, and the Assistant's answer or why it failed; attachments by name only. `external`: the answer was written after reading untrusted content. */
+export interface AssistantEarlierTurn {
+  readonly text: string;
+  readonly answer?: string;
+  readonly failure?: string;
+  readonly attachments?: readonly string[];
+  readonly external?: true;
 }
 
 /** One MCP connection as a Task gets it: its name and its pinned On and Ask tools. No URL or credential: the gateway holds those. Twin: TaskMcpConnection in the assistant package's protocol.ts. */
@@ -524,6 +547,8 @@ export interface AssistantAnswer {
   readonly result: string;
   /** The names of the Task's Skills it loaded, as the Assistant says: the Foreman keeps only the Task's own. */
   readonly skillsUsed?: readonly string[];
+  /** What the Task read, for its conversation's later turns (AssistantTaskRead). */
+  readonly read?: AssistantTaskRead;
   /** The MCP connections whose On tools it was refused after a private read, as the Assistant says: the Foreman keeps only the Task's own. */
   readonly skippedConnections?: readonly string[];
   /** It made its lookups (ASSISTANT_LOOKUP_CAP) and further calls were refused. */
@@ -539,6 +564,19 @@ export interface AssistantFailure {
   /** As on an answer: a Task may fail after a tool was refused. */
   readonly skippedConnections?: readonly string[];
   readonly stoppedLooking?: true;
+  readonly read?: AssistantTaskRead;
+}
+
+/**
+ * What the Assistant says of a Task as it ends, for the later turns of its
+ * conversation: it read the owner's private data (`private`), it read
+ * untrusted content (`external`), or it wasn't remembered because memory is
+ * paused (`unremembered`). Only `true` counts.
+ */
+export interface AssistantTaskRead {
+  readonly private?: boolean;
+  readonly external?: boolean;
+  readonly unremembered?: boolean;
 }
 
 /** Something the Assistant would send, create or change outside itself. */
