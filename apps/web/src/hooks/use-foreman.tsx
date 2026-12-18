@@ -13,6 +13,7 @@ import type {
   SandboxImageChanged,
   ScheduleView,
   Settings,
+  TodoView,
 } from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
@@ -32,6 +33,8 @@ interface Snapshot {
   readonly assistantTasks: AssistantTaskView[];
   readonly assistantNotices: AssistantNotice[];
   readonly schedules: ScheduleView[];
+  /** Missing from an older server. */
+  readonly todos?: TodoView[];
   readonly connections: ConnectionView[];
   /** Missing from an older server. */
   readonly mcpConnections?: McpConnectionView[];
@@ -54,6 +57,8 @@ export interface ForemanState {
   readonly assistantNotices: readonly AssistantNotice[];
   /** The owner's scheduled Assistant Tasks, in the order they were made. */
   readonly schedules: readonly ScheduleView[];
+  /** The owner's to-dos, in the order they were added: open (snoozed or not) and done in the last 7 days. */
+  readonly todos: readonly TodoView[];
   /** Each connection (Slack, GitHub for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
   /** The owner's MCP connections, in the order they were added; empty until the first snapshot. */
@@ -77,6 +82,7 @@ const INITIAL: ForemanState = {
   assistantTasks: [],
   assistantNotices: [],
   schedules: [],
+  todos: [],
   connections: [],
   mcpConnections: [],
   status: "Connecting…",
@@ -191,6 +197,9 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped" || event.type === "ScheduleTracked") {
     const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
     change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);
+  }
+  if (event.type === "TodoChanged") {
+    change.todos = event.change === "deleted" ? current.todos.filter((todo) => todo.id !== event.todo.id) : upsert(current.todos, event.todo);
   }
   return change;
 }

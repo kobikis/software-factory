@@ -94,6 +94,8 @@ export interface AssistantHeartbeatHost {
   checkMcpConnections?(): Promise<void>;
   /** Whether the owner wants the morning digest (Settings); on unless it says no. Off, the digest time is a plain check-in. */
   digestOn?(): boolean;
+  /** The factory's own section under the digest (the open to-dos, spec #263), if it has one. */
+  digestTodos?(): string | undefined;
 }
 
 /**
@@ -108,7 +110,12 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
   let timer: Timer | undefined;
   const post = (kind: AssistantNotice["kind"], text: string) => host.post(kind, text);
 
-  const digestFailed = (reason: string) => post("Digest", `The Assistant couldn't put together today's digest: ${reason}`);
+  /** The digest with the factory's own section under it, if any: never from a model. */
+  const withTodos = (text: string) => {
+    const todos = host.digestTodos?.();
+    return todos === undefined ? text : `${text}\n\n${todos}`;
+  };
+  const digestFailed = (reason: string) => post("Digest", withTodos(`The Assistant couldn't put together today's digest: ${reason}`));
 
   async function onReport(report: AssistantHeartbeatReport, digest: boolean): Promise<void> {
     if (report.type === "HeartbeatFailed") {
@@ -116,7 +123,7 @@ export function createAssistantHeartbeat(host: AssistantHeartbeatHost, schedule:
       else console.error(`The Assistant's heartbeat failed: ${report.reason}`);
       return;
     }
-    if (digest && report.digest !== undefined) await post("Digest", report.digest);
+    if (digest && report.digest !== undefined) await post("Digest", withTodos(report.digest));
     if (report.urgent.length > 0) await post("Urgent", report.urgent.join("\n"));
   }
 

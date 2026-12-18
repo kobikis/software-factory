@@ -76,6 +76,7 @@ describe("the Assistant on a local model", () => {
     expect(chat!.messages[0]).toMatchObject({ role: "system", content: expect.stringContaining("no shell, no files and no way to send, create or change anything") });
     expect(chat!.messages[0]!.content).toContain("<outbound-action>");
     expect(chat!.messages[0]!.content).toContain("the owner can schedule a Task");
+    expect(chat!.messages[0]!.content).toContain('<todo due="YYYY-MM-DD">what to do</todo>');
     expect(chat!.messages[0]!.content).toContain(
       "You can't reach the owner's mail, calendar or Drive: on a local model a Task uses no MCP connection. When a request needs them, say so and that they're reachable through MCP connections in Assistant settings while the Assistant runs on Claude; never guess what they hold.",
     );

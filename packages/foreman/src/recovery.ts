@@ -11,6 +11,7 @@ import type { Ticket } from "./ports/index.ts";
 import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SchedulesState } from "./schedules.ts";
+import type { TodosState } from "./todos.ts";
 import type { McpConnectionsState } from "./mcp-connections.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
 import type { OrderBlockedState } from "./order-blocked.ts";
@@ -51,6 +52,8 @@ export interface Checkpoint {
   readonly assistantNotices: readonly AssistantNotice[];
   /** Missing from checkpoints saved before schedules existed. */
   readonly schedules?: SchedulesState;
+  /** The owner's to-dos (spec #263); missing from an older checkpoint. */
+  readonly todos?: TodosState;
   /**
    * The summary of each Running or InReview Ticket's latest finished
    * Implementer pass, by `<order id>#<ticket id>`, so a held next step can be

@@ -172,6 +172,8 @@ export {
 } from "./schedule-rules.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
+export { isTodoList, TODO_TEXT_LIMIT, todoWords } from "./todo-lines.ts";
+export { isShownOpen, localDate, todoDueText, todosInOrder } from "./todo-view.ts";
 export { clockTime, errorText, listed, plural, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { ACTED_CHECKS, SUPERVISOR_CHECKS } from "./supervisor-policy.ts";
 export { pullRequestName } from "./delivered-branches.ts";

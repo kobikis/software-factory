@@ -20,7 +20,7 @@ test("the owner creates a note with an image and audio, finds it, edits a captio
   const title = `Passport ${word}`;
   await page.goto("/assistant?tab=notes");
   await expect(page.getByRole("tab", { name: "Notes" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tablist", { name: "Assistant sections" }).getByRole("tab")).toHaveText(["Chat", "Activity", "Notes"]);
+  await expect(page.getByRole("tablist", { name: "Assistant sections" }).getByRole("tab")).toHaveText(["Chat", "Activity", "Notes", "To-dos"]);
   await page.getByRole("button", { name: "New note" }).click();
   const form = page.getByRole("form", { name: "New note" });
   await form.getByLabel("Title").fill(title);

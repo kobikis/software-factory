@@ -145,6 +145,11 @@ export interface AssistantTasksHost extends Pick<AssistantApprovalsHost, "openIn
    * Tracked line for each series that got a value.
    */
   takeTracked?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly lines: readonly string[] }>;
+  /**
+   * Takes the to-dos out of a Task's answer and adds them to the owner's list
+   * (spec #263): the answer without them, and the factory line saying how many.
+   */
+  takeTodos?(task: AssistantTaskView, answer: string): Promise<{ readonly answer: string; readonly line?: string }>;
   /** Counts what the Task spent since its last report (`before`) toward the Assistant's totals, and tells every Surface. */
   onCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void>;
 }
@@ -212,9 +217,12 @@ export function createAssistantTasks(host: AssistantTasksHost) {
       }
       case "Answered": {
         if (task.status !== "Working") return;
-        const tracked = (await host.takeTracked?.(task, report.result)) ?? { answer: report.result, lines: [] };
+        // The to-dos in the answer go on the owner's list, and a factory line says how many (spec #263).
+        const taken = (await host.takeTodos?.(task, report.result)) ?? { answer: report.result };
+        // A scheduled run's tracked values go on its schedule, with a Tracked line for each (spec #261).
+        const tracked = (await host.takeTracked?.(task, taken.answer)) ?? { answer: taken.answer, lines: [] };
         await end(
-          tracked.lines.reduce(withFactoryLine, task),
+          tracked.lines.reduce(withFactoryLine, taken.line === undefined ? task : withFactoryLine(task, taken.line)),
           { status: "Done", result: tracked.answer, ...skillsUsedOf(task, report.skillsUsed), ...skippedOf(givenConnections.get(task.id), report.skippedConnections) },
           report.stoppedLooking === true,
         );

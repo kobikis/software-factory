@@ -45,6 +45,10 @@ export {
   scheduleWords,
 } from "./schedule-rules.ts";
 export type * from "./schedule-rules.ts";
+export type * from "./todos.ts";
+export { MAX_OPEN_TODOS } from "./todos.ts";
+export { isShownOpen, localDate, normalisedTodoText, todoDueText, todosInOrder } from "./todo-view.ts";
+export { isTodoList, parseTodoLines, TODO_TEXT_LIMIT, TODOS_PER_ANSWER, todoWords } from "./todo-lines.ts";
 export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
 export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
 export type * from "./tracked-values.ts";
