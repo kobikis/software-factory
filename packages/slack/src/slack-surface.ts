@@ -720,7 +720,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
    */
   async function onTodoCommand(text: string, direct: boolean, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
     const listing = isTodoList(text);
-    const words = listing ? undefined : todoWords(text);
+    // "todo … repo:owner/name" is an Order (a to-do app, say), not a to-do.
+    const words = listing || TARGET_REPO.test(text) ? undefined : todoWords(text);
     if (!listing && words === undefined) return false;
     if (!(await fromOwner(userId, "assistant", where))) return true;
     const place = { channel: where.channel, ...(where.threadTs !== undefined && { threadTs: where.threadTs }) };

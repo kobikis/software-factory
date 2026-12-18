@@ -87,6 +87,14 @@ describe("the owner's to-dos in Slack", () => {
     expect(slack.messages()).toEqual([expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: "Added to-do #1: Renew the passport" })]);
   });
 
+  it("leaves `todo … repo:owner/name` an Order, as it always was", async () => {
+    const { slack, commands } = await setup();
+
+    await slack.receive(mention(slack.botUserId, "todo app with offline sync repo:acme/todo"));
+
+    expect(commands).toEqual([expect.objectContaining({ type: "StartOrder", targetRepo: "acme/todo" })]);
+  });
+
   it("says why it couldn't add one", async () => {
     const { slack } = await setup();
     await slack.receive(directMessage("todo Buy milk"));
