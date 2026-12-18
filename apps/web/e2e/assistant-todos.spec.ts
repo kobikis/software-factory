@@ -13,7 +13,9 @@ function todoRow(page: Page, list: "Open to-dos" | "Snoozed to-dos" | "Done to-d
 async function openTab(page: Page, tab: "Chat" | "To-dos") {
   await page.goto(tab === "Chat" ? "/assistant" : "/assistant?tab=todos");
   await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
-  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
+  // The chat says when the page is live; the To-dos tab shows its form.
+  if (tab === "Chat") await expect(page.getByTestId("assistant-status")).toHaveText("Live");
+  else await expect(page.getByRole("form", { name: "New to-do" })).toBeVisible();
 }
 
 test("the Assistant's action items become to-dos, out of its answer, with a factory line saying how many and a link to the Task", async ({ page }) => {
