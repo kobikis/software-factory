@@ -3,7 +3,9 @@ import {
   audioOnlyReply,
   CHAT_ATTACHMENTS_MAX_COUNT,
   chatAttachmentsProblem,
+  factCommandReply,
   parseChatNote,
+  parseFactCommand,
   type ChatAttachment,
   isAnswerItem,
   type AssistantTaskView,
@@ -26,6 +28,7 @@ import {
   type StateStore,
   type SurfaceForeman,
 } from "@software-factory/foreman";
+import { parseRememberValue, REMEMBER_NO_ACTION, REMEMBER_YES_ACTION, renderRememberProposal } from "./remember-proposals.ts";
 import {
   ABANDON_OUTSIDE_THREAD,
   ANSWERED_BY_DM,
@@ -75,6 +78,7 @@ import {
   renderRefusal,
   renderStatus,
   unescapeMrkdwn,
+  escapeMrkdwn,
   proposedRepoDecision,
   renderSavedNote,
   SLACK_FILES_SCOPE_MISSING,
@@ -272,6 +276,8 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
   const inboxMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   /** The Task each answer posted on its own (not in a thread) answers, by `channel:ts`, newest last: a reply under one continues its conversation. */
   const answers = new Map<string, string>();
+  /** Which message shows each fact the Assistant proposed, by `taskId:proposalId`, so a decision anywhere takes its buttons away. */
+  const rememberMessages = new Map<string, { readonly channel: string; readonly ts: string }>();
   // Each Task's "working on it" message, edited as it works (assistant-progress.ts).
   const taskStatuses = taskStatusMessages(slack, (message, error) => console.error(message, error));
   const loaded = loadInboxMessages();
@@ -390,6 +396,21 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         // An answer posted on its own starts a thread: a reply there continues its conversation.
         if (where.threadTs === undefined) await rememberAnswer(posted, task.id);
         await taskStatuses.ended(task);
+        // Each fact it proposed, as its own message under the answer, with Remember and No.
+        for (const proposal of task.rememberProposals ?? []) {
+          if (proposal.status !== "Waiting") continue;
+          const posted = await slack.postMessage({ ...where, ...renderRememberProposal(task, proposal) });
+          rememberMessages.set(`${task.id}:${proposal.id}`, posted);
+        }
+        return;
+      }
+      case "AssistantRememberDecided": {
+        const key = `${event.task.id}:${event.proposalId}`;
+        const posted = rememberMessages.get(key);
+        const proposal = event.task.rememberProposals?.find((candidate) => candidate.id === event.proposalId);
+        if (posted === undefined || proposal === undefined) return;
+        rememberMessages.delete(key);
+        await slack.updateMessage({ ...posted, ...renderRememberProposal(event.task, proposal) });
         return;
       }
       case "AssistantTaskProgressed":
@@ -672,6 +693,31 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     return true;
   }
 
+  /**
+   * `remember <fact>`, `facts` or `forget fact <n>` (spec #266, #260): the
+   * owner's facts, changed in the Assistant's zone with no Task, answered
+   * for the owner only (by DM when asked in a channel, as facts are theirs).
+   * False when the text is none of them.
+   */
+  async function onFactCommand(text: string, direct: boolean, where: ReplyPlace & { readonly channel: string }, userId: string | undefined): Promise<boolean> {
+    const command = parseFactCommand(text);
+    if (command === undefined) return false;
+    if (!(await fromOwner(userId, "assistant", where))) return true;
+    const reply = await factCommandReply((request) => foreman.assistantFacts(request), command, escapeMrkdwn);
+    await answerPrivately(userId!, direct, where, reply);
+    return true;
+  }
+
+  /** The owner's Remember or No on a fact the Assistant proposed; the message changes when the Foreman says it's decided. */
+  async function onRememberClick(click: ButtonClick): Promise<void> {
+    const which = parseRememberValue(click.value);
+    const result = which === undefined
+      ? { ok: false as const, error: "That button isn't one of the factory's." }
+      : await foreman.execute({ type: "DecideRememberProposal", ...which, remember: click.actionId === REMEMBER_YES_ACTION, from: "slack" });
+    if (result.ok || click.channel === undefined) return;
+    await slack.postMessage({ channel: click.channel, ...(click.threadTs !== undefined && { threadTs: click.threadTs }), text: escapeMrkdwn(result.error) });
+  }
+
   /** Replies with what the Assistant read lately: the owner's alone, by DM, since the queries are theirs. */
   async function activity(userId: string | undefined, direct: boolean, where: ReplyPlace & { readonly channel: string }): Promise<void> {
     if (!(await fromOwner(userId, "assistant", where))) return;
@@ -818,6 +864,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         return;
       }
       if (await onMemoryCommand(text, false, where, event.user)) return;
+      if (await onFactCommand(text, false, where, event.user)) return;
       if (await onSkillsCommand(text, where, event.user)) return;
       if (ACTIVITY.test(text)) {
         await activity(event.user, false, where);
@@ -886,6 +933,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
       }
       // In a DM the owner reviews memory, schedules and the Skill Library without mentioning the factory.
       if (direct && (await onMemoryCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
+      if (direct && files.length === 0 && (await onFactCommand(unescapeMrkdwn(said), true, { channel: event.channel }, event.user))) return;
       if (direct && (await onSkillsCommand(unescapeMrkdwn(said), { channel: event.channel, ...(event.thread_ts !== undefined && { threadTs: event.thread_ts }) }, event.user))) return;
       if (direct && (await onScheduleCommand(unescapeMrkdwn(said), { channel: event.channel, threadTs: event.thread_ts ?? event.ts }, event.user))) {
         return;
@@ -940,6 +988,10 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     async onButtonClick(click) {
       // Every button decides an item, or opens a modal showing what one holds.
       if (!(await fromOwner(click.userId, "change", click))) return;
+      if (click.actionId === REMEMBER_YES_ACTION || click.actionId === REMEMBER_NO_ACTION) {
+        await onRememberClick(click);
+        return;
+      }
       const todoChange = TODO_ACTIONS[click.actionId];
       if (todoChange !== undefined) {
         await onTodoButton(todoChange, click.value, click);

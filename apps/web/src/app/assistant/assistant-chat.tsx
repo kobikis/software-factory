@@ -1,8 +1,19 @@
 "use client";
 
 import { attachmentRefusal, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentsRefusal, NOTE_ATTACHMENT_MAX_BYTES } from "@software-factory/assistant/protocol";
-import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, TodoView } from "@software-factory/foreman";
-import { ASSISTANT_QUEUED, conversationSummaries, isGitHubLink, mcpSkippedText, ORIGIN_NAMES, scheduleWords, todoWords } from "@software-factory/foreman/client";
+import type { AssistantApprovalView, AssistantTaskView, ChatAttachment, RememberProposalView, TodoView } from "@software-factory/foreman";
+import {
+  ASSISTANT_QUEUED,
+  conversationSummaries,
+  isGitHubLink,
+  mcpSkippedText,
+  ORIGIN_NAMES,
+  parseFactCommand,
+  REMEMBER_BUTTONS,
+  rememberProposalLine,
+  scheduleWords,
+  todoWords,
+} from "@software-factory/foreman/client";
 import { CircleAlert, Clock, FileIcon, LoaderCircle, MessageSquarePlus, Paperclip, Sparkles, User, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -17,6 +28,7 @@ import { submitOnEnter } from "@/lib/field-submit";
 import { cn } from "@/lib/utils";
 import { tokenBreakdown, tokens, usd } from "../cost-format";
 import { sendCommand } from "../send-command";
+import { askAssistant } from "./assistant-request";
 import { taskActivityHref, taskAnchor } from "./assistant-tab";
 import { chatHref, chatTasks, conversationTitle } from "./assistant-conversations";
 import { AssistantTaskProgress } from "./assistant-task-progress";
@@ -40,6 +52,8 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
   }
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The reply to a fact command (`remember …`, `facts`, `forget fact 3`), which starts no Task.
+  const [factReply, setFactReply] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   // The to-do `todo …` just added, by id: the chat says so, with its number once it arrives.
   const [addedTodo, setAddedTodo] = useState<string | undefined>(undefined);
@@ -68,6 +82,17 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
     setSending(true);
     setError(null);
     setAddedTodo(undefined);
+    setFactReply(null);
+    // `remember …`, `facts` and `forget fact 3` change the owner's facts, as in Slack and Telegram: no Task, no model.
+    if (files.length === 0 && parseFactCommand(text) !== undefined) {
+      const reply = await askAssistant<{ reply: string }>("/api/assistant/facts/chat", { text });
+      if (reply.ok) {
+        setFactReply(reply.reply);
+        setText("");
+      } else setError(reply.error);
+      setSending(false);
+      return;
+    }
     // `todo …` adds a to-do in the owner's words (spec #263); the Assistant never sees it.
     const todo = files.length === 0 ? todoWords(text) : undefined;
     if (todo !== undefined) {
@@ -204,6 +229,11 @@ export function AssistantChat({ initialChat }: { initialChat?: string | undefine
         <p role="status" className="sr-only">
           {announcement}
         </p>
+        {factReply && (
+          <p role="status" aria-label="Facts reply" className="m-0 rounded-lg border border-border-subtle bg-card px-3 py-2 text-sm whitespace-pre-wrap">
+            {factReply}
+          </p>
+        )}
         {addedTodo !== undefined && <AddedTodo todo={todos.find((candidate) => candidate.id === addedTodo)} />}
         {error && (
           <p role="alert" className="m-0 flex items-center gap-1.5 text-sm text-failed">
@@ -262,7 +292,7 @@ async function readChatAttachment(file: File): Promise<ChatAttachment> {
 function chatSignature(tasks: readonly AssistantTaskView[]): string {
   return tasks
     .map((task) =>
-      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`)].join(":"),
+      [task.id, task.status, task.result?.length ?? "", task.failure?.length ?? "", task.stepCount ?? "", task.checklist?.length ?? "", ...(task.approvals ?? []).map((approval) => `${approval.status}${approval.detail?.length ?? ""}`), ...(task.rememberProposals ?? []).map((proposal) => proposal.status)].join(":"),
     )
     .join("|");
 }
@@ -354,6 +384,13 @@ export function AssistantTask({ task, scheduleNumber }: { task: AssistantTaskVie
           </p>
         ))}
         {task.skillsUsed && task.skillsUsed.length > 0 && <SkillsUsed skills={task.skillsUsed} />}
+        {task.rememberProposals && task.rememberProposals.length > 0 && (
+          <ul aria-label="Facts it proposed" className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {task.rememberProposals.map((proposal) => (
+              <RememberProposal key={proposal.id} taskId={task.id} proposal={proposal} />
+            ))}
+          </ul>
+        )}
         {task.approvals && task.approvals.length > 0 && (
           <ul aria-label="Waiting for your approval or decided" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {task.approvals.map((approval) => (
@@ -414,6 +451,41 @@ function Message({ avatar, avatarClass, meta, children }: { avatar: ReactNode; a
         <div className="flex flex-col gap-2 leading-relaxed">{children}</div>
       </div>
     </div>
+  );
+}
+
+/** A fact the Assistant proposed (`<remember>`): the model's words as text, with Remember and No until the owner decides. */
+function RememberProposal({ taskId, proposal }: { taskId: string; proposal: RememberProposalView }) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function decide(remember: boolean) {
+    setSending(true);
+    const result = await sendCommand({ type: "DecideRememberProposal", taskId, proposalId: proposal.id, remember, from: "ui" });
+    setSending(false);
+    setError(result.ok ? null : result.error);
+  }
+  return (
+    <li
+      aria-label={rememberProposalLine(proposal)}
+      className={cn("flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-background px-3 py-2 text-sm", proposal.status === "Waiting" && "border-needs-you/40")}
+    >
+      <span className="min-w-0 flex-1 break-words">{rememberProposalLine(proposal)}</span>
+      {proposal.status === "Waiting" && (
+        <span className="flex items-center gap-2">
+          <Button size="xs" disabled={sending} onClick={() => void decide(true)}>
+            {REMEMBER_BUTTONS.yes}
+          </Button>
+          <Button size="xs" variant="ghost" disabled={sending} onClick={() => void decide(false)}>
+            {REMEMBER_BUTTONS.no}
+          </Button>
+        </span>
+      )}
+      {error && (
+        <span role="alert" className="w-full text-failed">
+          {error}
+        </span>
+      )}
+    </li>
   );
 }
 

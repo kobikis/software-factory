@@ -91,6 +91,16 @@ describe("the Assistant's request interface", () => {
     ]);
   });
 
+  it("remembers a Task's answer without the facts it proposed or its to-do lines, and still sends them to the factory", async () => {
+    const answer = "Hi Dana.\n<todo>Reply to the landlord</todo>\n<remember>The owner's name is Dana.</remember>";
+    const { zone, memory, sent } = assistant(scriptedRuntime(() => answer));
+
+    await zone.handle({ type: "StartTask", taskId: "t1", text: "I'm Dana" });
+
+    expect(sent).toContainEqual({ type: "Answered", taskId: "t1", result: answer });
+    expect((await memory.tasks()).map((task) => ("result" in task ? task.result : undefined))).toEqual(["Hi Dana."]);
+  });
+
   it("refuses anything but a Task from the factory", async () => {
     const runtime = scriptedRuntime(() => "no");
     const { zone, sent } = assistant(runtime);

@@ -20,7 +20,7 @@ export function isTelegramDecidable(item: InboxItem): boolean {
  */
 export function telegramRefusal(command: ForemanCommand, inbox: (itemId: string) => InboxItem | undefined): string | undefined {
   if (typeof command !== "object" || command === null || !("from" in command) || command.from !== "telegram") return undefined;
-  if (command.type === "StartAssistantTask" || command.type === "ScheduleFromChat" || command.type === "ChangeSchedule") return undefined;
+  if (command.type === "StartAssistantTask" || command.type === "ScheduleFromChat" || command.type === "ChangeSchedule" || command.type === "DecideRememberProposal") return undefined;
   if (command.type === "AddTodo" || command.type === "ChangeTodo") return undefined;
   if (command.type === "ResolveInboxItem") {
     const item = typeof command.itemId === "string" ? inbox(command.itemId) : undefined;

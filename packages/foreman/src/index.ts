@@ -14,6 +14,17 @@ export {
   STOPPED_LOOKING_LINE,
   taskDurationText,
 } from "./assistant-task-progress.ts";
+export {
+  FACT_MAX_LENGTH,
+  FACTS_MAX,
+  FACTS_PRIVACY_NOTE,
+  REMEMBER_BUTTONS,
+  REMEMBER_PROPOSALS_MAX,
+  rememberProposalLine,
+  takeRememberProposals,
+  type RememberProposalView,
+} from "./assistant-facts.ts";
+export { factCommandReply, parseFactCommand, type AskFacts, type FactCommand } from "./chat-facts.ts";
 export { CHAT_NOTE_TITLE_MAX_LENGTH, parseChatNote } from "./chat-notes.ts";
 export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
 export {

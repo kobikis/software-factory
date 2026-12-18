@@ -48,6 +48,7 @@ import {
 } from "./github-notifications.ts";
 import { FileAssistantMemory } from "./memory.ts";
 import { FileAssistantNotes } from "./notes.ts";
+import { FileAssistantFacts } from "./facts.ts";
 import { cannedPerformer, noConnectorPerformer } from "./outbound.ts";
 import type { LocalModelFetchFn } from "./ollama-runtime.ts";
 import { claudeTranscripts, type AssistantRuntime } from "./runtime.ts";
@@ -68,6 +69,7 @@ const send = (message: FromAssistant) => channel.send(message);
 const memory = new FileAssistantMemory(join(dataDir, "memory"), { transcripts: claudeTranscripts(dataDir) });
 // The owner's notes and their files, beside the memory and apart from it: Forget and Pause memory never touch them.
 const notes = new FileAssistantNotes(join(dataDir, "notes"));
+const facts = new FileAssistantFacts(join(dataDir, "facts"));
 
 /**
  * Where the Assistant gateway listens and the key the Assistant carries
@@ -228,6 +230,7 @@ const assistant = createAssistant({
   runtime: await runtime(),
   memory,
   notes,
+  facts,
   // A Task's chat attachments, while it runs: deleted when it ends.
   chatAttachmentsDir: join(dataDir, "chat-attachments"),
   github: ownedGitHub.github,
