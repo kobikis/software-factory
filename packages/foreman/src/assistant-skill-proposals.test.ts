@@ -58,6 +58,22 @@ describe("save as skill", () => {
     expect(latestRequest().skills).toBeUndefined();
   });
 
+  it("starts the drafting Task as having read private data when the answer it learns from followed such a read (ADR-0017)", async () => {
+    const { ports, foreman, latestRequest } = await setup();
+    const started = await foreman.execute({ type: "StartAssistantTask", text: "Summarise my mail", from: "ui" });
+    if (!started.ok) throw new Error(started.error);
+    await ports.assistant.answer(started.taskId, "Two invoices.", { read: { private: true } });
+    const plain = await foreman.execute({ type: "StartAssistantTask", text: "Fares?", from: "ui" });
+    if (!plain.ok) throw new Error(plain.error);
+    await ports.assistant.answer(plain.taskId, "Cheapest: $612.");
+
+    await foreman.execute({ type: "SaveAsSkill", taskId: started.taskId, from: "ui" });
+    expect(latestRequest().earlier).toEqual({ turns: [], leftOut: 0, readPrivate: true });
+
+    await foreman.execute({ type: "SaveAsSkill", taskId: plain.taskId, from: "ui" });
+    expect(latestRequest().earlier).toBeUndefined();
+  });
+
   it("is refused for a Task that has no answer, or one that is itself a draft", async () => {
     const { foreman, answered, ports } = await setup();
     const working = await foreman.execute({ type: "StartAssistantTask", text: "Fares?", from: "ui" });

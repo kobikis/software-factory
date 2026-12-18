@@ -197,6 +197,10 @@ _Avoid_: Memory, knowledge base, document
 An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption. An Attachment on a message lasts only for that Task: afterwards the Assistant remembers its name and nothing else.
 _Avoid_: Upload, media, file
 
+**Conversation**:
+The Assistant Tasks that follow on from each other: a Slack thread, a Telegram exchange (replies, or messages within 30 minutes of the last answer, until `/new`), or one web chat. Each Task of one gets the earlier turns (the owner's words and the Assistant's answers, capped) as context, and a message written while one of its Tasks is at work is queued until it is answered. A scheduled run is a conversation of its own.
+_Avoid_: Thread (Slack's), session, chat history
+
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.
 _Avoid_: Spend, bill, price

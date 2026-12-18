@@ -12,7 +12,7 @@ import { sendCommand } from "../send-command";
  * request and the answer, which then waits for the owner in the Inbox. Not
  * under a Task still working, one that failed, or one that drafts a Skill.
  */
-export function SaveAsSkill({ task }: { task: AssistantTaskView }) {
+export function SaveAsSkill({ task, onDrafting }: { task: AssistantTaskView; onDrafting?: ((taskId: string) => void) | undefined }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (task.status !== "Done" || task.result === undefined || task.skillDraft !== undefined) return null;
@@ -21,6 +21,7 @@ export function SaveAsSkill({ task }: { task: AssistantTaskView }) {
     const result = await sendCommand({ type: "SaveAsSkill", taskId: task.id, from: "ui" });
     setSending(false);
     setError(result.ok ? null : result.error);
+    if (result.ok && "taskId" in result && typeof result.taskId === "string") onDrafting?.(result.taskId);
   }
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -37,7 +38,7 @@ export function SaveAsSkill({ task }: { task: AssistantTaskView }) {
 }
 
 /** A Task's Skill offer: a schedule's Draft it / No, or Switch / Keep it once its Skill is added. Its words are the factory's. */
-export function SkillOffer({ taskId, offer }: { taskId: string; offer: SkillOfferView }) {
+export function SkillOffer({ taskId, offer, onDrafting }: { taskId: string; offer: SkillOfferView; onDrafting?: ((taskId: string) => void) | undefined }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const labels = SKILL_OFFER_BUTTONS[offer.kind];
@@ -46,6 +47,8 @@ export function SkillOffer({ taskId, offer }: { taskId: string; offer: SkillOffe
     const result = await sendCommand({ type: "DecideSkillOffer", taskId, accept, from: "ui" });
     setSending(false);
     setError(result.ok ? null : result.error);
+    // Draft it starts a drafting Task: the chat follows it there.
+    if (result.ok && "taskId" in result && typeof result.taskId === "string") onDrafting?.(result.taskId);
   }
   return (
     <div

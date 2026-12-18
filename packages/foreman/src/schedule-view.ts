@@ -55,6 +55,7 @@ export function scheduleLastResult(schedule: ScheduleView, tasks: readonly Assis
   const task = tasks.find((candidate) => candidate.id === run.taskId);
   if (!task) return ran;
   switch (task.status) {
+    case "Queued":
     case "Working":
       return `${ran}: working…`;
     case "Failed":

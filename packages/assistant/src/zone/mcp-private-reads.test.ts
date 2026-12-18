@@ -213,13 +213,13 @@ describe("a Task whose On tool was closed after a private read (#257)", () => {
     const { decisions, ended } = await task([["mcp__assistant__github_search", { query: "repo:o/r" }], NOTES_CALL, lookup, NOTES_CALL], [NOTES, TICKETS]);
 
     expect(decisions.map((decision) => decision.behavior)).toEqual(["allow", "deny", "deny", "deny"]);
-    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", skippedConnections: ["notes", "tickets"] });
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", skippedConnections: ["notes", "tickets"], read: { private: true, external: true } });
   });
 
   it("answers with none when nothing was closed", async () => {
     const { ended } = await task([NOTES_CALL, ["mcp__assistant__github_search", { query: "repo:o/r" }]], [NOTES]);
 
-    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done." });
+    expect(ended).toEqual({ type: "Answered", taskId: "t1", result: "Done.", read: { private: true, external: true } });
   });
 
   it("doesn't count an Ask tool's proposal as skipped", async () => {

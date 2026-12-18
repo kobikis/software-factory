@@ -1,4 +1,4 @@
-import type { AssistantTaskView } from "./assistant-tasks.ts";
+import type { AssistantTaskView, SkillDraftRequest } from "./assistant-tasks.ts";
 import { withFactoryLine } from "./assistant-factory-lines.ts";
 import type { CommandResult, DecideSkillOffer, ResolveInboxItem, SaveAsSkill } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
@@ -28,7 +28,7 @@ export interface AssistantSkillProposalsHost extends Pick<ForemanContext, "openI
   /** Saves a Task's newer view and tells every Surface (AssistantSkillOfferChanged). */
   changeTask(task: AssistantTaskView): Promise<void>;
   /** Starts a Task that drafts a Skill, asking the Assistant `prompt`; returns its id. */
-  startSkillDraft(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo"> & { readonly skillDraft: SkillDraftView }, prompt: string): Promise<string>;
+  startSkillDraft(fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo"> & { readonly skillDraft: SkillDraftView }, draft: SkillDraftRequest): Promise<string>;
   schedule(scheduleId: string): ScheduleView | undefined;
   switchSchedule(scheduleId: string, text: string): Promise<CommandResult>;
   /** Why no Task may start now (the factory drains), or undefined. */
@@ -61,7 +61,9 @@ export function createAssistantSkillProposals(host: AssistantSkillProposalsHost)
   /** Starts a drafting Task from a Task's request and answer. */
   function draft(source: AssistantTaskView, request: string, fields: Pick<AssistantTaskView, "text" | "from" | "slackThread" | "sendTo">, name?: string, scheduleId?: string): Promise<string> {
     const skillDraft: SkillDraftView = { sourceTaskId: source.id, ...(name !== undefined && { name }), ...(scheduleId !== undefined && { scheduleId }) };
-    return host.startSkillDraft({ ...fields, skillDraft }, skillDraftPrompt({ request, answer: source.result ?? "", ...(name !== undefined && { name }) }));
+    const prompt = skillDraftPrompt({ request, answer: source.result ?? "", ...(name !== undefined && { name }) });
+    // The answer may have been written after a private read: the draft starts as having read it too (ADR-0017).
+    return host.startSkillDraft({ ...fields, skillDraft }, { prompt, readPrivate: source.readPrivate === true });
   }
 
   /**

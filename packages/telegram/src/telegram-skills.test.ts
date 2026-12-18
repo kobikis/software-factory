@@ -135,15 +135,15 @@ describe("an Assistant Task's answer on Telegram", () => {
     const { telegram, toOwner, skill, ports } = await factory();
     const trip = await skill("trip-planner");
     telegram.message(OWNER, "Use the trip-planner skill for Lisbon");
+    await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(1));
+    await ports.assistant.report({ type: "Answered", taskId: ports.assistant.tasks[0]!.taskId, result: "Four days in Lisbon.", skillsUsed: ["trip-planner"] });
+    // Written once the first is answered, so it isn't queued behind it.
     telegram.message(OWNER, "Use it again");
     await vi.waitFor(() => expect(ports.assistant.tasks).toHaveLength(2));
-    const [first, second] = ports.assistant.tasks;
-
-    await ports.assistant.report({ type: "Answered", taskId: first!.taskId, result: "Four days in Lisbon.", skillsUsed: ["trip-planner"] });
-    await ports.assistant.report({ type: "Failed", taskId: second!.taskId, reason: "It stopped.", skillsUsed: ["trip-planner"] });
+    await ports.assistant.report({ type: "Failed", taskId: ports.assistant.tasks[1]!.taskId, reason: "It stopped.", skillsUsed: ["trip-planner"] });
 
     await vi.waitFor(() =>
-      expect(toOwner().slice(2)).toEqual([
+      expect(toOwner().filter((text) => text.startsWith("Assistant:") || text.startsWith("The Assistant couldn't"))).toEqual([
         `Assistant: Four days in Lisbon.\n\nSkills used: trip-planner (version ${trip.slice(0, 7)})`,
         `The Assistant couldn't do that: It stopped.\n\nSkills used: trip-planner (version ${trip.slice(0, 7)})`,
       ]),

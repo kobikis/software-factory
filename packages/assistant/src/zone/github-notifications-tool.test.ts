@@ -83,6 +83,7 @@ describe("github_notifications, on the canned runtime", () => {
         "• Review requested: octo-org/widgets: Fix the crash on empty input https://github.com/octo-org/widgets/pull/14",
         "• Mentioned: octo-org/gadgets: Gadget docs are out of date https://github.com/octo-org/gadgets/issues/3",
       ].join("\n"),
+      read: { private: true, external: true },
     });
     expect(logged).toEqual([{ at: NOW.toISOString(), source: "task", sourceId: "t1", tool: "github_notifications", query: "unread · limit 10", results: 2 }]);
     expect(external).toBe(true);

@@ -479,6 +479,8 @@ export class ProcessAssistant implements AssistantPort {
       ...(request.mcp !== undefined && request.mcp.length > 0 && { mcp: request.mcp }),
       // The owner's files for this Task only: the Assistant deletes them when it ends.
       ...(request.attachments !== undefined && request.attachments.length > 0 && { attachments: request.attachments }),
+      // The conversation's earlier turns: words the factory already showed the owner, never anything else of the factory's.
+      ...(request.earlier !== undefined && { earlier: request.earlier }),
     });
   }
 

@@ -62,6 +62,21 @@ describe("proposed Skills in Slack", () => {
     expect(ports.assistant.tasks[1]!.text).toContain('Answer: "Cheapest: $612."');
   });
 
+  it("`save as skill` under a scheduled run's answer posted on its own in the DM saves that run's answer", async () => {
+    const { slack, ports, foreman, commands } = await setup();
+    expect((await foreman.execute({ type: "CreateSchedule", text: "Daily fares", rule: { kind: "daily", time: "08:00" }, from: "ui", sendTo: "slack" })).ok).toBe(true);
+    await ports.clock.advance(4 * 3_600_000);
+    const run = ports.assistant.tasks[0]!;
+    await ports.assistant.answer(run.taskId, "Cheapest: $612.");
+    await vi.waitFor(() => expect(slack.messages()).toHaveLength(1));
+    const posted = slack.messages()[0]!;
+    const dm = message({ type: "message", channel_type: "im", user: "UOWNER", text: "save as skill", channel: posted.channel, thread_ts: posted.ts });
+
+    await slack.receive(dm);
+
+    await vi.waitFor(() => expect(commands.filter((command) => command.type === "SaveAsSkill")).toEqual([{ type: "SaveAsSkill", taskId: run.taskId, from: "slack", slackThread: { channel: posted.channel, threadTs: posted.ts } }]));
+  });
+
   it("says plainly when there's no answer to save there, and refuses anyone but the owner", async () => {
     const { slack, ports, commands } = await setup();
 

@@ -2,6 +2,8 @@ export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS 
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
 export type * from "./assistant-tasks.ts";
+export type * from "./assistant-conversations.ts";
+export { ASSISTANT_QUEUED, CONVERSATION_CHARS, CONVERSATION_TURNS, conversationOf, conversationSummaries, PAUSED_CONVERSATION_MS, TELEGRAM_CONVERSATION_MS } from "./assistant-conversations.ts";
 export { assistantTaskFactoryLines, withFactoryLine } from "./assistant-factory-lines.ts";
 export {
   ASSISTANT_LOOKUP_CAP,

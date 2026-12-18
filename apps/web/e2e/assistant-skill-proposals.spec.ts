@@ -29,7 +29,7 @@ test("Save as skill under an answer drafts a Skill that is added only once the o
 
   await task(page, request).getByRole("button", { name: "Save as skill" }).click();
 
-  // A Task drafts it, and the factory's line under its answer says where it waits.
+  // A Task drafts it, a conversation of its own that the chat follows, and the factory's line under its answer says where it waits.
   const drafted = `Drafted the Skill ${name}. It waits for your approval in the Inbox.`;
   await expect(page.getByTestId("assistant-factory-line").filter({ hasText: drafted })).toBeVisible();
   const draftTask = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: drafted });
@@ -39,6 +39,7 @@ test("Save as skill under an answer drafts a Skill that is added only once the o
   await expectAccessibleInBothThemes(page);
 
   // Nothing is in the library before the approval.
+  await page.getByRole("button", { name: "New chat" }).click();
   await page.getByLabel("Ask the Assistant").fill(`Use the ${name} skill now`);
   await page.getByRole("button", { name: "Ask" }).click();
   await expect(task(page, `Use the ${name} skill now`)).toContainText(`No Skill called ${name} was given for this Task.`);
