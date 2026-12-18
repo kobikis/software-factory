@@ -5,6 +5,7 @@ import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbe
 import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
 import { createSchedules, type ScheduleView } from "./schedules.ts";
 import { createTodos, type TodoView } from "./todos.ts";
+import { createAssistantLists, type AssistantLists } from "./assistant-lists.ts";
 import { createAssistantSkillProposals } from "./assistant-skill-proposals.ts";
 import { createWatches, type WatchView } from "./watches.ts";
 import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
@@ -486,6 +487,8 @@ export interface Foreman {
    * Assistant. Only the owner's Surfaces change it; no agent ever does.
    */
   readonly skills: SkillLibrary;
+  /** The owner's Assistant lists (spec #273): notes with items, kept in the Assistant's zone, changed one at a time. */
+  readonly assistantLists: AssistantLists;
   /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
@@ -997,6 +1000,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
+  /** The owner's lists (spec #273): from `list …` in chat, the Notes tab and Assistant answers. */
+  const assistantLists = createAssistantLists((request) => ports.assistant.notes(request));
 
   /** The owner's to-dos (spec #263): from `todo …`, the To-dos tab and Assistant answers. */
   const todos = createTodos({ now, emit, timeZone: options.timeZone ?? "UTC" });
@@ -3381,6 +3386,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return assistantActivity.entries();
     },
     skills,
+    assistantLists,
     ready() {
       return recovered;
     },

@@ -151,6 +151,8 @@ export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageS
 export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
 export { FACT_MAX_LENGTH, FACTS_MAX, FACTS_PRIVACY_NOTE, REMEMBER_BUTTONS, rememberProposalLine } from "./assistant-facts.ts";
 export { parseFactCommand } from "./chat-facts.ts";
+export { isEntry, isList, isPlainItem, LIST_ITEM_MAX_LENGTH, LIST_KEY_MAX_LENGTH, LIST_NAME_MAX_LENGTH, listItemsOf, parseListCommand } from "./lists.ts";
+export { LIST_DELETE_BUTTONS, listCounts, listDeleted, listInOrder, listItemLine, listKept } from "./assistant-lists.ts";
 export {
   ASSISTANT_LOOKUP_LABELS,
   ASSISTANT_LOOKUP_TOOLS,

@@ -106,7 +106,7 @@ import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { PullRequestBehindError } from "../ports/repo-host.ts";
-import type { AssistantAnswer, AssistantFailure, AssistantMcpToolDrift, McpToolDefinition } from "../ports/assistant.ts";
+import type { AssistantAnswer, AssistantFailure, AssistantMcpToolDrift, AssistantNote, McpToolDefinition } from "../ports/assistant.ts";
 import { mcpToolDrift } from "../mcp-connections.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
@@ -2427,9 +2427,48 @@ export class ScriptedAssistant implements AssistantPort {
     return { forgotten: before - this.memory.length, paused: this.memoryPaused };
   }
 
-  /** The fake keeps no notes: every note action is refused. */
-  async notes<R extends AssistantNoteRequest>(): Promise<AssistantNoteAnswer<R>> {
-    throw new Error("The fake Assistant keeps no notes.");
+  /**
+   * The owner's lists, as the zone would keep them (spec #273): the fake keeps
+   * no other notes, and refuses every other note action. A test may put lists here.
+   */
+  noteList: AssistantNote[] = [];
+  /** Set to make note actions fail with this reason. */
+  notesFailure: string | undefined;
+  #noteIds = 0;
+  /** The note actions the factory asked for, oldest first. */
+  readonly noteRequests: AssistantNoteRequest[] = [];
+  async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
+    this.noteRequests.push(request);
+    if (this.notesFailure !== undefined) throw new Error(this.notesFailure);
+    const answer = (value: object) => value as AssistantNoteAnswer<R>;
+    const find = (noteId: string) => this.noteList.find((note) => note.id === noteId) ?? (() => { throw new Error(`There is no note ${noteId}.`); })();
+    switch (request.type) {
+      case "ListLists":
+        return answer({ notes: [...this.noteList], total: this.noteList.length });
+      case "GetNote":
+        return answer({ note: find(request.noteId) });
+      case "DeleteNote": {
+        const before = this.noteList.length;
+        this.noteList = this.noteList.filter((note) => note.id !== request.noteId);
+        return answer({ deleted: this.noteList.length < before });
+      }
+      case "SaveList": {
+        const name = request.title.trim().toLowerCase();
+        const named = this.noteList.find((note) => note.id !== request.noteId && note.title.toLowerCase() === name);
+        if (named !== undefined) throw new Error(`There's a list named ${named.title} already.`);
+        const at = new Date(0).toISOString();
+        if (request.noteId === undefined) {
+          const list: AssistantNote = { id: `list-${++this.#noteIds}`, title: request.title.trim(), body: "", createdAt: at, updatedAt: at, attachments: [], items: request.items };
+          this.noteList.push(list);
+          return answer({ note: list });
+        }
+        const list = { ...find(request.noteId), title: request.title.trim(), items: request.items };
+        this.noteList = this.noteList.map((note) => (note.id === list.id ? list : note));
+        return answer({ note: list });
+      }
+      default:
+        throw new Error("The fake Assistant keeps no notes but lists.");
+    }
   }
 
   /** The owner's facts, in order, as the zone would keep them. */

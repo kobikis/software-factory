@@ -323,6 +323,12 @@ export function createAssistant({
           return send({ type: "NoteAnswered", requestId, note: await noteStore.detach(message.noteId, message.attachmentId) });
         case "DeleteNote":
           return send({ type: "NoteDeleted", requestId, deleted: await noteStore.delete(message.noteId) });
+        case "ListLists": {
+          const lists = await noteStore.lists();
+          return send({ type: "NotesListed", requestId, notes: lists, total: lists.length });
+        }
+        case "SaveList":
+          return send({ type: "NoteAnswered", requestId, note: await noteStore.saveList(message) });
         case "ReadNoteAttachment": {
           const { attachment, bytes } = await noteStore.readAttachment(message.noteId, message.attachmentId);
           return send({ type: "NoteAttachmentRead", requestId, attachment, data: Buffer.from(bytes).toString("base64") });

@@ -213,3 +213,55 @@ describe("notes and the owner's memory controls", () => {
     expect(await ask({ type: "ReadNoteAttachment", noteId: note.id, attachmentId: withFile.attachments[0]!.id })).toMatchObject({ data: base64(PNG) });
   });
 });
+
+describe("the owner's lists, notes with items (spec #273)", () => {
+  const groceries = [
+    { id: "a1", text: "milk", done: false },
+    { id: "a2", text: "eggs", done: true },
+  ];
+  const phones = [{ id: "b1", key: "bub", value: "0521112233" }];
+
+  it("saves a new list, lists only the lists oldest first, and saves one whole again", async () => {
+    const { ask, noteFrom } = zoneWith();
+    await noteFrom({ type: "CreateNote", title: "Plain", body: "Not a list" });
+    const list = await noteFrom({ type: "SaveList", title: "groceries", items: groceries });
+    expect(list).toEqual({ id: expect.any(String), title: "groceries", body: "", createdAt: expect.any(String), updatedAt: expect.any(String), attachments: [], items: groceries });
+    const other = await noteFrom({ type: "SaveList", title: "phones", items: phones });
+
+    expect(await ask({ type: "ListLists" })).toMatchObject({ type: "NotesListed", notes: [list, other], total: 2 });
+    const saved = await noteFrom({ type: "SaveList", noteId: list.id, title: "Groceries", items: [groceries[0]!] });
+    expect(saved).toMatchObject({ id: list.id, title: "Groceries", items: [groceries[0]], createdAt: list.createdAt });
+    expect(saved.updatedAt > list.updatedAt).toBe(true);
+  });
+
+  it("finds a list by its items, keys and values in the notes search", async () => {
+    const { ask, noteFrom } = zoneWith();
+    const list = await noteFrom({ type: "SaveList", title: "phones", items: phones });
+    await noteFrom({ type: "CreateNote", title: "Other", body: "nothing" });
+    expect(await ask({ type: "ListNotes", search: "bub", limit: 10 })).toMatchObject({ notes: [list], total: 1 });
+    expect(await ask({ type: "ListNotes", search: "0521112233", limit: 10 })).toMatchObject({ notes: [list], total: 1 });
+  });
+
+  it("refuses a second list of the same name whatever its case, a list that isn't one, and says which limit a list hits", async () => {
+    const { ask, noteFrom } = zoneWith();
+    const plain = await noteFrom({ type: "CreateNote", title: "Plain", body: "" });
+    await noteFrom({ type: "SaveList", title: "Groceries", items: [] });
+    const refused = (request: Record<string, unknown>) => ask(request).then((answer) => (answer.type === "NoteRequestFailed" ? answer.reason : answer.type));
+
+    expect(await refused({ type: "SaveList", title: "groceries", items: [] })).toBe("There's a list named Groceries already.");
+    expect(await refused({ type: "SaveList", noteId: plain.id, title: "Plain", items: [] })).toBe("Plain isn't a list.");
+    expect(await refused({ type: "SaveList", title: "x".repeat(41), items: [] })).toBe("A list's name can be at most 40 characters.");
+    const many = Array.from({ length: 201 }, (_, index) => ({ id: `i${index}`, text: `item ${index}`, done: false }));
+    expect(await refused({ type: "SaveList", title: "big", items: many })).toBe("A list holds at most 200 items (this one has 201).");
+    expect(await refused({ type: "SaveList", title: "long", items: [{ id: "i", text: "x".repeat(201), done: false }] })).toBe("An item can be at most 200 characters (one has 201).");
+    expect(await refused({ type: "SaveList", title: "keys", items: [{ id: "i", key: "k".repeat(41), value: "1" }] })).toBe("A key can be at most 40 characters (one has 41).");
+    expect(await refused({ type: "SaveList", title: "keys", items: [{ id: "i", key: "bub", value: "1" }, { id: "j", key: "BUB", value: "2" }] })).toBe("A key appears once in a list: BUB is there twice.");
+    expect(await refused({ type: "SaveList", title: "odd", items: [{ id: "i", text: "x" }] })).toBe("RequestNotUnderstood");
+  });
+
+  it(`keeps at most 50 lists`, async () => {
+    const { ask, noteFrom } = zoneWith();
+    for (let index = 0; index < 50; index += 1) await noteFrom({ type: "SaveList", title: `list ${index}`, items: [] });
+    expect(await ask({ type: "SaveList", title: "one more", items: [] })).toMatchObject({ type: "NoteRequestFailed", reason: "There are 50 lists already, the most there can be: delete one first." });
+  });
+});

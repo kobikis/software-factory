@@ -301,7 +301,18 @@ export interface AssistantNote {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly attachments: readonly AssistantNoteAttachment[];
+  /** Set on a list (spec #273): its items in the owner's order; its body is then empty. Missing on any other note. */
+  readonly items?: readonly AssistantListItem[];
 }
+
+/**
+ * One item of an Assistant list (spec #273): plain text the owner ticks and
+ * unticks, or a `key: value` entry, its key once per list whatever its case,
+ * its value kept exactly as typed.
+ */
+export type AssistantListItem =
+  | { readonly id: string; readonly text: string; readonly done: boolean }
+  | { readonly id: string; readonly key: string; readonly value: string };
 
 /** The owner's note actions, as the Assistant's zone takes them. A file's bytes cross as base64. */
 export type AssistantNoteRequest =
@@ -314,10 +325,14 @@ export type AssistantNoteRequest =
   | { readonly type: "AddNoteAttachment"; readonly noteId: string; readonly name: string; readonly mimeType: string; readonly data: string }
   | { readonly type: "RemoveNoteAttachment"; readonly noteId: string; readonly attachmentId: string }
   | { readonly type: "DeleteNote"; readonly noteId: string }
-  | { readonly type: "ReadNoteAttachment"; readonly noteId: string; readonly attachmentId: string };
+  | { readonly type: "ReadNoteAttachment"; readonly noteId: string; readonly attachmentId: string }
+  /** Every list (spec #273), oldest first: notes with `items`. */
+  | { readonly type: "ListLists" }
+  /** Saves a list whole: a new one with no `noteId`, else that list's name and items. The zone checks the limits and that no other list has the name. */
+  | { readonly type: "SaveList"; readonly noteId?: string; readonly title: string; readonly items: readonly AssistantListItem[] };
 
 /** What the zone answers each note action with (a union of them all for the union of actions). */
-export type AssistantNoteAnswer<R extends AssistantNoteRequest = AssistantNoteRequest> = R extends { readonly type: "ListNotes" }
+export type AssistantNoteAnswer<R extends AssistantNoteRequest = AssistantNoteRequest> = R extends { readonly type: "ListNotes" | "ListLists" }
   ? { readonly notes: readonly AssistantNote[]; readonly total: number }
   : R extends { readonly type: "DeleteNote" }
     ? { readonly deleted: boolean }
