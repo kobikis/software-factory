@@ -193,6 +193,10 @@ _Avoid_: Memory, preference, profile
 Something the owner saves for the Assistant to recall in any later Task: a title, text with links, and any Attachments. It counts as the owner's own words, though a page fetched from one of its links is still external. It lives in the Assistant's trust zone, apart from Assistant memory. Only the owner adds one.
 _Avoid_: Memory, knowledge base, document
 
+**Assistant list**:
+An Assistant note with a name and items instead of text (spec #273): groceries, packing, phone numbers; to-dos stay the place for dated actions. An item is plain text the owner ticks and unticks, or a `key: value` entry (a key once per list, whatever its case; the value exactly as typed). At most 50 lists, 200 items each. The owner makes and changes them; the Assistant reads them as notes and may only add to them, and a value it would change waits for the owner's Yes. An item the Assistant added may come from untrusted content, so a Task that recalls it reads external content.
+_Avoid_: Checklist, to-do list (that's the To-dos), table
+
 **Attachment**:
 An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption. An Attachment on a message lasts only for that Task: afterwards the Assistant remembers its name and nothing else.
 _Avoid_: Upload, media, file
