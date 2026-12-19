@@ -60,9 +60,8 @@ const WITHHELD_TOOLS = [
  * tools, no MCP servers, no settings, hooks or CLAUDE.md of anyone's (not the
  * owner's, not a Target Repo's) and an empty folder, so its only output is
  * its answer's text. The SDK is used rather than `claude -p` on the host
- * because it is already the factory's pinned way to run Claude outside a
- * sandbox (the Assistant's), it brings its own Claude Code, and it reports
- * each query's tokens and Cost.
+ * because it is the factory's pinned way to run Claude outside a sandbox, it
+ * brings its own Claude Code, and it reports each query's tokens and Cost.
  */
 export class AgentSdkSupervisor implements SupervisorModel {
   readonly #config: AgentSdkSupervisorConfig;

@@ -4,8 +4,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
 import type { SlackSurfaceOptions } from "./slack-surface.ts";
 
-// `skills` in Slack lists the factory's Skill Library, read-only (#135). The
-// Assistant's skills moved to qbot with it (spec #275).
+// `skills` in Slack lists the factory's Skill Library, read-only (#135).
 
 const skillMd = (name: string) => `---\nname: ${name}\ndescription: The ${name} skill.\n---\n\n# ${name}\n`;
 
@@ -22,18 +21,14 @@ function setup() {
   };
   const slack = createFakeSlack({ foreman: recording, factoryChannel: "CFACTORY", ownerUserId: "UOWNER", uiUrl: "http://factory.test" });
 
-  /**
-   * Adds a Skill from the fake GitHub to Assistant skills, or with a list of
-   * factory agents to Factory skills, aimed so, and enables it as asked. Returns its version.
-   */
-  async function skill(name: string, factory?: string[], enabled = true): Promise<string> {
-    const library = factory === undefined ? "assistant" : "factory";
+  /** Adds a Skill from the fake GitHub to Factory skills, aims it at these factory agents, and enables it as asked. Returns its version. */
+  async function skill(name: string, factory: string[], enabled = true): Promise<string> {
     const link = `https://github.com/acme/skills/tree/main/${name}`;
     const commit = ports.skillSource.publish(link, { "SKILL.md": skillMd(name) });
-    const added = await foreman.skills.add(library, { kind: "github", link, commit });
+    const added = await foreman.skills.add({ kind: "github", link, commit });
     if (!added.ok) throw new Error(added.error);
-    if (factory !== undefined) await foreman.skills.aim("factory", name, factory);
-    if (enabled) await foreman.skills.setEnabled(library, name, true);
+    await foreman.skills.aim(name, factory);
+    if (enabled) await foreman.skills.setEnabled(name, true);
     return commit;
   }
   return { foreman, commands, slack, ports, skill };
@@ -66,18 +61,17 @@ describe("the Skill Library in Slack", () => {
 });
 
 describe("`skills` in Slack", () => {
-  it("lists Factory skills, each with whether it's enabled and its version, then the Built-in skills, marked; never the Assistant's", async () => {
+  it("lists Factory skills, each with who it's for, whether it's enabled and its version, then the Built-in skills, marked", async () => {
     const { slack, skill } = setup();
-    await skill("trip-planner");
+    const house = await skill("house-style", ["everyone"]);
     const review = await skill("review-checklist", ["reviewer", "security"], false);
 
     await slack.receive(mention(slack.botUserId, "skills"));
 
     const reply = slack.messages().at(-1)!.text;
     expect(reply).toContain("*Factory skills* (they reach factory Runs)");
+    expect(reply).toContain(`\`house-style\` · for everyone · enabled · version ${house.slice(0, 7)}`);
     expect(reply).toContain(`\`review-checklist\` · for Reviewers and security Lens · disabled · version ${review.slice(0, 7)}`);
-    expect(reply).not.toContain("trip-planner");
-    expect(reply).not.toContain("Assistant");
     expect(reply).toContain("*Built-in skills*");
     expect(reply).toContain("`tdd` · Built-in · for every Order: the Foreman starts Runs with it · always on");
     expect(reply).toContain("`codebase-design` · Built-in · for backend, frontend and data Implementers · enabled");
@@ -86,7 +80,7 @@ describe("`skills` in Slack", () => {
 
   it("shows a Role-pack Built-in skill the owner disabled as disabled", async () => {
     const { slack, foreman } = setup();
-    await foreman.skills.setEnabled("factory", "prototype", false);
+    await foreman.skills.setEnabled("prototype", false);
 
     await slack.receive(dm("skills"));
 
@@ -115,7 +109,7 @@ describe("`skills` in Slack", () => {
 
   it("has no command that changes the library: asking to is refused, changes nothing and starts nothing", async () => {
     const { slack, commands, foreman, ports, skill } = setup();
-    await skill("trip-planner");
+    await skill("trip-planner", ["pm"]);
     const before = await foreman.skills.list();
     const commits = ports.brainStore.commits.length;
 

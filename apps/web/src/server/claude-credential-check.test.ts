@@ -99,7 +99,7 @@ describe("checking a Claude subscription token (personal use only)", () => {
   });
 
   it("checks with the cheapest model whatever model the env names: the fake Claude takes no other", async () => {
-    const check = claudeCredentialCheckFromEnv({ FACTORY_FAKE_CLAUDE_CHECK: "1", ASSISTANT_MODEL: "claude-opus-5-5" });
+    const check = claudeCredentialCheckFromEnv({ FACTORY_FAKE_CLAUDE_CHECK: "1", ANTHROPIC_MODEL: "claude-opus-5-5" });
 
     expect(await check(OAUTH)).toEqual({ ok: true, message: "Claude took the token." });
     const refused = await fakeClaudeFetch("https://api.anthropic.com/v1/messages", {

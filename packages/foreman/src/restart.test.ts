@@ -35,7 +35,7 @@ function independent(count: number) {
  * Kills the factory and starts it again on the same tracker, Brain, repo and
  * checkpoint. The agent runner's process restarted with it: working Runs are
  * lost, waiting ones keep their saved sessions. Nothing of the old Foreman's
- * timers or Assistant survives, and the event log is gone unless kept.
+ * timers survives, and the event log is gone unless kept.
  */
 async function restart(ports: FakePorts, options: ForemanOptions = {}, keep: { eventLog?: boolean; runner?: boolean } = {}) {
   if (keep.runner !== true) ports.agentRunner.restart();

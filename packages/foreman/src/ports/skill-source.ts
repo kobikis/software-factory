@@ -1,7 +1,7 @@
 /**
  * Where the factory fetches a Skill from by its link: GitHub, through the
  * factory's own GitHub access. Only the factory process fetches; nothing is
- * fetched from inside a sandbox or the Assistant (ADR-0004). It only reads.
+ * fetched from inside a sandbox (ADR-0004). It only reads.
  */
 export interface SkillSource {
   /**

@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest something the factory or the Assistant should do.
+description: Suggest something the factory should do.
 labels: [enhancement, needs-triage]
 body:
   - type: markdown

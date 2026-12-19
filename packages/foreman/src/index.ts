@@ -102,11 +102,8 @@ export {
 } from "./skill-library.ts";
 export { ZIP_LIMITS } from "./skill-zip.ts";
 export {
-  isSkillLibraryName,
   shortSkillVersion,
   SKILL_CHANGE_VERBS,
-  SKILL_LIBRARIES,
-  SKILL_LIBRARY_LABELS,
   SKILL_LIBRARY_READ_ONLY,
   skillAudienceText,
   skillListings,
@@ -114,14 +111,12 @@ export {
 } from "./skill-words.ts";
 export { CONNECTION_SETTINGS_PAGES, SETTINGS_PAGES } from "./settings-pages.ts";
 export type { SettingsPageName } from "./settings-pages.ts";
-export type { SkillLibraryName, SkillListing } from "./skill-words.ts";
-export { SKILL_LIBRARY_SPLIT } from "./skill-library-split.ts";
+export type { SkillListing } from "./skill-words.ts";
 export type {
   BuiltInSkillView,
   DeliveredSkill,
   GitHubLinkOrigin,
   LibraryGitHubSource,
-  AssistantSkill,
   FactorySkill,
   LibrarySkill,
   LibrarySkillSource,
@@ -146,7 +141,7 @@ export type {
 } from "./skill-library.ts";
 export { BUILT_IN_SKILLS, isBuiltInSkill, PROCESS_SKILLS } from "./built-in-skills.ts";
 export type { BuiltInSkill } from "./built-in-skills.ts";
-export { crowdedAssistantSkills, crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
+export { crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
 export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export type * from "./orders.ts";
 export type * from "./ports/index.ts";

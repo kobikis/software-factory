@@ -44,14 +44,11 @@ export { proposedRepoOf } from "./proposed-repo.ts";
 export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
 export { gateWaitsFor, hasRepoGates, mergeGateIn, orderRepoGates, repoGateOf, repoMerged, waitsForText } from "./repo-gates.ts";
 export type { RepoGateRow } from "./repo-gates.ts";
-export { crowdedAssistantSkills, crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
+export { crowdedSkillAudiences, SKILLS_PER_AUDIENCE_WARNING } from "./skill-warnings.ts";
 export type { CrowdedSkillAudience } from "./skill-warnings.ts";
 export {
-  isSkillLibraryName,
   shortSkillVersion,
   SKILL_CHANGE_VERBS,
-  SKILL_LIBRARIES,
-  SKILL_LIBRARY_LABELS,
   SKILL_LIBRARY_READ_ONLY,
   skillAudienceText,
   skillListings,
@@ -59,7 +56,7 @@ export {
 } from "./skill-words.ts";
 export { CONNECTION_SETTINGS_PAGES, SETTINGS_PAGES } from "./settings-pages.ts";
 export type { SettingsPageName } from "./settings-pages.ts";
-export type { SkillLibraryName, SkillListing } from "./skill-words.ts";
+export type { SkillListing } from "./skill-words.ts";
 export {
   ALL_AREAS,
   EVERYONE,

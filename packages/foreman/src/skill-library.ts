@@ -5,56 +5,41 @@ import { EVERYONE, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.t
 import { lineDiff, type DiffLine } from "./line-diff.ts";
 import { SKILLS_PLUGIN } from "./skills.ts";
 import type { BrainFile, BrainStore, GitHubSkillOrigin, SkillFile, SkillSource } from "./ports/index.ts";
-import { splitSkillLibrary } from "./skill-library-split.ts";
 import { unpackZip, uploadPath, uploadPathProblem } from "./skill-zip.ts";
-import {
-  isSkillLibraryName,
-  shortSkillVersion,
-  skillAudienceText,
-  SKILL_LIBRARY_LABELS,
-  SKILL_LIBRARY_MEMBER,
-  type SkillLibraryName,
-} from "./skill-words.ts";
-
-export type { SkillLibraryName } from "./skill-words.ts";
+import { shortSkillVersion, skillAudienceText } from "./skill-words.ts";
 
 /**
- * The Skill Library (GLOSSARY): the Skills the owner has approved, each at a
- * fixed version and enabled or not, in two libraries that share nothing.
- * Factory skills reach factory Runs, by audience; Assistant skills reach
- * Assistant Tasks, and never run code. It lives in the Brain, each library in
- * its own folder: a Skill's files under `skills/<library>/<name>/` and its
- * manifest at `skills/<library>/<name>.json` (a Role-pack Built-in skill's
- * Enable switch is a manifest in `skills/factory/` too, under its own name,
- * which no Factory skill may have). Only the owner changes it, each action
- * one Brain commit naming the library; each trust zone reads only its own
- * library, read-only (ADR-0004). A new Skill comes from a SkillSource by link
- * (GitHub) or as an upload (a folder or a zip, unpacked here on the factory's
- * side); whatever the source, it goes through the same checks before it is saved.
- * A library saved before the split (`skills/<name>/`) is split the first time
- * it is read (`splitSkillLibrary`).
+ * The Skill Library (GLOSSARY): the Factory skills the owner has approved,
+ * each at a fixed version and enabled or not, which reach factory Runs by
+ * audience. It lives in the Brain: a Skill's files under
+ * `skills/factory/<name>/` and its manifest at `skills/factory/<name>.json` (a
+ * Role-pack Built-in skill's Enable switch is a manifest there too, under its
+ * own name, which no Factory skill may have). Only the owner changes it, each
+ * action one Brain commit; Runs read it read-only. A new Skill comes from a
+ * SkillSource by link (GitHub) or as an upload (a folder or a zip, unpacked
+ * here on the factory's side); whatever the source, it goes through the same
+ * checks before it is saved.
  */
 export interface SkillLibrary {
-  /** Both libraries as the owner sees them, by name, and the Built-in skills. */
+  /** The Factory skills as the owner sees them, by name, and the Built-in skills. */
   list(): Promise<SkillLibraryView>;
-  /** Fetches a Skill and checks it for a library without saving anything: what the review screen shows, or why it is refused. */
-  review(library: SkillLibraryName, origin: SkillOrigin): Promise<SkillReviewResult>;
+  /** Fetches a Skill and checks it without saving anything: what the review screen shows, or why it is refused. */
+  review(origin: SkillOrigin): Promise<SkillReviewResult>;
   /**
    * Saves the Skill into the library at the version the owner reviewed
-   * (`origin.commit`, or an upload's `origin.hash`), disabled (and a Factory
-   * skill for nobody): one Brain commit. An Assistant skill that runs code is refused.
+   * (`origin.commit`, or an upload's `origin.hash`), disabled and for nobody:
+   * one Brain commit.
    */
-  add(library: SkillLibraryName, origin: SkillOrigin): Promise<SkillWriteResult>;
-  /** Changes which factory agents a Factory skill is for, keeping whether it is enabled: one Brain commit. Assistant skills have no audience. */
-  aim(library: SkillLibraryName, name: string, audience: unknown): Promise<SkillWriteResult>;
+  add(origin: SkillOrigin): Promise<SkillWriteResult>;
+  /** Changes which factory agents a Factory skill is for, keeping whether it is enabled: one Brain commit. */
+  aim(name: string, audience: unknown): Promise<SkillWriteResult>;
   /**
-   * The Enable switch: turns a Skill on or off, keeping its version (and a
-   * Factory skill's audience). One Brain commit. In Factory skills it works on
-   * a Role-pack Built-in skill too, taking it out of (or putting it back in)
-   * the Implementers' Role packs only; a process skill's switch is locked, and
-   * the refusal says why.
+   * The Enable switch: turns a Skill on or off, keeping its version and
+   * audience. One Brain commit. It works on a Role-pack Built-in skill too,
+   * taking it out of (or putting it back in) the Implementers' Role packs
+   * only; a process skill's switch is locked, and the refusal says why.
    */
-  setEnabled(library: SkillLibraryName, name: string, enabled: boolean): Promise<SkillSwitchResult>;
+  setEnabled(name: string, enabled: boolean): Promise<SkillSwitchResult>;
   /**
    * The Role-pack Built-in skills the owner disabled, by name: what
    * Implementers' Role packs leave out. The plugin stays installed, so a
@@ -63,48 +48,45 @@ export interface SkillLibrary {
   disabledBuiltIns(): Promise<ReadonlySet<string>>;
   /**
    * Deletes a Skill's files and manifest in one Brain commit, so git keeps
-   * them, and frees its name in its library. It reaches no Run or Task that
-   * starts after. Answers with the manifest it had.
+   * them, and frees its name. It reaches no Run that starts after. Answers
+   * with the manifest it had.
    */
-  remove(library: SkillLibraryName, name: string): Promise<SkillWriteResult>;
+  remove(name: string): Promise<SkillWriteResult>;
   /**
    * Check for update (a GitHub Skill, with no `origin`: the newest commit of
    * the link it was added from) or Upload new version (an uploaded Skill, with
    * the upload): the new version checked as an added Skill is, and which files
    * change and how. Saves nothing.
    */
-  checkUpdate(library: SkillLibraryName, name: string, origin?: SkillOrigin): Promise<SkillUpdateCheck>;
+  checkUpdate(name: string, origin?: SkillOrigin): Promise<SkillUpdateCheck>;
   /**
    * Approve update: saves the version the owner checked (`origin.commit`, or
    * an upload's `origin.hash`) in one Brain commit, replacing the Skill's
-   * files and keeping whether it is enabled (and a Factory skill's audience).
-   * A version that runs code is refused for an Assistant skill. The version
-   * before stays in git; it reaches no Run or Task that starts after.
+   * files and keeping whether it is enabled and its audience. The version
+   * before stays in git; it reaches no Run that starts after.
    */
-  approveUpdate(library: SkillLibraryName, name: string, origin: SkillOrigin): Promise<SkillUpdateResult>;
+  approveUpdate(name: string, origin: SkillOrigin): Promise<SkillUpdateResult>;
   /**
-   * The enabled Skills a reader gets, by name: a factory Run the Factory
-   * skills aimed at its audiences (its kind, Roles and Lens, as
-   * `lessonReader` works them out), the Assistant its Assistant skills, never
-   * one whose files would run code.
+   * The enabled Skills a factory Run gets, by name: the Factory skills aimed
+   * at its audiences (its kind, Roles and Lens, as `lessonReader` works them out).
    */
   enabledFor(reader: SkillReader): Promise<readonly LibrarySkill[]>;
   /**
-   * What a reader is handed when its Run or Task starts: the Skills
-   * `enabledFor` gives it, each with every file as saved, read between the
-   * owner's changes so each Skill's files are the version its manifest names.
-   * Later changes reach only later Runs and Tasks.
+   * What a Run is handed when it starts: the Skills `enabledFor` gives it,
+   * each with every file as saved, read between the owner's changes so each
+   * Skill's files are the version its manifest names. Later changes reach
+   * only later Runs.
    */
   deliver(reader: SkillReader): Promise<readonly DeliveredSkill[]>;
 }
 
-/** A Skill by name at one version: what a Run or Task records it started with. */
+/** A Skill by name at one version: what a Run records it started with. */
 export interface SkillVersion {
   readonly name: string;
   readonly version: string;
 }
 
-/** A Skill as a Run or Task is handed it: its name, its version and every file, paths relative to its folder. */
+/** A Skill as a Run is handed it: its name, its version and every file, paths relative to its folder. */
 export interface DeliveredSkill extends SkillVersion {
   readonly files: readonly SkillFile[];
 }
@@ -144,8 +126,8 @@ export interface LibraryGitHubSource extends GitHubSkillOrigin {
   readonly link?: string;
 }
 
-/** A factory Run, by the audiences it belongs to (it reads Factory skills), or the Assistant (it reads Assistant skills). */
-export type SkillReader = { readonly audiences: readonly string[] } | "assistant";
+/** A factory Run, by the audiences it belongs to. */
+export type SkillReader = { readonly audiences: readonly string[] };
 
 export interface SkillFileInfo {
   readonly path: string;
@@ -161,10 +143,8 @@ export interface SkillReview {
   /** The commit it was read at, or an upload's content hash. */
   readonly version: string;
   readonly source: LibrarySkillSource;
-  /** The library it goes into, which it stays in. */
-  readonly library: SkillLibraryName;
   readonly files: readonly SkillFileInfo[];
-  /** Whether any file would run code (never so for an Assistant skill). */
+  /** Whether any file would run code. */
   readonly runsCode: boolean;
   /** What is not saved: dot-files and dot-folders, and in an upload anything outside the Skill's folder. */
   readonly skipped: readonly string[];
@@ -178,17 +158,11 @@ interface SavedSkill extends Omit<SkillReview, "skipped"> {
 
 /** A Factory skill: its manifest, with the factory agents it is for (none is nobody). */
 export interface FactorySkill extends SavedSkill {
-  readonly library: "factory";
   readonly audience: readonly LessonAudience[];
 }
 
-/** An Assistant skill: its manifest. The Enable switch alone decides whether the Assistant gets it. */
-export interface AssistantSkill extends SavedSkill {
-  readonly library: "assistant";
-}
-
 /** A Skill in the library: its manifest. */
-export type LibrarySkill = FactorySkill | AssistantSkill;
+export type LibrarySkill = FactorySkill;
 
 /**
  * A Built-in skill as the owner sees it, among the Factory skills: a process
@@ -203,7 +177,6 @@ export interface BuiltInSkillView extends BuiltInSkill {
 
 export interface SkillLibraryView {
   readonly factory: readonly FactorySkill[];
-  readonly assistant: readonly AssistantSkill[];
   readonly builtIns: readonly BuiltInSkillView[];
 }
 
@@ -229,7 +202,6 @@ export interface SkillFileChange {
 /** What Check for update or Upload new version shows before the owner approves. */
 export interface SkillUpdate {
   readonly name: string;
-  readonly library: SkillLibraryName;
   /** The version the library has. */
   readonly from: string;
   /** The new version, checked as an added Skill is: what Approve update saves. */
@@ -258,8 +230,7 @@ export const SKILL_ENTRY = "SKILL.md";
 const MAX_NAME = 64;
 /**
  * A Skill's name: lowercase words joined by hyphens, which agents can call and
- * which names its folder. The Assistant's protocol, which imports nothing,
- * keeps a copy that a test holds to this one.
+ * which names its folder.
  */
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -367,60 +338,36 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     return result;
   }
 
-  /**
-   * Splits a library saved before Factory skills and Assistant skills (one
-   * Brain commit, or none when there is nothing to split), once, before
-   * anything reads it. A split that fails is tried again on the next read.
-   * Never called from inside the write queue, which it waits in.
-   */
-  let split: Promise<void> | undefined;
-  function ready(): Promise<void> {
-    split ??= serially(() => splitSkillLibrary(brain, deps.now())).catch((error: unknown) => {
-      split = undefined;
-      throw error;
-    });
-    return split;
-  }
-
-  async function skills(library: "factory"): Promise<FactorySkill[]>;
-  async function skills(library: "assistant"): Promise<AssistantSkill[]>;
-  async function skills(library: SkillLibraryName): Promise<LibrarySkill[]>;
-  async function skills(library: SkillLibraryName): Promise<LibrarySkill[]> {
-    const found: LibrarySkill[] = [];
-    const folder = libraryFolder(library);
-    for (const path of await brain.listFiles(folder)) {
-      const name = path.startsWith(`${folder}/`) ? /^([^/]+)\.json$/.exec(path.slice(folder.length + 1))?.[1] : undefined;
+  async function skills(): Promise<FactorySkill[]> {
+    const found: FactorySkill[] = [];
+    for (const path of await brain.listFiles(SKILLS_FOLDER)) {
+      const name = path.startsWith(`${SKILLS_FOLDER}/`) ? /^([^/]+)\.json$/.exec(path.slice(SKILLS_FOLDER.length + 1))?.[1] : undefined;
       if (name === undefined) continue;
-      const skill = await manifest(library, name);
+      const skill = await manifest(name);
       if (skill !== undefined) found.push(skill);
     }
     return found.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  async function manifest(library: SkillLibraryName, name: string): Promise<LibrarySkill | undefined> {
-    if (!isSkillLibraryName(library) || !isSkillName(name) || (library === "factory" && isBuiltInSkill(name))) return undefined;
-    const bytes = await brain.readFile(manifestPath(library, name));
+  async function manifest(name: string): Promise<FactorySkill | undefined> {
+    if (!isSkillName(name) || isBuiltInSkill(name)) return undefined;
+    const bytes = await brain.readFile(manifestPath(name));
     if (bytes === undefined) return undefined;
     try {
-      return readManifest(library, name, JSON.parse(new TextDecoder().decode(bytes)));
+      return readManifest(name, JSON.parse(new TextDecoder().decode(bytes)));
     } catch (error) {
-      console.error(`The manifest of the ${SKILL_LIBRARY_MEMBER[library]} ${name} can't be read; leaving it out.`, error);
+      console.error(`The manifest of the Factory skill ${name} can't be read; leaving it out.`, error);
       return undefined;
     }
   }
 
-  /** Fetches or unpacks a Skill and checks it for a library, or says why not. */
-  async function fetchAndCheck(
-    library: SkillLibraryName,
-    origin: SkillOrigin,
-    updating?: string,
-  ): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
-    if (!isSkillLibraryName(library)) return unknownLibrary(library);
+  /** Fetches or unpacks a Skill and checks it, or says why not. */
+  async function fetchAndCheck(origin: SkillOrigin, updating?: string): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
     if (origin?.kind === "upload") {
       const uploaded = unpackUpload(origin);
       if (!uploaded.ok) return uploaded;
       const source: UploadedSkillOrigin = { kind: "upload", hash: skillContentHash(uploaded.files) };
-      const checked = await check(library, uploaded.files, source, source.hash, uploaded.outside, updating);
+      const checked = await check(uploaded.files, source, source.hash, uploaded.outside, updating);
       return checked.ok ? { ok: true, files: uploaded.files, review: checked.review } : checked;
     }
     if (origin?.kind !== "github" || typeof origin.link !== "string" || origin.link.trim() === "") {
@@ -429,17 +376,15 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     if (origin.commit !== undefined && typeof origin.commit !== "string") return { ok: false, error: "The commit must be text." };
     const fetched = await source.fetch(origin.link.trim(), origin.commit);
     if (!fetched.ok) return fetched;
-    const checked = await check(library, fetched.skill.files, fetched.skill.origin, fetched.skill.origin.commit, [], updating);
+    const checked = await check(fetched.skill.files, fetched.skill.origin, fetched.skill.origin.commit, [], updating);
     return checked.ok ? { ok: true, files: fetched.skill.files, review: checked.review } : checked;
   }
 
   /**
-   * Checks a Skill's files for a library: a new one's name must be free in it;
-   * `updating` names the Skill a new version is for, whose name it must keep.
-   * An Assistant skill may have no file that runs code.
+   * Checks a Skill's files: a new one's name must be free; `updating` names
+   * the Skill a new version is for, whose name it must keep.
    */
   async function check(
-    library: SkillLibraryName,
     all: readonly SkillFile[],
     origin: LibrarySkillSource,
     version: string,
@@ -463,11 +408,9 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
     if (updating !== undefined && front.name !== updating) {
       return { ok: false, error: `The new version's ${SKILL_ENTRY} calls it ${front.name}, but a Skill keeps its name: add it as a new Skill instead.` };
     }
-    const taken = updating === undefined ? await nameTaken(library, front.name) : undefined;
+    const taken = updating === undefined ? await nameTaken(front.name) : undefined;
     if (taken !== undefined) return { ok: false, error: taken };
     const infos = files.map((file) => ({ path: file.path, size: file.bytes.length, runsCode: runsCode(file) }));
-    const running = infos.filter((file) => file.runsCode).map((file) => file.path);
-    if (library === "assistant" && running.length > 0) return { ok: false, error: runsCodeForAssistant(front.name, running, updating !== undefined) };
     return {
       ok: true,
       review: {
@@ -475,34 +418,30 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         description: front.description,
         version,
         source: origin,
-        library,
         files: infos,
-        runsCode: running.length > 0,
+        runsCode: infos.some((file) => file.runsCode),
         skipped,
       },
     };
   }
 
-  /** Why a library can't take a new Skill by this name: Factory skills share their names with the Built-in skills. */
-  async function nameTaken(library: SkillLibraryName, name: string): Promise<string | undefined> {
-    if (library === "factory" && isBuiltInSkill(name)) return `A Built-in skill is already called ${name}. Rename the Skill in its SKILL.md.`;
-    if ((await brain.readFile(manifestPath(library, name))) !== undefined) {
-      return `${SKILL_LIBRARY_LABELS[library]} already has a Skill called ${name}. Remove it first, or rename this one in its SKILL.md.`;
+  /** Why the library can't take a new Skill by this name: Factory skills share their names with the Built-in skills. */
+  async function nameTaken(name: string): Promise<string | undefined> {
+    if (isBuiltInSkill(name)) return `A Built-in skill is already called ${name}. Rename the Skill in its SKILL.md.`;
+    if ((await brain.readFile(manifestPath(name))) !== undefined) {
+      return `Factory skills already has a Skill called ${name}. Remove it first, or rename this one in its SKILL.md.`;
     }
     return undefined;
   }
 
   /** Changes a library Skill's manifest in one Brain commit, or says why not. */
   async function change(
-    library: SkillLibraryName,
     name: unknown,
-    update: (skill: LibrarySkill) => { readonly skill: LibrarySkill; readonly message: string } | SkillRefusal,
+    update: (skill: FactorySkill) => { readonly skill: FactorySkill; readonly message: string } | SkillRefusal,
   ): Promise<SkillWriteResult> {
-    if (!isSkillLibraryName(library)) return unknownLibrary(library);
-    await ready();
     return serially(async () => {
-      const skill = typeof name === "string" ? await manifest(library, name) : undefined;
-      if (skill === undefined) return missing(library, name);
+      const skill = typeof name === "string" ? await manifest(name) : undefined;
+      if (skill === undefined) return missing(name);
       const next = update(skill);
       if ("ok" in next) return next;
       await brain.commit({ message: next.message, pages: [], files: [manifestFile(next.skill)] });
@@ -522,7 +461,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
   /** A Role-pack skill's view from its manifest. One that is missing or can't be read leaves the skill enabled, as it ships. */
   async function rolePackView(skill: BuiltInSkill): Promise<BuiltInSkillView> {
     const shipped: BuiltInSkillView = { ...skill, enabled: true, locked: false };
-    const bytes = await brain.readFile(manifestPath("factory", skill.name));
+    const bytes = await brain.readFile(manifestPath(skill.name));
     if (bytes === undefined) return shipped;
     try {
       const raw = JSON.parse(new TextDecoder().decode(bytes)) as { name?: unknown; enabled?: unknown; changed?: { at?: unknown; why?: unknown } };
@@ -540,7 +479,6 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
 
   /** The Enable switch on a Built-in skill: a Role-pack skill's manifest in one Brain commit, a process skill refused. */
   async function switchBuiltIn(skill: BuiltInSkill, enabled: unknown): Promise<SkillSwitchResult> {
-    await ready();
     return serially(async () => {
       if (skill.kind === "process") {
         return { ok: false, error: `${skill.name} is a process skill, so it can't be disabled. ${skill.why}` };
@@ -552,43 +490,36 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       await brain.commit({
         message: `${enabled ? "Enable" : "Disable"} Built-in skill ${skill.name} (from the sandbox image's ${SKILLS_PLUGIN} plugin): ${enabled ? `back in ${packs}` : `out of ${packs}`}`,
         pages: [],
-        files: [{ path: manifestPath("factory", skill.name), bytes: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`) }],
+        files: [{ path: manifestPath(skill.name), bytes: new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`) }],
       });
       return { ok: true, builtIn: view };
     });
   }
 
-  /** The enabled Skills aimed at a reader, by their manifests alone: a Run's Factory skills by audience, the Assistant's Assistant skills that say they run no code. */
-  async function aimedAt(reader: SkillReader): Promise<LibrarySkill[]> {
-    if (reader === "assistant") return (await skills("assistant")).filter((skill) => skill.enabled && !skill.runsCode);
+  /** The enabled Factory skills aimed at a Run's audiences. */
+  async function aimedAt(reader: SkillReader): Promise<FactorySkill[]> {
     const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
-    return (await skills("factory")).filter((skill) => skill.enabled && skill.audience.some((audience) => audiences.has(audience)));
+    return (await skills()).filter((skill) => skill.enabled && skill.audience.some((audience) => audiences.has(audience)));
   }
-
-  const readerLibrary = (reader: SkillReader): SkillLibraryName => (reader === "assistant" ? "assistant" : "factory");
 
   return {
     async list() {
-      await ready();
-      return { factory: await skills("factory"), assistant: await skills("assistant"), builtIns: await builtIns() };
+      return { factory: await skills(), builtIns: await builtIns() };
     },
 
-    async review(library, origin) {
-      await ready();
-      const checked = await fetchAndCheck(library, origin);
+    async review(origin) {
+      const checked = await fetchAndCheck(origin);
       return checked.ok ? { ok: true, review: checked.review } : checked;
     },
 
-    async add(library, origin) {
-      if (!isSkillLibraryName(library)) return unknownLibrary(library);
-      await ready();
+    async add(origin) {
       const uploaded = origin?.kind === "upload";
       const reviewed = reviewedVersion(origin);
       if (reviewed === undefined) {
         return { ok: false, error: `Review the Skill first: saving needs the ${uploaded ? "content hash" : "commit"} you reviewed.` };
       }
-      // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
-      const checked = await fetchAndCheck(library, origin);
+      // Fetched before the write queue, so waiting on GitHub holds up no Run reading the library.
+      const checked = await fetchAndCheck(origin);
       if (!checked.ok) return checked;
       const { review } = checked;
       const other = notReviewed(review.version, reviewed, uploaded, uploaded ? "Review it again." : "Review the Skill again.");
@@ -600,23 +531,19 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         enabled: false,
         changed: changed(uploaded ? "Uploaded" : "Added from GitHub"),
       };
-      const skill: LibrarySkill = library === "factory" ? { ...saved, library, audience: [] } : { ...saved, library };
+      const skill: FactorySkill = { ...saved, audience: [] };
       const files = skillFiles(skill, checked.files);
       return serially(async () => {
         // Another Skill may have taken the name while this one was fetched.
-        const taken = await nameTaken(library, skill.name);
+        const taken = await nameTaken(skill.name);
         if (taken !== undefined) return { ok: false, error: taken };
-        const state = library === "factory" ? "disabled and for nobody" : "disabled";
-        await brain.commit({ message: `Add ${describe(skill)}, ${state}`, pages: [], files: [...files, manifestFile(skill)] });
+        await brain.commit({ message: `Add ${describe(skill)}, disabled and for nobody`, pages: [], files: [...files, manifestFile(skill)] });
         return { ok: true, skill };
       });
     },
 
-    aim(library, name, raw) {
-      return change(library, name, (skill) => {
-        if (skill.library !== "factory") {
-          return { ok: false, error: `${skill.name} is an Assistant skill, and those have no audience: the Enable switch alone decides whether the Assistant gets it.` };
-        }
+    aim(name, raw) {
+      return change(name, (skill) => {
         const parsed = parseAudience(raw);
         if (!parsed.ok) return parsed;
         const next: FactorySkill = { ...skill, audience: parsed.audience, changed: changed("Changed who it's for") };
@@ -624,36 +551,32 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       });
     },
 
-    setEnabled(library, name, enabled) {
-      const builtIn = library === "factory" ? BUILT_IN_SKILLS.find((skill) => skill.name === name) : undefined;
+    setEnabled(name, enabled) {
+      const builtIn = BUILT_IN_SKILLS.find((skill) => skill.name === name);
       if (builtIn !== undefined) return switchBuiltIn(builtIn, enabled);
-      return change(library, name, (skill) => {
+      return change(name, (skill) => {
         if (typeof enabled !== "boolean") return { ok: false, error: "Enabled must be true or false." };
         const next = { ...skill, enabled, changed: changed(enabled ? "Enabled" : "Disabled") };
         return { skill: next, message: `${enabled ? "Enable" : "Disable"} ${describe(next)}` };
       });
     },
 
-    async remove(library, name) {
-      if (!isSkillLibraryName(library)) return unknownLibrary(library);
-      await ready();
+    async remove(name) {
       return serially(async () => {
-        const skill = typeof name === "string" ? await manifest(library, name) : undefined;
-        if (skill === undefined) return missing(library, name);
-        const files = await brain.listFiles(skillFolder(library, skill.name));
-        await brain.commit({ message: `Remove ${describe(skill)}`, pages: [], remove: [manifestPath(library, skill.name), ...files] });
+        const skill = typeof name === "string" ? await manifest(name) : undefined;
+        if (skill === undefined) return missing(name);
+        const files = await brain.listFiles(skillFolder(skill.name));
+        await brain.commit({ message: `Remove ${describe(skill)}`, pages: [], remove: [manifestPath(skill.name), ...files] });
         return { ok: true, skill };
       });
     },
 
-    async checkUpdate(library, name, origin) {
-      if (!isSkillLibraryName(library)) return unknownLibrary(library);
-      await ready();
-      const skill = typeof name === "string" ? await manifest(library, name) : undefined;
-      if (skill === undefined) return missing(library, name);
+    async checkUpdate(name, origin) {
+      const skill = typeof name === "string" ? await manifest(name) : undefined;
+      if (skill === undefined) return missing(name);
       const fetched = await fetchUpdate(skill, origin);
       if (!fetched.ok) return fetched;
-      const saved = await savedFiles(library, skill.name);
+      const saved = await savedFiles(skill.name);
       const after = new Map(fetched.files.filter((file) => !isSkippedSkillPath(file.path)).map((file) => [file.path, file]));
       const changes: SkillFileChange[] = [];
       let unchanged = 0;
@@ -676,15 +599,13 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       const { review } = fetched;
       return {
         ok: true,
-        update: { name: skill.name, library, from: skill.version, review, changes, unchanged, upToDate: review.version === skill.version && changes.length === 0 },
+        update: { name: skill.name, from: skill.version, review, changes, unchanged, upToDate: review.version === skill.version && changes.length === 0 },
       };
     },
 
-    async approveUpdate(library, name, origin): Promise<SkillUpdateResult> {
-      if (!isSkillLibraryName(library)) return unknownLibrary(library);
-      await ready();
-      const skill = typeof name === "string" ? await manifest(library, name) : undefined;
-      if (skill === undefined) return missing(library, name);
+    async approveUpdate(name, origin): Promise<SkillUpdateResult> {
+      const skill = typeof name === "string" ? await manifest(name) : undefined;
+      if (skill === undefined) return missing(name);
       const uploaded = skill.source.kind === "upload";
       const reviewed = reviewedVersion(origin);
       if (reviewed === undefined) {
@@ -694,7 +615,7 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
         };
       }
       if (reviewed === skill.version) return { ok: false, error: `${skill.name} is already at version ${shortSkillVersion(skill.version)}.` };
-      // Fetched before the write queue, so waiting on GitHub holds up no Run or Task reading the library.
+      // Fetched before the write queue, so waiting on GitHub holds up no Run reading the library.
       const fetched = await fetchUpdate(skill, origin);
       if (!fetched.ok) return fetched;
       const { review } = fetched;
@@ -702,17 +623,17 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       if (other !== undefined) return other;
       return serially(async (): Promise<SkillUpdateResult> => {
         // The Skill as it is now: it may have been aimed, switched, updated or removed while the new version was fetched.
-        const current = await manifest(library, skill.name);
-        if (current === undefined) return missing(library, name);
+        const current = await manifest(skill.name);
+        if (current === undefined) return missing(name);
         if (current.version !== skill.version) {
           return { ok: false, error: `${skill.name} changed to version ${shortSkillVersion(current.version)} meanwhile. Check for update again.` };
         }
         const { skipped: _, ...kept } = review;
         const saved = { ...kept, enabled: current.enabled, changed: changed(`Updated from version ${shortSkillVersion(current.version)}`) };
-        const next: LibrarySkill = current.library === "factory" ? { ...saved, library: "factory", audience: current.audience } : { ...saved, library: "assistant" };
+        const next: FactorySkill = { ...saved, audience: current.audience };
         const files = skillFiles(next, fetched.files);
         const keep = new Set(files.map((file) => file.path));
-        const stale = (await brain.listFiles(skillFolder(library, current.name))).filter((path) => !keep.has(path));
+        const stale = (await brain.listFiles(skillFolder(current.name))).filter((path) => !keep.has(path));
         await brain.commit({
           message: `Update ${describe(next)} from version ${shortSkillVersion(current.version)}`,
           pages: [],
@@ -723,31 +644,20 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       });
     },
 
-    async enabledFor(reader) {
-      await ready();
-      const aimed = await aimedAt(reader);
-      if (reader !== "assistant") return aimed;
-      const forAssistant: LibrarySkill[] = [];
-      for (const skill of aimed) if (!(await savedFilesRunCode("assistant", skill.name))) forAssistant.push(skill);
-      return forAssistant;
+    enabledFor(reader) {
+      return aimedAt(reader);
     },
 
     async disabledBuiltIns() {
-      await ready();
       return new Set((await builtIns()).filter((skill) => !skill.enabled).map((skill) => skill.name));
     },
 
-    async deliver(reader) {
-      await ready();
+    deliver(reader) {
       // In the write queue, so no add, update or removal lands between reading a manifest and its files.
       return serially(async () => {
-        const library = readerLibrary(reader);
         const delivered: DeliveredSkill[] = [];
-        // Each Skill's files are read once, and checked here for the Assistant, as `enabledFor` would.
         for (const skill of await aimedAt(reader)) {
-          const files: SkillFile[] = [...(await savedFiles(library, skill.name)).values()];
-          // The Assistant has no shell: whatever its manifest says, a Skill with a file that would run code never reaches it.
-          if (reader === "assistant" && files.some((file) => runsCode(file))) continue;
+          const files: SkillFile[] = [...(await savedFiles(skill.name)).values()];
           delivered.push({ name: skill.name, version: skill.version, files: files.sort(skillFileOrder) });
         }
         return delivered;
@@ -756,30 +666,26 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
   };
 
   /**
-   * A new version of a Skill, fetched and checked for its library: a GitHub
+   * A new version of a Skill, fetched and checked: a GitHub
    * Skill's from the link it was added from (at `origin.commit` when
    * approving), an uploaded Skill's from the upload. Each kind updates only
    * from its own source.
    */
-  async function fetchUpdate(skill: LibrarySkill, origin: SkillOrigin | undefined): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
+  async function fetchUpdate(skill: FactorySkill, origin: SkillOrigin | undefined): Promise<{ ok: true; files: readonly SkillFile[]; review: SkillReview } | SkillRefusal> {
     if (skill.source.kind === "upload") {
       if (origin?.kind !== "upload") return { ok: false, error: `${skill.name} was uploaded: upload its new version as a folder or a zip.` };
-      return fetchAndCheck(skill.library, origin, skill.name);
+      return fetchAndCheck(origin, skill.name);
     }
     if (origin?.kind === "upload") return { ok: false, error: `${skill.name} came from GitHub: use Check for update to get its new version.` };
-    const fetched = await fetchAndCheck(
-      skill.library,
-      { kind: "github", link: updateLink(skill.source), ...(origin?.commit !== undefined && { commit: origin.commit }) },
-      skill.name,
-    );
+    const fetched = await fetchAndCheck({ kind: "github", link: updateLink(skill.source), ...(origin?.commit !== undefined && { commit: origin.commit }) }, skill.name);
     if (!fetched.ok) return fetched;
     const source = fetched.review.source as GitHubSkillOrigin;
     return { ...fetched, review: { ...fetched.review, source: { ...source, ...(skill.source.link !== undefined && { link: skill.source.link }) } } };
   }
 
   /** The files the library has for a Skill, by their paths inside its folder, each with its executable bit as the Brain keeps it. */
-  async function savedFiles(library: SkillLibraryName, name: string): Promise<Map<string, SkillFile>> {
-    const folder = skillFolder(library, name);
+  async function savedFiles(name: string): Promise<Map<string, SkillFile>> {
+    const folder = skillFolder(name);
     const executable = new Set(await brain.executableFiles(folder));
     const files = new Map<string, SkillFile>();
     for (const path of await brain.listFiles(folder)) {
@@ -787,11 +693,6 @@ export function createSkillLibrary(deps: SkillLibraryDeps): SkillLibrary {
       files.set(inSkill, { path: inSkill, bytes: (await brain.readFile(path)) ?? new Uint8Array(), ...(executable.has(path) && { executable: true }) });
     }
     return files;
-  }
-
-  /** Whether any file saved for the Skill would run code, from the files themselves (and the Brain's executable bits) rather than its manifest. */
-  async function savedFilesRunCode(library: SkillLibraryName, name: string): Promise<boolean> {
-    return [...(await savedFiles(library, name)).values()].some((file) => runsCode(file));
   }
 }
 
@@ -808,20 +709,8 @@ function notReviewed(version: string, reviewed: string, uploaded: boolean, again
   return { ok: false, error: `${came}, not the ${reviewed} you reviewed. ${again}` };
 }
 
-function missing(library: SkillLibraryName, name: unknown): SkillRefusal {
-  return { ok: false, error: `${SKILL_LIBRARY_LABELS[library]} has no Skill called ${JSON.stringify(name)}.`, missing: true };
-}
-
-function unknownLibrary(library: unknown): SkillRefusal {
-  return { ok: false, error: `There's no library called ${JSON.stringify(library)}: a Skill is in Factory skills ("factory") or Assistant skills ("assistant").`, missing: true };
-}
-
-/** Why a Skill that runs code can't be an Assistant skill, naming the files that would run (`updating` for a new version of one). */
-function runsCodeForAssistant(name: string, running: readonly string[], updating: boolean): string {
-  const files = `${running.length === 1 ? "this file runs" : "these files run"} code: ${pathList(running, 10)}`;
-  return updating
-    ? `The new version of ${name} can't be an Assistant skill, because ${files}. The Assistant has no shell. It keeps the version it has; to use the new one, add it to Factory skills.`
-    : `${name} can't be an Assistant skill, because ${files}. The Assistant has no shell. Add it to Factory skills instead.`;
+function missing(name: unknown): SkillRefusal {
+  return { ok: false, error: `Factory skills has no Skill called ${JSON.stringify(name)}.`, missing: true };
 }
 
 /**
@@ -866,37 +755,38 @@ function skillFileOrder(a: SkillFile, b: SkillFile): number {
   return Number(b.path === SKILL_ENTRY) - Number(a.path === SKILL_ENTRY) || a.path.localeCompare(b.path);
 }
 
-/** A library's folder in the Brain: `skills/factory` or `skills/assistant`. */
-export function libraryFolder(library: SkillLibraryName): string {
-  return `${BRAIN_PATHS.skills}/${library}`;
+/**
+ * The Factory skills' folder in the Brain. The Brain may still hold
+ * `skills/assistant/` from before the Assistant moved to kobikis/qbot; nothing here reads it.
+ */
+const SKILLS_FOLDER = `${BRAIN_PATHS.skills}/factory`;
+
+function skillFolder(name: string): string {
+  return `${SKILLS_FOLDER}/${name}`;
 }
 
-function skillFolder(library: SkillLibraryName, name: string): string {
-  return `${libraryFolder(library)}/${name}`;
+function manifestPath(name: string): string {
+  return `${SKILLS_FOLDER}/${name}.json`;
 }
 
-function manifestPath(library: SkillLibraryName, name: string): string {
-  return `${libraryFolder(library)}/${name}.json`;
+function manifestFile(skill: FactorySkill): BrainFile {
+  return { path: manifestPath(skill.name), bytes: new TextEncoder().encode(`${JSON.stringify(skill, null, 2)}\n`) };
 }
 
-function manifestFile(skill: LibrarySkill): BrainFile {
-  return { path: manifestPath(skill.library, skill.name), bytes: new TextEncoder().encode(`${JSON.stringify(skill, null, 2)}\n`) };
-}
-
-/** A Skill's files as its library's folder keeps them, dot-files left out, each executable bit kept. */
-function skillFiles(skill: LibrarySkill, files: readonly SkillFile[]): BrainFile[] {
+/** A Skill's files as its folder keeps them, dot-files left out, each executable bit kept. */
+function skillFiles(skill: FactorySkill, files: readonly SkillFile[]): BrainFile[] {
   return files
     .filter((file) => !isSkippedSkillPath(file.path))
-    .map((file) => ({ path: `${skillFolder(skill.library, skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
+    .map((file) => ({ path: `${skillFolder(skill.name)}/${file.path}`, bytes: file.bytes, ...(file.executable === true && { executable: true }) }));
 }
 
 /**
- * A Skill as a commit message names it, with its library: "Factory skill
- * trip-planner (version 1a2b3c4, from github.com/…)", or for an upload
- * "Assistant skill trip-planner (version 1a2b3c4, uploaded, content hash sha256:…)".
+ * A Skill as a commit message names it: "Factory skill trip-planner (version
+ * 1a2b3c4, from github.com/…)", or for an upload "Factory skill trip-planner
+ * (version 1a2b3c4, uploaded, content hash sha256:…)".
  */
-function describe(skill: LibrarySkill): string {
-  return `${SKILL_LIBRARY_MEMBER[skill.library]} ${describeSkill(skill)}`;
+function describe(skill: FactorySkill): string {
+  return `Factory skill ${describeSkill(skill)}`;
 }
 
 /** "trip-planner (version 1a2b3c4, from github.com/…)": a Skill by its name, version and source. */
@@ -918,11 +808,8 @@ export function parseAudience(raw: unknown): { ok: true; audience: readonly Less
   return { ok: true, audience: named.has(EVERYONE) ? [EVERYONE] : LESSON_AUDIENCES.filter((audience) => named.has(audience)) };
 }
 
-/**
- * A manifest from the Brain, checked field by field, so a hand edit can't
- * widen who a Skill reaches. Its library is the folder it is in.
- */
-function readManifest(library: SkillLibraryName, name: string, raw: unknown): LibrarySkill {
+/** A manifest from the Brain, checked field by field, so a hand edit can't widen who a Skill reaches. */
+function readManifest(name: string, raw: unknown): FactorySkill {
   const value = raw as Partial<FactorySkill> & Record<string, unknown>;
   if (value.name !== name) throw new Error(`its name is ${JSON.stringify(value.name)}`);
   if (typeof value.version !== "string") throw new Error("it has no version");
@@ -942,9 +829,8 @@ function readManifest(library: SkillLibraryName, name: string, raw: unknown): Li
       why: typeof value.changed?.why === "string" ? value.changed.why : "",
     },
   };
-  if (library === "assistant") return { ...saved, library };
   const audience = parseAudience(value.audience);
-  return { ...saved, library, audience: audience.ok ? audience.audience : [] };
+  return { ...saved, audience: audience.ok ? audience.audience : [] };
 }
 
 export function manifestSource(raw: unknown, version: string): LibrarySkillSource {

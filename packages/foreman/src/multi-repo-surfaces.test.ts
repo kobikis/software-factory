@@ -4,8 +4,8 @@ import { cannedVerdict, createFakePorts, InMemoryTracker } from "./fakes/index.t
 
 // Each repo's merge state where the owner reads it (spec #200, ticket #213):
 // the Order page's per-repo rows, the Orders list's activity, what the
-// factory works on, and the Assistant's `order_status`; and the phone's
-// notices naming the repo of the Ticket they are about.
+// factory works on; and the phone's notices naming the repo of the Ticket
+// they are about.
 
 const API = "kobikis/turncall-builder-api";
 const WEB = "kobikis/turncall-builder-web";

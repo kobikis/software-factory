@@ -1,8 +1,8 @@
 import { EVERYONE, LESSON_AUDIENCE_LABELS, LESSON_AUDIENCES, type LessonAudience } from "./lesson-tags.ts";
 
 /**
- * Past this many Skills on for one audience, or for the Assistant, Settings →
- * Skills warns: each enabled Skill's description is in every prompt for its
+ * Past this many Skills on for one audience, Factory settings → Factory skills
+ * warns: each enabled Skill's description is in every prompt for its
  * audience, which costs tokens.
  */
 export const SKILLS_PER_AUDIENCE_WARNING = 20;
@@ -41,10 +41,4 @@ export function crowdedSkillAudiences(skills: readonly AimedSkill[]): CrowdedSki
     }
   }
   return crowded;
-}
-
-/** How many Assistant skills are enabled, when more than SKILLS_PER_AUDIENCE_WARNING are; otherwise undefined. */
-export function crowdedAssistantSkills(skills: readonly { readonly enabled: boolean }[]): number | undefined {
-  const count = skills.filter((skill) => skill.enabled).length;
-  return count > SKILLS_PER_AUDIENCE_WARNING ? count : undefined;
 }

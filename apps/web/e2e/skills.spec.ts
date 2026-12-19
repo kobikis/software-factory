@@ -19,16 +19,13 @@ function brainLog(): string[] {
   return execFileSync("git", ["log", "--format=%s"], { cwd: process.env.SF_E2E_BRAIN_PATH!, encoding: "utf8" }).trim().split("\n");
 }
 
-/** The commits naming a Skill, in either library ("Factory skill <name> (…" or "Assistant skill <name> (…"), newest first. */
+/** The commits naming a Skill ("… Factory skill <name> (…"), newest first. */
 function commitsAbout(name: string, log = brainLog()): string[] {
-  return log.filter((subject) => subject.includes(` skill ${name} `) || subject.startsWith(`Factory skill ${name} `) || subject.startsWith(`Assistant skill ${name} `));
+  return log.filter((subject) => subject.includes(` skill ${name} `) || subject.startsWith(`Factory skill ${name} `));
 }
 
-/**
- * A library's card. Only Factory skills is on a page: the Assistant skills
- * went with the Assistant to kobikis/qbot, so they are only checked for absence.
- */
-function library(page: Page, name: "Factory skills" | "Assistant skills") {
+/** The Factory skills card on Factory settings. */
+function library(page: Page, name: "Factory skills") {
   return page.getByRole("region", { name, exact: true });
 }
 
@@ -37,10 +34,7 @@ async function openAdd(page: Page) {
   const { origin, pathname } = new URL(page.url());
   if (pathname !== "/settings/factory") await page.goto(`${origin}/settings/factory`);
   await library(page, "Factory skills").getByRole("button", { name: "Add skill" }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a skill to Factory skills" });
-  // The library is the card's: the dialog doesn't ask for it.
-  await expect(dialog.getByRole("radiogroup", { name: "Library" })).toHaveCount(0);
-  return dialog;
+  return page.getByRole("dialog", { name: "Add a skill to Factory skills" });
 }
 
 async function addFromGitHub(page: Page, link: string) {
@@ -54,9 +48,7 @@ async function addFromGitHub(page: Page, link: string) {
 test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses who it's for and enables it", async ({ page }) => {
   const name = `trip-${randomUUID().slice(0, 8)}`;
   await page.goto("/settings/factory");
-  // Factory settings holds the Factory skills; the Assistant skills went with the Assistant.
   await expect(library(page, "Factory skills")).toBeVisible();
-  await expect(library(page, "Assistant skills")).toHaveCount(0);
 
   // The Built-in skills, the process ones locked and always on with the reason.
   const builtIns = page.getByRole("list", { name: "Built-in skills" });
@@ -66,7 +58,7 @@ test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses
 
   const dialog = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`);
   const review = dialog.getByRole("region", { name: "Review" });
-  await expect(review.getByRole("definition").first()).toHaveText("Factory skills");
+  await expect(review).toContainText("Saving keeps it in Factory skills");
   await expect(review).toContainText(name);
   await expect(review).toContainText(`Made-up Skill ${name}`);
   await expect(review.getByRole("link", { name: new RegExp(`github\\.com/e2e/skills/tree/[0-9a-f]{40}/${name}$`) })).toBeVisible();
@@ -82,8 +74,6 @@ test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses
   const enable = row.getByRole("switch", { name: `Enable ${name}` });
   await expect(enable).toHaveAttribute("aria-checked", "false");
   await expect(row.getByRole("checkbox", { name: "Implementers" })).not.toBeChecked();
-  await expect(row.getByRole("checkbox", { name: /Assistant/ })).toHaveCount(0);
-  await expect(library(page, "Assistant skills").getByRole("article", { name })).toHaveCount(0);
   expect(commitsAbout(name)).toEqual([
     expect.stringMatching(new RegExp(`^Add Factory skill ${name} \\(version [0-9a-f]{7}, from github\\.com/e2e/skills/tree/[0-9a-f]{40}/${name}\\), disabled and for nobody$`)),
   ]);
@@ -325,17 +315,15 @@ test("without the owner's login, every Skills route is refused", async ({ baseUR
   expect((await api.get("/api/skills")).status()).toBe(401);
   const link = "https://github.com/e2e/skills/tree/main/sneaky";
   const sneaky = Buffer.from(zipArchive([{ name: "SKILL.md", content: skillMd("sneaky") }])).toString("base64");
-  for (const library of ["factory", "assistant"]) {
-    expect((await api.post("/api/skills/review", { data: { library, link } })).status()).toBe(401);
-    expect((await api.post("/api/skills", { data: { library, link, commit: "c".repeat(40) } })).status()).toBe(401);
-    expect((await api.post("/api/skills/review", { data: { library, upload: { zip: sneaky } } })).status()).toBe(401);
-    expect((await api.post("/api/skills", { data: { library, upload: { zip: sneaky }, hash: "0".repeat(64) } })).status()).toBe(401);
-    expect((await api.put(`/api/skills/${library}/sneaky/audience`, { data: { audience: ["everyone"] } })).status()).toBe(401);
-    expect((await api.put(`/api/skills/${library}/sneaky/enabled`, { data: { enabled: true } })).status()).toBe(401);
-    expect((await api.post(`/api/skills/${library}/sneaky/update`, { data: {} })).status()).toBe(401);
-    expect((await api.post(`/api/skills/${library}/sneaky/update/approve`, { data: { commit: "c".repeat(40) } })).status()).toBe(401);
-    expect((await api.delete(`/api/skills/${library}/sneaky`, { data: {} })).status()).toBe(401);
-  }
+  expect((await api.post("/api/skills/review", { data: { link } })).status()).toBe(401);
+  expect((await api.post("/api/skills", { data: { link, commit: "c".repeat(40) } })).status()).toBe(401);
+  expect((await api.post("/api/skills/review", { data: { upload: { zip: sneaky } } })).status()).toBe(401);
+  expect((await api.post("/api/skills", { data: { upload: { zip: sneaky }, hash: "0".repeat(64) } })).status()).toBe(401);
+  expect((await api.put("/api/skills/factory/sneaky/audience", { data: { audience: ["everyone"] } })).status()).toBe(401);
+  expect((await api.put("/api/skills/factory/sneaky/enabled", { data: { enabled: true } })).status()).toBe(401);
+  expect((await api.post("/api/skills/factory/sneaky/update", { data: {} })).status()).toBe(401);
+  expect((await api.post("/api/skills/factory/sneaky/update/approve", { data: { commit: "c".repeat(40) } })).status()).toBe(401);
+  expect((await api.delete("/api/skills/factory/sneaky", { data: {} })).status()).toBe(401);
   expect(brainLog().filter((subject) => subject.includes("sneaky"))).toEqual([]);
   expect(brainLog().length).toBeGreaterThanOrEqual(before);
   await api.dispose();
@@ -360,10 +348,10 @@ test.describe("on a factory of its own", () => {
     for (let index = 1; index <= 21; index++) {
       const name = `doubt-${index}`;
       const link = `https://github.com/e2e/skills/tree/main/${name}`;
-      const review = await page.request.post(`${url}/api/skills/review`, { data: { library: "factory", link } });
+      const review = await page.request.post(`${url}/api/skills/review`, { data: { link } });
       expect(review.ok()).toBe(true);
       const commit = ((await review.json()) as { review: { version: string } }).review.version;
-      expect((await page.request.post(`${url}/api/skills`, { data: { library: "factory", link, commit } })).ok()).toBe(true);
+      expect((await page.request.post(`${url}/api/skills`, { data: { link, commit } })).ok()).toBe(true);
       expect((await page.request.put(`${url}/api/skills/factory/${name}/audience`, { data: { audience: ["doubt"] } })).ok()).toBe(true);
       expect((await page.request.put(`${url}/api/skills/factory/${name}/enabled`, { data: { enabled: true } })).ok()).toBe(true);
     }
@@ -388,9 +376,9 @@ test.describe("a Run's Skills used, on a factory of its own", () => {
     const url = factory!.url;
     const name = "spec-conventions";
     const link = `https://github.com/e2e/skills/tree/main/${name}`;
-    const review = await page.request.post(`${url}/api/skills/review`, { data: { library: "factory", link } });
+    const review = await page.request.post(`${url}/api/skills/review`, { data: { link } });
     const version = ((await review.json()) as { review: { version: string } }).review.version;
-    expect((await page.request.post(`${url}/api/skills`, { data: { library: "factory", link, commit: version } })).ok()).toBe(true);
+    expect((await page.request.post(`${url}/api/skills`, { data: { link, commit: version } })).ok()).toBe(true);
     expect((await page.request.put(`${url}/api/skills/factory/${name}/audience`, { data: { audience: ["pm"] } })).ok()).toBe(true);
     expect((await page.request.put(`${url}/api/skills/factory/${name}/enabled`, { data: { enabled: true } })).ok()).toBe(true);
 
@@ -448,7 +436,6 @@ test.describe("on a factory of its own with a git Brain", () => {
     await page.reload();
     await expect(enable).toHaveAttribute("aria-checked", "false");
     await expect(page.getByRole("list", { name: "Factory skills" })).toHaveCount(0);
-    await expect(page.getByRole("list", { name: "Assistant skills" })).toHaveCount(0);
 
     // Nor can the API disable a process skill.
     const commits = ownLog().length;

@@ -3,7 +3,7 @@ import { createForeman, type Foreman, type RunRequest } from "./index.ts";
 import { createFakePorts, type FakeSkillSource } from "./fakes/index.ts";
 
 // Factory Runs get their Skills: when a Run starts, the enabled Factory skills
-// aimed at its kind, Roles and Lens go with it (never an Assistant skill), at the versions
+// aimed at its kind, Roles and Lens go with it, at the versions
 // they had then, for the runner to copy into its sandbox as the `library`
 // plugin. Nothing about them is added to the prompt.
 
@@ -17,11 +17,11 @@ function skillMd(name: string): string {
 async function librarySkill(foreman: Foreman, github: FakeSkillSource, name: string, factory: string[], enabled = true): Promise<string> {
   const link = `https://github.com/acme/skills/tree/main/${name}`;
   const commit = github.publish(link, { "SKILL.md": skillMd(name), "reference/notes.md": `# Notes for ${name}\n` });
-  const added = await foreman.skills.add("factory", { kind: "github", link, commit });
+  const added = await foreman.skills.add({ kind: "github", link, commit });
   if (!added.ok) throw new Error(added.error);
-  const aimed = await foreman.skills.aim("factory", name, factory);
+  const aimed = await foreman.skills.aim(name, factory);
   if (!aimed.ok) throw new Error(aimed.error);
-  if (enabled) await foreman.skills.setEnabled("factory", name, true);
+  if (enabled) await foreman.skills.setEnabled(name, true);
   return commit;
 }
 
@@ -104,27 +104,26 @@ describe("a factory Run gets the enabled Skills aimed at it", () => {
     expect(reviewers.doubt).toEqual(["house-style", "review-checklist"]);
   });
 
-  it("never gets an Assistant skill: the same Skill in both libraries reaches a Run as its Factory copy, at that copy's version", async () => {
+  it("never gets a Skill the Brain still keeps in the Assistant's old library", async () => {
     const ports = createFakePorts({ now: new Date("2026-12-09T10:00:00Z") });
     const foreman = createForeman(ports);
-    const link = "https://github.com/acme/skills/tree/main/trip-planner";
-    const assistantOnly = "https://github.com/acme/skills/tree/main/packing-list";
-    const older = ports.skillSource.publish(link, { "SKILL.md": skillMd("trip-planner") });
-    await foreman.skills.add("assistant", { kind: "github", link, commit: older });
-    await foreman.skills.setEnabled("assistant", "trip-planner", true);
-    const packing = ports.skillSource.publish(assistantOnly, { "SKILL.md": skillMd("packing-list") });
-    await foreman.skills.add("assistant", { kind: "github", link: assistantOnly, commit: packing });
-    await foreman.skills.setEnabled("assistant", "packing-list", true);
-    const newer = ports.skillSource.publish(link, { "SKILL.md": `${skillMd("trip-planner")}\nFor factory agents.\n` });
-    await foreman.skills.add("factory", { kind: "github", link, commit: newer });
-    await foreman.skills.aim("factory", "trip-planner", ["pm"]);
-    await foreman.skills.setEnabled("factory", "trip-planner", true);
+    // Left in the Brain from before the Assistant moved to kobikis/qbot: enabled, and for the Assistant.
+    const manifest = { name: "packing-list", description: "Packing.", version: "1111111", source: { kind: "upload", hash: "1111111" }, files: [], runsCode: false, enabled: true, audience: ["everyone"] };
+    await ports.brainStore.commit({
+      message: "An Assistant skill from before the move",
+      pages: [],
+      files: [
+        { path: "skills/assistant/packing-list.json", bytes: new TextEncoder().encode(JSON.stringify(manifest)) },
+        { path: "skills/assistant/packing-list/SKILL.md", bytes: new TextEncoder().encode(skillMd("packing-list")) },
+      ],
+    });
+    const version = await librarySkill(foreman, ports.skillSource, "trip-planner", ["pm"]);
 
     await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
 
     const given = ports.agentRunner.runs[0]!.request.skills!;
-    expect(given.map((skill) => [skill.name, skill.version])).toEqual([["trip-planner", newer]]);
-    expect(new TextDecoder().decode(given[0]!.files[0]!.bytes)).toContain("For factory agents.");
+    expect(given.map((skill) => [skill.name, skill.version])).toEqual([["trip-planner", version]]);
+    expect((await foreman.skills.list()).factory.map((skill) => skill.name)).toEqual(["trip-planner"]);
   });
 
   it("hands a Run each file's executable bit as the Brain keeps it", async () => {
@@ -132,9 +131,9 @@ describe("a factory Run gets the enabled Skills aimed at it", () => {
     const foreman = createForeman(ports);
     const link = "https://github.com/acme/skills/tree/main/fetcher";
     const commit = ports.skillSource.publish(link, { "SKILL.md": skillMd("fetcher"), "tools/fetch": { text: "curl example.com\n", executable: true } });
-    expect((await foreman.skills.add("factory", { kind: "github", link, commit })).ok).toBe(true);
-    await foreman.skills.aim("factory", "fetcher", ["pm"]);
-    await foreman.skills.setEnabled("factory", "fetcher", true);
+    expect((await foreman.skills.add({ kind: "github", link, commit })).ok).toBe(true);
+    await foreman.skills.aim("fetcher", ["pm"]);
+    await foreman.skills.setEnabled("fetcher", true);
 
     await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
 
@@ -190,9 +189,9 @@ describe("a Run keeps the Skill versions it started with", () => {
     const link = "https://github.com/acme/skills/tree/main/api-checklist";
     const newer = github.publish(link, { "SKILL.md": skillMd("api-checklist").replace("# api-checklist", "# api-checklist, revised") });
 
-    const updated = await foreman.skills.approveUpdate("factory", "api-checklist", { kind: "github", link, commit: newer });
+    const updated = await foreman.skills.approveUpdate("api-checklist", { kind: "github", link, commit: newer });
     expect(updated.ok).toBe(true);
-    expect((await foreman.skills.remove("factory", "build-habits")).ok).toBe(true);
+    expect((await foreman.skills.remove("build-habits")).ok).toBe(true);
 
     const started = request(implementer).skills!;
     expect(started.find((skill) => skill.name === "api-checklist")!.version).toBe(versions["api-checklist"]);
@@ -215,8 +214,8 @@ describe("a Run keeps the Skill versions it started with", () => {
     const implementer = order().tickets[0]!.runId!;
     const before = request(implementer).skills;
 
-    await foreman.skills.setEnabled("factory", "house-style", false);
-    await foreman.skills.aim("factory", "ui-polish", ["everyone"]);
+    await foreman.skills.setEnabled("house-style", false);
+    await foreman.skills.aim("ui-polish", ["everyone"]);
 
     expect(request(implementer).skills).toBe(before);
     expect(order().runs.find((run) => run.id === implementer)!.skills!.map((skill) => skill.name)).toContain("house-style");
@@ -238,7 +237,7 @@ describe("a Run's Skills used", () => {
     });
     // An update mid-Run reaches only later Runs: what it used is the version it started with.
     const link = "https://github.com/acme/skills/tree/main/api-checklist";
-    await foreman.skills.approveUpdate("factory", "api-checklist", { kind: "github", link, commit: github.publish(link, { "SKILL.md": skillMd("api-checklist") }) });
+    await foreman.skills.approveUpdate("api-checklist", { kind: "github", link, commit: github.publish(link, { "SKILL.md": skillMd("api-checklist") }) });
 
     await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "api-checklist" });
     await ports.agentRunner.progress(implementer, { kind: "skillLoaded", name: "house-style" });
@@ -307,8 +306,8 @@ describe("a factory Run while the owner changes the Skill Library", () => {
     const newer = github.publish("https://github.com/acme/skills/tree/main/house-style", { "SKILL.md": `${skillMd("house-style")}\nNewer.\n` });
 
     const release = github.hold();
-    const adding = foreman.skills.add("factory", { kind: "github", link, commit });
-    const updating = foreman.skills.approveUpdate("factory", "house-style", { kind: "github", link: "", commit: newer });
+    const adding = foreman.skills.add({ kind: "github", link, commit });
+    const updating = foreman.skills.approveUpdate("house-style", { kind: "github", link: "", commit: newer });
     const started = await foreman.execute({ type: "StartOrder", request: "Add sign-in", targetRepo: TARGET_REPO });
     if (!started.ok) throw new Error(started.error);
 
@@ -329,8 +328,8 @@ describe("a factory Run while the owner changes the Skill Library", () => {
 
     const release = ports.skillSource.hold();
     const both = Promise.all([
-      foreman.skills.add("factory", { kind: "github", link: first, commit: firstCommit }),
-      foreman.skills.add("factory", { kind: "github", link: second, commit: secondCommit }),
+      foreman.skills.add({ kind: "github", link: first, commit: firstCommit }),
+      foreman.skills.add({ kind: "github", link: second, commit: secondCommit }),
     ]);
     release();
     const [a, b] = await both;

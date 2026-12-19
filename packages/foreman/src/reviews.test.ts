@@ -28,7 +28,7 @@ async function building(options: { maxReviewRounds?: number; settings?: { orderC
   const foreman = createForeman(ports, options);
   // Built-in skills the owner disabled on Factory settings before the Order.
   for (const name of options.disabled ?? []) {
-    const disabled = await foreman.skills.setEnabled("factory", name, false);
+    const disabled = await foreman.skills.setEnabled(name, false);
     if (!disabled.ok) throw new Error(disabled.error);
   }
   const events: ForemanEvent[] = [];
@@ -325,7 +325,7 @@ describe("the Implementer's skill packs", () => {
     const { backend, frontend } = reviewers();
     await ports.agentRunner.finish(backend!.runId, PASS);
 
-    expect((await foreman.skills.setEnabled("factory", "domain-modeling", true)).ok).toBe(true);
+    expect((await foreman.skills.setEnabled("domain-modeling", true)).ok).toBe(true);
     await ports.agentRunner.finish(frontend!.runId, "1. Read it back.\n\n<verdict>changes</verdict>");
 
     const { request } = ports.agentRunner.runs.find((run) => run.runId === ticket("Persist the choice").runId)!;
@@ -357,7 +357,7 @@ describe("the Implementer's skill packs", () => {
     const ports = createFakePorts();
     const foreman = createForeman(ports);
 
-    const refused = await foreman.skills.setEnabled("factory", "tdd", false);
+    const refused = await foreman.skills.setEnabled("tdd", false);
 
     expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/tdd is a process skill.*always on/i) });
     expect((await foreman.skills.list()).builtIns.find((skill) => skill.name === "tdd")).toMatchObject({ enabled: true, locked: true });

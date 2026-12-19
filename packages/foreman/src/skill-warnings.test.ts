@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crowdedAssistantSkills, crowdedSkillAudiences } from "./skill-warnings.ts";
+import { crowdedSkillAudiences } from "./skill-warnings.ts";
 
 type Aimed = Parameters<typeof crowdedSkillAudiences>[0][number];
 
@@ -20,13 +20,5 @@ describe("which factory audiences have more than 20 Factory skills on", () => {
 
   it("names everyone alone when everyone's Skills are over the limit by themselves", () => {
     expect(crowdedSkillAudiences(skills(21, ["everyone"]))).toEqual([{ audience: "everyone", label: "everyone", count: 21 }]);
-  });
-});
-
-describe("more than 20 Assistant skills on", () => {
-  it("counts the enabled Assistant skills past 20, and nothing at 20", () => {
-    const assistant = (count: number, enabled = true) => Array.from({ length: count }, () => ({ enabled }));
-    expect(crowdedAssistantSkills([...assistant(20), ...assistant(3, false)])).toBeUndefined();
-    expect(crowdedAssistantSkills(assistant(22))).toBe(22);
   });
 });

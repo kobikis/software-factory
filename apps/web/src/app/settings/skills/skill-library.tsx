@@ -5,7 +5,6 @@ import type {
   FactorySkill,
   LibrarySkill,
   SkillFileChange,
-  SkillLibraryName,
   SkillLibraryView,
   SkillReview,
   SkillUpdate,
@@ -16,7 +15,6 @@ import {
   LESSON_AUDIENCE_LABELS,
   LESSON_AUDIENCES,
   shortSkillVersion,
-  SKILL_LIBRARY_LABELS,
   SKILLS_PER_AUDIENCE_WARNING,
 } from "@software-factory/foreman/client";
 import { Ellipsis, ExternalLink, Lock, Plus, TriangleAlert, Upload } from "lucide-react";
@@ -41,9 +39,12 @@ type Audience = FactorySkill["audience"][number];
 /** Everyone first, then each kind of Run, Role and Lens, as lessons are aimed. */
 const AUDIENCES: readonly Audience[] = [EVERYONE, ...LESSON_AUDIENCES.filter((audience) => audience !== EVERYONE)];
 
-/** Where a library Skill's routes are: `/api/skills/<library>/<name>`. */
-function skillPath(skill: { readonly library: SkillLibraryName; readonly name: string }): string {
-  return `/api/skills/${skill.library}/${encodeURIComponent(skill.name)}`;
+/** What the Factory skills are called, on their card and in what it says. */
+const FACTORY_SKILLS = "Factory skills";
+
+/** Where a Skill's routes are: `/api/skills/factory/<name>`. */
+function skillPath(skill: { readonly name: string }): string {
+  return `/api/skills/factory/${encodeURIComponent(skill.name)}`;
 }
 
 /**
@@ -52,12 +53,12 @@ function skillPath(skill: { readonly library: SkillLibraryName; readonly name: s
  */
 export function FactorySkills({ view }: { view: Pick<SkillLibraryView, "factory" | "builtIns"> }) {
   return (
-    <LibrarySection library="factory" summary={librarySummary(view.factory)} description="They reach factory Runs only: turn each on for the agents it helps.">
+    <LibrarySection summary={librarySummary(view.factory)} description="They reach factory Runs only: turn each on for the agents it helps.">
       <CrowdedAudiences skills={view.factory} />
       {view.factory.length === 0 ? (
         <p className="m-0 text-sm text-muted-foreground">No Factory skills yet. One you add stays off until you choose who it&apos;s for and enable it.</p>
       ) : (
-        <ul aria-label={SKILL_LIBRARY_LABELS.factory} className="m-0 flex list-none flex-col gap-3 p-0">
+        <ul aria-label={FACTORY_SKILLS} className="m-0 flex list-none flex-col gap-3 p-0">
           {view.factory.map((skill) => (
             <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
           ))}
@@ -82,23 +83,23 @@ export function FactorySkills({ view }: { view: Pick<SkillLibraryView, "factory"
   );
 }
 
-/** One library's card: its name, what it reaches, Add skill, then its Skills. Every change is one Brain commit. */
-function LibrarySection({ library, summary, description, children }: { library: SkillLibraryName; summary: string; description: ReactNode; children: ReactNode }) {
-  const id = `${library}-skills`;
+/** The Factory skills' card: its name, what it reaches, Add skill, then its Skills. Every change is one Brain commit. */
+function LibrarySection({ summary, description, children }: { summary: string; description: ReactNode; children: ReactNode }) {
+  const id = "factory-skills";
   const [collapsed, setCollapsed] = useCollapsed(SECTIONS_COLLAPSED_KEY, id);
   return (
     <section id={id} aria-labelledby={`${id}-heading`} className="flex scroll-mt-4 flex-col gap-3 rounded-xl border border-border-subtle bg-card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-1.5">
-          <CollapseButton name={SKILL_LIBRARY_LABELS[library]} collapsed={collapsed} controls={`${id}-body`} onChange={setCollapsed} />
+          <CollapseButton name={FACTORY_SKILLS} collapsed={collapsed} controls={`${id}-body`} onChange={setCollapsed} />
           <div className="flex max-w-[600px] min-w-0 flex-col gap-1">
             <h2 id={`${id}-heading`} className="m-0 text-sm font-semibold">
-              {SKILL_LIBRARY_LABELS[library]}
+              {FACTORY_SKILLS}
             </h2>
             <p className="m-0 text-xs leading-relaxed text-muted-foreground">{collapsed ? summary : description}</p>
           </div>
         </div>
-        <AddSkill library={library} />
+        <AddSkill />
       </div>
       <div id={`${id}-body`} hidden={collapsed} className="flex flex-col gap-3">
         {children}
@@ -107,7 +108,7 @@ function LibrarySection({ library, summary, description, children }: { library: 
   );
 }
 
-/** Where this browser remembers which Skill cards the owner collapsed, as `<library>/<name>`. */
+/** Where this browser remembers which Skill cards the owner collapsed, as `factory/<name>`. */
 const SKILLS_COLLAPSED_KEY = "sf.skills.collapsed";
 
 /** A collapsed library's one line: how many Skills, and how many are enabled. */
@@ -161,16 +162,16 @@ function BuiltInRow({ skill }: { skill: BuiltInSkillView }) {
           Always on
         </Badge>
       ) : (
-        <EnableSwitch skill={{ ...skill, library: "factory" }} />
+        <EnableSwitch skill={skill} />
       )}
     </li>
   );
 }
 
-/** One Skill in a library: what it is, its Enable switch, its menu, and for a Factory skill who it's for. */
+/** One Factory skill: what it is, its Enable switch, its menu, and who it's for. */
 function SkillRow({ skill }: { skill: LibrarySkill }) {
   const id = useId();
-  const [collapsed, setCollapsed] = useCollapsed(SKILLS_COLLAPSED_KEY, `${skill.library}/${skill.name}`);
+  const [collapsed, setCollapsed] = useCollapsed(SKILLS_COLLAPSED_KEY, `factory/${skill.name}`);
   return (
     <li>
       <article aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
@@ -209,14 +210,14 @@ function SkillRow({ skill }: { skill: LibrarySkill }) {
             <SkillMenu skill={skill} />
           </div>
         </div>
-        {skill.library === "factory" && !collapsed && <TurnOnFor skill={skill} />}
+        {!collapsed && <TurnOnFor skill={skill} />}
       </article>
     </li>
   );
 }
 
-/** The Enable switch of a library Skill or a Role-pack Built-in skill (a Factory skill). */
-function EnableSwitch({ skill }: { skill: { readonly library: SkillLibraryName; readonly name: string; readonly enabled: boolean } }) {
+/** The Enable switch of a Factory skill or a Role-pack Built-in skill. */
+function EnableSwitch({ skill }: { skill: { readonly name: string; readonly enabled: boolean } }) {
   const router = useRouter();
   const [sending, setSending] = useState(false);
   const id = useId();
@@ -317,12 +318,11 @@ type AddFrom = "github" | "upload";
 type UploadBody = { readonly zip: string } | { readonly files: readonly { readonly path: string; readonly content: string }[] };
 
 /**
- * + Add skill, into the library whose card it's on: paste a GitHub link or
- * upload a folder or a zip; review what it holds; save it disabled (a Factory skill
- * for nobody). The factory unpacks a zip on its own side, so the browser only
+ * + Add skill: paste a GitHub link or upload a folder or a zip; review what
+ * it holds; save it disabled and for nobody. The factory unpacks a zip on its own side, so the browser only
  * sends bytes.
  */
-function AddSkill({ library }: { library: SkillLibraryName }) {
+function AddSkill() {
   const router = useRouter();
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -354,7 +354,7 @@ function AddSkill({ library }: { library: SkillLibraryName }) {
     setBusy(true);
     setError(undefined);
     setReview(undefined);
-    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", { library, ...body });
+    const answer = await connectionRequest<{ review: SkillReview }>("POST", "/api/skills/review", body);
     setBusy(false);
     if (!answer.ok) setError(answer.error);
     else setReview(answer.review);
@@ -381,7 +381,7 @@ function AddSkill({ library }: { library: SkillLibraryName }) {
     setError(undefined);
     const body =
       review.source.kind === "upload" ? { upload, hash: review.version } : { link: reviewedLink || review.source.url, commit: review.version };
-    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", { library: review.library, ...body });
+    const answer = await connectionRequest<{ skill: LibrarySkill }>("POST", "/api/skills", body);
     setBusy(false);
     if (!answer.ok) {
       setError(answer.error);
@@ -389,8 +389,8 @@ function AddSkill({ library }: { library: SkillLibraryName }) {
     }
     showToast({
       kind: "success",
-      title: `${review.name} added to ${SKILL_LIBRARY_LABELS[review.library]}`,
-      description: review.library === "factory" ? "It's disabled: choose who it's for, then enable it." : "It's disabled: enable it when the Assistant should have it.",
+      title: `${review.name} added to ${FACTORY_SKILLS}`,
+      description: "It's disabled: choose who it's for, then enable it.",
     });
     reset(false);
     router.refresh();
@@ -405,10 +405,10 @@ function AddSkill({ library }: { library: SkillLibraryName }) {
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
-        <DialogTitle>Add a skill to {SKILL_LIBRARY_LABELS[library]}</DialogTitle>
+        <DialogTitle>Add a skill to {FACTORY_SKILLS}</DialogTitle>
         <DialogDescription>
           From GitHub, or a folder or a zip you upload, with exactly one SKILL.md. You review every file before anything is saved.{" "}
-          {library === "factory" ? "Factory skills reach factory Runs, by audience." : "Assistant skills reach Assistant Tasks; nothing that runs code."}
+          Factory skills reach factory Runs, by audience.
         </DialogDescription>
         <SegmentedControl
           label="Add from"
@@ -566,7 +566,7 @@ function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
     showToast({
       kind: "success",
       title: `${skill.name} updated to version ${shortSkillVersion(update.review.version)}`,
-      description: skill.library === "factory" ? "It keeps whether it's enabled and who it's for." : "It keeps whether it's enabled.",
+      description: "It keeps whether it's enabled and who it's for.",
     });
     onClose();
     router.refresh();
@@ -580,7 +580,7 @@ function UpdateSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
           {fromGitHub
             ? "The factory reads the newest commit of the link it was added from and shows what changed since the saved one."
             : "Upload a folder or a zip with its SKILL.md, as when you added it, to see what changed."}{" "}
-          Nothing changes until you approve. Runs and Tasks already going keep the version they started with.
+          Nothing changes until you approve. Runs already going keep the version they started with.
         </DialogDescription>
         {!fromGitHub && (
           <div role="group" aria-label="Upload" className="flex flex-wrap gap-2">
@@ -689,7 +689,7 @@ function RemoveSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
       setError(answer.error);
       return;
     }
-    showToast({ kind: "success", title: `${skill.name} removed from ${SKILL_LIBRARY_LABELS[skill.library]}`, description: "Git keeps it in the Brain's history." });
+    showToast({ kind: "success", title: `${skill.name} removed from ${FACTORY_SKILLS}`, description: "Git keeps it in the Brain's history." });
     onClose();
     router.refresh();
   }
@@ -699,8 +699,7 @@ function RemoveSkill({ skill, onClose }: { skill: LibrarySkill; onClose: () => v
       <DialogContent>
         <DialogTitle>Remove {skill.name}?</DialogTitle>
         <DialogDescription>
-          It leaves {SKILL_LIBRARY_LABELS[skill.library]} in one Brain commit, so git keeps its history. No {skill.library === "factory" ? "Run" : "Task"}{" "}
-          that starts after gets it; those already going keep the version they started with.
+          It leaves {FACTORY_SKILLS} in one Brain commit, so git keeps its history. No Run that starts after gets it; those already going keep the version they started with.
         </DialogDescription>
         {error !== undefined && (
           <p role="alert" className="m-0 text-sm text-destructive">
@@ -768,8 +767,6 @@ function ReviewScreen({ review }: { review: SkillReview }) {
   return (
     <section aria-label="Review" className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4 text-sm">
       <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1.5">
-        <dt className="text-muted-foreground">Library</dt>
-        <dd className="m-0">{SKILL_LIBRARY_LABELS[review.library]}</dd>
         <dt className="text-muted-foreground">Name</dt>
         <dd className="m-0 font-mono">{review.name}</dd>
         <dt className="text-muted-foreground">Description</dt>
@@ -810,8 +807,7 @@ function ReviewScreen({ review }: { review: SkillReview }) {
         </p>
       )}
       <p className="m-0 text-xs text-muted-foreground">
-        Saving keeps it in {SKILL_LIBRARY_LABELS[review.library]} at this {review.source.kind === "upload" ? "content hash" : "commit"},{" "}
-        {review.library === "factory" ? "disabled and for nobody" : "disabled"}.
+        Saving keeps it in {FACTORY_SKILLS} at this {review.source.kind === "upload" ? "content hash" : "commit"}, disabled and for nobody.
       </p>
     </section>
   );
