@@ -2,6 +2,7 @@
 
 import type { McpAgentRole, McpConnectionStatus, McpConnectionView, McpSignIn, McpToolDefinition, McpToolDriftKind, McpToolSwitch, McpToolView } from "@software-factory/foreman";
 import {
+  mcpAccessCell,
   MCP_AGENT_ROLE_GROUPS,
   MCP_AGENT_ROLES,
   MCP_CONNECTION_NAME_LIMIT,
@@ -22,7 +23,7 @@ import {
   mcpToolInputs,
 } from "@software-factory/foreman/client";
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, KeyRound, Lock, TriangleAlert } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CollapseButton } from "@/components/collapse-button";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -102,6 +103,8 @@ function summary(connection: McpConnectionView): string {
 export function McpConnections() {
   const { mcpConnections, orders, status } = useForemanOrders();
   const signedIn = useSignInOutcome();
+  // The card and agent role the owner last picked in the Access table; `seq` opens it again on every click.
+  const [at, setAt] = useState<{ name: string; role: McpAgentRole; seq: number } | undefined>();
   if (status !== "Live" && mcpConnections.length === 0) {
     return <Skeleton aria-hidden className="h-24 rounded-xl" />;
   }
@@ -111,16 +114,102 @@ export function McpConnections() {
       {mcpConnections.length === 0 ? (
         <p className="m-0 text-xs text-muted-foreground">No MCP connections yet.</p>
       ) : (
-        mcpConnections.map((connection) => (
-          <McpConnectionCard
-            key={connection.name}
-            connection={connection}
-            knownRepos={knownRepos}
-            {...(signedIn?.name === connection.name && { signInOutcome: signedIn.outcome })}
-          />
-        ))
+        <>
+          <AccessTable connections={mcpConnections} onPick={(name, role) => setAt({ name, role, seq: (at?.seq ?? 0) + 1 })} />
+          {mcpConnections.map((connection) => (
+            <McpConnectionCard
+              key={connection.name}
+              connection={connection}
+              knownRepos={knownRepos}
+              {...(at?.name === connection.name && { at })}
+              {...(signedIn?.name === connection.name && { signInOutcome: signedIn.outcome })}
+            />
+          ))}
+        </>
       )}
       <AddMcpConnection />
+    </div>
+  );
+}
+
+/** A cell's words: the role isn't ticked, or its tools counted by switch. */
+function accessText(connection: McpConnectionView, role: McpAgentRole): string {
+  const cell = mcpAccessCell(connection, role);
+  return cell.ticked ? `${cell.on} On · ${cell.ask} Ask · ${cell.off} Off` : "Not ticked";
+}
+
+/**
+ * The Access table: agent roles as rows (the Verifier locked), connections
+ * as columns, and in each cell how many of the connection's tools are On,
+ * Ask and Off for the role, Changed and New tools counting as Off, or that
+ * the role isn't ticked. Clicking a cell opens that card at that role.
+ */
+function AccessTable({ connections, onPick }: { connections: readonly McpConnectionView[]; onPick: (name: string, role: McpAgentRole) => void }) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 id={`${id}-title`} className="m-0 text-xs font-medium">
+        Access
+      </h3>
+      <p className="m-0 text-xs leading-relaxed text-muted-foreground">
+        Each agent role&apos;s tools of each connection. A tool the server changed or added counts as Off until you review it. Click a cell to open that connection at that role.
+      </p>
+      <div className="overflow-x-auto rounded-lg border border-border-subtle">
+        <table aria-labelledby={`${id}-title`} className="w-full border-collapse text-xs">
+          <thead>
+            <tr className="text-left text-muted-foreground">
+              <th scope="col" className="sticky left-0 bg-card px-3 py-2 font-medium">
+                Agent role
+              </th>
+              {connections.map((connection) => (
+                <th key={connection.name} scope="col" className="px-3 py-2 font-mono font-medium whitespace-nowrap">
+                  {connection.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {MCP_AGENT_ROLES.map((role) => (
+              <tr key={role} className="border-t border-border-subtle">
+                <th scope="row" className="sticky left-0 bg-card px-3 py-1 text-left font-medium whitespace-nowrap">
+                  {mcpAgentRoleLabel(role)}
+                </th>
+                {connections.map((connection) => {
+                  const text = accessText(connection, role);
+                  return (
+                    <td key={connection.name} className="px-1.5 py-1">
+                      <button
+                        type="button"
+                        aria-label={`${connection.name} for ${mcpAgentRoleLabel(role)}: ${text}`}
+                        onClick={() => onPick(connection.name, role)}
+                        className={cn(
+                          "w-full rounded px-1.5 py-1 text-left whitespace-nowrap tabular-nums hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                          !mcpAccessCell(connection, role).ticked && "text-muted-foreground",
+                        )}
+                      >
+                        {text}
+                      </button>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+            <tr className="border-t border-border-subtle text-muted-foreground">
+              <th scope="row" className="sticky left-0 bg-card px-3 py-1.5 text-left font-medium whitespace-nowrap">
+                <span className="inline-flex items-center gap-1.5">
+                  {MCP_VERIFIER_ROW.label}
+                  <Lock aria-hidden className="size-3" />
+                </span>
+              </th>
+              {connections.map((connection) => (
+                <td key={connection.name} title={MCP_VERIFIER_ROW.reason} className="px-3 py-1.5">
+                  Never
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -135,7 +224,17 @@ function StatusBadge({ status }: { status: McpConnectionStatus }) {
   );
 }
 
-function McpConnectionCard({ connection, knownRepos, signInOutcome }: { connection: McpConnectionView; knownRepos: readonly string[]; signInOutcome?: SignInOutcome }) {
+function McpConnectionCard({
+  connection,
+  knownRepos,
+  at,
+  signInOutcome,
+}: {
+  connection: McpConnectionView;
+  knownRepos: readonly string[];
+  at?: { role: McpAgentRole; seq: number };
+  signInOutcome?: SignInOutcome;
+}) {
   const id = useId();
   const [collapsed, setCollapsed] = useCollapsed(COLLAPSED_KEY, connection.name);
   const [checking, setChecking] = useState(false);
@@ -152,13 +251,32 @@ function McpConnectionCard({ connection, knownRepos, signInOutcome }: { connecti
   }
   // The card's own word for why a Connect failed outlives the request's.
   const signInProblem = connection.signInProblem ?? connectError;
+  const cardRef = useRef<HTMLElement>(null);
+  // Picked in the Access table: open the card, then go to the role's box once it shows.
+  const [goTo, setGoTo] = useState<McpAgentRole | undefined>();
+  useEffect(() => {
+    if (at === undefined) return;
+    setGoTo(at.role);
+    // Each pick (`seq`) opens the card once, even at the same role.
+  }, [at?.seq]);
+  useEffect(() => {
+    if (goTo === undefined) return;
+    if (collapsed) {
+      setCollapsed(false);
+      return;
+    }
+    const box = cardRef.current?.querySelector<HTMLInputElement>(`input[data-mcp-role="${goTo}"]`);
+    box?.scrollIntoView({ block: "center" });
+    box?.focus({ preventScroll: true });
+    setGoTo(undefined);
+  }, [goTo, collapsed, setCollapsed]);
   async function check() {
     setChecking(true);
     await sendCommand({ type: "CheckMcpConnection", name: connection.name, from: "ui" });
     setChecking(false);
   }
   return (
-    <section aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
+    <section ref={cardRef} aria-labelledby={`${id}-name`} className="flex flex-col gap-3 rounded-lg border border-border-subtle p-4">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-1.5">
           <CollapseButton name={connection.name} collapsed={collapsed} controls={`${id}-body`} onChange={setCollapsed} />
@@ -280,7 +398,13 @@ function AgentRoles({ connection }: { connection: McpConnectionView }) {
         {MCP_AGENT_ROLES.map((role) => (
           <li key={role} className="flex flex-col gap-0.5">
             <label className="flex min-h-6 items-center gap-2 text-xs">
-              <input type="checkbox" className="size-3.5 accent-primary" checked={ticked.has(role)} onChange={(event) => void toggle(role, event.target.checked)} />
+              <input
+                type="checkbox"
+                data-mcp-role={role}
+                className="size-3.5 accent-primary"
+                checked={ticked.has(role)}
+                onChange={(event) => void toggle(role, event.target.checked)}
+              />
               {mcpAgentRoleLabel(role)}
             </label>
             {role === "pm" && <span className="pl-5.5 text-2xs leading-relaxed text-muted-foreground">{MCP_PM_ROLE_NOTE}</span>}

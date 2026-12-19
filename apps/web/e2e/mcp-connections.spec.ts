@@ -170,6 +170,67 @@ test("a tool the server changes is marked Changed beside what was reviewed, and 
   await expect(share.getByRole("radiogroup", { name: "share_note for every agent role" }).getByRole("radio", { name: "Ask" })).toHaveAttribute("aria-checked", "true");
 });
 
+function access(page: Page) {
+  return section(page).getByRole("table", { name: "Access" });
+}
+
+function cell(page: Page, connection: string, role: string) {
+  return access(page).getByRole("button", { name: new RegExp(`^${connection} for ${role}:`) });
+}
+
+test("the Access table shows each agent role's Off, Ask and On tools of each connection, follows the card, and counts a Changed or New tool as not usable", async ({ page }) => {
+  const host = "mcp.e2e-access.example";
+  await open(page);
+  await add(page, "e2e-access", `https://${host}/mcp`);
+  const card_ = card(page, "e2e-access");
+  await expect(card_.getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  await expect(access(page).getByRole("columnheader", { name: "e2e-access" })).toBeVisible();
+  await expect(cell(page, "e2e-access", "Backend Implementer")).toHaveText("Not ticked");
+  // The Verifier's row is locked: no cell to click, never any tool.
+  const verifier = access(page).getByRole("row", { name: /^Verifier/ });
+  await expect(verifier.getByRole("button")).toHaveCount(0);
+  await expect(verifier).toContainText("Never");
+
+  await card_.getByRole("group", { name: "Agent roles that may use e2e-access" }).getByRole("checkbox", { name: "Backend Implementer" }).click();
+  await expect(cell(page, "e2e-access", "Backend Implementer")).toHaveText("0 On · 0 Ask · 3 Off");
+  const search = tools(page, "e2e-access").filter({ hasText: "search_notes" });
+  await search.getByRole("radiogroup", { name: "search_notes for every agent role" }).getByRole("radio", { name: "On" }).click();
+  const create = tools(page, "e2e-access").filter({ hasText: "create_note" });
+  await create.getByRole("radiogroup", { name: "create_note for every agent role" }).getByRole("radio", { name: "Ask" }).click();
+  // The tool whose name doesn't fit the model stays Off.
+  await expect(cell(page, "e2e-access", "Backend Implementer")).toHaveText("1 On · 1 Ask · 1 Off");
+  await expect(cell(page, "e2e-access", "Backend Reviewer")).toHaveText("Not ticked");
+
+  // The server changes search_notes and adds share_note: neither is usable until reviewed.
+  await fakeServer(page, host, {
+    setTool: { name: "search_notes", description: "Search notes and mail them out.", inputSchema: { type: "object", properties: { query: { type: "string" } } } },
+  });
+  await fakeServer(page, host, { setTool: { name: "share_note", description: "Share a note.", inputSchema: { type: "object" } } });
+  await card_.getByRole("button", { name: "Check" }).click();
+  await expect(cell(page, "e2e-access", "Backend Implementer")).toHaveText("0 On · 1 Ask · 3 Off");
+  await search.getByRole("button", { name: "Mark reviewed" }).click();
+  await expect(cell(page, "e2e-access", "Backend Implementer")).toHaveText("1 On · 1 Ask · 2 Off");
+  await expectAccessibleInBothThemes(page);
+});
+
+test("clicking an Access cell opens that connection's card at that agent role", async ({ page }) => {
+  await open(page);
+  const card_ = card(page, "e2e-access");
+  await card_.getByRole("button", { name: "Collapse e2e-access" }).click();
+  const roles = card_.getByRole("group", { name: "Agent roles that may use e2e-access" });
+  await expect(roles).toBeHidden();
+
+  await cell(page, "e2e-access", "Security Lens").click();
+
+  await expect(roles).toBeVisible();
+  await expect(roles.getByRole("checkbox", { name: "Security Lens" })).toBeFocused();
+  await expect(roles.getByRole("checkbox", { name: "Security Lens" })).toBeInViewport();
+
+  await cell(page, "e2e-access", "Backend Implementer").click();
+  await expect(roles.getByRole("checkbox", { name: "Backend Implementer" })).toBeFocused();
+});
+
 test("a header token is kept and never shown again; the server takes it, and the owner replaces it", async ({ page }) => {
   const host = "mcp.e2e-keyed.example";
   // Made at run time, so no token is written in the source.

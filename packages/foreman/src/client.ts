@@ -178,6 +178,7 @@ export {
 export type { McpToolInput } from "./mcp-connection-words.ts";
 export {
   isMcpAgentRole,
+  mcpAccessCell,
   MCP_AGENT_ROLE_GROUPS,
   MCP_AGENT_ROLES,
   MCP_IMPLEMENTER_ROLES,
@@ -186,5 +187,7 @@ export {
   MCP_REVIEWER_ROLES,
   MCP_VERIFIER_ROW,
   mcpAgentRoleLabel,
+  mcpUsableSwitch,
 } from "./mcp-agent-roles.ts";
+export type { McpAccessCell, McpToolStanding } from "./mcp-agent-roles.ts";
 export { MCP_CONNECTION_NAME_LIMIT } from "./mcp-connection-name.ts";
