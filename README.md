@@ -267,9 +267,9 @@ You can change all of these in **Factory settings**, and **Pause new Runs** in t
   </picture>
 </p>
 
-- **The Foreman** is the one piece that decides anything. The web page and Slack only show its state and pass on your answers.
-- **Agents never hold a real key.** Each sandbox gets placeholder keys. The gateway checks them and swaps in the real Claude or GitHub token on the way out, so a leaked sandbox has nothing worth stealing.
-- **Only the Foreman writes to GitHub.** Sandboxes can fetch and read; the Foreman pushes the branches and opens the pull requests, and only you merge.
+- **The Foreman runs everything.** The web page and Slack show its state and pass your answers on to it.
+- **Agents don't hold the factory's keys.** Each sandbox gets placeholder keys. The gateway checks them and swaps in the real Claude or GitHub token on the way out.
+- **Sandboxes can't push.** They fetch and read GitHub through the gateway. The factory itself, outside the sandboxes, pushes branches and opens pull requests, and only you merge.
 
 The code is an npm workspaces monorepo:
 
