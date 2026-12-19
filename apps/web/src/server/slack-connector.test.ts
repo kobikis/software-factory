@@ -192,26 +192,9 @@ describe("Slack's stored values at server start", () => {
     const attached = await connector.attach({ botToken: FAKE_SLACK_TOKENS.botWithoutChannelScopes, appToken: app, channel: "CFACTORY" }, { describe });
 
     expect(attached).toEqual({
-      details: { ...(describe ? { workspace: "Acme", bot: "factory" } : {}), channel: describe ? expect.any(String) : "CFACTORY", missingScopes: ["channels:read", "groups:read", "files:read"], appId: "AFAKEAPP" },
+      details: { ...(describe ? { workspace: "Acme", bot: "factory" } : {}), channel: describe ? expect.any(String) : "CFACTORY", missingScopes: ["channels:read", "groups:read"], appId: "AFAKEAPP" },
     });
     expect(surfaces).toHaveLength(1);
-  });
-
-  it("still starts an app installed without files:read, and says to add it by reinstalling", async () => {
-    const { connector, surfaces } = await setUp();
-
-    const attached = await connector.attach({ botToken: FAKE_SLACK_TOKENS.botWithoutFilesScope, appToken: app, channel: "CFACTORY" });
-
-    expect(attached).toEqual({ details: { channel: "CFACTORY", missingScopes: ["files:read"], appId: "AFAKEAPP" } });
-    expect(surfaces).toHaveLength(1);
-  });
-
-  it("connects an app without files:read, and its card needs attention with a reinstall prompt", async () => {
-    const { connector, slackState } = await setUp();
-
-    expect(await connector.connect({ botToken: FAKE_SLACK_TOKENS.botWithoutFilesScope, appToken: app, channel: "CFACTORY" })).toEqual({ ok: true });
-
-    expect(slackState()).toMatchObject({ state: "needs-attention", details: { channel: "#factory", missingScopes: ["files:read"], appId: "AFAKEAPP" } });
   });
 
   it("says when Slack refuses the stored tokens", async () => {

@@ -87,4 +87,4 @@ export const SKILL_CHANGE_VERBS = "add|install|upload|update|upgrade|enable|disa
 
 /** What a chat Surface says when asked to change the library: it can't. */
 export const SKILL_LIBRARY_READ_ONLY =
-  "The Skill Library changes only in the factory UI, where you can review a Skill's files first: Factory skills on Factory settings, Assistant skills on Assistant settings.";
+  "The Skill Library changes only on Factory settings in the factory UI, where you can review a Skill's files first.";

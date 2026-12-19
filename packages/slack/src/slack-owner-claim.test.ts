@@ -154,13 +154,14 @@ describe("claiming the factory from Slack", () => {
     expect(replies().map((reply) => reply.text)).toEqual([REFUSED, REFUSED]);
   });
 
-  it("leaves words after `claim` that aren't a code to the Assistant", async () => {
-    const { slack, claimed, commands } = setup();
+  it("doesn't take words after `claim` that aren't a code as a claim", async () => {
+    const { slack, claimed, commands, replies } = setup();
 
     await slack.receive(directMessage("claim my expenses for November", OWNER));
 
     expect(claimed).toEqual([]);
-    expect(commands).toEqual([expect.objectContaining({ type: "StartAssistantTask", text: "claim my expenses for November" })]);
+    expect(commands).toEqual([]);
+    expect(replies().map((reply) => reply.text)).toEqual(["The Assistant moved to qbot: message qbot's own Slack app."]);
   });
 
   it("never repeats the code: not in a reply, an Inbox item, or a command", async () => {

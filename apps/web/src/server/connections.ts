@@ -8,7 +8,6 @@ import {
   type ConnectionSecrets,
   type FactoryClaudeCredential,
   type SlackConnectionDetails,
-  SLACK_FILES_SCOPE,
 } from "@software-factory/foreman";
 
 /**
@@ -225,10 +224,7 @@ export function slackState(resolved: ResolvedConnections, options: SlackStateOpt
   const connection = resolved.slack;
   const channel = connection.values.SLACK_FACTORY_CHANNEL;
   const details = { ...(options.slackDetails ?? (channel === undefined ? {} : { channel })), ...owner };
-  const shared = common("slack", connection, details, problem);
-  // An app without files:read can't read the files sent to the bot: its card needs attention, and its hint says to reinstall.
-  const lacksFiles = shared.state === "connected" && details.missingScopes?.includes(SLACK_FILES_SCOPE) === true;
-  const state = { name: "slack" as const, ...shared, ...(lacksFiles && { state: "needs-attention" as const }) };
+  const state = { name: "slack" as const, ...common("slack", connection, details, problem) };
   // An owner set before Slack is connected still shows on the card.
   return state.state === "not-connected" && Object.keys(owner).length > 0 ? { ...state, details } : state;
 }

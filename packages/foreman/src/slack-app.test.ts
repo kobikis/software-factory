@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { isSlackUserId, SLACK_APP_MANIFEST, slackAppIdFromToken, slackAppInstallUrl, slackAppSettingsUrl, slackManifestJson, slackNewAppUrl } from "./slack-app.ts";
 
 describe("the factory's Slack app", () => {
-  it("asks for the scopes the Surface needs, including the channel list's, the owner's name and files:read", () => {
+  it("asks for the scopes the Surface needs, including the channel list's and the owner's name", () => {
     expect(SLACK_APP_MANIFEST.oauth_config.scopes.bot).toEqual([
       "app_mentions:read",
       "chat:write",
@@ -13,7 +13,6 @@ describe("the factory's Slack app", () => {
       "channels:read",
       "groups:read",
       "users:read",
-      "files:read",
     ]);
     expect(SLACK_APP_MANIFEST.settings.socket_mode_enabled).toBe(true);
   });

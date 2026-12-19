@@ -2,7 +2,7 @@ import { assistantModelWords, DEFAULT_ASSISTANT_MODEL, TASK_BUDGET_USD } from ".
 import { GITHUB_PERMISSION_WORDS, type GitHubCheckedPermission } from "./github-connection.ts";
 import type { AssistantModelConnectionDetails, AssistantRuntime, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
 import { localTaskLimitWords } from "./local-model.ts";
-import { SLACK_FILES_SCOPE, slackAppInstallUrl, slackMissingScopesWords } from "./slack-app.ts";
+import { slackAppInstallUrl } from "./slack-app.ts";
 import { clockTime, listed } from "./text.ts";
 
 /**
@@ -212,16 +212,13 @@ export function connectionSummary(connection: ConnectionView): string {
 
 /**
  * What Slack's card says when its app lacks scopes the factory's manifest
- * gained later: without channels:read and groups:read alone it still works,
- * and reinstalling the app adds them; without files:read it can't read files
- * (the card needs attention), so it asks the owner to add it and reinstall.
+ * gained later (channels:read and groups:read): it still works, and
+ * reinstalling the app adds them.
  */
 export function slackReinstallHint(connection: ConnectionView): { text: string; installUrl: string } | undefined {
   if (connection.name !== "slack" || connection.details.missingScopes === undefined || connection.details.missingScopes.length === 0) return undefined;
   return {
-    text: connection.details.missingScopes.includes(SLACK_FILES_SCOPE)
-      ? slackMissingScopesWords(connection.details.missingScopes)
-      : `The Slack app lacks ${listed(connection.details.missingScopes)}, which the factory's manifest gained later. It still works; reinstall the app to add them.`,
+    text: `The Slack app lacks ${listed(connection.details.missingScopes)}, which the factory's manifest gained later. It still works; reinstall the app to add them.`,
     installUrl: slackAppInstallUrl(connection.details.appId),
   };
 }

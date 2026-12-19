@@ -3,18 +3,19 @@ import { createFakePorts } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack, isPlainMessage } from "./fakes.ts";
 
-// Only the owner asks the Assistant or changes the factory from Slack
-// (README "Slack"). Everyone else gets a neutral reply, nothing runs, and the
-// owner hears of it through one UnknownSender Inbox item a day.
+// Only the owner changes the factory from Slack (README "Slack"). Everyone
+// else gets a neutral reply, nothing runs, and the owner hears of it through
+// one UnknownSender Inbox item a day. The Assistant moved to qbot: its old
+// words get the owner a short reply saying so.
 
 const FACTORY_CHANNEL = "CFACTORY";
 const OWNER = "UOWNER";
 const COLLEAGUE = "UCOLLEAGUE";
-const ASSISTANT_REFUSAL = "Only this factory's owner can ask the Assistant.";
+const ASSISTANT_MOVED = "The Assistant moved to qbot: message qbot's own Slack app.";
 const CHANGE_REFUSAL = "Only this factory's owner can change the factory from Slack.";
 const HERE_REFUSAL = "Only this factory's owner can ask that here. The factory channel shows it to anyone in it.";
 const NO_OWNER =
-  "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card in General settings, or SLACK_OWNER_USER_ID in the env file.";
+  "Slack can't change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card in General settings, or SLACK_OWNER_USER_ID in the env file.";
 
 function setup(options: { owner?: string | undefined | (() => string | undefined); uiUrl?: string } = {}) {
   const owner = "owner" in options ? options.owner : OWNER;
@@ -110,29 +111,56 @@ function lastText(slack: ReturnType<typeof createFakeSlack>): string | undefined
 }
 
 describe("the owner, in Slack", () => {
-  it("asks the Assistant with an `ask` mention", async () => {
+  it("hears where the Assistant went when they mention the factory with an old Assistant word, and nothing starts", async () => {
     const { slack, commands } = setup();
-    const payload = mention("ask what's on my calendar?");
+    const words = [
+      "ask what's on my calendar?",
+      "note Call the bank",
+      "todo buy milk tomorrow",
+      "todos",
+      "list groceries add eggs",
+      "lists",
+      "schedule every monday 8:00 summarise my mail",
+      "schedules",
+      "watch my mail for invoices then tell me",
+      "watches",
+      "remember my desk is on floor 3",
+      "facts",
+      "forget fact 2",
+      "assistant memory",
+      "assistant activity",
+      "save as skill",
+    ];
 
-    await slack.receive(payload);
+    const asked = [];
+    for (const text of words) {
+      const payload = mention(text);
+      asked.push(payload.event.ts);
+      await slack.receive(payload);
+    }
 
-    expect(commands).toEqual([
-      { type: "StartAssistantTask", text: "what's on my calendar?", from: "slack", slackThread: { channel: "CWORK", threadTs: payload.event.ts } },
-    ]);
+    expect(commands).toEqual([]);
+    expect(replies(slack)).toEqual(asked.map((threadTs) => expect.objectContaining({ channel: "CWORK", threadTs, text: ASSISTANT_MOVED })));
   });
 
-  it("asks the Assistant in a DM, with or without `ask`", async () => {
+  it("hears where the Assistant went from anything in a DM but status, which a DM was for", async () => {
     const { slack, commands } = setup();
-    const plain = directMessage("what's on my calendar?");
-    const withAsk = directMessage("ask any mail from Dana?");
 
-    await slack.receive(plain);
-    await slack.receive(withAsk);
+    await slack.receive(directMessage("what's on my calendar?"));
+    await slack.receive(directMessage("ask any mail from Dana?"));
+    await slack.receive(directMessage("todos"));
 
-    expect(commands).toEqual([
-      { type: "StartAssistantTask", text: "what's on my calendar?", from: "slack", slackThread: { channel: "DUOWNER", threadTs: plain.event.ts } },
-      { type: "StartAssistantTask", text: "any mail from Dana?", from: "slack", slackThread: { channel: "DUOWNER", threadTs: withAsk.event.ts } },
-    ]);
+    expect(commands).toEqual([]);
+    expect(replies(slack).map((message) => message.text)).toEqual([ASSISTANT_MOVED, ASSISTANT_MOVED, ASSISTANT_MOVED]);
+    expect(replies(slack)[0]).toMatchObject({ channel: `D${OWNER}` });
+  });
+
+  it("still starts an Order from words that once were the Assistant's, when they name a repo", async () => {
+    const { slack, commands } = setup();
+
+    await slack.receive(mention("schedule nightly backups repo:kobikis/app"));
+
+    expect(commands).toEqual([expect.objectContaining({ type: "StartOrder", request: "schedule nightly backups", targetRepo: "kobikis/app" })]);
   });
 
   it("still asks for status in a DM", async () => {
@@ -146,27 +174,26 @@ describe("the owner, in Slack", () => {
 
   it("is read live, so a new owner id takes effect without a restart", async () => {
     let owner: string | undefined;
-    const { slack, commands } = setup({ owner: () => owner });
+    const { slack } = setup({ owner: () => owner });
     await slack.receive(mention("ask one"));
-    expect(commands).toEqual([]);
+    expect(lastText(slack)).toBe(NO_OWNER);
 
     owner = OWNER;
     await slack.receive(mention("ask two"));
 
-    expect(commands).toEqual([expect.objectContaining({ type: "StartAssistantTask", text: "two" })]);
+    expect(lastText(slack)).toBe(ASSISTANT_MOVED);
   });
 });
 
-describe("anyone else asking the Assistant", () => {
-  it("gets the neutral reply in the thread, starts no Task, and opens one UnknownSender item", async () => {
-    const { slack, commands, ports, unknownSenders } = setup();
+describe("anyone else using an old Assistant word", () => {
+  it("gets the neutral reply in the thread, and the owner one UnknownSender item", async () => {
+    const { slack, commands, unknownSenders } = setup();
     const payload = mention("ask summarise the owner's mail", { user: COLLEAGUE });
 
     await slack.receive(payload);
 
     expect(commands).toEqual([]);
-    expect(ports.assistant.tasks).toEqual([]);
-    expect(replies(slack)).toEqual([expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: ASSISTANT_REFUSAL })]);
+    expect(replies(slack)).toEqual([expect.objectContaining({ channel: "CWORK", threadTs: payload.event.ts, text: CHANGE_REFUSAL })]);
     expect(unknownSenders()).toEqual([
       expect.objectContaining({ kind: "UnknownSender", channel: "slack", senderId: COLLEAGUE, senderLabel: `Slack user ${COLLEAGUE}` }),
     ]);
@@ -188,7 +215,7 @@ describe("anyone else asking the Assistant", () => {
     await slack.receive(directMessage("what's on the owner's calendar?", COLLEAGUE));
 
     expect(commands).toEqual([]);
-    expect(replies(slack)).toEqual([expect.objectContaining({ channel: `D${COLLEAGUE}`, text: ASSISTANT_REFUSAL })]);
+    expect(replies(slack)).toEqual([expect.objectContaining({ channel: `D${COLLEAGUE}`, text: CHANGE_REFUSAL })]);
     expect(replies(slack)[0]).not.toHaveProperty("threadTs");
     expect(unknownSenders()).toHaveLength(1);
   });
@@ -200,7 +227,7 @@ describe("anyone else asking the Assistant", () => {
     await slack.receive(directMessage("two", COLLEAGUE));
     await slack.receive(mention("ask three", { user: "USOMEONE" }));
 
-    expect(replies(slack).map((message) => message.text)).toEqual([ASSISTANT_REFUSAL, ASSISTANT_REFUSAL, ASSISTANT_REFUSAL]);
+    expect(replies(slack).map((message) => message.text)).toEqual([CHANGE_REFUSAL, CHANGE_REFUSAL, CHANGE_REFUSAL]);
     expect(unknownSenders().map((item) => item.kind === "UnknownSender" && item.senderId)).toEqual([COLLEAGUE, "USOMEONE"]);
   });
 
@@ -210,7 +237,7 @@ describe("anyone else asking the Assistant", () => {
     await slack.receive(mention("ask something", { user: undefined }));
 
     expect(commands).toEqual([]);
-    expect(lastText(slack)).toBe(ASSISTANT_REFUSAL);
+    expect(lastText(slack)).toBe(CHANGE_REFUSAL);
     expect(unknownSenders()).toEqual([]);
   });
 });
@@ -259,24 +286,22 @@ describe("anyone else changing the factory", () => {
     ]);
   });
 
-  it("can't submit a reject, answer or rewrite modal either", async () => {
+  it("can't submit a reject or answer modal either", async () => {
     const { slack, commands, foreman, item } = await orderAtSpecGate();
     const metadata = JSON.stringify({ itemId: item.id, channel: "CWORK" });
 
     await slack.receive(viewSubmission("inbox_reject", metadata, { comment: "Make it purple" }, COLLEAGUE));
     await slack.receive(viewSubmission("inbox_answer", metadata, { answer: "Yes" }, COLLEAGUE));
-    await slack.receive(viewSubmission("inbox_rewrite", metadata, { request: "Something else", target_repo: "kobikis/x" }, COLLEAGUE));
 
     expect(commands).toEqual([]);
     expect(foreman.inbox().find((open) => open.id === item.id)).toBeDefined();
   });
 
-  it("can't open the answer or rewrite modals, which would show what the owner's items hold", async () => {
+  it("can't open the answer modal, which would show what the owner's items hold", async () => {
     const { slack, item, gateMessage } = await orderAtSpecGate();
     const where = { channel: "CWORK", ts: gateMessage()!.ts };
 
     await slack.receive(buttonClick("inbox_answer", item.id, where, COLLEAGUE));
-    await slack.receive(buttonClick("inbox_rewrite", item.id, where, COLLEAGUE));
 
     expect(slack.modals()).toEqual([]);
   });

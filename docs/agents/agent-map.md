@@ -11,7 +11,7 @@ full reference (its "Development" section lists every package).
   (Foreman wiring, auth, fakes) in `apps/web/src/server/`, UI components in `apps/web/src/components/`.
 - `packages/foreman/`: the Foreman, its ports and an in-memory fake for each. Most domain logic is here.
 - `packages/*/`: one adapter per port (`agent-runner-sandcastle`, `tracker-github`, `tracker-file`,
-  `repo-git`, `brain-git`, `brain-mcp`, `secret-store-keychain`, `slack`, `telegram`,
+  `repo-git`, `brain-git`, `brain-mcp`, `secret-store-keychain`, `slack`,
   `supervisor-agent-sdk`), the Assistant (`assistant`) and the macOS service (`service`).
 - Unit tests: `*.test.ts` beside the code (`packages/*/src`, `apps/*/src`, `scripts/`), run by Vitest.
 - End-to-end tests: `apps/web/e2e/*.spec.ts`, run by Playwright (`playwright.config.ts`), against a

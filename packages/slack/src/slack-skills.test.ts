@@ -1,11 +1,11 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
 import type { SlackSurfaceOptions } from "./slack-surface.ts";
 
-// `skills` in Slack lists the Skill Library, read-only (#135), and an
-// Assistant Task's reply says which of its Skills it used.
+// `skills` in Slack lists the factory's Skill Library, read-only (#135). The
+// Assistant's skills moved to qbot with it (spec #275).
 
 const skillMd = (name: string) => `---\nname: ${name}\ndescription: The ${name} skill.\n---\n\n# ${name}\n`;
 
@@ -66,24 +66,22 @@ describe("the Skill Library in Slack", () => {
 });
 
 describe("`skills` in Slack", () => {
-  it("lists Factory skills and Assistant skills under their own headings, each Skill with whether it's enabled and its version, then the Built-in skills, marked", async () => {
+  it("lists Factory skills, each with whether it's enabled and its version, then the Built-in skills, marked; never the Assistant's", async () => {
     const { slack, skill } = setup();
-    const trip = await skill("trip-planner");
+    await skill("trip-planner");
     const review = await skill("review-checklist", ["reviewer", "security"], false);
 
     await slack.receive(mention(slack.botUserId, "skills"));
 
     const reply = slack.messages().at(-1)!.text;
-    const [factorySkills, assistantSkills] = reply.split("*Assistant skills* (they reach Assistant Tasks)");
-    expect(factorySkills).toContain("*Factory skills* (they reach factory Runs)");
-    expect(factorySkills).toContain(`\`review-checklist\` · for Reviewers and security Lens · disabled · version ${review.slice(0, 7)}`);
-    expect(factorySkills).not.toContain("trip-planner");
-    expect(assistantSkills).toContain(`\`trip-planner\` · enabled · version ${trip.slice(0, 7)}`);
+    expect(reply).toContain("*Factory skills* (they reach factory Runs)");
+    expect(reply).toContain(`\`review-checklist\` · for Reviewers and security Lens · disabled · version ${review.slice(0, 7)}`);
+    expect(reply).not.toContain("trip-planner");
+    expect(reply).not.toContain("Assistant");
     expect(reply).toContain("*Built-in skills*");
     expect(reply).toContain("`tdd` · Built-in · for every Order: the Foreman starts Runs with it · always on");
     expect(reply).toContain("`codebase-design` · Built-in · for backend, frontend and data Implementers · enabled");
-    // Each library changes on its own side's settings page.
-    expect(reply).toContain("Add, change or remove Factory skills on <http://factory.test/settings/factory|Factory settings> and Assistant skills on <http://factory.test/settings/assistant|Assistant settings> in the factory UI.");
+    expect(reply).toContain("Add, change or remove Factory skills on <http://factory.test/settings/factory|Factory settings> in the factory UI.");
   });
 
   it("shows a Role-pack Built-in skill the owner disabled as disabled", async () => {
@@ -95,7 +93,7 @@ describe("`skills` in Slack", () => {
     expect(slack.messages().at(-1)!.text).toContain("`prototype` · Built-in · for frontend Implementers · disabled");
   });
 
-  it("answers in a DM, where anything else would be an Assistant Task, and says when the library is empty", async () => {
+  it("answers in a DM, and says when the library is empty", async () => {
     const { slack, commands } = setup();
 
     await slack.receive(dm("Skills?"));
@@ -130,33 +128,7 @@ describe("`skills` in Slack", () => {
     expect(await foreman.skills.list()).toEqual(before);
     expect(ports.brainStore.commits).toHaveLength(commits);
     for (const message of slack.messages()) expect(message.text).toContain(
-      "The Skill Library changes only in the factory UI, where you can review a Skill's files first: Factory skills on Factory settings, Assistant skills on Assistant settings.",
+      "The Skill Library changes only on Factory settings in the factory UI, where you can review a Skill's files first.",
     );
-  });
-});
-
-describe("an Assistant Task's reply in Slack", () => {
-  it("says which of its Skills it used, with their versions", async () => {
-    const { slack, ports, skill } = setup();
-    const trip = await skill("trip-planner");
-    await slack.receive(mention(slack.botUserId, "ask use the trip-planner skill for Lisbon"));
-    const { taskId } = ports.assistant.tasks[0]!;
-
-    await ports.assistant.report({ type: "Answered", taskId, result: "Four days in Lisbon.", skillsUsed: ["trip-planner"] });
-
-    await vi.waitFor(() => expect(slack.messages().at(-1)!.text).toBe(`*Assistant:* Four days in Lisbon.\n_Skills used: trip-planner (version ${trip.slice(0, 7)})_`));
-  });
-
-  it("says so on a failed Task too, and nothing of Skills when it used none", async () => {
-    const { slack, ports, skill } = setup();
-    const trip = await skill("trip-planner");
-    await slack.receive(mention(slack.botUserId, "ask use the trip-planner skill"));
-    await slack.receive(mention(slack.botUserId, "ask anything new?"));
-    const [first, second] = ports.assistant.tasks;
-
-    await ports.assistant.report({ type: "Failed", taskId: first!.taskId, reason: "It stopped.", skillsUsed: ["trip-planner"] });
-    await vi.waitFor(() => expect(slack.messages().at(-1)!.text).toBe(`The Assistant couldn't do that: It stopped.\n_Skills used: trip-planner (version ${trip.slice(0, 7)})_`));
-    await ports.assistant.answer(second!.taskId, "Nothing new.");
-    await vi.waitFor(() => expect(slack.messages().at(-1)!.text).toBe("*Assistant:* Nothing new."));
   });
 });

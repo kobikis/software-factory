@@ -64,7 +64,7 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**), 
                  in the Brain as a cross-repo decision.
 ```
 
-Everything that needs you lands in the **Inbox**: approvals (✋), agents' questions, and anything that went wrong. You can answer from the web page or from Slack. If something stops an Order on you for more than a minute, Telegram tells your phone.
+Everything that needs you lands in the **Inbox**: approvals (✋), agents' questions, and anything that went wrong. You can answer from the web page or from Slack. If something stops an Order on you for more than a minute, the factory's Slack bot tells you in a DM.
 
 Each Order's page shows, at a glance, what is happening **now**, what is **waiting on you**, and what comes **next**.
 
@@ -334,7 +334,7 @@ The code is an npm workspaces monorepo:
 | --- | --- |
 | `packages/foreman` | The Foreman: the brain of the factory, which runs Orders step by step. Every other part talks to it. |
 | `apps/web` | The web page (Next.js), which also hosts the Foreman. |
-| `packages/slack`, `packages/telegram` | The Slack and Telegram Surfaces. |
+| `packages/slack` | The Slack Surface. |
 | `packages/agent-runner-sandcastle` | Runs real agents: Claude Code in Docker sandboxes, and the gateway. |
 | `packages/assistant` | The Assistant (in its own process or container) and its gateway. |
 | `packages/brain-git`, `packages/brain-mcp` | The Brain as a git folder, and a read-only view of it for agents. |

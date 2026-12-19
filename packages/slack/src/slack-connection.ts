@@ -1,4 +1,4 @@
-import { SLACK_CHANNEL_LIST_SCOPES, SLACK_FILES_SCOPE, slackAppIdFromToken, slackMissingScopesWords } from "@software-factory/foreman";
+import { SLACK_CHANNEL_LIST_SCOPES, slackAppIdFromToken, slackMissingScopesWords } from "@software-factory/foreman";
 
 /**
  * What a Slack Web API method answered: `ok`, and either its result fields or
@@ -206,15 +206,12 @@ export interface SlackScopeCheck {
 
 /**
  * Which scopes the app lacks that the factory's manifest gained later: the
- * channel-list scopes (asked with `conversations.list`) and files:read
- * (asked with `files.list`, which needs it). Anything else Slack says, or
- * Slack out of reach, finds nothing missing.
+ * channel-list scopes, asked with `conversations.list`. Anything else Slack
+ * says, or Slack out of reach, finds nothing missing.
  */
 export async function slackScopesMissing(web: SlackWebCalls, botToken: string): Promise<SlackScopeCheck> {
-  const [list, files] = await Promise.all([listSlackChannels(web, botToken), safeCall(web, "files.list", botToken, { count: "1" })]);
-  const channelScopes = !list.ok && list.missingScopes !== undefined ? list.missingScopes : [];
-  const filesMissing = files.result?.ok === false && files.result.error === "missing_scope";
-  const missingScopes = [...channelScopes, ...(filesMissing ? [SLACK_FILES_SCOPE] : [])];
+  const list = await listSlackChannels(web, botToken);
+  const missingScopes = !list.ok && list.missingScopes !== undefined ? list.missingScopes : [];
   return missingScopes.length === 0 ? { missingScopes } : { missingScopes, reinstall: slackMissingScopesWords(missingScopes) };
 }
 

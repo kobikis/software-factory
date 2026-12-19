@@ -120,10 +120,11 @@ test("the owner claims the factory from Slack with the card's code while the env
   await expect(owner.getByLabel("Message to send")).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
 
-  // The running Surface takes the new owner's requests.
-  const asked = await say(api, "UOWNER", "what's on my calendar?");
-  // Its "working on it" message, edited to say how long it took once the canned Task ends.
-  await expect.poll(() => asked()).toContainEqual(expect.stringMatching(/^Asked the Assistant\. It's working on it\.$|^Done in \d+s$/));
+  // The running Surface takes the new owner's requests; a DM that once asked the Assistant points to qbot.
+  const asked = await say(api, "UOWNER", "status?");
+  await expect.poll(() => asked()).toEqual([expect.stringContaining("*Inbox:*")]);
+  const moved = await say(api, "UOWNER", "what's on my calendar?");
+  await expect.poll(() => moved()).toEqual(["The Assistant moved to qbot: message qbot's own Slack app."]);
 
   // The used code works no more.
   const reused = await say(api, "UNEWOWNER", `claim ${code}`);

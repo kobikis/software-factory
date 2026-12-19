@@ -1,5 +1,4 @@
 import {
-  SLACK_FILES_SCOPE,
   slackAppIdFromToken,
   slackAppInstallUrl,
   type ConnectionChangeReason,
@@ -115,7 +114,7 @@ export function createSlackConnector(options: SlackConnectorOptions) {
     return { ...who, channelsProblem: list.reason, ...(list.missingScopes !== undefined && { installUrl: slackAppInstallUrl(appId) }) };
   }
 
-  /** The scopes the installed app lacks that the manifest gained later (the channel list's, files:read), if Slack says it lacks any. Anything else Slack says leaves the card as it is. */
+  /** The scopes the installed app lacks that the manifest gained later (the channel list's), if Slack says it lacks any. Anything else Slack says leaves the card as it is. */
   async function scopesMissing(botToken: string): Promise<readonly string[] | undefined> {
     try {
       const { missingScopes } = await slackScopesMissing(web, botToken);
@@ -170,8 +169,7 @@ export function createSlackConnector(options: SlackConnectorOptions) {
           channel: `#${channel.name}`,
           ...(missingScopes !== undefined && { missingScopes, ...(checked.appId !== undefined && { appId: checked.appId }) }),
         };
-        // Without files:read the bot can't read files sent to it: the card needs attention, and says to reinstall.
-        await report("connected", { state: missingScopes?.includes(SLACK_FILES_SCOPE) ? "needs-attention" : "connected", details });
+        await report("connected", { state: "connected", details });
         return { ok: true };
       });
     },
@@ -198,9 +196,9 @@ export function createSlackConnector(options: SlackConnectorOptions) {
      * Starts the Surface at server start, on values the env file or the
      * Keychain hold. With `describe`, it also asks Slack who the bot is and
      * the channel's name, for the card. Either way it asks Slack whether the
-     * app may list channels and read files: an app installed before the
-     * factory asked for channels:read and groups:read, or files:read, still
-     * runs, but its card says to reinstall it.
+     * app may list channels: an app installed before the factory asked for
+     * channels:read and groups:read still runs, but its card says to
+     * reinstall it.
      */
     attach(values: SlackValues, { describe = false } = {}): Promise<{ details?: SlackConnectionDetails; problem?: string }> {
       return inTurn(async () => {
