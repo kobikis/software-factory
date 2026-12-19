@@ -249,7 +249,7 @@ export interface McpRunGateway {
    * Run's next call.
    */
   connection(runId: string, name: string): RunMcpServer | undefined;
-  /** Records a call in the Run's activity and view. A Run that isn't working records nothing. */
+  /** Records a call in the Run's activity and view, whatever the Run's status (a call may finish after its Run stopped working). A Run the factory doesn't know records nothing. */
   report(call: McpCallReport): Promise<void>;
   /**
    * A call to an Ask tool: the Foreman ends the Run's turn (holds it, as the

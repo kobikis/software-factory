@@ -907,10 +907,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     reconcile: () => reconcile(),
   });
 
-  /** A Run's MCP call, as the gateway reported it: in its activity, and kept on its view. */
+  /**
+   * A Run's MCP call, as the gateway reported it: in its activity, and kept
+   * on its view, whatever the Run's status. The runner leaves MCP calls out
+   * of the activity it reports, so this is the only record of a call, and
+   * one that reached the server may finish after its Run stopped working
+   * (a parallel Ask call held it). Only a working Run's stall timer restarts.
+   */
   async function mcpCallReported(call: McpCallReport): Promise<void> {
-    if (workingRun(call.runId) === undefined) return;
-    watchdog.touch(call.runId);
+    if (workingRun(call.runId) !== undefined) watchdog.touch(call.runId);
     await recordMcpCall(call);
   }
 

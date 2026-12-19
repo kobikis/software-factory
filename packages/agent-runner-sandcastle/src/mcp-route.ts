@@ -88,8 +88,13 @@ export async function answerMcpMessage(mcp: GatewayMcp, runId: string, name: str
   if (typeof method !== "string" || id === undefined) return { status: 202 };
   const runs = mcp.runs();
   const connection = runs?.connection(runId, name);
-  if (runs === undefined || connection === undefined) return rpcError(404, id, -32001, `This Run has no MCP connection named ${name}.`, "no such connection for the turn's Run");
   const given = (typeof params === "object" && params !== null ? params : {}) as Record<string, unknown>;
+  if (runs === undefined || connection === undefined) {
+    const text = `This Run has no MCP connection named ${name}.`;
+    // A call refused here is a call all the same: the Run's record is the only one (the runner leaves MCP calls out of its activity).
+    if (runs !== undefined && method === "tools/call") await reporter(runs, runId, name, given)("refused", text);
+    return rpcError(404, id, -32001, text, "no such connection for the turn's Run");
+  }
   switch (method) {
     case "initialize": {
       const asked = typeof given.protocolVersion === "string" && VERSIONS.has(given.protocolVersion) ? given.protocolVersion : LATEST_VERSION;
@@ -127,10 +132,8 @@ async function call(
   connection: RunMcpServer,
   params: Record<string, unknown>,
 ): Promise<McpRouteAnswer> {
-  const toolName = typeof params.name === "string" ? params.name.slice(0, 128) : "";
-  const args = params.arguments === undefined ? {} : params.arguments;
-  const report = (outcome: McpCallReport["outcome"], reason?: string) =>
-    runs.report({ runId, connection: name, tool: toolName, args, outcome, ...(reason !== undefined && { reason }) }).catch(() => undefined);
+  const { toolName, args } = called(params);
+  const report = reporter(runs, runId, name, params);
   const refuse = async (text: string, reached?: string) => {
     await report("refused", text);
     return toolError(id, text, reached);
@@ -161,6 +164,18 @@ async function call(
   }
   await report("called");
   return scrubbed(rpcResult(id, { content: mcpResultParts(result.content, tokens), isError: result.isError }, host), tokens);
+}
+
+/** The tool a `tools/call` names, and the arguments it sends. */
+function called(params: Record<string, unknown>): { readonly toolName: string; readonly args: unknown } {
+  return { toolName: typeof params.name === "string" ? params.name.slice(0, 128) : "", args: params.arguments === undefined ? {} : params.arguments };
+}
+
+/** Reports the `tools/call` with `params` to the Foreman, as made or refused. Never throws. */
+function reporter(runs: McpRunGateway, runId: string, name: string, params: Record<string, unknown>) {
+  const { toolName, args } = called(params);
+  return (outcome: McpCallReport["outcome"], reason?: string): Promise<void> =>
+    runs.report({ runId, connection: name, tool: toolName, args, outcome, ...(reason !== undefined && { reason }) }).catch(() => undefined);
 }
 
 /** What the agent hears of a call to an Ask tool: it waits for the owner, and the turn is over. */

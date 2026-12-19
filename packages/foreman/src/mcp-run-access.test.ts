@@ -347,7 +347,25 @@ describe("a Run's MCP calls, as the gateway reports them", () => {
     expect(events).toEqual(["RunProgressed", "RunProgressed"]);
   });
 
-  it("a report for a Run that isn't working records nothing", async () => {
+  it("a call that reached the server is recorded even when its Run stopped working meanwhile: an On call finishing after a parallel Ask call held the Run", async () => {
+    const context = await factory();
+    const { foreman, ports, runView } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"], ask: ["create_note"] });
+    const { ticketRun } = await building(context, ONE_TICKET);
+    const runId = ticketRun("Export endpoint");
+    // The agent called both at once: the Ask call held the Run before the On call's answer came back.
+    expect(await foreman.mcpGateway.ask({ runId, connection: "notes", tool: "create_note", args: { title: "Plan" } })).toEqual({ ok: true });
+    expect(runView(runId).status).toBe("WaitingOnOwner");
+
+    await foreman.mcpGateway.report({ runId, connection: "notes", tool: "search_notes", args: { query: "export" }, outcome: "called" });
+
+    expect(runView(runId).mcpCalls?.map((call) => [call.tool, call.outcome])).toEqual([
+      ["create_note", "asked"],
+      ["search_notes", "called"],
+    ]);
+  });
+
+  it("a call reported after its Run finished is still recorded; one for no Run the factory knows is not", async () => {
     const context = await factory();
     const { foreman, ports, runView } = context;
     await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
@@ -356,8 +374,9 @@ describe("a Run's MCP calls, as the gateway reports them", () => {
     await ports.agentRunner.finish(runId, "Added /export.");
 
     await foreman.mcpGateway.report({ runId, connection: "notes", tool: "search_notes", args: {}, outcome: "called" });
+    await foreman.mcpGateway.report({ runId: "no-such-run", connection: "notes", tool: "search_notes", args: {}, outcome: "called" });
 
-    expect(runView(runId).mcpCalls).toBeUndefined();
+    expect(runView(runId).mcpCalls?.map((call) => [call.tool, call.outcome])).toEqual([["search_notes", "called"]]);
   });
 });
 

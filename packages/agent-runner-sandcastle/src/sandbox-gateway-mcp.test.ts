@@ -191,6 +191,23 @@ describe("the gateway's /mcp/<name> route", () => {
     ]);
   });
 
+  it("reports a call refused because the Run has no such connection (taken away, or never its), never reaching a server; a listing isn't a call", async () => {
+    const { port, server, foreman } = await mcpGateway();
+    foreman.give(RUN, "notes", undefined);
+
+    const gone = await call(port, "search_notes", { query: "x" });
+    const never = await call(port, "search_notes", { query: "y" }, { name: "elsewhere" });
+    await rpc(port, "tools/list");
+
+    for (const reply of [gone, never]) expect(reply.status).toBe(404);
+    expect(never.json?.error?.message).toBe("This Run has no MCP connection named elsewhere.");
+    expect(server.seen).toEqual([]);
+    expect(foreman.reports).toEqual([
+      { runId: RUN, connection: "notes", tool: "search_notes", args: { query: "x" }, outcome: "refused", reason: "This Run has no MCP connection named notes." },
+      { runId: RUN, connection: "elsewhere", tool: "search_notes", args: { query: "y" }, outcome: "refused", reason: "This Run has no MCP connection named elsewhere." },
+    ]);
+  });
+
   it("answers a call to an Ask tool at once, telling the agent it waits for the owner and to end its turn, and hands the call to the Foreman, never to the server", async () => {
     const { port, server, foreman, logs } = await mcpGateway();
 
