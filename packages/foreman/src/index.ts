@@ -334,7 +334,7 @@ export type {
 export type * from "./mcp-protocol.ts";
 export { sameMcpDefinition } from "./mcp-protocol.ts";
 export { callMcpTool, callPinnedMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
-export { MCP_ARGS_SHOWN, MCP_CALLS_KEPT, mcpAgentRoleOf, shortMcpArgs } from "./mcp-run-access.ts";
+export { MCP_ARGS_SHOWN, MCP_CALLS_KEPT, mcpAgentRoleOf, mcpTroubleText, shortMcpArgs } from "./mcp-run-access.ts";
 export type { McpCallReport, McpRunGateway, McpServerRefused, RunMcpServer } from "./mcp-run-access.ts";
 export { httpsMcpTransport } from "./adapters/mcp-transport.ts";
 export { isMcpConnectionName } from "./mcp-connection-name.ts";

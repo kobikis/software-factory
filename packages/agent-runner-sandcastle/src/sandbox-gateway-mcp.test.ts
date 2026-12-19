@@ -3,6 +3,7 @@ import type { McpCallReport, McpRunGateway, McpToolDefinition, RunMcpServer } fr
 import { FakeMcpServers } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_EGRESS_ALLOW, startSandboxGateway, type GatewayLogEntry, type SandboxGateway, type SandboxGatewayOptions, type TurnKey } from "./sandbox-gateway.ts";
+import { answerMcpMessage } from "./mcp-route.ts";
 import { openMcpGateway } from "./sandbox-network.ts";
 
 // The sandbox gateway's `/mcp/<name>` route (ADR-0023): a Run's Claude Code
@@ -242,8 +243,8 @@ describe("the gateway's /mcp/<name> route", () => {
     const inside = await call(port, "search_notes", { query: "x" }, { name: "inside" });
     const redirected = await call(port, "search_notes", { query: "x" });
 
-    expect(text(inside)).toContain("public internet");
-    expect(text(redirected)).toContain("redirect");
+    expect(text(inside)).toContain("isn't on the public internet");
+    expect(text(redirected)).toContain("isn't answering as an MCP server should");
     expect(servers.servers.get("mcp.inside.example")?.seen ?? []).toEqual([]);
     expect(foreman.reports.map((report) => [report.connection, report.outcome])).toEqual([
       ["inside", "failed"],
@@ -308,6 +309,67 @@ describe("the gateway's /mcp/<name> route", () => {
     expect(other.json?.error?.code).toBe(-32601);
     expect(stream.status).toBe(405);
     expect(deeper.status).toBe(404);
+  });
+});
+
+describe("an MCP connection in trouble", () => {
+  /** The route as the gateway runs it, straight: the connection's server set up by `setUp`, calls given up after 50ms. */
+  function trouble(setUp: (server: FakeMcpServers) => void, useServer?: RunMcpServer["useServer"]) {
+    const servers = new FakeMcpServers();
+    servers.names[HOST] = ["93.184.215.14"];
+    servers.server(HOST).tools = [SEARCH];
+    servers.server(HOST).requireHeader = { name: "authorization", value: `Bearer ${MCP_TOKEN}` };
+    setUp(servers);
+    const foreman = fakeForeman();
+    const connection = notes([{ ...SEARCH, switch: "on" }]);
+    foreman.give(RUN, "notes", useServer === undefined ? connection : { ...connection, useServer });
+    const mcp = { runs: () => foreman.runs, transport: servers, timeoutMs: 50 };
+    const message = (method: string, params: Record<string, unknown> = {}) => answerMcpMessage(mcp, RUN, "notes", { jsonrpc: "2.0", id: nextId++, method, params });
+    return { foreman, message, call: () => message("tools/call", { name: "search_notes", arguments: { query: "export" } }) };
+  }
+  const agentText = (answer: { body?: unknown }) =>
+    ((answer.body as { result?: { content?: { text?: string }[] } }).result?.content ?? []).map((part) => part.text).join("");
+
+  const CASES: readonly { what: string; setUp: (servers: FakeMcpServers) => void; useServer?: RunMcpServer["useServer"]; says: string }[] = [
+    {
+      what: "a sign-in that expired",
+      setUp: () => {},
+      useServer: async () => ({ ok: false, refusal: "sign-in-expired", reason: `The refresh with ${MCP_TOKEN} was refused.` }),
+      says: "The notes connection needs the owner to sign in again.",
+    },
+    { what: "a token the server refuses", setUp: (servers) => void (servers.server(HOST).refuse = true), says: "The notes connection's server refused the factory's credential, so the owner needs to sign in again or give it a new token." },
+    { what: "a server that doesn't answer in time", setUp: (servers) => void (servers.server(HOST).hang = true), says: "The notes connection's server took too long to answer." },
+    {
+      what: "a server not answering as an MCP server",
+      setUp: (servers) => void (servers.server(HOST).redirect = "https://elsewhere.example/mcp"),
+      says: "The notes connection's server isn't answering as an MCP server should.",
+    },
+    { what: "a server that can't be reached", setUp: (servers) => void (servers.names[HOST] = []), says: "The factory couldn't reach the notes connection's server." },
+  ];
+
+  for (const { what, setUp, useServer, says } of CASES) {
+    it(`${what}: the agent gets an error naming the connection and the trouble, and the Foreman a failed call, neither with the credential`, async () => {
+      const { foreman, call } = trouble(setUp, useServer);
+
+      const answer = await call();
+
+      expect(answer.status).toBe(200);
+      expect((answer.body as { result?: { isError?: boolean } }).result?.isError).toBe(true);
+      expect(agentText(answer)).toBe(`${says} The call wasn't made or didn't finish; the owner has been told. Carry on without this connection.`);
+      expect(foreman.reports).toEqual([{ runId: RUN, connection: "notes", tool: "search_notes", args: { query: "export" }, outcome: "failed", reason: says }]);
+      expect(JSON.stringify([answer, foreman.reports])).not.toContain(MCP_TOKEN);
+    });
+  }
+
+  it("listing the tools: the agent gets the same clear error", async () => {
+    const { message } = trouble((servers) => void (servers.server(HOST).refuse = true));
+
+    const answer = await message("tools/list");
+
+    expect((answer.body as { error?: { message?: string } }).error?.message).toBe(
+      "The notes connection's server refused the factory's credential, so the owner needs to sign in again or give it a new token. The owner has been told. Carry on without this connection.",
+    );
+    expect(JSON.stringify(answer)).not.toContain(MCP_TOKEN);
   });
 });
 
