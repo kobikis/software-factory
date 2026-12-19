@@ -34,6 +34,8 @@ import type {
 } from "./commands.ts";
 import { createDrain, type DrainView } from "./drain.ts";
 import { createOrderBlockedNotices } from "./order-blocked.ts";
+import { createMcpTroubleNotices } from "./mcp-trouble-notices.ts";
+import type { McpRefusal } from "./mcp-protocol.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -538,6 +540,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     emit: (event) => emit(event),
   });
 
+  /** A connection in trouble mid-Run is told in the Order's conversation once per connection. */
+  const mcpTroubleNotices = createMcpTroubleNotices({
+    post: async (order, text) => void (await post(order, { author: "Factory", text })),
+  });
+
   /** Restart when idle: no new Run starts, and the factory exits once nothing is at work. */
   const drain = createDrain({
     now: () => now(),
@@ -663,6 +670,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       sandboxImages: sandboxImages.snapshot(),
       orderBlocked: orderBlocked.snapshot(),
       factoryMcpConnections: mcpConnections.snapshot(),
+      mcpTroubleNotices: mcpTroubleNotices.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -844,12 +852,28 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const access = mcpAccessOf(working.order, working.run, pmSteps.get(runId)).find((connection) => connection.name === name);
       const url = access === undefined ? undefined : mcpConnections.server(name)?.url;
       if (access === undefined || url === undefined) return undefined;
-      return { tools: access.tools, url, useServer: (run) => mcpConnections.useServer(name, run) };
+      return {
+        tools: access.tools,
+        url,
+        useServer: async (run) => {
+          // The module puts any trouble on the card; the Run's Order hears of it once. The Run carries on.
+          const result = await mcpConnections.useServer(name, run);
+          const refused = result as { readonly ok: boolean; readonly refusal?: McpRefusal };
+          if (!refused.ok && refused.refusal !== undefined) await serially(() => mcpTroubled(runId, name, refused.refusal!));
+          return result;
+        },
+      };
     },
     report(call) {
       return serially(() => mcpCallReported(call));
     },
   };
+
+  /** A working Run found its connection `name` in trouble: its Order is told, once per connection. */
+  async function mcpTroubled(runId: string, name: string, refusal: McpRefusal): Promise<void> {
+    const working = workingRun(runId);
+    if (working !== undefined) await mcpTroubleNotices.troubled(working.order, name, refusal);
+  }
 
   /** A Run's MCP call, as the gateway reported it: in its activity, and kept on its view. */
   async function mcpCallReported(call: McpCallReport): Promise<void> {
@@ -2264,6 +2288,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     sandboxImages.restore(checkpoint.sandboxImages);
     orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
     await mcpConnections.restore(checkpoint.factoryMcpConnections);
+    mcpTroubleNotices.restore(checkpoint.mcpTroubleNotices, new Set(orders.keys()));
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 

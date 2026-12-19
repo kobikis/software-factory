@@ -1,6 +1,7 @@
 import {
   callPinnedMcpTool,
   listMcpTools,
+  mcpTroubleText,
   sameMcpDefinition,
   type McpCallReport,
   type McpRunGateway,
@@ -23,6 +24,13 @@ import {
  *
  * Nothing it answers holds the connection's credential: an answer that
  * would (a server echoing it) has it removed before it goes back.
+ *
+ * A connection in trouble (a refused credential, an expired sign-in, a
+ * server failing, not answering in time or not as an MCP server) never
+ * fails the Run: the agent gets an error naming the connection and what's
+ * wrong, in the factory's fixed words (`mcpTroubleText`), and the call is
+ * reported failed with the same words. `useServer` has already put it on
+ * the card and told the Order.
  */
 
 /** What the gateway needs for its MCP route. */
@@ -89,7 +97,7 @@ export async function answerMcpMessage(mcp: GatewayMcp, runId: string, name: str
     case "ping":
       return rpcResult(id, {});
     case "tools/list":
-      return list(mcp, id, connection);
+      return list(mcp, name, id, connection);
     case "tools/call":
       return call(mcp, runs, runId, name, id, connection, given);
     default:
@@ -98,11 +106,11 @@ export async function answerMcpMessage(mcp: GatewayMcp, runId: string, name: str
 }
 
 /** The Run's usable tools that the server still lists exactly as the owner reviewed them. */
-async function list(mcp: GatewayMcp, id: unknown, connection: RunMcpServer): Promise<McpRouteAnswer> {
+async function list(mcp: GatewayMcp, name: string, id: unknown, connection: RunMcpServer): Promise<McpRouteAnswer> {
   const host = new URL(connection.url).hostname;
   const tokens = new Set<string>();
   const listed = await connection.useServer((server) => listMcpTools(signedIn(server, tokens), mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS));
-  if (!listed.ok) return scrubbed({ ...rpcError(200, id, -32002, listed.reason), reached: host }, tokens);
+  if (!listed.ok) return { ...rpcError(200, id, -32002, `${mcpTroubleText(name, listed.refusal)} The owner has been told. Carry on without this connection.`), reached: host };
   const tools = connection.tools
     .filter((tool) => listed.tools.some((now) => sameMcpDefinition(now, tool)))
     .map((tool) => ({ name: tool.name, ...(tool.description !== undefined && { description: tool.description }), inputSchema: tool.inputSchema }));
@@ -139,9 +147,10 @@ async function call(
   );
   if (!result.ok) {
     if ("drifted" in result) return refuse(`${toolName} changed on the MCP server since the owner reviewed it, so no Run may call it until they review it again.`, host);
-    const reason = scrubbedText(result.reason, tokens);
-    await report("failed", reason);
-    return scrubbed(toolError(id, `The MCP connection ${name} couldn't make the call: ${reason}`, host), tokens);
+    // Fixed words, never the server's: no credential or anything of the call's result reaches the agent or the report.
+    const trouble = mcpTroubleText(name, result.refusal);
+    await report("failed", trouble);
+    return toolError(id, `${trouble} The call wasn't made or didn't finish; the owner has been told. Carry on without this connection.`, host);
   }
   await report("called");
   return scrubbed(rpcResult(id, { content: resultContent(result.content), isError: result.isError }, host), tokens);
@@ -165,12 +174,6 @@ function signedIn(server: McpServerAccess, tokens: Set<string>): McpServerAccess
   const token = server.credential?.token;
   if (token !== undefined && token !== "") tokens.add(token);
   return server;
-}
-
-function scrubbedText(text: string, tokens: ReadonlySet<string>): string {
-  let out = text;
-  for (const token of tokens) out = out.split(token).join(CREDENTIAL_REMOVED);
-  return out;
 }
 
 /** The answer with the connection's credential taken out of anything that holds it. */
