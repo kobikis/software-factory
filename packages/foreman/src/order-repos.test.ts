@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, orderLabel, READY_FOR_AGENT, roleLabel, type Foreman, type Tracker } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, type FakePorts } from "./fakes/index.ts";
 
 const REPO = "kobikis/example-api";
 const OTHER = "kobikis/example-web";
@@ -64,7 +64,6 @@ async function restart(ports: FakePorts, trackerFor: (repo: string) => Tracker) 
   const foreman = createForeman({
     ...ports,
     clock: new FakeClock(ports.clock.now()),
-    assistant: new ScriptedAssistant(),
     eventLog: new InMemoryEventLog(),
     trackerFor,
   });

@@ -56,8 +56,6 @@ export interface Settings {
    * The sandbox image is no Setting: the factory builds and picks it per Run (ADR-0018).
    */
   readonly agentMode: AgentMode;
-  /** Whether the Assistant sends its morning digest on weekdays. Off, the heartbeat still checks in and still reports urgent news. */
-  readonly morningDigest: boolean;
 }
 
 /** Opus for the Roles that judge, Sonnet for the ones that build (spec: "model per Role"). */
@@ -81,7 +79,6 @@ export const DEFAULT_SETTINGS: Settings = {
   supervisor: DEFAULT_SUPERVISOR_SETTINGS,
   promoteAfter: 3,
   agentMode: "pretend",
-  morningDigest: true,
 };
 
 /** A change to some Settings. Models not named keep their current value. */
@@ -118,7 +115,6 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     supervisor,
     promoteAfter,
     agentMode,
-    morningDigest,
   } = change as Record<string, unknown>;
   if ("sandboxImage" in change) {
     return { error: "The sandbox image is no longer a Setting: the factory builds and picks it for each Run. To force one, set FACTORY_SANDBOX_IMAGE in the env file." };
@@ -140,7 +136,6 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     return { error: "The recurrences that make a lesson a Diff check rule must be a whole number of at least 1." };
   }
   if (newRunsPaused !== undefined && typeof newRunsPaused !== "boolean") return { error: "New Runs are either paused or not." };
-  if (morningDigest !== undefined && typeof morningDigest !== "boolean") return { error: "The morning digest is either on or off." };
   if (agentMode !== undefined && !(AGENT_MODES as readonly unknown[]).includes(agentMode)) return { error: "The agent mode is either pretend or real." };
   const nextModels: Record<ModelRole, string> = { ...current.models };
   if (models !== undefined) {
@@ -174,7 +169,6 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       supervisor: nextSupervisor.supervisor,
       promoteAfter: (promoteAfter as number | undefined) ?? current.promoteAfter,
       agentMode: (agentMode as AgentMode | undefined) ?? current.agentMode,
-      morningDigest: (morningDigest as boolean | undefined) ?? current.morningDigest,
     },
   };
 }
@@ -211,13 +205,19 @@ function applySupervisorSettings(current: SupervisorSettings, change: unknown): 
 }
 
 /**
- * A saved change without the Settings that are gone (the sandbox image,
- * ADR-0018), so a checkpoint that saved one keeps the owner's other Settings.
+ * Settings that are gone: the sandbox image (ADR-0018), and the Assistant's
+ * morning digest, which moved with it to kobikis/qbot (spec #275).
+ */
+const RETIRED_SETTINGS: readonly string[] = ["sandboxImage", "morningDigest"];
+
+/**
+ * A saved change (or when each of its Settings changed) without the Settings
+ * that are gone, so a checkpoint that saved one keeps the owner's other
+ * Settings, and saves none of them again.
  */
 export function withoutRetiredSettings<T extends object>(change: T): T {
-  if (!("sandboxImage" in change)) return change;
-  const { sandboxImage: _retired, ...rest } = change as T & { sandboxImage?: unknown };
-  return rest as T;
+  if (!RETIRED_SETTINGS.some((name) => name in change)) return change;
+  return Object.fromEntries(Object.entries(change).filter(([name]) => !RETIRED_SETTINGS.includes(name))) as T;
 }
 
 /** One Settings change after another, as a single change: later fields win, models and Coding Hours merge field by field. */

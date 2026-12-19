@@ -28,7 +28,7 @@ const ANSWER = {
   usage: { input_tokens: 8, output_tokens: 1 },
 };
 
-describe("checking the Assistant's Console API key (the recommended credential)", () => {
+describe("checking a Claude Console API key (the recommended credential)", () => {
   it("sends one minimal request to Claude with the key as x-api-key, and says it worked", async () => {
     const { fetch, requests } = claude(200, ANSWER);
 
@@ -82,7 +82,7 @@ describe("checking the Assistant's Console API key (the recommended credential)"
   });
 });
 
-describe("checking the Assistant's Claude subscription token (personal use only)", () => {
+describe("checking a Claude subscription token (personal use only)", () => {
   it("sends one minimal request to Claude with the token as its OAuth bearer, and says it worked", async () => {
     const { fetch, requests } = claude(200, ANSWER);
 
@@ -98,8 +98,8 @@ describe("checking the Assistant's Claude subscription token (personal use only)
     expect(requests[0]!.body).toMatchObject({ model: "claude-haiku-5-5", max_tokens: 1 });
   });
 
-  it("checks with the cheapest model whatever model the Assistant runs on: the fake Claude takes no other", async () => {
-    const check = claudeCredentialCheckFromEnv({ FACTORY_FAKE_CLAUDE_CHECK: "1", ASSISTANT_MODEL: "claude-opus-5-5" });
+  it("checks with the cheapest model whatever model the env names: the fake Claude takes no other", async () => {
+    const check = claudeCredentialCheckFromEnv({ FACTORY_FAKE_CLAUDE_CHECK: "1", ANTHROPIC_MODEL: "claude-opus-5-5" });
 
     expect(await check(OAUTH)).toEqual({ ok: true, message: "Claude took the token." });
     const refused = await fakeClaudeFetch("https://api.anthropic.com/v1/messages", {

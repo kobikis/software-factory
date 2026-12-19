@@ -1,32 +1,16 @@
-import {
-  ASSISTANT_ISOLATIONS,
-  ASSISTANT_MODEL_IDS,
-  ASSISTANT_SETTING_VARIABLES,
-  isAssistantIsolation,
-  isAssistantModelId,
-  parseTaskBudget,
-  type AssistantIsolationChoice,
-  type AssistantModelId,
-  type AssistantSettingVariable,
-} from "./assistant-models.ts";
 import { CONNECTION_TITLES } from "./connection-view.ts";
-import { isGitHubRepo } from "./github-actions.ts";
-import { GITHUB_CHECKED_PERMISSIONS, type GitHubCheckedPermission } from "./github-connection.ts";
-import { ollamaAddressProblem, ollamaModelProblem } from "./local-model.ts";
 import { isSlackUserId } from "./slack-app.ts";
 import { SECRET_SHAPES } from "./secret-shapes.ts";
-import { isTelegramUserId, isTelegramUsername } from "./telegram-bot.ts";
 import type { ForemanContext } from "./context.ts";
 
 /**
  * The services the owner connects the factory to, in the order the
  * Connections page shows them: Claude for the factory (the Anthropic API key its
- * coding agents and Supervisor run on), Slack (a Surface), Telegram (an Assistant-only
- * Surface), GitHub for the Assistant (its GitHub reads), and the Assistant's model (canned, Claude with its own credentials,
- * or a local model on Ollama). The Assistant reaches Google only through MCP connections (ADR-0017, spec #225),
- * which have their own state (mcp-connections.ts).
+ * coding agents and Supervisor run on) and Slack (a Surface). The Assistant's
+ * connections (Telegram, GitHub for the Assistant, its model) moved with it to
+ * kobikis/qbot (spec #275).
  */
-export const CONNECTION_NAMES = ["factory-claude", "slack", "telegram", "github-assistant", "assistant-model"] as const;
+export const CONNECTION_NAMES = ["factory-claude", "slack"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -40,11 +24,6 @@ export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 export const CONNECTION_STATES = ["connected", "not-connected", "needs-attention", "from-env"] as const;
 
 export type ConnectionState = (typeof CONNECTION_STATES)[number];
-
-/** The Assistant's runtime: canned answers, Claude on the Agent SDK, or a local model on Ollama (what it reads goes to no model provider). */
-export const ASSISTANT_RUNTIMES = ["canned", "agent-sdk", "ollama"] as const;
-
-export type AssistantRuntime = (typeof ASSISTANT_RUNTIMES)[number];
 
 /** The Claude credential the factory's coding agents and Supervisor run on, as kinds only: an Anthropic API key, or (env file only) a Claude subscription token. */
 export const FACTORY_CLAUDE_CREDENTIALS = ["api-key", "subscription-token"] as const;
@@ -74,7 +53,7 @@ export interface SlackConnectionDetails {
   readonly appId?: string;
   /** Scopes the installed app lacks (`channels:read`, `groups:read` after an upgrade): reinstalling it adds them. */
   readonly missingScopes?: readonly string[];
-  /** The owner's Slack user id: the only person Slack takes Assistant requests and changes from. None until set. */
+  /** The owner's Slack user id: the only person Slack takes changes from. None until set. */
   readonly owner?: string;
   /** The owner's name in Slack, when Slack told it (the bot asks with `users:read`). */
   readonly ownerName?: string;
@@ -90,73 +69,9 @@ export interface SlackConnectionDetails {
   readonly claimEnded?: boolean;
 }
 
-/** Telegram's non-secret details: the bot, and who it's paired with. */
-export interface TelegramConnectionDetails {
-  /** The bot's username, without the `@`. */
-  readonly bot?: string;
-  /** The paired owner's Telegram user id: the only person the bot takes requests from. None until paired. */
-  readonly owner?: string;
-  /** True on the fake Telegram the end-to-end tests run against. */
-  readonly fake?: boolean;
-}
-
-/** GitHub for the Assistant's non-secret details: whose token it holds, which repos it reaches and what it can read. Never the token. */
-export interface GitHubAssistantConnectionDetails {
-  /** The token's GitHub login. */
-  readonly login?: string;
-  /** Repos the token reaches, as `owner/name`: the first 20. */
-  readonly repos?: readonly string[];
-  /** How many repos it reaches in all. */
-  readonly repoCount?: number;
-  /** GitHub listed as many repos as it lists at once, so the token may reach more than `repoCount`. */
-  readonly moreRepos?: boolean;
-  /** What the check found it can read. */
-  readonly permissions?: readonly GitHubCheckedPermission[];
-  /** What the card asks for that it can't read. */
-  readonly missing?: readonly GitHubCheckedPermission[];
-  /** The repo the check read: a private one when the token reaches one. */
-  readonly checkedOn?: string;
-  /** That repo is public, where anyone reads issues and pull requests: those reads prove nothing. */
-  readonly checkedOnPublic?: boolean;
-  /** That repo has no commits yet, so Contents had nothing to read. */
-  readonly emptyRepo?: boolean;
-  /** Whether the Assistant holds a notifications token, for review requests and mentions (optional). */
-  readonly notifications?: boolean;
-  /** The env file sets the notifications token (ASSISTANT_GITHUB_NOTIFICATIONS_TOKEN). */
-  readonly notificationsFromEnv?: boolean;
-  /** Made-up issues and pull requests instead of GitHub (`ASSISTANT_CONNECTORS=demo`). */
-  readonly demo?: boolean;
-}
-
-/** The Assistant's model's non-secret details. */
-export interface AssistantModelConnectionDetails {
-  readonly runtime?: AssistantRuntime;
-  /** Which credentials of its own the Assistant has: a Claude token, a Console API key, or none. */
-  readonly credentials?: "claude-token" | "api-key";
-  /** ISO-8601 time the owner last checked its Claude token with Claude (never by itself: a check costs a little). */
-  readonly tokenCheckedAt?: string;
-  /** Whether Claude took the token at that check. */
-  readonly tokenWorks?: boolean;
-  /** The Claude model it runs on, or would run on with Claude. */
-  readonly model?: AssistantModelId;
-  /** Each Task stops at this estimated Cost, in US dollars. */
-  readonly taskBudgetUsd?: number;
-  /** Which of the model, the budget and where it runs the env file sets: those fields are read-only on the page. */
-  readonly settingsFromEnv?: readonly AssistantSettingVariable[];
-  /** Where it runs: its Docker container or a process on this Mac, as it last started (or tried to), else as set. */
-  readonly isolation?: AssistantIsolationChoice;
-  /** On a local model: its name as Ollama lists it. */
-  readonly localModel?: string;
-  /** On a local model: Ollama's address, on this machine's loopback. */
-  readonly localAddress?: string;
-}
-
 export interface ConnectionDetailsByName {
   readonly "factory-claude": FactoryClaudeConnectionDetails;
   readonly slack: SlackConnectionDetails;
-  readonly telegram: TelegramConnectionDetails;
-  readonly "github-assistant": GitHubAssistantConnectionDetails;
-  readonly "assistant-model": AssistantModelConnectionDetails;
 }
 
 /** One connection as every Surface sees it. It never holds a secret. */
@@ -229,11 +144,6 @@ const flag: DetailCheck = (value) => (typeof value === "boolean" ? undefined : "
 const time: DetailCheck = (value) =>
   typeof value === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value) && !Number.isNaN(Date.parse(value)) ? undefined : "is an ISO-8601 time";
 
-const permissionList: DetailCheck = (value) =>
-  Array.isArray(value) && value.every((permission) => (GITHUB_CHECKED_PERMISSIONS as readonly unknown[]).includes(permission))
-    ? undefined
-    : `must list ${GITHUB_CHECKED_PERMISSIONS.slice(0, -1).join(", ")} or ${GITHUB_CHECKED_PERMISSIONS.at(-1)}`;
-
 const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof ConnectionDetailsByName[N], DetailCheck>> } = {
   "factory-claude": {
     credential: (value) => ((FACTORY_CLAUDE_CREDENTIALS as readonly unknown[]).includes(value) ? undefined : `is ${FACTORY_CLAUDE_CREDENTIALS.join(" or ")}`),
@@ -255,40 +165,6 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     claimRefusal: text,
     claimRefusedAt: time,
     claimEnded: flag,
-  },
-  telegram: {
-    bot: (value) => (isTelegramUsername(value) ? undefined : "is a Telegram bot username"),
-    owner: (value) => (isTelegramUserId(value) ? undefined : "is a Telegram user id"),
-    fake: flag,
-  },
-  "github-assistant": {
-    login: (value) => (typeof value === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(value) ? undefined : "is a GitHub login"),
-    repos: (value) => (Array.isArray(value) && value.length <= 20 && value.every(isGitHubRepo) ? undefined : "must be a list of owner/name repos"),
-    repoCount: (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? undefined : "is a count"),
-    moreRepos: flag,
-    permissions: permissionList,
-    missing: permissionList,
-    checkedOn: (value) => (isGitHubRepo(value) ? undefined : "is an owner/name repo"),
-    checkedOnPublic: flag,
-    emptyRepo: flag,
-    notifications: flag,
-    notificationsFromEnv: flag,
-    demo: flag,
-  },
-  "assistant-model": {
-    runtime: (value) => ((ASSISTANT_RUNTIMES as readonly unknown[]).includes(value) ? undefined : `is ${ASSISTANT_RUNTIMES.slice(0, -1).join(", ")} or ${ASSISTANT_RUNTIMES.at(-1)}`),
-    credentials: (value) => (value === "claude-token" || value === "api-key" ? undefined : "is claude-token or api-key"),
-    tokenCheckedAt: time,
-    tokenWorks: flag,
-    model: (value) => (isAssistantModelId(value) ? undefined : `is ${ASSISTANT_MODEL_IDS.slice(0, -1).join(", ")} or ${ASSISTANT_MODEL_IDS.at(-1)}`),
-    taskBudgetUsd: (value) => (typeof value === "number" && parseTaskBudget(value).ok ? undefined : "is from 0.05 to 20 dollars"),
-    settingsFromEnv: (value) =>
-      Array.isArray(value) && value.every((variable) => (ASSISTANT_SETTING_VARIABLES as readonly unknown[]).includes(variable))
-        ? undefined
-        : `must list ${ASSISTANT_SETTING_VARIABLES.join(" or ")}`,
-    isolation: (value) => (isAssistantIsolation(value) ? undefined : `is ${ASSISTANT_ISOLATIONS.join(" or ")}`),
-    localModel: (value) => (ollamaModelProblem(value) === undefined ? undefined : "is a model that runs on this machine, as Ollama lists it"),
-    localAddress: (value) => (ollamaAddressProblem(value) === undefined ? undefined : "is http on this machine's loopback"),
   },
 };
 
@@ -362,8 +238,8 @@ export function createConnections(context: Pick<ForemanContext, "now" | "emit">)
      * Records the connection's new state, and tells the Surfaces with a
      * ConnectionChanged saying why. Every report is recorded, even one that
      * looks the same (a new token saved over the old one is still a change),
-     * except with `onlyIfChanged`: what the factory finds by itself (the
-     * Assistant's word on GitHub) is history only when it changes the card.
+     * except with `onlyIfChanged`: what the factory finds by itself is
+     * history only when it changes the card.
      */
     async set(
       report: ConnectionReport,

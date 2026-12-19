@@ -13,8 +13,8 @@ import { ticketName } from "./ticket-ids.ts";
 export const ORDER_BLOCKED_DELAY_MS = 60_000;
 
 /**
- * The phone notice for an Inbox item that stops an Order (README
- * "Telegram"): its title and one line on why it blocks. A notice only; the
+ * The notice for an Inbox item that stops an Order (README "Slack"), sent
+ * to the owner's Slack DM: its title and one line on why it blocks. A notice only; the
  * item is decided where it always is. A Ticket stopped early on the same
  * failure twice in a row says so instead of counting its attempts.
  */
@@ -67,7 +67,7 @@ export interface OrderBlockedDeps {
 /**
  * The Foreman's watch on items that stop an Order (spec #175, change 8): one
  * still open a minute after it opened is announced once, by an `OrderBlocked`
- * event, which a Surface (Telegram) only renders and sends. Which items were
+ * event, which a Surface (Slack) only renders and sends. Which items were
  * announced is in the checkpoint, so after a restart (a drain, say) an item
  * whose minute ran out while the factory was down is announced at once, and
  * one already announced isn't again.

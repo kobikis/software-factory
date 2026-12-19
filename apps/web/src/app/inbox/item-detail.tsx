@@ -1,13 +1,11 @@
 "use client";
 
-import type { AssistantGitHubWrite, AssistantMcpCall, InboxItem, OrderView } from "@software-factory/foreman";
+import type { InboxItem, OrderView } from "@software-factory/foreman";
 import {
   capEstimateText,
   brainChangeDestination,
   claudeAccountText,
   createRepoText,
-  githubActionText,
-  mcpActionText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -25,10 +23,6 @@ import {
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
   SHORT_FORM_DOCKERFILE_EXAMPLE,
-  scheduleWhen,
-  describeWatchSource,
-  describeWatchThen,
-  ORIGIN_NAMES,
   usd,
   SETTINGS_PAGES,
   ticketName,
@@ -109,44 +103,7 @@ export function ItemDetail({
   );
 }
 
-/** A card holding an item's text: a spec, a Brain change, a proposed message. */
-function TextCard({ children, testId }: { children: ReactNode; testId?: string }) {
-  return (
-    <div className="max-h-[480px] overflow-auto rounded-xl border border-border-subtle bg-card p-4 leading-relaxed whitespace-pre-wrap" data-testid={testId}>
-      {children}
-    </div>
-  );
-}
-
-/** A GitHub action (ADR-0015): each field, and the text whole and unformatted, exactly as the gateway would post it. */
-function GitHubActionDetail({ github }: { github: AssistantGitHubWrite }) {
-  return <ActionFieldsDetail words={githubActionText(github)} label="What would be posted" testId="github-text" />;
-}
-
-/** A call to an MCP connection's Ask tool (ADR-0017): the connection, the tool, and the arguments as JSON, whole and unformatted, exactly as the gateway would send them. */
-function McpActionDetail({ call }: { call: AssistantMcpCall }) {
-  return <ActionFieldsDetail words={mcpActionText(call)} label="What would be sent" testId="mcp-arguments" />;
-}
-
-function ActionFieldsDetail({ words, label, testId }: { words: ReturnType<typeof githubActionText>; label: string; testId: string }) {
-  const { lead, fields, text } = words;
-  return (
-    <div className="flex flex-col gap-3">
-      <Para>{lead}</Para>
-      <dl aria-label={label} className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 text-sm">
-        {fields.map(({ label, value }) => (
-          <div key={label} className="contents">
-            <dt className="text-muted-foreground">{label}</dt>
-            <dd className="m-0 font-mono break-words">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {text !== undefined && <TextCard testId={testId}>{text}</TextCard>}
-    </div>
-  );
-}
-
-/** What an agent or the Assistant wrote: compact Markdown, its links only to the web, opening in a new tab so the Inbox stays where it is. */
+/** What an agent wrote: compact Markdown, its links only to the web, opening in a new tab so the Inbox stays where it is. */
 function Prose({ source, className }: { source: string; className?: string }) {
   return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
 }
@@ -352,62 +309,11 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           </Para>
         </div>
       );
-    case "AssistantAction":
-      if (item.action.github !== undefined) return <GitHubActionDetail github={item.action.github} />;
-      if (item.action.mcp !== undefined) return <McpActionDetail call={item.action.mcp} />;
-      return (
-        <div className="flex flex-col gap-3">
-          <Para>
-            The Assistant would {item.action.kind} this ({item.action.target}). Nothing happens unless you approve.
-          </Para>
-          {item.action.body !== "" && <TextCard>{item.action.body}</TextCard>}
-        </div>
-      );
-    case "OrderSuggestion":
-      return (
-        <div className="flex flex-col gap-1">
-          {item.suggestion.reason !== "" && <Prose source={`Why: ${item.suggestion.reason}`} />}
-          <Para>No Order starts unless you approve. Only the request and the Target Repo below reach the factory.</Para>
-        </div>
-      );
-    case "AssistantSkill":
-      return (
-        <div className="flex flex-col gap-3">
-          <Para>
-            The Assistant drafted the Skill <code className="font-mono text-sm">{item.name}</code>: {item.description}
-          </Para>
-          {/* The model's file, whole and as text: exactly what Approve saves (spec #264). */}
-          <TextCard testId="proposed-skill">{item.skill}</TextCard>
-          <Para>Approve adds it to Assistant skills, enabled. Nothing reaches the Skill Library unless you approve.</Para>
-        </div>
-      );
     case "CreateRepo":
       return (
         <Para>
           <InboxWords text={createRepoText(item.targetRepo)} />
         </Para>
-      );
-    case "Schedule":
-      return (
-        <div className="flex flex-col gap-3">
-          <TextCard>{item.text}</TextCard>
-          <Para>When: {scheduleWhen(item)}</Para>
-          <Para>
-            Asked for in {item.from === "ui" ? "the UI" : "Slack"}. It never runs until you approve; nothing the Assistant reads can make a
-            schedule.
-          </Para>
-        </div>
-      );
-    case "Watch":
-      return (
-        <div className="flex flex-col gap-3">
-          <Para>Looks at {describeWatchSource(item.source)}</Para>
-          <TextCard>Then: {describeWatchThen(item.then)}</TextCard>
-          <Para>
-            Asked for in {ORIGIN_NAMES[item.from]}. It&apos;s never checked until you approve, and its first check only records what&apos;s already
-            there; nothing the Assistant reads can make a watch.
-          </Para>
-        </div>
       );
     case "UnknownSender":
       return (

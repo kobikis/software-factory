@@ -56,7 +56,7 @@ describe("rendering a Brain page's Markdown", () => {
   });
 });
 
-describe("rendering agent and Assistant text, which may carry what it read in mail and web pages", () => {
+describe("rendering agent text, which may carry what it read in web pages", () => {
   const hostile = [
     "Here is **what I found**:",
     "",

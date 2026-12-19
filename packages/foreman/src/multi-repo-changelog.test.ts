@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, ScriptedAssistant } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker } from "./fakes/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 
 const API = "kobikis/turncall-builder-api";
@@ -186,7 +186,7 @@ describe("a multi-repo Order's changelog entries", () => {
     const lost = changelogRun(WEB).runId;
 
     ports.agentRunner.restart();
-    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
     await foreman.ready();
 
     const roles = ports.agentRunner.runs.map((run) => run.request.role);

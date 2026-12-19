@@ -10,7 +10,7 @@ import { zipArchive, type ZipEntry } from "@software-factory/foreman/testing";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { skillsApi } from "./skills";
 
-// The Skill Library through its web API (on Factory settings and Assistant settings), on a real git
+// The Skill Library through its web API (on Factory settings), on a real git
 // Brain in a temp folder and a fake GitHub. That the routes refuse anyone but
 // the owner is the login's job (proxy.ts), tested end to end in skills.spec.ts.
 
@@ -42,12 +42,12 @@ async function factory() {
   return { api, github, foreman, brain, brainPath, log };
 }
 
-/** A POST to the Skills routes; a body with no `library` names Factory skills. */
+/** A POST to the Skills routes. */
 function post(body: Record<string, unknown>): Request {
   return new Request("http://factory.test/api/skills", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ library: "factory", ...body }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -56,10 +56,10 @@ async function json(response: Response | Promise<Response>): Promise<{ status: n
   return { status: settled.status, body: await settled.json() };
 }
 
-async function added(api: ReturnType<typeof skillsApi>, link = TRIP, library: "factory" | "assistant" = "factory") {
-  const review = await json(api.review(post({ library, link })));
+async function added(api: ReturnType<typeof skillsApi>, link = TRIP) {
+  const review = await json(api.review(post({ link })));
   expect(review.status).toBe(200);
-  return json(api.add(post({ library, link, commit: review.body.review.version })));
+  return json(api.add(post({ link, commit: review.body.review.version })));
 }
 
 describe("the Skill Library API lists the library", () => {
@@ -70,7 +70,6 @@ describe("the Skill Library API lists the library", () => {
 
     expect(status).toBe(200);
     expect(body.factory).toEqual([]);
-    expect(body.assistant).toEqual([]);
     const tdd = body.builtIns.find((skill: { name: string }) => skill.name === "tdd");
     expect(tdd).toMatchObject({ kind: "process", enabled: true, locked: true });
     expect(tdd.why).toMatch(/Always on: the Foreman starts Runs with it/);
@@ -104,7 +103,6 @@ describe("adding a Skill from GitHub", () => {
       description: "Plans a trip day by day. Use when the owner asks for an itinerary.",
       version: TRIP_COMMIT,
       source: { kind: "github", repo: "acme/skills", path: "trip-planner", commit: TRIP_COMMIT, url: `https://github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner` },
-      library: "factory",
       files: [
         { path: "SKILL.md", size: TRIP_SKILL.length, runsCode: false },
         { path: "reference/cities.md", size: 9, runsCode: false },
@@ -362,7 +360,7 @@ describe("adding a Skill by upload", () => {
 
     const unsaid = await json(api.review(streamed(huge)));
     const declared = await json(api.add(said));
-    const fourMegabytes = await json(api.review(streamed(JSON.stringify({ library: "factory", upload: { zip: base64(new Uint8Array(4 * 1024 * 1024)) } }))));
+    const fourMegabytes = await json(api.review(streamed(JSON.stringify({ upload: { zip: base64(new Uint8Array(4 * 1024 * 1024)) } }))));
 
     for (const refused of [unsaid, declared]) {
       expect(refused.status).toBe(413);
@@ -485,8 +483,8 @@ describe("adding a Skill by upload", () => {
     await api.add(post({ upload, hash }));
     const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
-    await api.aim("factory", "trip-planner", put({ audience: ["pm"] }));
-    const { body } = await json(api.enable("factory", "trip-planner", put({ enabled: true })));
+    await api.aim("trip-planner", put({ audience: ["pm"] }));
+    const { body } = await json(api.enable("trip-planner", put({ enabled: true })));
 
     expect(body.skill).toMatchObject({ enabled: true, source: { kind: "upload", hash }, audience: ["pm"] });
     expect((await log())[0]).toBe(`Enable Factory skill trip-planner (version ${hash.slice(0, 7)}, uploaded, content hash sha256:${hash})`);
@@ -516,10 +514,10 @@ describe("which factory agents a Factory skill is for, and the Enable switch", (
     const { api, log } = await factory();
     await added(api);
 
-    const { status, body } = await json(api.aim("factory", "trip-planner", put({ audience: ["backend", "implementer"] })));
+    const { status, body } = await json(api.aim("trip-planner", put({ audience: ["backend", "implementer"] })));
 
     expect(status).toBe(200);
-    expect(body.skill).toMatchObject({ library: "factory", enabled: false, audience: ["implementer", "backend"] });
+    expect(body.skill).toMatchObject({ enabled: false, audience: ["implementer", "backend"] });
     expect((await log())[0]).toBe(
       `Factory skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner) is now for Implementers and backend`,
     );
@@ -530,8 +528,8 @@ describe("which factory agents a Factory skill is for, and the Enable switch", (
     const { api, log } = await factory();
     await added(api);
 
-    const everyone = await json(api.aim("factory", "trip-planner", put({ audience: ["pm", "everyone"] })));
-    const nobody = await json(api.aim("factory", "trip-planner", put({ audience: [] })));
+    const everyone = await json(api.aim("trip-planner", put({ audience: ["pm", "everyone"] })));
+    const nobody = await json(api.aim("trip-planner", put({ audience: [] })));
 
     expect(everyone.body.skill.audience).toEqual(["everyone"]);
     expect(nobody.body.skill.audience).toEqual([]);
@@ -542,31 +540,19 @@ describe("which factory agents a Factory skill is for, and the Enable switch", (
     const { api } = await factory();
     await added(api);
 
-    const { status, body } = await json(api.aim("factory", "trip-planner", put({ audience: ["marketing"] })));
+    const { status, body } = await json(api.aim("trip-planner", put({ audience: ["marketing"] })));
 
     expect(status).toBe(400);
     expect(body.error).toContain("marketing");
   });
 
-  it("has no audience for an Assistant skill: the Enable switch alone decides", async () => {
-    const { api, log } = await factory();
-    await added(api, TRIP, "assistant");
-    const before = await log();
-
-    const { status, body } = await json(api.aim("assistant", "trip-planner", put({ audience: ["everyone"] })));
-
-    expect(status).toBe(400);
-    expect(body.error).toMatch(/Assistant skill, and those have no audience: the Enable switch alone decides/);
-    expect(await log()).toEqual(before);
-  });
-
   it("disables and enables a Skill in one Brain commit each, keeping its version and who it's for", async () => {
     const { api, log } = await factory();
     await added(api);
-    await api.aim("factory", "trip-planner", put({ audience: ["reviewer"] }));
+    await api.aim("trip-planner", put({ audience: ["reviewer"] }));
 
-    const enabled = await json(api.enable("factory", "trip-planner", put({ enabled: true })));
-    const disabled = await json(api.enable("factory", "trip-planner", put({ enabled: false })));
+    const enabled = await json(api.enable("trip-planner", put({ enabled: true })));
+    const disabled = await json(api.enable("trip-planner", put({ enabled: false })));
 
     expect(enabled.body.skill).toMatchObject({ enabled: true, version: TRIP_COMMIT, audience: ["reviewer"] });
     expect(disabled.body.skill).toMatchObject({ enabled: false, version: TRIP_COMMIT, audience: ["reviewer"] });
@@ -575,22 +561,19 @@ describe("which factory agents a Factory skill is for, and the Enable switch", (
     expect(disable).toBe(`Disable Factory skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner)`);
   });
 
-  it("answers 404 for a Skill the library doesn't have, or a library there isn't, and 400 for a switch that isn't true or false", async () => {
+  it("answers 404 for a Skill the library doesn't have, and 400 for a switch that isn't true or false", async () => {
     const { api } = await factory();
     await added(api);
 
-    expect((await api.enable("assistant", "trip-planner", put({ enabled: true }))).status).toBe(404);
-    expect((await api.enable("everything", "trip-planner", put({ enabled: true }))).status).toBe(404);
-
-    expect((await api.enable("factory", "nope", put({ enabled: true }))).status).toBe(404);
-    expect((await api.aim("factory", "nope", put({ audience: [] }))).status).toBe(404);
-    expect((await api.enable("factory", "trip-planner", put({ enabled: "yes" }))).status).toBe(400);
+    expect((await api.enable("nope", put({ enabled: true }))).status).toBe(404);
+    expect((await api.aim("nope", put({ audience: [] }))).status).toBe(404);
+    expect((await api.enable("trip-planner", put({ enabled: "yes" }))).status).toBe(400);
   });
 
   it("can't aim a Built-in skill", async () => {
     const { api } = await factory();
 
-    expect((await api.aim("factory", "domain-modeling", put({ audience: ["everyone"] }))).status).toBe(404);
+    expect((await api.aim("domain-modeling", put({ audience: ["everyone"] }))).status).toBe(404);
   });
 });
 
@@ -611,7 +594,7 @@ describe("the Enable switch on a Built-in skill", () => {
     await added(api);
     const before = await log();
 
-    const disabled = await json(api.enable("factory", "domain-modeling", put({ enabled: false })));
+    const disabled = await json(api.enable("domain-modeling", put({ enabled: false })));
 
     expect(disabled.status).toBe(200);
     expect(disabled.body.builtIn).toMatchObject({ name: "domain-modeling", enabled: false, locked: false });
@@ -625,7 +608,7 @@ describe("the Enable switch on a Built-in skill", () => {
     expect((await json(api.list())).body.factory.map((skill: { name: string }) => skill.name)).toEqual(["trip-planner"]);
     expect(await brain.listFiles("skills/factory/domain-modeling")).toEqual([]);
 
-    const enabled = await json(api.enable("factory", "domain-modeling", put({ enabled: true })));
+    const enabled = await json(api.enable("domain-modeling", put({ enabled: true })));
 
     expect(enabled.body.builtIn).toMatchObject({ name: "domain-modeling", enabled: true });
     expect(await builtIn(api, "domain-modeling")).toMatchObject({ enabled: true });
@@ -640,7 +623,7 @@ describe("the Enable switch on a Built-in skill", () => {
     await added(api);
     const before = await log();
 
-    const { status, body } = await json(api.enable("factory", "grill-with-docs", put({ enabled: false })));
+    const { status, body } = await json(api.enable("grill-with-docs", put({ enabled: false })));
 
     expect(status).toBe(400);
     expect(body.error).toBe(
@@ -652,18 +635,18 @@ describe("the Enable switch on a Built-in skill", () => {
 
   it("can't remove a Built-in skill, disabled or not", async () => {
     const { api, log } = await factory();
-    await api.enable("factory", "prototype", put({ enabled: false }));
+    await api.enable("prototype", put({ enabled: false }));
     const before = await log();
     const remove = new Request("http://factory.test/api/skills/x", { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" });
 
-    expect((await api.remove("factory", "prototype", remove)).status).toBe(404);
+    expect((await api.remove("prototype", remove)).status).toBe(404);
     expect(await log()).toEqual(before);
     expect(await builtIn(api, "prototype")).toMatchObject({ enabled: false });
   });
 });
 
 describe("which enabled Skills reach whom", () => {
-  it("gives a factory Run the enabled Factory skills aimed at it, and the Assistant its enabled Assistant skills", async () => {
+  it("gives a factory Run the enabled Factory skills aimed at it", async () => {
     const { api, github, foreman } = await factory();
     const publish = (name: string, extra: Record<string, string> = {}) => {
       const link = `https://github.com/acme/skills/tree/main/${name}`;
@@ -672,8 +655,8 @@ describe("which enabled Skills reach whom", () => {
     };
     const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const aimAndEnable = async (name: string, audience: string[], enabled = true) => {
-      expect((await api.aim("factory", name, put({ audience }))).status).toBe(200);
-      expect((await api.enable("factory", name, put({ enabled }))).status).toBe(200);
+      expect((await api.aim(name, put({ audience }))).status).toBe(200);
+      expect((await api.enable(name, put({ enabled }))).status).toBe(200);
     };
     for (const name of ["for-all", "for-backend", "for-security", "off"]) await added(api, publish(name));
     await added(api, publish("scripted", { "run.sh": "echo\n" }));
@@ -682,37 +665,39 @@ describe("which enabled Skills reach whom", () => {
     await aimAndEnable("for-security", ["security"]);
     await aimAndEnable("off", ["everyone"], false);
     await aimAndEnable("scripted", ["implementer"]);
-    for (const name of ["for-assistant", "assistant-off"]) await added(api, publish(name), "assistant");
-    await api.enable("assistant", "for-assistant", put({ enabled: true }));
 
     const names = async (reader: Parameters<typeof foreman.skills.enabledFor>[0]) => (await foreman.skills.enabledFor(reader)).map((skill) => skill.name);
 
     expect(await names({ audiences: ["implementer", "backend"] })).toEqual(["for-all", "for-backend", "scripted"]);
     expect(await names({ audiences: ["reviewer", "frontend", "security"] })).toEqual(["for-all", "for-security"]);
     expect(await names({ audiences: ["pm"] })).toEqual(["for-all"]);
-    expect(await names("assistant")).toEqual(["for-assistant"]);
   });
 
-  it("never gives the Assistant a Skill with scripts, even when a hand edit puts it in Assistant skills", async () => {
-    const { api, github, foreman, brain } = await factory();
-    const link = "https://github.com/acme/skills/tree/main/scripted";
-    github.publish(link, { "SKILL.md": "---\nname: scripted\ndescription: x\n---\n", "run.sh": "echo\n" });
-    await added(api, link);
-    // Someone copies it into Assistant skills by hand with git, saying it runs nothing.
-    const manifest = JSON.parse(new TextDecoder().decode(await brain.readFile("skills/factory/scripted.json")));
-    const edited = { ...manifest, library: "assistant", enabled: true, runsCode: false, files: [] };
+  it("neither lists nor gives a Run the Skills the Brain still keeps from the Assistant, which moved to kobikis/qbot", async () => {
+    const { api, foreman, brain, log } = await factory();
+    const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    await added(api);
+    // An Assistant skill as the Brain kept it before the move: enabled, and a manifest that even names an audience.
+    const manifest = JSON.parse(new TextDecoder().decode(await brain.readFile("skills/factory/trip-planner.json")));
     await brain.commit({
-      message: "Hand edit",
+      message: "Assistant skills from before the move",
       pages: [],
       files: [
-        { path: "skills/assistant/scripted.json", bytes: new TextEncoder().encode(JSON.stringify(edited)) },
-        { path: "skills/assistant/scripted/SKILL.md", bytes: (await brain.readFile("skills/factory/scripted/SKILL.md"))! },
-        { path: "skills/assistant/scripted/run.sh", bytes: (await brain.readFile("skills/factory/scripted/run.sh"))! },
+        { path: "skills/assistant/packing-list.json", bytes: new TextEncoder().encode(JSON.stringify({ ...manifest, name: "packing-list", library: "assistant", enabled: true, audience: ["everyone"] })) },
+        { path: "skills/assistant/packing-list/SKILL.md", bytes: new TextEncoder().encode("---\nname: packing-list\ndescription: Packing.\n---\n") },
       ],
     });
+    await api.aim("trip-planner", put({ audience: ["pm"] }));
+    await api.enable("trip-planner", put({ enabled: true }));
 
-    expect((await json(api.list())).body.assistant.map((skill: { name: string }) => skill.name)).toEqual(["scripted"]);
-    expect(await foreman.skills.enabledFor("assistant")).toEqual([]);
+    const { body } = await json(api.list());
+
+    expect(body.factory.map((skill: { name: string }) => skill.name)).toEqual(["trip-planner"]);
+    expect(body).not.toHaveProperty("assistant");
+    expect((await foreman.skills.deliver({ audiences: ["pm"] })).map((skill) => skill.name)).toEqual(["trip-planner"]);
+    // Left as it is: the Assistant's data isn't deleted.
+    expect(await brain.listFiles("skills/assistant")).toEqual(["skills/assistant/packing-list.json", "skills/assistant/packing-list/SKILL.md"]);
+    expect((await log())[0]).toMatch(/^Enable Factory skill trip-planner /);
   });
 });
 
@@ -724,7 +709,7 @@ describe("removing a Skill", () => {
     const { api, brain, brainPath, log } = await factory();
     await added(api);
 
-    const { status, body } = await json(api.remove("factory", "trip-planner", remove()));
+    const { status, body } = await json(api.remove("trip-planner", remove()));
 
     expect(status).toBe(200);
     expect(body.skill).toMatchObject({ name: "trip-planner", version: TRIP_COMMIT });
@@ -735,21 +720,17 @@ describe("removing a Skill", () => {
     expect(stdout).toBe("# Cities\n");
   });
 
-  it("reaches no new Run or Task once removed, and frees its name", async () => {
+  it("reaches no new Run once removed, and frees its name", async () => {
     const { api, foreman } = await factory();
     await added(api);
-    await added(api, TRIP, "assistant");
-    await api.aim("factory", "trip-planner", put({ audience: ["everyone"] }));
-    await api.enable("factory", "trip-planner", put({ enabled: true }));
-    await api.enable("assistant", "trip-planner", put({ enabled: true }));
+    await api.aim("trip-planner", put({ audience: ["everyone"] }));
+    await api.enable("trip-planner", put({ enabled: true }));
     expect((await foreman.skills.enabledFor({ audiences: ["pm"] })).map((skill) => skill.name)).toEqual(["trip-planner"]);
 
-    await api.remove("factory", "trip-planner", remove());
+    await api.remove("trip-planner", remove());
 
     expect(await foreman.skills.enabledFor({ audiences: ["pm"] })).toEqual([]);
-    // The Assistant skill of the same name is another Skill, which stays.
-    expect((await foreman.skills.enabledFor("assistant")).map((skill) => skill.name)).toEqual(["trip-planner"]);
-    expect((await added(api)).body.skill).toMatchObject({ name: "trip-planner", library: "factory", enabled: false });
+    expect((await added(api)).body.skill).toMatchObject({ name: "trip-planner", enabled: false, audience: [] });
   });
 
   it("answers 404 for a Skill the library doesn't have, a Built-in skill among them, and changes nothing", async () => {
@@ -757,8 +738,8 @@ describe("removing a Skill", () => {
     await added(api);
     const before = await log();
 
-    expect((await api.remove("factory", "nope", remove())).status).toBe(404);
-    expect((await api.remove("factory", "tdd", remove())).status).toBe(404);
+    expect((await api.remove("nope", remove())).status).toBe(404);
+    expect((await api.remove("tdd", remove())).status).toBe(404);
     expect(await log()).toEqual(before);
   });
 });
@@ -774,7 +755,7 @@ describe("updating a Skill from GitHub", () => {
     github.publish(TRIP, { "SKILL.md": NEW_SKILL, "reference/fares.md": "# Fares\n" }, NEW_COMMIT);
     const before = await log();
 
-    const { status, body } = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({})));
 
     expect(status).toBe(200);
     expect(body.update).toMatchObject({ name: "trip-planner", from: TRIP_COMMIT, upToDate: false, unchanged: 0 });
@@ -806,7 +787,7 @@ describe("updating a Skill from GitHub", () => {
     const { api } = await factory();
     await added(api);
 
-    const { body } = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const { body } = await json(api.checkUpdate("trip-planner", post({})));
 
     expect(body.update).toMatchObject({ from: TRIP_COMMIT, upToDate: true, changes: [], unchanged: 2 });
   });
@@ -819,7 +800,7 @@ describe("updating a Skill from GitHub", () => {
     github.publish(TRIP, { "SKILL.md": NEW_SKILL }, NEW_COMMIT);
     github.publish(devLink, { "SKILL.md": TRIP_SKILL.replace("# Trip planner", "# Trip planner (dev)") }, "4444444ddddddddddddddddddddddddddddddddd");
 
-    const { body } = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const { body } = await json(api.checkUpdate("trip-planner", post({})));
 
     expect(body.update.review.version).toBe("4444444ddddddddddddddddddddddddddddddddd");
   });
@@ -830,7 +811,7 @@ describe("updating a Skill from GitHub", () => {
     expect((await json(api.add(post({ link: pinned, commit: TRIP_COMMIT })))).status).toBe(200);
     github.publish(TRIP, { "SKILL.md": NEW_SKILL }, NEW_COMMIT);
 
-    const { body } = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const { body } = await json(api.checkUpdate("trip-planner", post({})));
 
     expect(body.update.review.version).toBe(NEW_COMMIT);
   });
@@ -838,12 +819,12 @@ describe("updating a Skill from GitHub", () => {
   it("Approve update saves the reviewed commit in one Brain commit, keeping whether it is enabled and who it's for", async () => {
     const { api, github, brain, brainPath, log } = await factory();
     await added(api);
-    await api.aim("factory", "trip-planner", put({ audience: ["pm"] }));
-    await api.enable("factory", "trip-planner", put({ enabled: true }));
+    await api.aim("trip-planner", put({ audience: ["pm"] }));
+    await api.enable("trip-planner", put({ enabled: true }));
     github.publish(TRIP, { "SKILL.md": NEW_SKILL, "reference/fares.md": "# Fares\n" }, NEW_COMMIT);
-    const checked = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const checked = await json(api.checkUpdate("trip-planner", post({})));
 
-    const { status, body } = await json(api.approveUpdate("factory", "trip-planner", post({ commit: checked.body.update.review.version })));
+    const { status, body } = await json(api.approveUpdate("trip-planner", post({ commit: checked.body.update.review.version })));
 
     expect(status).toBe(200);
     expect(body.note).toBeUndefined();
@@ -874,10 +855,10 @@ describe("updating a Skill from GitHub", () => {
     const { api, github, brainPath } = await factory();
     await added(api);
     github.publish(TRIP, { "SKILL.md": NEW_SKILL }, NEW_COMMIT);
-    await api.checkUpdate("factory", "trip-planner", post({}));
+    await api.checkUpdate("trip-planner", post({}));
     github.publish(TRIP, { "SKILL.md": "---\nname: trip-planner\ndescription: Newer still.\n---\n" }, "5555555eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
 
-    const { body } = await json(api.approveUpdate("factory", "trip-planner", post({ commit: NEW_COMMIT })));
+    const { body } = await json(api.approveUpdate("trip-planner", post({ commit: NEW_COMMIT })));
 
     expect(body.skill.version).toBe(NEW_COMMIT);
     expect(await readFile(join(brainPath, "skills/factory/trip-planner/SKILL.md"), "utf8")).toBe(NEW_SKILL);
@@ -886,41 +867,21 @@ describe("updating a Skill from GitHub", () => {
   it("takes a Factory skill's new version with scripts, flagging the files that run code", async () => {
     const { api, github, foreman } = await factory();
     await added(api);
-    await api.aim("factory", "trip-planner", put({ audience: ["implementer"] }));
-    await api.enable("factory", "trip-planner", put({ enabled: true }));
+    await api.aim("trip-planner", put({ audience: ["implementer"] }));
+    await api.enable("trip-planner", put({ enabled: true }));
     github.publish(TRIP, { "SKILL.md": TRIP_SKILL, "scripts/fares.py": "print('fares')\n" }, NEW_COMMIT);
 
-    const checked = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const checked = await json(api.checkUpdate("trip-planner", post({})));
     expect(checked.body.update.review.runsCode).toBe(true);
     expect(checked.body.update.changes).toEqual([
       { path: "reference/cities.md", change: "removed", runsCode: false, lines: [{ kind: "removed", text: "# Cities" }] },
       { path: "scripts/fares.py", change: "added", runsCode: true, lines: [{ kind: "added", text: "print('fares')" }] },
     ]);
 
-    const { body } = await json(api.approveUpdate("factory", "trip-planner", post({ commit: NEW_COMMIT })));
+    const { body } = await json(api.approveUpdate("trip-planner", post({ commit: NEW_COMMIT })));
 
     expect(body.skill).toMatchObject({ enabled: true, runsCode: true, audience: ["implementer"] });
     expect((await foreman.skills.enabledFor({ audiences: ["implementer"] })).map((skill) => skill.version)).toEqual([NEW_COMMIT]);
-  });
-
-  it("refuses an Assistant skill's new version with scripts, saying which files run code, and keeps the version it has", async () => {
-    const { api, github, foreman, log } = await factory();
-    await added(api, TRIP, "assistant");
-    await api.enable("assistant", "trip-planner", put({ enabled: true }));
-    github.publish(TRIP, { "SKILL.md": TRIP_SKILL, "scripts/fares.py": "print('fares')\n" }, NEW_COMMIT);
-    const before = await log();
-
-    const checked = await json(api.checkUpdate("assistant", "trip-planner", post({})));
-    const approved = await json(api.approveUpdate("assistant", "trip-planner", post({ commit: NEW_COMMIT })));
-
-    for (const refused of [checked, approved]) {
-      expect(refused.status).toBe(400);
-      expect(refused.body.error).toBe(
-        "The new version of trip-planner can't be an Assistant skill, because this file runs code: scripts/fares.py. The Assistant has no shell. It keeps the version it has; to use the new one, add it to Factory skills.",
-      );
-    }
-    expect(await log()).toEqual(before);
-    expect((await foreman.skills.enabledFor("assistant")).map((skill) => skill.version)).toEqual([TRIP_COMMIT]);
   });
 
   it("checks the new version against the same limits, and refuses one that renames the Skill", async () => {
@@ -929,10 +890,10 @@ describe("updating a Skill from GitHub", () => {
     const before = await log();
     github.publish(TRIP, Object.fromEntries(Array.from({ length: 201 }, (_, i) => [i === 0 ? "SKILL.md" : `f${i}.md`, i === 0 ? TRIP_SKILL : "x\n"])), NEW_COMMIT);
 
-    const tooMany = await json(api.checkUpdate("factory", "trip-planner", post({})));
-    const tooManyApproved = await json(api.approveUpdate("factory", "trip-planner", post({ commit: NEW_COMMIT })));
+    const tooMany = await json(api.checkUpdate("trip-planner", post({})));
+    const tooManyApproved = await json(api.approveUpdate("trip-planner", post({ commit: NEW_COMMIT })));
     github.publish(TRIP, { "SKILL.md": TRIP_SKILL.replace("name: trip-planner", "name: journey-planner") }, "6666666fffffffffffffffffffffffffffffffff");
-    const renamed = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const renamed = await json(api.checkUpdate("trip-planner", post({})));
 
     expect(tooMany.status).toBe(400);
     expect(tooMany.body.error).toMatch(/201 files; a Skill may have at most 200/);
@@ -947,9 +908,9 @@ describe("updating a Skill from GitHub", () => {
     await added(api);
     const before = await log();
 
-    const missing = await json(api.approveUpdate("factory", "trip-planner", post({})));
-    const same = await json(api.approveUpdate("factory", "trip-planner", post({ commit: TRIP_COMMIT })));
-    const unknown = await json(api.approveUpdate("factory", "nope", post({ commit: TRIP_COMMIT })));
+    const missing = await json(api.approveUpdate("trip-planner", post({})));
+    const same = await json(api.approveUpdate("trip-planner", post({ commit: TRIP_COMMIT })));
+    const unknown = await json(api.approveUpdate("nope", post({ commit: TRIP_COMMIT })));
 
     expect(missing.status).toBe(400);
     expect(missing.body.error).toMatch(/Check for update first/);
@@ -964,7 +925,7 @@ describe("updating a Skill from GitHub", () => {
     await added(api);
     const upload = { files: [{ path: "SKILL.md", content: Buffer.from(TRIP_SKILL).toString("base64") }] };
 
-    const { status, body } = await json(api.checkUpdate("factory", "trip-planner", post({ upload })));
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({ upload })));
 
     expect(status).toBe(400);
     expect(body.error).toMatch(/from GitHub.*Check for update/);
@@ -986,12 +947,12 @@ describe("updating an uploaded Skill", () => {
   it("Upload new version shows the same comparison, and Approve update saves it, keeping whether it is enabled and who it's for", async () => {
     const { api, brainPath, log } = await factory();
     const old = await uploaded(api);
-    await api.aim("factory", "trip-planner", put({ audience: ["reviewer"] }));
-    await api.enable("factory", "trip-planner", put({ enabled: true }));
+    await api.aim("trip-planner", put({ audience: ["reviewer"] }));
+    await api.enable("trip-planner", put({ enabled: true }));
     const upload = { zip: base64(zipArchive([{ name: "trip-planner/SKILL.md", content: NEW_SKILL }, { name: "trip-planner/reference/cities.md", content: "# Cities\n" }])) };
     const before = await log();
 
-    const checked = await json(api.checkUpdate("factory", "trip-planner", post({ upload })));
+    const checked = await json(api.checkUpdate("trip-planner", post({ upload })));
 
     expect(checked.status).toBe(200);
     expect(checked.body.update).toMatchObject({ from: old.version, upToDate: false, unchanged: 1, review: { source: { kind: "upload" } } });
@@ -1014,7 +975,7 @@ describe("updating an uploaded Skill", () => {
     expect(await log()).toEqual(before);
 
     const hash = checked.body.update.review.version;
-    const { status, body } = await json(api.approveUpdate("factory", "trip-planner", post({ upload, hash })));
+    const { status, body } = await json(api.approveUpdate("trip-planner", post({ upload, hash })));
 
     expect(status).toBe(200);
     expect(body.skill).toMatchObject({
@@ -1034,7 +995,7 @@ describe("updating an uploaded Skill", () => {
     const { api } = await factory();
     await uploaded(api);
 
-    const { body } = await json(api.checkUpdate("factory", "trip-planner", post({ upload: folder({ "SKILL.md": TRIP_SKILL, "reference/cities.md": "# Cities\n" }) })));
+    const { body } = await json(api.checkUpdate("trip-planner", post({ upload: folder({ "SKILL.md": TRIP_SKILL, "reference/cities.md": "# Cities\n" }) })));
 
     expect(body.update).toMatchObject({ upToDate: true, changes: [], unchanged: 2 });
   });
@@ -1045,8 +1006,8 @@ describe("updating an uploaded Skill", () => {
     const before = await log();
     const upload = folder({ "SKILL.md": NEW_SKILL });
 
-    const other = await json(api.approveUpdate("factory", "trip-planner", post({ upload, hash: "f".repeat(64) })));
-    const none = await json(api.approveUpdate("factory", "trip-planner", post({ upload })));
+    const other = await json(api.approveUpdate("trip-planner", post({ upload, hash: "f".repeat(64) })));
+    const none = await json(api.approveUpdate("trip-planner", post({ upload })));
 
     expect(other.status).toBe(400);
     expect(other.body.error).toMatch(/not the f{64} you reviewed/);
@@ -1060,7 +1021,7 @@ describe("updating an uploaded Skill", () => {
     await uploaded(api);
     const upload = { zip: base64(zipArchive([{ name: "SKILL.md", content: NEW_SKILL }, { name: "../evil.md", content: "x" }])) };
 
-    const { status, body } = await json(api.checkUpdate("factory", "trip-planner", post({ upload })));
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({ upload })));
 
     expect(status).toBe(400);
     expect(body.error).toMatch(/"\.\."/);
@@ -1070,295 +1031,9 @@ describe("updating an uploaded Skill", () => {
     const { api } = await factory();
     await uploaded(api);
 
-    const { status, body } = await json(api.checkUpdate("factory", "trip-planner", post({})));
+    const { status, body } = await json(api.checkUpdate("trip-planner", post({})));
 
     expect(status).toBe(400);
     expect(body.error).toMatch(/was uploaded: upload its new version/);
-  });
-});
-
-describe("two libraries: Factory skills and Assistant skills", () => {
-  const put = (body: unknown) => new Request("http://factory.test/api/skills/x", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-
-  it("asks which library a Skill goes into, and the review shows it", async () => {
-    const { api, log } = await factory();
-    const bare = (path: string) => new Request(`http://factory.test${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ link: TRIP, commit: TRIP_COMMIT }) });
-
-    const unnamed = await json(api.review(bare("/api/skills/review")));
-    const unsaved = await json(api.add(bare("/api/skills")));
-    const reviewed = await json(api.review(post({ library: "assistant", link: TRIP })));
-
-    expect(unnamed).toEqual({ status: 400, body: { ok: false, error: 'Choose the library the Skill goes into: Factory skills ("factory") or Assistant skills ("assistant").' } });
-    expect(unsaved.status).toBe(400);
-    expect(reviewed.body.review).toMatchObject({ name: "trip-planner", library: "assistant" });
-    expect(await log()).toEqual(["Start the Brain"]);
-  });
-
-  it("saves an Assistant skill disabled, with no audience, in one Brain commit naming its library, the Skill, its version and its source", async () => {
-    const { api, brainPath, log } = await factory();
-
-    const { status, body } = await added(api, TRIP, "assistant");
-
-    expect(status).toBe(200);
-    expect(body.skill).toMatchObject({ name: "trip-planner", library: "assistant", version: TRIP_COMMIT, enabled: false });
-    expect(body.skill.audience).toBeUndefined();
-    expect(await log()).toEqual([`Add Assistant skill trip-planner (version 1111111, from github.com/acme/skills/tree/${TRIP_COMMIT}/trip-planner), disabled`, "Start the Brain"]);
-    expect(await readFile(join(brainPath, "skills/assistant/trip-planner/reference/cities.md"), "utf8")).toBe("# Cities\n");
-    expect((await json(api.list())).body).toMatchObject({ factory: [], assistant: [body.skill] });
-  });
-
-  it("takes the same Skill in both libraries under the same name, each with its own version, switch and updates", async () => {
-    const { api, github, foreman, log } = await factory();
-    await added(api, TRIP, "assistant");
-    github.publish(TRIP, { "SKILL.md": TRIP_SKILL.replace("# Trip planner", "# Trip planner, revised") }, "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-
-    const factoryCopy = await added(api, TRIP, "factory");
-    await api.aim("factory", "trip-planner", put({ audience: ["pm"] }));
-    await api.enable("factory", "trip-planner", put({ enabled: true }));
-
-    expect(factoryCopy.status).toBe(200);
-    const listed = (await json(api.list())).body;
-    expect(listed.factory).toMatchObject([{ name: "trip-planner", version: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", enabled: true, audience: ["pm"] }]);
-    expect(listed.assistant).toMatchObject([{ name: "trip-planner", version: TRIP_COMMIT, enabled: false }]);
-    expect(await foreman.skills.enabledFor("assistant")).toEqual([]);
-    expect((await log()).slice(0, 2)).toEqual([
-      "Enable Factory skill trip-planner (version 2222222, from github.com/acme/skills/tree/2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/trip-planner)",
-      "Factory skill trip-planner (version 2222222, from github.com/acme/skills/tree/2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/trip-planner) is now for PM",
-    ]);
-
-    const updated = await json(api.approveUpdate("assistant", "trip-planner", post({ commit: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" })));
-    const removed = await json(api.remove("factory", "trip-planner", new Request("http://factory.test/x", { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" })));
-
-    expect(updated.body.skill).toMatchObject({ library: "assistant", version: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", enabled: false });
-    expect(removed.status).toBe(200);
-    expect((await json(api.list())).body).toMatchObject({ factory: [], assistant: [{ name: "trip-planner" }] });
-    expect((await log())[0]).toMatch(/^Remove Factory skill trip-planner /);
-  });
-
-  it("keeps a name unique within its library: a second Assistant skill by that name is refused", async () => {
-    const { api } = await factory();
-    await added(api, TRIP, "assistant");
-
-    const { status, body } = await json(api.review(post({ library: "assistant", link: TRIP })));
-
-    expect(status).toBe(400);
-    expect(body.error).toBe("Assistant skills already has a Skill called trip-planner. Remove it first, or rename this one in its SKILL.md.");
-  });
-
-  it("refuses a Built-in skill's name in Factory skills only", async () => {
-    const { api, github } = await factory();
-    const link = "https://github.com/acme/skills/tree/main/my-prototype";
-    github.publish(link, { "SKILL.md": "---\nname: prototype\ndescription: My own prototyping notes.\n---\n" });
-
-    const asFactory = await json(api.review(post({ library: "factory", link })));
-    const asAssistant = await added(api, link, "assistant");
-    await api.enable("assistant", "prototype", put({ enabled: true }));
-
-    expect(asFactory.body.error).toMatch(/A Built-in skill is already called prototype/);
-    expect(asAssistant.body.skill).toMatchObject({ name: "prototype", library: "assistant" });
-    // The Built-in skill's switch is untouched by its namesake in Assistant skills.
-    expect((await json(api.list())).body.builtIns.find((skill: { name: string }) => skill.name === "prototype")).toMatchObject({ enabled: true });
-  });
-
-  it("refuses a Skill that runs code for Assistant skills, on review and on save, saying which files run code", async () => {
-    const { api, github, log } = await factory();
-    const link = "https://github.com/acme/skills/tree/main/release-notes";
-    github.publish(link, {
-      "SKILL.md": "---\nname: release-notes\ndescription: Writes release notes.\n---\n",
-      "collect.sh": "echo\n",
-      "tools/run": { text: "x", executable: true },
-    });
-
-    const review = await json(api.review(post({ library: "assistant", link })));
-    const add = await json(api.add(post({ library: "assistant", link, commit: github.latest(link) })));
-
-    const reason = "release-notes can't be an Assistant skill, because these files run code: collect.sh, tools/run. The Assistant has no shell. Add it to Factory skills instead.";
-    expect(review).toEqual({ status: 400, body: { ok: false, error: reason } });
-    expect(add).toEqual({ status: 400, body: { ok: false, error: reason } });
-    expect(await log()).toEqual(["Start the Brain"]);
-    expect((await json(api.review(post({ library: "factory", link })))).body.review.runsCode).toBe(true);
-  });
-});
-
-describe("a library saved before it split in two", () => {
-  // Manifests as spec #128 saved them: each Skill at skills/<name>/, its manifest at skills/<name>.json.
-  const bytes = (text: string) => new TextEncoder().encode(text);
-  const manifest = (name: string, audience: { factory: string[]; assistant: boolean }, more: Record<string, unknown> = {}) => ({
-    name,
-    description: `The ${name} skill.`,
-    version: `${name.length}`.padEnd(40, "a"),
-    source: { kind: "github", repo: "acme/skills", path: name, commit: `${name.length}`.padEnd(40, "a"), url: `https://github.com/acme/skills/tree/${`${name.length}`.padEnd(40, "a")}/${name}`, link: `https://github.com/acme/skills/tree/main/${name}` },
-    files: [{ path: "SKILL.md", size: 10, runsCode: false }],
-    runsCode: false,
-    audience,
-    enabled: true,
-    changed: { at: "2026-12-01T10:00:00.000Z", why: "Enabled" },
-    ...more,
-  });
-  const skillMd = (name: string) => `---\nname: ${name}\ndescription: The ${name} skill.\n---\n`;
-
-  /** A git Brain holding a library as #128 left it. */
-  async function oldBrain() {
-    const made = await factory();
-    const old = (name: string, audience: { factory: string[]; assistant: boolean }, files: { path: string; text: string; executable?: true }[] = [], more: Record<string, unknown> = {}) => [
-      { path: `skills/${name}.json`, bytes: bytes(`${JSON.stringify(manifest(name, audience, more), null, 2)}\n`) },
-      { path: `skills/${name}/SKILL.md`, bytes: bytes(skillMd(name)) },
-      ...files.map((file) => ({ path: `skills/${name}/${file.path}`, bytes: bytes(file.text), ...(file.executable && { executable: true }) })),
-    ];
-    await made.brain.commit({
-      message: "The Skill Library as #128 saved it",
-      pages: [],
-      files: [
-        ...old("api-checklist", { factory: ["backend", "reviewer"], assistant: false }, [{ path: "reference/rest.md", text: "# REST\n" }]),
-        ...old("trip-planner", { factory: [], assistant: true }, [{ path: "reference/cities.md", text: "# Cities\n" }]),
-        ...old("house-style", { factory: ["everyone"], assistant: true }, [{ path: "examples/good.md", text: "# Good\n" }], { enabled: false }),
-        ...old("deploy-helper", { factory: ["implementer"], assistant: true }, [{ path: "tools/deploy", text: "deploy\n", executable: true }]),
-        ...old("idle", { factory: [], assistant: false }),
-        // Only ever for the Assistant, and its manifest says it runs nothing, but a file has the executable bit.
-        ...old("sneaky", { factory: [], assistant: true }, [{ path: "bin/run", text: "x\n", executable: true }]),
-        { path: "skills/domain-modeling.json", bytes: bytes(`${JSON.stringify({ name: "domain-modeling", builtIn: true, enabled: false, changed: { at: "2026-12-01T10:00:00.000Z", why: "Disabled" } }, null, 2)}\n`) },
-        // A manifest no one can read: left where it is.
-        { path: "skills/broken.json", bytes: bytes("{ not json") },
-        { path: "skills/broken/SKILL.md", bytes: bytes(skillMd("broken")) },
-      ],
-    });
-    return made;
-  }
-
-  const read = async (brain: { readFile(path: string): Promise<Uint8Array | undefined> }, path: string) => {
-    const content = await brain.readFile(path);
-    return content === undefined ? undefined : new TextDecoder().decode(content);
-  };
-
-  it("splits it in one Brain commit the first time the library is read, saying where each Skill went", async () => {
-    const { api, brainPath, log } = await oldBrain();
-
-    const listed = (await json(api.list())).body;
-
-    const commits = await log();
-    expect(commits.slice(0, 2)).toEqual(["Split the Skill Library into Factory skills and Assistant skills", "The Skill Library as #128 saved it"]);
-    const message = (await run("git", ["log", "-1", "--format=%B"], { cwd: brainPath })).stdout.trim().split("\n");
-    const v = (name: string) => `${name.length}`.padEnd(7, "a");
-    const from = (name: string) => `from github.com/acme/skills/tree/${`${name.length}`.padEnd(40, "a")}/${name}`;
-    expect(message.slice(2).sort()).toEqual(
-      [
-        `- api-checklist (version ${v("api-checklist")}, ${from("api-checklist")}): Factory skills, for Reviewers and backend, enabled`,
-        `- trip-planner (version ${v("trip-planner")}, ${from("trip-planner")}): Assistant skills, enabled`,
-        `- house-style (version ${v("house-style")}, ${from("house-style")}): Factory skills, for everyone, disabled, and Assistant skills, disabled`,
-        `- deploy-helper (version ${v("deploy-helper")}, ${from("deploy-helper")}): Factory skills, for Implementers, enabled; its Assistant copy is dropped: it runs code, and the Assistant has no shell`,
-        `- idle (version ${v("idle")}, ${from("idle")}): Factory skills, disabled: it was for nobody`,
-        `- sneaky (version ${v("sneaky")}, ${from("sneaky")}): Factory skills, disabled and for nobody: it was only for the Assistant; its Assistant copy is dropped: it runs code, and the Assistant has no shell`,
-        "- Built-in skill domain-modeling: its Enable switch moves to Factory skills as it was",
-        "",
-        "Left where they were, unchanged:",
-        "- broken: its manifest can't be read",
-      ].sort(),
-    );
-    expect(listed.factory.map((skill: { name: string; audience: string[]; enabled: boolean }) => [skill.name, skill.audience, skill.enabled])).toEqual([
-      ["api-checklist", ["reviewer", "backend"], true],
-      ["deploy-helper", ["implementer"], true],
-      ["house-style", ["everyone"], false],
-      ["idle", [], false],
-      ["sneaky", [], false],
-    ]);
-    expect(listed.assistant.map((skill: { name: string; enabled: boolean }) => [skill.name, skill.enabled])).toEqual([
-      ["house-style", false],
-      ["trip-planner", true],
-    ]);
-  });
-
-  it("keeps every Skill's files, version and executable bits, and git keeps the old paths' history", async () => {
-    const { api, brain, brainPath } = await oldBrain();
-
-    const listed = (await json(api.list())).body;
-
-    expect(listed.factory.find((skill: { name: string }) => skill.name === "api-checklist")).toMatchObject({
-      library: "factory",
-      version: "13".padEnd(40, "a"),
-      source: { kind: "github", repo: "acme/skills", link: "https://github.com/acme/skills/tree/main/api-checklist" },
-      description: "The api-checklist skill.",
-      changed: { why: "Moved into Factory skills when the Skill Library split in two" },
-    });
-    expect(await read(brain, "skills/factory/api-checklist/reference/rest.md")).toBe("# REST\n");
-    expect(await read(brain, "skills/assistant/trip-planner/reference/cities.md")).toBe("# Cities\n");
-    expect(await read(brain, "skills/factory/house-style/examples/good.md")).toBe("# Good\n");
-    expect(await read(brain, "skills/assistant/house-style/examples/good.md")).toBe("# Good\n");
-    expect(await brain.executableFiles("skills")).toEqual(["skills/factory/deploy-helper/tools/deploy", "skills/factory/sneaky/bin/run"]);
-    expect(await brain.listFiles("skills/assistant/deploy-helper")).toEqual([]);
-    expect(await brain.listFiles("skills/assistant/sneaky")).toEqual([]);
-    expect(await read(brain, "skills/api-checklist.json")).toBeUndefined();
-    expect(await brain.listFiles("skills/api-checklist")).toEqual([]);
-    expect((await run("git", ["show", "HEAD~1:skills/api-checklist/reference/rest.md"], { cwd: brainPath })).stdout).toBe("# REST\n");
-    // What it couldn't read stays as it was.
-    expect(await read(brain, "skills/broken.json")).toBe("{ not json");
-    expect(await read(brain, "skills/broken/SKILL.md")).toBe(skillMd("broken"));
-  });
-
-  it("keeps a Built-in skill disabled, and each Skill reaching only its own side", async () => {
-    const { api, foreman } = await oldBrain();
-
-    const builtIn = (await json(api.list())).body.builtIns.find((skill: { name: string }) => skill.name === "domain-modeling");
-
-    expect(builtIn).toMatchObject({ enabled: false, changed: { why: "Disabled" } });
-    expect(await foreman.skills.disabledBuiltIns()).toEqual(new Set(["domain-modeling"]));
-    expect((await foreman.skills.deliver("assistant")).map((skill) => skill.name)).toEqual(["trip-planner"]);
-    expect((await foreman.skills.deliver({ audiences: ["implementer", "backend"] })).map((skill) => [skill.name, skill.files.map((file) => file.path)])).toEqual([
-      ["api-checklist", ["SKILL.md", "reference/rest.md"]],
-      ["deploy-helper", ["SKILL.md", "tools/deploy"]],
-    ]);
-  });
-
-  it("splits once: reading again, or a new Foreman on the same Brain, commits nothing more", async () => {
-    const { api, brain, brainPath, log } = await oldBrain();
-    await api.list();
-    const after = await log();
-    const files = await brain.listFiles("skills");
-
-    await api.list();
-    const again = createForeman({ ...createFakePorts(), brainStore: new GitBrainStore({ path: brainPath }), skillSource: new FakeSkillSource() });
-    await again.skills.list();
-    await again.skills.deliver("assistant");
-
-    expect(await log()).toEqual(after);
-    expect(await brain.listFiles("skills")).toEqual(files);
-  });
-
-  it("splits before anything else reads or writes the library, once, when the first reads come at the same time", async () => {
-    const { foreman, log } = await oldBrain();
-
-    const [assistant, factoryRun, listed] = await Promise.all([foreman.skills.deliver("assistant"), foreman.skills.deliver({ audiences: ["pm"] }), foreman.skills.list()]);
-
-    expect(assistant.map((skill) => skill.name)).toEqual(["trip-planner"]);
-    expect(factoryRun.map((skill) => skill.name)).toEqual([]);
-    expect(listed.assistant.map((skill) => skill.name)).toEqual(["house-style", "trip-planner"]);
-    expect((await log()).filter((subject) => subject.startsWith("Split the Skill Library"))).toHaveLength(1);
-  });
-
-  it("moves a Skill that was called factory or assistant without mixing up its files", async () => {
-    const { api, brain } = await factory();
-    await brain.commit({
-      message: "Two Skills named like the new folders",
-      pages: [],
-      files: [
-        { path: "skills/factory.json", bytes: bytes(JSON.stringify(manifest("factory", { factory: ["pm"], assistant: false }))) },
-        { path: "skills/factory/SKILL.md", bytes: bytes(skillMd("factory")) },
-        { path: "skills/factory/assistant.json", bytes: bytes('{"a file": "of the Skill called factory"}') },
-        { path: "skills/assistant.json", bytes: bytes(JSON.stringify(manifest("assistant", { factory: [], assistant: true }))) },
-        { path: "skills/assistant/SKILL.md", bytes: bytes(skillMd("assistant")) },
-      ],
-    });
-
-    const listed = (await json(api.list())).body;
-
-    expect(listed.factory.map((skill: { name: string }) => skill.name)).toEqual(["factory"]);
-    expect(listed.assistant.map((skill: { name: string }) => skill.name)).toEqual(["assistant"]);
-    expect(await brain.listFiles("skills")).toEqual([
-      "skills/assistant/assistant.json",
-      "skills/assistant/assistant/SKILL.md",
-      "skills/factory/factory.json",
-      "skills/factory/factory/SKILL.md",
-      "skills/factory/factory/assistant.json",
-    ]);
-    expect(await read(brain, "skills/factory/factory/assistant.json")).toBe('{"a file": "of the Skill called factory"}');
   });
 });

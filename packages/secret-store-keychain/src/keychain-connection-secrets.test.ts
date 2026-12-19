@@ -18,12 +18,12 @@ describe("KeychainConnectionSecrets", () => {
     const secrets = new KeychainConnectionSecrets({ security: security.exec });
 
     await secrets.read("slack-bot");
-    await secrets.delete("google-assistant-refresh");
+    await secrets.delete("slack-owner-user-id");
 
     expect(connectionKeychainService("slack-bot")).toBe("software-factory:connection:slack-bot");
     expect(security.argv).toEqual([
       ["find-generic-password", "-s", "software-factory:connection:slack-bot", "-a", "software-factory", "-w"],
-      ["delete-generic-password", "-s", "software-factory:connection:google-assistant-refresh", "-a", "software-factory"],
+      ["delete-generic-password", "-s", "software-factory:connection:slack-owner-user-id", "-a", "software-factory"],
     ]);
   });
 

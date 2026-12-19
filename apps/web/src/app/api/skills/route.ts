@@ -5,12 +5,12 @@ export const dynamic = "force-dynamic";
 
 const api = skillsApi(() => getForeman().skills);
 
-/** Factory skills, Assistant skills and the Built-in skills (on Factory settings and Assistant settings). */
+/** Factory skills and the Built-in skills. */
 export async function GET(): Promise<Response> {
   return api.list();
 }
 
-/** Saves a reviewed Skill (`{library, link, commit}` or `{library, upload, hash}`) into its library, disabled: one Brain commit. */
+/** Saves a reviewed Skill (`{link, commit}` or `{upload, hash}`) into Factory skills, disabled and for nobody: one Brain commit. */
 export async function POST(request: Request): Promise<Response> {
   return api.add(request);
 }

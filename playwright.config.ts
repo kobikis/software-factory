@@ -40,9 +40,7 @@ if (!process.env.SF_E2E_LOCAL_REPOS_ROOT) {
   }
   process.env.SF_E2E_LOCAL_REPOS_ROOT = root;
 }
-// Likewise the Assistant's private data, never the owner's.
-const ASSISTANT_DATA_DIR = join(mkdtempSync(join(tmpdir(), "sf-e2e-assistant-")), "assistant");
-// And the factory's checkpoint: each e2e run starts from nothing.
+// Likewise the factory's checkpoint: each e2e run starts from nothing.
 // Set in the main process, so tests can read the factory's files (a Local repo's Tickets).
 process.env.SF_E2E_DATA_DIR ??= join(mkdtempSync(join(tmpdir(), "sf-e2e-state-")), "state");
 
@@ -65,34 +63,15 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"], storageState: process.env.SF_E2E_STORAGE_STATE },
       dependencies: ["owner-login"],
-      testIgnore: /assistant-restarts\.spec\.ts/,
-    },
-    // Tests that restart the Assistant's process run alone, after every other
-    // test: a restart fails the Tasks and heartbeats in flight, which would
-    // fail other tests' Assistant Tasks. CI runs them on a server of their own
-    // (SF_E2E_RESTARTS_ALONE=1, with --project=assistant-restarts), so there
-    // they wait only for the login.
-    {
-      name: "assistant-restarts",
-      testMatch: /assistant-restarts\.spec\.ts/,
-      use: { ...devices["Desktop Chrome"], storageState: process.env.SF_E2E_STORAGE_STATE },
-      dependencies: process.env.SF_E2E_RESTARTS_ALONE === "1" ? ["owner-login"] : ["chromium"],
-      // One at a time: each restart would fail the Tasks of the other's Assistant.
-      fullyParallel: false,
-      workers: 1,
     },
   ],
   // The UI runs a real Foreman wired to in-memory fakes, with the Slack Surface
-  // on a fake Slack, the Brain in a real git repo in a temp folder, and the
-  // canned Assistant in its own process.
+  // on a fake Slack and the Brain in a real git repo in a temp folder.
   webServer: {
     env: {
       FACTORY_FAKE_SLACK: "1",
-      // The Slack user every test's Slack payloads come from: only the owner may ask the Assistant or change the factory.
+      // The Slack user every test's Slack payloads come from: only the owner may use the factory from Slack.
       SLACK_OWNER_USER_ID: "UOWNER",
-      // Telegram's Bot API is a fake in the server's process: nothing a test does can reach Telegram.
-      FACTORY_FAKE_TELEGRAM: "1",
-      TELEGRAM_BOT_TOKEN: "",
       // Connection secrets in memory, never the owner's Keychain.
       FACTORY_CONNECTION_SECRETS: "memory",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
@@ -103,20 +82,13 @@ export default defineConfig({
       FACTORY_FAKE_MISSING_REPOS: "kobikis/missing-e2e-*",
       // End-to-end tests need Runs to start whatever the time of day.
       FACTORY_CODING_HOURS: "off",
-      // The Assistant runs in its own process, canned (the default): no model calls. The runtime isn't
-      // set here, so the Connections page can switch it; a token's Check asks a fake Claude.
-      ASSISTANT_DATA_DIR,
+      // A key's Check on Claude for the factory asks a fake Claude.
       FACTORY_DATA_DIR: process.env.SF_E2E_DATA_DIR,
       FACTORY_FAKE_CLAUDE_CHECK: "1",
       // Settings → Skills fetches from a made-up GitHub (apps/web/src/server/skill-source.ts): no test contacts GitHub.
       FACTORY_FAKE_SKILL_SOURCE: "1",
       // Settings → Agents asks a fake Docker, which isn't running: no test runs the docker CLI.
       FACTORY_FAKE_DOCKER: "unreachable",
-      // GitHub's made-up repo and notifications for the Assistant, and a heartbeat every 3 seconds. Mail and the
-      // calendar come only through MCP connections (spec #225): tests that need them run a factory of their own
-      // on the fake MCP server (e2e/fake-gmail.ts).
-      ASSISTANT_CONNECTORS: "demo",
-      FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0.05",
       // Many tests start Orders on the same repo at once; the open-Order limit has its own Foreman tests.
       FACTORY_MAX_OPEN_ORDERS_PER_REPO: "1000",
       // Likewise the Run limit: parallel tests share this Foreman, and with the default 3 one test's Tickets

@@ -51,7 +51,7 @@ const SET_IN_ENV = `The env file sets Slack's owner (${SLACK_OWNER_VARIABLE}), w
 
 /**
  * Slack's owner from the Slack card (README "Slack"): the one person the
- * Slack Surface takes Assistant requests and changes from. Typed as a member
+ * Slack Surface takes requests and changes from. Typed as a member
  * ID, or claimed: the card starts a claim and shows a one-time code, and
  * whoever DMs the bot `claim <code>` becomes the owner. Kept as a connection
  * secret beside Slack's tokens, handed to the running Surface at once through

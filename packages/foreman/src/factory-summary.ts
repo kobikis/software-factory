@@ -16,7 +16,7 @@ import { clockTime } from "./text.ts";
 export interface MonthCost {
   /** The month, in UTC as Cost months are, e.g. "December". */
   readonly month: string;
-  /** The factory's and the Assistant's estimated Cost this month, as the monthly ceiling counts it. */
+  /** The factory's estimated Cost this month, as the monthly ceiling counts it. */
   readonly costUsd: number;
   readonly ceilingUsd: number;
   /** How much of the ceiling the Cost uses, from 0 to 1. */
@@ -24,7 +24,7 @@ export interface MonthCost {
 }
 
 export function monthCost(costs: CostReport, settings: Settings, now: Date): MonthCost {
-  const costUsd = costs.month.factory.estimatedUsd + costs.month.assistant.estimatedUsd;
+  const costUsd = costs.month.factory.estimatedUsd;
   const ceilingUsd = settings.monthlyCeilingUsd;
   return {
     month: new Intl.DateTimeFormat("en-GB", { month: "long", timeZone: "UTC" }).format(now),

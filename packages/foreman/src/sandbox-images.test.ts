@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ForemanOptions, type InboxItem } from "./index.ts";
-import { CANNED_BUILD_LOG, CANNED_REPO_BUILD_LOG, createFakePorts, FAKE_BASE_IMAGE, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { CANNED_BUILD_LOG, CANNED_REPO_BUILD_LOG, createFakePorts, FAKE_BASE_IMAGE, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 import { BASE_IMAGE_BUILDING, BASE_IMAGE_FAILED, repoDockerfileOldForm, repoImageBuilding, repoImageFailed } from "./sandbox-images.ts";
 
 const REPO = "kobikis/example-app";
@@ -31,7 +31,7 @@ async function started(ports: FakePorts, options: ForemanOptions = {}) {
 
 /** Kills the factory and starts it again on the same fake world, its Runs still with the runner. */
 async function restart(ports: FakePorts, options: ForemanOptions = {}) {
-  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
   return started(restarted, options);
 }
 

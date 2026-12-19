@@ -413,16 +413,8 @@ describe("where an Order came from", () => {
     expect(orderOrigin(order(orderId))).toBe("Slack");
   });
 
-  it("is the Assistant for an Order the owner started from the Assistant's suggestion", async () => {
-    const { ports, foreman, order } = await factory();
-    const task = await foreman.execute({ type: "StartAssistantTask", text: "Anything urgent in my email?", from: "ui" });
-    if (!task.ok) throw new Error(task.error);
-    await ports.assistant.suggestOrder(task.taskId, "s1", { request: "Fix the CSV export", targetRepo: "kobikis/example-app", reason: "An email" });
-    const suggestion = foreman.inbox().find((item): item is Extract<InboxItem, { kind: "OrderSuggestion" }> => item.kind === "OrderSuggestion")!;
-
-    const orderId = await started(foreman.execute({ type: "ResolveInboxItem", itemId: suggestion.id, decision: "approve", from: "ui" }));
-
-    expect(orderOrigin(order(orderId))).toBe("Assistant");
+  it("is the Assistant for an Order saved from an Assistant suggestion, before the Assistant moved to kobikis/qbot", () => {
+    expect(orderOrigin(order({ startedFrom: "assistant" }))).toBe("Assistant");
   });
 });
 

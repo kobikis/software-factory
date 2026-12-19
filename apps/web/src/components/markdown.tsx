@@ -10,11 +10,11 @@ import { cn } from "@/lib/utils";
  */
 export type LinkRenderer = (href: string, content: ReactNode) => ReactNode | undefined;
 
-/** The only schemes a link in agent or Assistant text may have. */
+/** The only schemes a link in agent text may have. */
 const WEB_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:", "mailto:"]);
 
 /**
- * Links for text an agent or the Assistant wrote, which may carry what it read
+ * Links for text an agent wrote, which may carry what it read
  * in mail or on a web page (ADR-0004): only an absolute http, https or mailto
  * address becomes a link, opening in a new tab that can't reach back to this
  * one. Anything else (javascript:, data:, a relative path) stays plain words.
@@ -37,7 +37,7 @@ export const webLink: LinkRenderer = (href, content) => {
 /**
  * Markdown (GitHub flavour, a line break inside a paragraph kept as a break),
  * rendered with the design system's type: Brain pages, specs, and what agents
- * and the Assistant write. Raw HTML stays text, and images are shown as their
+ * write. Raw HTML stays text, and images are shown as their
  * alt text, so nothing remote ever loads. `compact` is for chat bubbles, log
  * lines and Inbox rows: the size of the text around it, headings no bigger
  * than the text, and tight spacing.

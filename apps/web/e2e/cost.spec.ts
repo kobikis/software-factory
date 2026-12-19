@@ -63,7 +63,8 @@ test("an Order's Cost rolls up by Role and updates live, and its cap pauses it u
   const totals = page.getByRole("table", { name: "Cost totals" });
   await expect(totals.getByTestId("cost-today-factory")).toHaveText(/^\$\d+\.\d\d$/);
   await expect(totals.getByTestId("cost-today-factory")).not.toHaveText("$0.00");
-  await expect(totals.getByRole("row", { name: /Assistant/ })).toBeVisible();
+  // The Assistant's own Cost moved with it to qbot.
+  await expect(totals.getByRole("row", { name: /Assistant/ })).toHaveCount(0);
 });
 
 test("Settings edits the caps, the Run limit and the model per Role", async ({ page }) => {

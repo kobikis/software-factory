@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Cost, type DiffCheckResult, type ForemanOptions } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog } from "./fakes/index.ts";
 
 // A send-back or Reviewer the Order cap held waits in memory; the Ticket's
 // latest Run is Finished and nothing has started since. After a restart the
@@ -43,7 +43,7 @@ async function building(options: { readonly criteria?: boolean; readonly roles?:
   const hold = () => ports.agentRunner.reportCost(ticket().runId!, usd(20));
   /** The factory restarts from its checkpoint; the runner keeps its Runs. */
   const restart = async () => {
-    foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() }, OPTIONS);
+    foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() }, OPTIONS);
     await foreman.ready();
   };
   const raiseCap = () => foreman.execute({ type: "SetOrderCap", orderId, capUsd: 100, from: "ui" });

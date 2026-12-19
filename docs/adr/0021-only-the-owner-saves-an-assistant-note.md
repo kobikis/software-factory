@@ -1,5 +1,7 @@
 # Only the owner saves an Assistant note, so a note counts as the owner's words
 
+Status: Superseded (2026-12-19): the Assistant moved to kobikis/qbot.
+
 An Assistant note is made only by the owner: on the Assistant page's Notes tab, or by a Slack or Telegram message that starts with `note`, which the factory saves without running the Assistant. The Assistant gets a tool to recall notes and nothing to write one. This lets a recalled note count as the owner's own words, so recalling one doesn't mark a Task external the way a recalled email does. A page fetched from a note's link is still external.
 
 ## Considered Options

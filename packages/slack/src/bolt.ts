@@ -10,15 +10,7 @@ import {
   REJECT_COMMENT,
   REJECT_MODAL,
   RESOLVE_CONFLICT_ACTION,
-  REWRITE_ACTION,
-  REWRITE_MODAL,
-  REWRITE_REQUEST,
-  REWRITE_TARGET_REPO,
 } from "./render.ts";
-import { REMEMBER_NO_ACTION, REMEMBER_YES_ACTION } from "./remember-proposals.ts";
-import { SKILL_OFFER_NO_ACTION, SKILL_OFFER_YES_ACTION } from "./skill-offers.ts";
-import { LIST_DELETE_NO_ACTION, LIST_DELETE_YES_ACTION, LIST_TICK_ACTION } from "./render-lists.ts";
-import { TODO_DONE_ACTION, TODO_NEXT_WEEK_ACTION, TODO_TOMORROW_ACTION } from "./render-todos.ts";
 import { webClientSlackApi } from "./slack-api.ts";
 import { createSlackSurface, type MessageEvent, type SlackSurface, type SlackSurfaceOptions } from "./slack-surface.ts";
 
@@ -32,7 +24,7 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
     await surface.onMessage(message as MessageEvent, context.botUserId);
   });
   app.action<BlockAction<ButtonAction>>(
-    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${REWRITE_ACTION}|${RESOLVE_CONFLICT_ACTION}|${TODO_DONE_ACTION}|${TODO_TOMORROW_ACTION}|${TODO_NEXT_WEEK_ACTION}|${REMEMBER_YES_ACTION}|${REMEMBER_NO_ACTION}|${SKILL_OFFER_YES_ACTION}|${SKILL_OFFER_NO_ACTION}|${LIST_TICK_ACTION}|${LIST_DELETE_YES_ACTION}|${LIST_DELETE_NO_ACTION})$`) },
+    { type: "block_actions", action_id: new RegExp(`^(${APPROVE_ACTION}|${REJECT_ACTION}|${ANSWER_ACTION}|${RESOLVE_CONFLICT_ACTION})$`) },
     async ({ ack, action, body }) => {
       // Slack wants an ack within 3 s; the Foreman's answer arrives as an event.
       await ack();
@@ -63,15 +55,6 @@ export function attachSlackSurface(app: App, surface: SlackSurface): void {
       userId: body.user?.id,
       privateMetadata: view.private_metadata,
       answer: view.state.values[ANSWER_INPUT]?.[ANSWER_INPUT]?.value ?? "",
-    });
-  });
-  app.view(REWRITE_MODAL, async ({ ack, view, body }) => {
-    await ack();
-    await surface.onRewriteSubmitted({
-      userId: body.user?.id,
-      privateMetadata: view.private_metadata,
-      request: view.state.values[REWRITE_REQUEST]?.[REWRITE_REQUEST]?.value ?? "",
-      targetRepo: view.state.values[REWRITE_TARGET_REPO]?.[REWRITE_TARGET_REPO]?.value ?? "",
     });
   });
 }

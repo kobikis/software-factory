@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, DEFAULT_RECONCILE_EVERY_MS, type InboxItem } from "./index.ts";
-import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, ScriptedAssistant } from "./fakes/index.ts";
+import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker } from "./fakes/index.ts";
 
 const API = "kobikis/turncall-builder-api";
 const WEB = "kobikis/turncall-builder-web";
@@ -85,7 +85,7 @@ async function multiRepoOrder(tickets: unknown = EXPORT_TICKETS, targetRepos: re
   async function restart() {
     ports.agentRunner.restart();
     const clock = new FakeClock(ports.clock.now());
-    const restarted = createForeman({ ...ports, clock, assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog(), trackerFor });
+    const restarted = createForeman({ ...ports, clock, eventLog: new InMemoryEventLog(), trackerFor });
     await restarted.ready();
     return { foreman: restarted, clock };
   }

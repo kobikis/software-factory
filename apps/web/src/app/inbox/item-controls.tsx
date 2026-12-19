@@ -19,14 +19,13 @@ import {
 } from "@software-factory/foreman/client";
 import { useId, useImperativeHandle, useRef, useState, type FormEvent, type Ref } from "react";
 import { SendKeysHint } from "@/components/send-keys-hint";
-import { TargetRepoFields } from "@/components/target-repo-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { submitOnEnter } from "@/lib/field-submit";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
-import { parseCostCap, typedTargetRepos } from "@/lib/new-order";
+import { parseCostCap } from "@/lib/new-order";
 import { cn } from "@/lib/utils";
 import { sendCommand } from "../send-command";
 import { LessonTagsFields } from "./lesson-tags-fields";
@@ -151,9 +150,9 @@ type DecisionItem = InboxItem & { readonly kind: DecisionItemKind };
 /**
  * Approve, or reject: reject opens a comment box first where the comment is
  * used (a merge Gate's also asks where the Order goes), or a confirmation
- * where it isn't. A readies the approve-type button before taking it. An
- * Order suggestion's request and Target Repo are fields the owner can rewrite
- * before starting it, and a Brain lesson's audience and areas before approving it.
+ * where it isn't. A readies the approve-type button before taking it. A
+ * Brain lesson's audience and areas are fields the owner can change before
+ * approving it.
  */
 function Decision({
   item,
@@ -167,9 +166,6 @@ function Decision({
   ref?: Ref<ItemControlsHandle> | undefined;
 }) {
   const labels = decisionLabels(item);
-  const suggestion = item.kind === "OrderSuggestion" ? item.suggestion : undefined;
-  const [request, setRequest] = useState(suggestion?.request ?? "");
-  const [targetRepos, setTargetRepos] = useState<string[]>(() => [...(suggestion?.targetRepos ?? [suggestion?.targetRepo ?? ""])]);
   const brainLesson = item.kind === "BrainChange" && isAimedLesson(item.proposal) ? item.proposal : undefined;
   const [tags, setTags] = useState<LessonTags>(lessonTags(brainLesson ?? {}));
   const specGate = item.kind === "SpecGate";
@@ -182,7 +178,6 @@ function Decision({
   const fields = useRef<HTMLFormElement>(null);
   const approveButton = useRef<HTMLButtonElement>(null);
   const hint = useId();
-  const requestHint = useId();
   const capHint = useId();
   const { sending, error, send } = useSend(() => onResolved(item.id));
 
@@ -196,7 +191,6 @@ function Decision({
       type: "ResolveInboxItem",
       itemId: item.id,
       decision: "approve",
-      ...(suggestion && { request, ...typedTargetRepos(targetRepos) }),
       ...(brainLesson && { audience: tags.audience, areas: tags.areas }),
       ...(cap.capUsd !== undefined && { capUsd: cap.capUsd }),
       from: "ui",
@@ -228,32 +222,6 @@ function Decision({
 
   return (
     <div className="flex flex-col gap-3">
-      {suggestion && (
-        <form
-          ref={fields}
-          aria-label="The suggested Order"
-          className="flex flex-col gap-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            approve();
-          }}
-        >
-          <Label>
-            Request
-            <Textarea
-              value={request}
-              onChange={(event) => setRequest(event.target.value)}
-              onKeyDown={submitOnEnter}
-              rows={3}
-              required
-              aria-describedby={requestHint}
-              className="resize-y"
-            />
-          </Label>
-          <SendKeysHint id={requestHint} className="-mt-1.5" />
-          <TargetRepoFields repos={targetRepos} onChange={setTargetRepos} required />
-        </form>
-      )}
       {brainLesson && <LessonTagsFields tags={tags} onChange={setTags} />}
       {specGate && (
         <form

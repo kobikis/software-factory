@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ForemanEvent } from "../events.ts";
+import { isForemanEventType, type ForemanEvent } from "../events.ts";
 import { eventRecord, type EventLog, type EventRecord } from "../ports/event-log.ts";
 
 /**
@@ -9,7 +9,9 @@ import { eventRecord, type EventLog, type EventRecord } from "../ports/event-log
  * (`events.sqlite` in FACTORY_DATA_DIR) through Node's built-in `node:sqlite`.
  * Rows are slim, so the file grows with what happened, not with the size of
  * each Order. The file and its folder are the owner's alone. Nothing reads it
- * to recover: it is history.
+ * to recover: it is history. Rows of event types the factory no longer has
+ * (the Assistant's, from before it moved to kobikis/qbot) stay in the file,
+ * and `read` passes them by.
  */
 export class SqliteEventLog implements EventLog {
   readonly #db: DatabaseSync;
@@ -41,14 +43,15 @@ export class SqliteEventLog implements EventLog {
   }
 
   async read(): Promise<readonly EventRecord[]> {
-    const rows = this.#db.prepare("SELECT at, type, order_id, run_id, ticket_id, payload FROM events ORDER BY id").all() as {
+    const all = this.#db.prepare("SELECT at, type, order_id, run_id, ticket_id, payload FROM events ORDER BY id").all() as {
       at: string;
-      type: EventRecord["type"];
+      type: string;
       order_id: string | null;
       run_id: string | null;
       ticket_id: string | null;
       payload: string;
     }[];
+    const rows = all.filter((row): row is (typeof all)[number] & { type: EventRecord["type"] } => isForemanEventType(row.type));
     return rows.map((row) => ({
       at: row.at,
       type: row.type,

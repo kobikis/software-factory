@@ -1,24 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { createAssistantActivity } from "./assistant-activity.ts";
-import { watchAssistantGitHub } from "./assistant-connectors.ts";
-import { createAssistantHeartbeat, createAssistantNotices, type AssistantHeartbeatSchedule, type AssistantNotice } from "./assistant-heartbeat.ts";
-import { createAssistantTasks, type AssistantTaskView, type TaskSkillsRead } from "./assistant-tasks.ts";
-import { createSchedules, type ScheduleView } from "./schedules.ts";
-import { createTodos, type TodoView } from "./todos.ts";
-import { createAssistantLists, type AssistantLists } from "./assistant-lists.ts";
-import { createAssistantSkillProposals } from "./assistant-skill-proposals.ts";
-import { createWatches, type WatchView } from "./watches.ts";
-import { createAssistantMemoryReview, isAssistantMemoryCommand } from "./assistant-memory.ts";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
-import { createMcpConnections, isMcpConnectionCommand, type McpConnectionView, type McpSignInFinish, type McpSignInStart } from "./mcp-connections.ts";
-import { assistantRunsOnLocalModel } from "./mcp-connection-words.ts";
 import { createFinishChecks } from "./finish-checks.ts";
 import type {
   AbandonOrder,
   Answer,
   AnswerQuestion,
-  ClearAssistantActivity,
   RebuildSandboxImage,
   CommandResult,
   DeleteOrder,
@@ -26,26 +13,13 @@ import type {
   LinkSlackThread,
   ResolveConflict,
   ResolveInboxItem,
-  SaveAsSkill,
-  DecideSkillOffer,
   SetOrderCap,
-  StartAssistantTask,
-  DecideRememberProposal,
-  CreateSchedule,
-  ScheduleFromChat,
-  ChangeSchedule,
-  EditSchedule,
-  DeleteTrackedSeries,
-  WatchFromChat,
-  ChangeWatch,
-  AddTodo,
-  ChangeTodo,
   StartOrder,
   UpdateSettings,
   Drain,
   CancelDrain,
 } from "./commands.ts";
-import { createDrain, DRAIN_TASK_REFUSAL, type DrainView } from "./drain.ts";
+import { createDrain, type DrainView } from "./drain.ts";
 import { createOrderBlockedNotices } from "./order-blocked.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
@@ -91,7 +65,6 @@ import { companionsSection } from "./run-recipe-companions.ts";
 import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
-import { orderStatusAnswer } from "./order-status.ts";
 import { createPauses } from "./pauses.ts";
 import { orderTracker, ticketName } from "./ticket-ids.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
@@ -115,13 +88,6 @@ import {
   type TicketView,
 } from "./orders.ts";
 import type {
-  AssistantAccessEntry,
-  AssistantGitHubState,
-  AssistantMemoryPage,
-  AssistantNoteAnswer,
-  AssistantNoteRequest,
-  AssistantFactRequest,
-  AssistantFactsAnswer,
   CommitSummary,
   ForemanPorts,
   PlanLimit,
@@ -175,7 +141,6 @@ import { openRepos, repoMerged } from "./repo-gates.ts";
 import { createVerifying } from "./verifying.ts";
 import { createChangelog } from "./changelog.ts";
 import { createSupervision, type Hidden, type SupervisorOptions } from "./supervisor.ts";
-import { telegramRefusal } from "./telegram-scope.ts";
 import { errorText } from "./text.ts";
 import { createUnknownSenders, type UnknownSender, type UnknownSenderReport } from "./unknown-senders.ts";
 import { createSkillLibrary, type DeliveredSkill, type SkillLibrary } from "./skill-library.ts";
@@ -189,7 +154,7 @@ function isSlackThread(value: unknown): value is SlackThread {
 }
 
 function isSurface(value: unknown): value is Surface {
-  return value === "slack" || value === "ui" || value === "telegram";
+  return value === "slack" || value === "ui";
 }
 
 
@@ -401,68 +366,11 @@ export interface Foreman {
    * as the next Implementer pass would get them. It changes nothing.
    */
   diffCheckSettings(): Promise<readonly TargetRepoDiffCheckSettings[]>;
-  /** The owner's Assistant Tasks, oldest first, with their answers. */
-  assistantTasks(): readonly AssistantTaskView[];
-  /** The Assistant's latest digests, urgent news and one-off notices, oldest first. */
-  assistantNotices(): readonly AssistantNotice[];
-  /** Tells the owner something once, on every Surface, as an Assistant notice (kind `Notice`): the factory's own words, never a secret. */
-  postAssistantNotice(text: string): Promise<void>;
-  /** The owner's scheduled Assistant Tasks, in the order they were made, each with its next run and last result. */
-  schedules(): readonly ScheduleView[];
-  /** The owner's to-dos, in the order they were added: open ones (snoozed or not) and those done in the last 7 days. */
-  todos(): readonly TodoView[];
-  /** Today in the owner's time zone, as `YYYY-MM-DD`: which to-dos are snoozed or overdue. */
-  todayForTodos(): string;
-  /** The owner's watches (spec #262), in the order they were made, each with its last firing and error. */
-  watches(): readonly WatchView[];
-  /** Whether the Assistant reads the owner's GitHub and its notifications, as it said; undefined until it has. */
-  assistantGitHub(): AssistantGitHubState | undefined;
   /**
-   * What the Assistant read (README "What the Assistant read"): its access
-   * log, newest first, asked of the Assistant each time and never kept by the
-   * factory. Each entry is a lookup's shape, never what it read.
-   */
-  assistantActivity(): Promise<readonly AssistantAccessEntry[]>;
-  /**
-   * Asks the Assistant again whether it reads the owner's GitHub and its
-   * notifications (after the server restarts it with new connections), tells
-   * the Surfaces if that changed, and resolves with what is known.
-   */
-  refreshAssistantGitHub(): Promise<AssistantGitHubState | undefined>;
-  /**
-   * The page of the Assistant's memory the owner is viewing, newest first:
-   * the newest `limit` entries (20 by default, at most 100), holding every
-   * word of `search` if given. Read from the Assistant each time and kept
-   * nowhere in the factory. Rejects when the Assistant can't answer.
-   */
-  assistantMemory(query: { readonly search?: string; readonly limit?: number }): Promise<AssistantMemoryPage>;
-  /** One of the owner's note actions (ADR-0021), done by the Assistant in its zone and kept nowhere in the factory. Rejects with the zone's reason. */
-  assistantNotes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>>;
-  /** One of the owner's fact actions (spec #266, #260), done by the Assistant in its zone; resolves with every fact, in order, and keeps none. Rejects with the zone's reason. */
-  assistantFacts(request: AssistantFactRequest): Promise<AssistantFactsAnswer>;
-  /**
-   * Each connection (Slack, GitHub for the Assistant, the Assistant's model)
-   * and its state, as the server last reported it with setConnectionState.
+   * Each connection (Claude for the factory, Slack) and its state, as the server last reported it with setConnectionState.
    * Held in memory only: the server works it out again at each start.
    */
   connections(): readonly ConnectionView[];
-  /**
-   * The owner's MCP connections (ADR-0017), in the order they were added:
-   * each one's status, switch and tools as the Assistant gateway last listed
-   * them, with each tool's Off / Ask / On switch. Kept in the Checkpoint as
-   * Assistant Settings; changed only by the UI's MCP connection commands.
-   */
-  mcpConnections(): readonly McpConnectionView[];
-  /**
-   * Starts an OAuth MCP connection's Connect (ADR-0017): reads where to sign
-   * in, registers a client if need be, and keeps an attempt for the
-   * callback. Only the server calls it, as it sets the attempt's id in the
-   * owner's browser: no Surface can, and no command does it. `redirectUri`
-   * is the factory's callback as the owner's browser reaches it.
-   */
-  startMcpSignIn(input: { readonly name: string; readonly redirectUri: string }): Promise<McpSignInStart>;
-  /** The authorization server's callback for an attempt: keeps the refresh token, or says why not on the card. Server only. */
-  finishMcpSignIn(input: { readonly attemptId: string | undefined; readonly query: URLSearchParams }): Promise<McpSignInFinish>;
   /**
    * Records a connection's state as the server's connectors found it, and
    * tells the Surfaces why (ConnectionChanged). Only the server calls it:
@@ -483,12 +391,10 @@ export interface Foreman {
   reportUnknownSender(sender: UnknownSender): Promise<UnknownSenderReport>;
   /**
    * The Skill Library in the Brain: what the owner has added, who each Skill
-   * is for and whether it is enabled, and which Skills reach a Run or the
-   * Assistant. Only the owner's Surfaces change it; no agent ever does.
+   * is for and whether it is enabled, and which Skills reach a Run. Only
+   * the owner's Surfaces change it; no agent ever does.
    */
   readonly skills: SkillLibrary;
-  /** The owner's Assistant lists (spec #273): notes with items, kept in the Assistant's zone, changed one at a time. */
-  readonly assistantLists: AssistantLists;
   /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
@@ -497,8 +403,8 @@ export interface Foreman {
 }
 
 /**
- * The Foreman as a chat Surface (Slack, Telegram) gets it: the Skill Library
- * list-only, since only the owner changes it, on Factory settings and Assistant settings. The types
+ * The Foreman as a chat Surface (Slack) gets it: the Skill Library
+ * list-only, since only the owner changes it, on Factory settings. The types
  * keep a Surface from adding, removing or switching a Skill.
  */
 export type SurfaceForeman = Omit<Foreman, "skills"> & { readonly skills: Pick<SkillLibrary, "list"> };
@@ -512,11 +418,9 @@ export interface ForemanOptions {
   readonly settings?: SettingsChange;
   /** How many times a Ticket's Reviewers may send its work back to the Implementer before the Ticket fails. Defaults to 3. */
   readonly maxReviewRounds?: number;
-  /** When the Assistant checks the owner's connectors and sends the weekday digest. No heartbeat when not given. */
-  readonly assistantHeartbeat?: AssistantHeartbeatSchedule;
   /** How often the Supervisor assesses a working Run, and its observation limits. Whether it does is in Settings. */
   readonly supervisor?: SupervisorOptions;
-  /** The owner's IANA time zone, which schedules' times are in. Defaults to UTC; the server passes the host's (TZ). */
+  /** The owner's IANA time zone. Defaults to UTC; the server passes the host's (TZ). */
   readonly timeZone?: string;
   /**
    * Owner Settings saved in another checkpoint (the server keeps canned and
@@ -593,22 +497,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     emit: (event) => emit(event),
   });
 
-  /** Restart when idle: no new Run or Assistant Task starts, and the factory exits once nothing is at work. */
+  /** Restart when idle: no new Run starts, and the factory exits once nothing is at work. */
   const drain = createDrain({
     now: () => now(),
     emit: (event) => emit(event),
     inFlight: () => ({
       runs: [...orders.values()].reduce((count, order) => count + order.runs.filter((run) => run.status === "Running").length, 0),
-      assistantTasks: assistantTasks.tasks().filter((task) => task.status === "Working").length,
       localTests: mergeGate.imagesInUse().length,
       imageBuilds: sandboxImages.buildsInFlight(),
-      assistantActions: assistantTasks.carryingOut(),
     }),
     ...(options.exitForRestart !== undefined && { exitForRestart: options.exitForRestart }),
-    resume: async () => {
-      schedules.resume();
-      await budget.releaseHeld();
-    },
+    resume: () => budget.releaseHeld(),
   });
 
   const budget = createBudget(
@@ -635,19 +534,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   );
   /** What each connection's state is. Never checkpointed: the server reports it at each start. */
   const connections = createConnections(context);
-  /** The owner's MCP connections: Assistant Settings, checkpointed, handed to the Assistant gateway on every change. */
-  const mcpConnections = createMcpConnections({
-    assistant: ports.assistant,
-    hostResolver: ports.hostResolver,
-    secrets: ports.connectionSecrets,
-    now: () => now(),
-    serially,
-    emit: (event) => emit(event),
-    localModel: () => assistantRunsOnLocalModel(connections.all()),
-    oauthHttp: ports.oauthHttp,
-    // Called inside the Foreman's queue, as the owner turns a connection off, removes it or sets a tool Off.
-    withdrawProposals: (connection, tool, reason) => assistantTasks.withdrawMcp(connection, tool, reason),
-  });
   /** Someone other than the owner tried a chat Surface: at most one Inbox item per sender per day. */
   const unknownSenders = createUnknownSenders({
     now: () => now(),
@@ -725,11 +611,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       mergeGate: mergeGate.snapshot(),
       retro: retro.snapshot(),
       onboarding: onboarding.snapshot(),
-      assistant: assistantTasks.snapshot(),
-      assistantNotices: assistantNotices.all(),
-      schedules: schedules.snapshot(),
-      todos: todos.snapshot(),
-      watches: watches.snapshot(),
       // Only a Ticket still being worked can have a step to take again.
       passSummaries: [...passSummaries].filter(([ticketKey]) => {
         // `<order id>#<ticket id>`; a Ticket of another repo's id has a # of its own.
@@ -738,7 +619,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return state === "Running" || state === "InReview";
       }),
       deletedOrders: orderDeletion.snapshot(),
-      mcpConnections: mcpConnections.snapshot(),
       sandboxImages: sandboxImages.snapshot(),
       orderBlocked: orderBlocked.snapshot(),
     };
@@ -1000,35 +880,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const skills = createSkillLibrary({ brain: ports.brainStore, source: ports.skillSource, now: () => ports.clock.now() });
-  /** The owner's lists (spec #273): from `list …` in chat, the Notes tab and Assistant answers. */
-  const assistantLists = createAssistantLists((request) => ports.assistant.notes(request));
-
-  /** The owner's to-dos (spec #263): from `todo …`, the To-dos tab and Assistant answers. */
-  const todos = createTodos({ now, emit, timeZone: options.timeZone ?? "UTC" });
-  const assistantTasks = createAssistantTasks({
-    assistant: ports.assistant,
-    // A scheduled run's tracked values, kept on its schedule (spec #261).
-    takeTracked: (task, answer) => schedules.track(task, answer),
-    takeTodos: (task, answer) => todos.fromAnswer(task, answer),
-    // Items for the owner's lists, a changed value proposed (spec #273).
-    takeLists: (answer) => assistantLists.fromAnswer(answer),
-    setListValue: async (list, key, value) => void (await assistantLists.setValue(list, key, value)),
-    takeSkill: (task, answer, skillsUsed) => skillProposals.onAnswer(task, answer, skillsUsed),
-    skills: () => skills.deliver("assistant"),
-    mcpTools: () => mcpConnections.taskTools(),
-    now,
-    emit,
-    serially,
-    onCost: (task, before) => budget.onAssistantCost(task, before),
-    openInboxItem: openInboxItemReturning,
-    closeInboxItem,
-    inbox: () => [...inbox.values()],
-    // Called inside the Foreman's queue, while it resolves the owner's decision.
-    startOrder: (command) => startOrder(command, "assistant"),
-    // A queued message doesn't start while the factory drains: no new Task does.
-    refusesNewTasks: () => (drain.draining() ? DRAIN_TASK_REFUSAL : undefined),
-  });
-
   /**
    * The Order's Target Repo `targetRepo`'s tracker, where the issues of that
    * repo's Tickets live, as the Order names them (ticket-ids.ts: `owner/name#n`
@@ -1040,61 +891,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   const trackerOf = (order: { readonly targetRepo: string }): Tracker => repoTracker(order, order.targetRepo);
   /** Where the Order's Ticket `ticketId` lives: its own Target Repo's tracker (`ticketRepo`). */
   const ticketTracker = (order: OrderView, ticketId: string): Tracker => repoTracker(order, ticketRepo(order, ticketId));
-
-  const schedules = createSchedules({
-    ...context,
-    clock: ports.clock,
-    assistant: ports.assistant,
-    timeZone: options.timeZone ?? "UTC",
-    // Called inside the Foreman's queue; the scheduled text is never read as a command.
-    startTask: (request) => assistantTasks.startScheduled(request),
-    // While the factory drains, a run that falls due waits: it runs after the restart (late, if it is by then), or when the drain is cancelled.
-    mayStart: () => !drain.draining(),
-  });
-
-  /** Proposed Assistant skills (spec #264): `save as skill`, a schedule's suggestion, and the Inbox item that adds one. */
-  const skillProposals = createAssistantSkillProposals({
-    openInboxItem: openInboxItemReturning,
-    closeInboxItem,
-    skills,
-    task: (taskId) => assistantTasks.task(taskId),
-    tasks: () => assistantTasks.tasks(),
-    changeTask: (task) => assistantTasks.changeTask(task),
-    startSkillDraft: (fields, draft) => assistantTasks.startSkillDraft(fields, draft),
-    schedule: (scheduleId) => schedules.all().find((schedule) => schedule.id === scheduleId),
-    switchSchedule: (scheduleId, text) => schedules.switchText(scheduleId, text),
-    refusesTasks: () => (drain.draining() ? DRAIN_TASK_REFUSAL : undefined),
-  });
-
-  const assistantNotices = createAssistantNotices({ now, emit });
-  const watches = createWatches({
-    ...context,
-    timeZone: options.timeZone ?? "UTC",
-    // Called inside the Foreman's queue; the Task's text is the owner's instruction and the item's id, never read as a command.
-    startTask: (request) => assistantTasks.startWatched(request),
-    // While the factory drains, an ask watch's new items wait for its first check after the restart.
-    mayStartTasks: () => !drain.draining(),
-    notify: (text) => assistantNotices.post("Watch", text),
-  });
-  const assistantHeartbeat =
-    options.assistantHeartbeat && createAssistantHeartbeat(
-      { assistant: ports.assistant, post: assistantNotices.post, clock: ports.clock, now, emit, serially, checkMcpConnections: () => recovered.then(() => mcpConnections.checkAll()), digestOn: () => budget.settings().morningDigest, digestTodos: () => todos.digestSection(), watchChecks: () => watches.checks(), watched: (findings) => watches.checked(findings) },
-      options.assistantHeartbeat,
-    );
-  assistantHeartbeat?.start();
-  // The Assistant's order_status (spec #175): read-only, from the Orders and the Inbox as they are now.
-  ports.assistant.onOrderStatusAsked((orderId) =>
-    orderStatusAnswer(
-      [...orders.values()],
-      [...inbox.values()],
-      ports.clock.now(),
-      orderId,
-      newRunsStatus({ settings: budget.settings(), orders: [...orders.values()], costs: budget.report(), now: ports.clock.now(), drain: drain.view() }),
-    ),
-  );
-  const assistantGitHub = watchAssistantGitHub({ assistant: ports.assistant, now, emit });
-  const assistantMemory = createAssistantMemoryReview({ assistant: ports.assistant, now, emit, serially, forgotten: (entryId) => assistantTasks.forgotten(entryId) });
-  const assistantActivity = createAssistantActivity({ assistant: ports.assistant, now, emit });
 
   const finishChecks = createFinishChecks({ ...context, ports, ticketTracker });
 
@@ -2349,12 +2145,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     mergeGate.restore(checkpoint.mergeGate);
     retro.restore(checkpoint.retro);
     onboarding.restore(checkpoint.onboarding);
-    assistantNotices.restore(checkpoint.assistantNotices);
-    await assistantTasks.restore(checkpoint.assistant);
-    schedules.restore(checkpoint.schedules);
-    todos.restore(checkpoint.todos);
-    watches.restore(checkpoint.watches);
-    await mcpConnections.restore(checkpoint.mcpConnections);
     for (const [ticketKey, pass] of checkpoint.passSummaries ?? []) passSummaries.set(ticketKey, pass);
     orderDeletion.restore(checkpoint.deletedOrders);
     sandboxImages.restore(checkpoint.sandboxImages);
@@ -2909,9 +2699,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     VerifyingEscalation: (item, command) => holdout.resolveEscalation(item, command),
     VerifierFailed: (item, command) => holdout.resolveVerifierFailed(item, command),
     MergeGate: (item, command) => mergeGate.resolve(item, command),
-    AssistantAction: (item, command) => assistantTasks.resolve(item, command),
-    OrderSuggestion: (item, command) => assistantTasks.resolve(item, command),
-    AssistantSkill: (item, command) => skillProposals.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     PostMergeChecks: (item, command) => mergeGate.resolvePostMergeChecks(item, command),
@@ -2919,8 +2706,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     SandboxBuildFailed: (item, command) => sandboxImages.resolve(item, command),
     SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),
     RunFailed: (item, command) => resolveRunFailed(item, command),
-    Schedule: (item, command) => schedules.resolve(item, command),
-    Watch: (item, command) => watches.resolve(item, command),
     UnknownSender: (item, command) => unknownSenders.resolve(item, command),
     // A Brain change's rejection may come without a comment.
     BrainChange: (item, command) => resolveBrainChange(item, command),
@@ -3148,7 +2933,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (typeof command !== "object" || command === null) return false;
     const { type, decision, itemId, from } = command as Partial<ResolveInboxItem>;
     if (type !== "ResolveInboxItem" || decision !== "approve" || !isSurface(from) || typeof itemId !== "string") return false;
-    return inbox.get(itemId)?.kind === "ClaudeAccount" && telegramRefusal(command as ResolveInboxItem, (id) => inbox.get(id)) === undefined;
+    return inbox.get(itemId)?.kind === "ClaudeAccount";
   }
 
   /**
@@ -3187,14 +2972,6 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   // Commands may arrive as untyped JSON from a Surface, so nothing about
   // their shape is trusted here.
   function execute<C extends ForemanCommand>(command: C): Promise<CommandResult<C>> {
-    // The Assistant may take a moment to answer: its memory isn't asked from inside the queue.
-    if (isAssistantMemoryCommand(command)) return recovered.then(() => assistantMemory.change(command)) as Promise<CommandResult<C>>;
-    // Remember saves a fact in the Assistant's zone, which may take a moment: outside the queue too.
-    if (isDecideRememberProposal(command)) return recovered.then(() => assistantTasks.decideRemember(command)) as Promise<CommandResult<C>>;
-    // An MCP connection's URL is looked up and its tools listed by the gateway outside the queue: a slow server holds up nothing else.
-    if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
-    // An Assistant Task's Skills are read from the Brain before it joins the queue, so reading them holds up nothing else.
-    if (isStartAssistantTask(command)) return assistantTasks.readSkills().then((skills) => queued(skills)) as Promise<CommandResult<C>>;
     // Until recovery restored the Inbox, a Resume on a Claude account item can't be told from another decision.
     if (!hasRecovered && isApproval(command)) return recovered.then(() => execute(command));
     // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
@@ -3204,10 +2981,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     }
     return queued() as Promise<CommandResult<C>>;
 
-    function queued(skills?: TaskSkillsRead): Promise<CommandResult> {
+    function queued(): Promise<CommandResult> {
       return serially(async (): Promise<CommandResult> => {
-        const notForTelegram = telegramRefusal(command, (itemId) => inbox.get(itemId));
-        if (notForTelegram !== undefined) return { ok: false, error: notForTelegram };
         switch (typeof command === "object" && command !== null ? command.type : undefined) {
           case "StartOrder":
             return startOrder(command as StartOrder);
@@ -3237,42 +3012,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
               if (result.ok) await repoQueue.releaseAll();
               return result;
             });
-          case "StartAssistantTask":
-            if (drain.draining()) return { ok: false, error: DRAIN_TASK_REFUSAL };
-            return assistantTasks.start(command as StartAssistantTask, skills);
           case "Drain":
             return drain.start(command as Drain);
           case "CancelDrain":
             return drain.cancel(command as CancelDrain);
-          case "CreateSchedule":
-            return schedules.create(command as CreateSchedule);
-          case "ScheduleFromChat":
-            return schedules.fromChat(command as ScheduleFromChat);
-          case "ChangeSchedule":
-            return schedules.change(command as ChangeSchedule);
-          case "EditSchedule":
-            return schedules.edit(command as EditSchedule);
-          case "DeleteTrackedSeries":
-            return schedules.deleteTracked(command as DeleteTrackedSeries);
-          case "SaveAsSkill":
-            return skillProposals.saveAsSkill(command as SaveAsSkill);
-          case "DecideSkillOffer":
-            return skillProposals.decideOffer(command as DecideSkillOffer);
-          case "WatchFromChat":
-            return watches.fromChat(command as WatchFromChat);
-          case "ChangeWatch":
-            return watches.change(command as ChangeWatch);
-          case "AddTodo":
-            if (!isSurface((command as AddTodo).from)) return { ok: false, error: "A to-do must say which Surface it came from." };
-            return todos.add(command as AddTodo);
-          case "ChangeTodo":
-            if (!isSurface((command as ChangeTodo).from)) return { ok: false, error: "A to-do's change must say which Surface it came from." };
-            return todos.change(command as ChangeTodo);
-          case "ClearAssistantActivity":
-            if (!isSurface((command as ClearAssistantActivity).from)) {
-              return { ok: false, error: "Clearing the Assistant's activity must say which Surface it came from." };
-            }
-            return assistantActivity.clear(command as ClearAssistantActivity);
           case "RebuildSandboxImage": {
             const rebuild = command as RebuildSandboxImage;
             if (!isSurface(rebuild.from)) return { ok: false, error: "A Rebuild must say which Surface it came from." };
@@ -3331,38 +3074,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     diffCheckSettings() {
       return targetReposDiffCheckSettings(ports.repoHost, [...orders.values()]);
     },
-    assistantTasks() {
-      return assistantTasks.tasks();
-    },
-    assistantNotices() {
-      return assistantNotices.all();
-    },
-    postAssistantNotice(text) {
-      return serially(() => assistantNotices.post("Notice", text));
-    },
-    schedules() {
-      return schedules.all();
-    },
-    todos() {
-      return todos.all();
-    },
-    todayForTodos() {
-      return todos.today();
-    },
-    watches() {
-      return watches.all();
-    },
     connections() {
       return connections.all();
-    },
-    mcpConnections() {
-      return mcpConnections.all();
-    },
-    startMcpSignIn(input) {
-      return recovered.then(() => mcpConnections.startSignIn(input));
-    },
-    finishMcpSignIn(input) {
-      return recovered.then(() => mcpConnections.finishSignIn(input));
     },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));
@@ -3370,36 +3083,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     reportUnknownSender(sender) {
       return serially(() => unknownSenders.report(sender));
     },
-    assistantGitHub() {
-      return assistantGitHub.current();
-    },
-    refreshAssistantGitHub() {
-      return assistantGitHub.refresh();
-    },
-    assistantMemory(query) {
-      return assistantMemory.page(query);
-    },
-    assistantNotes(request) {
-      return ports.assistant.notes(request);
-    },
-    assistantFacts(request) {
-      return ports.assistant.facts(request);
-    },
-    assistantActivity() {
-      return assistantActivity.entries();
-    },
     skills,
-    assistantLists,
     ready() {
       return recovered;
     },
   };
-}
-
-function isDecideRememberProposal(command: unknown): command is DecideRememberProposal {
-  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "DecideRememberProposal";
-}
-
-function isStartAssistantTask(command: unknown): command is StartAssistantTask {
-  return typeof command === "object" && command !== null && (command as { type?: unknown }).type === "StartAssistantTask";
 }

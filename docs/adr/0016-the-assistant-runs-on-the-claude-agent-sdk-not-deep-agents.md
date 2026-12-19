@@ -1,5 +1,7 @@
 # The Assistant runs on the Claude Agent SDK, not LangChain Deep Agents
 
+Status: Superseded (2026-12-19): the Assistant moved to kobikis/qbot.
+
 The Assistant's Claude runtime is the Claude Agent SDK, which runs Claude Code as a child process. It sits behind the `AssistantRuntime` interface, next to the hand-written Ollama runtime (ADR-0013). We considered moving it to LangChain's Deep Agents (the `deepagents` npm package, built on LangGraph) and kept the SDK. The main reason is the shape of the trust zone. ADR-0004 gives the Assistant no shell, no files and no sub-agents. The SDK lets us start from nothing and allow tools one at a time. Deep Agents starts with those capabilities built in, and we would have to hide them.
 
 ## Considered Options

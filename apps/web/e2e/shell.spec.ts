@@ -20,8 +20,6 @@ function connection(page: Page) {
 
 const PLACES = [
   { link: "Inbox", path: "/inbox", heading: "Inbox" },
-  { link: "Assistant", path: "/assistant", heading: "Assistant" },
-  { link: "Assistant settings", path: "/settings/assistant", heading: "Assistant settings" },
   { link: "Brain", path: "/brain", heading: "Brain" },
   { link: "Factory settings", path: "/settings/factory", heading: "Factory settings" },
   { link: "General settings", path: "/settings", heading: "General settings" },
@@ -42,31 +40,30 @@ test("every page sits in the shell, whose links all work and mark the page you'r
   await expect(page.getByRole("button", { name: /Search or jump to/ })).toBeVisible();
 });
 
-test("the sidebar keeps the factory and the Assistant apart: Inbox, the Factory group, the Assistant group, then General settings", async ({ page }) => {
+test("the sidebar holds the Inbox, the Factory group, then General settings, and nothing of the Assistant", async ({ page }) => {
   await page.goto("/");
   await expect(connection(page)).toHaveText("Live");
   const nav = sidebarNav(page);
   // In this order, top to bottom.
   const names = await nav.getByRole("link").evaluateAll((links) => links.map((link) => link.querySelector("span span")?.textContent));
-  expect(names).toEqual(["Inbox", "Orders", "Brain", "Factory settings", "Assistant", "Assistant settings", "General settings"]);
+  expect(names).toEqual(["Inbox", "Orders", "Brain", "Factory settings", "General settings"]);
 
   const factory = nav.getByRole("group", { name: "Factory" });
   await expect(factory.getByRole("link")).toHaveText(["Orders", "Brain", "Factory settings"]);
-  const assistant = nav.getByRole("group", { name: "Assistant" });
-  await expect(assistant.getByRole("link")).toHaveText(["Assistant", "Assistant settings"]);
-  // The Target Repos and the monthly ceiling's meter sit at the bottom, below both groups.
+  // The Assistant moved to qbot: no group or place of its own.
+  await expect(nav.getByRole("group", { name: "Assistant" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: /Assistant/ })).toHaveCount(0);
+  // The Target Repos and the monthly ceiling's meter sit at the bottom, below the group.
   await expect(nav.getByTestId("cost-card").getByRole("meter", { name: "Share of the monthly ceiling spent" })).toBeVisible();
   await expect(factory.getByTestId("cost-card")).toHaveCount(0);
-  await expect(assistant.getByTestId("cost-card")).toHaveCount(0);
   const below = await nav.evaluate((element) => {
     const card = element.querySelector("[data-testid=cost-card]")!;
     const group = [...element.querySelectorAll("[role=group]")].at(-1)!;
     return card.getBoundingClientRect().top >= group.getBoundingClientRect().bottom;
   });
   expect(below).toBe(true);
-  // Inbox and General settings belong to neither side.
+  // Inbox and General settings sit outside the group.
   await expect(factory.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
-  await expect(assistant.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
 });
 
@@ -142,13 +139,12 @@ test("the Cost card shows the month's Cost against the ceiling, the Runs working
   // The e2e server has Coding Hours off and no plan limit.
   await expect(card.getByTestId("new-runs-status")).toHaveText("Runs may start");
 
-  // The month's Cost is the factory's plus the Assistant's, as the board's totals show them.
+  // The month's Cost is the factory's, as the board's totals show it.
   const totals = page.getByRole("table", { name: "Cost totals" });
   await expect.poll(async () => {
     const dollars = async (testId: string) => Number(((await page.getByTestId(testId).first().textContent()) ?? "").replace("$", ""));
     const factory = Number((await totals.getByTestId("cost-month-factory").textContent())!.replace("$", ""));
-    const assistant = Number((await totals.getByTestId("cost-month-assistant").textContent())!.replace("$", ""));
-    return Math.abs((await dollars("month-cost")) - (factory + assistant)) < 0.011;
+    return Math.abs((await dollars("month-cost")) - factory) < 0.011;
   }).toBe(true);
 });
 

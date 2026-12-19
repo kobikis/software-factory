@@ -1,4 +1,4 @@
-import { isSkillLibraryName, ZIP_LIMITS, type SkillLibrary, type SkillLibraryName, type SkillOrigin, type SkillRefusal } from "@software-factory/foreman";
+import { ZIP_LIMITS, type SkillLibrary, type SkillOrigin, type SkillRefusal } from "@software-factory/foreman";
 import { jsonBody as anyJsonBody } from "./json-request";
 
 /**
@@ -17,102 +17,91 @@ function jsonBody(request: Request): Promise<Record<string, unknown> | Response>
 }
 
 /**
- * The Skill Library's routes (`/api/skills/*`): the Skill Library through the
- * Foreman, its two libraries (`factory` and `assistant`) named in each
- * request. JSON only, so another site's plain form can't post to them; the
- * owner's login in front of every `/api/*` route (proxy.ts) refuses anyone
- * else, so every write here is the owner's. Refusals are in words: 404 for a
- * Skill (or a library) there is none of, 400 for anything else it refused.
+ * The Skill Library's routes (`/api/skills/*`): the Factory skills through
+ * the Foreman, each one at `/api/skills/factory/<name>`. JSON only, so another
+ * site's plain form can't post to them; the owner's login in front of every
+ * `/api/*` route (proxy.ts) refuses anyone else, so every write here is the
+ * owner's. Refusals are in words: 404 for a Skill there is none of, 400 for
+ * anything else it refused.
  */
 export function skillsApi(library: () => SkillLibrary) {
   return {
-    /** GET /api/skills: Factory skills, Assistant skills and the Built-in skills. */
+    /** GET /api/skills: Factory skills and the Built-in skills. */
     async list(): Promise<Response> {
       return Response.json({ ok: true, ...(await library().list()) });
     },
 
     /**
-     * POST /api/skills/review `{library, link}` or `{library, upload}`: fetches
-     * a Skill from GitHub, or unpacks an upload, and checks it for that
-     * library, saving nothing.
+     * POST /api/skills/review `{link}` or `{upload}`: fetches a Skill from
+     * GitHub, or unpacks an upload, and checks it, saving nothing.
      */
     async review(request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      const into = libraryOf(body);
-      if (typeof into !== "string") return into;
       const origin = originOf(body);
-      return answer("error" in origin ? { ok: false, error: origin.error } : await library().review(into, origin));
+      return answer("error" in origin ? { ok: false, error: origin.error } : await library().review(origin));
     },
 
     /**
-     * POST /api/skills `{library, link, commit}` or `{library, upload, hash}`:
-     * saves the reviewed Skill into that library at that commit or content
-     * hash, disabled (and a Factory skill for nobody).
+     * POST /api/skills `{link, commit}` or `{upload, hash}`: saves the
+     * reviewed Skill into Factory skills at that commit or content hash,
+     * disabled and for nobody.
      */
     async add(request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      const into = libraryOf(body);
-      if (typeof into !== "string") return into;
       const origin = originOf(body);
-      return answer("error" in origin ? { ok: false, error: origin.error } : await library().add(into, origin));
+      return answer("error" in origin ? { ok: false, error: origin.error } : await library().add(origin));
     },
 
     /** PUT /api/skills/factory/<name>/audience `{audience}`: which factory agents a Factory skill is for. */
-    async aim(from: string, name: string, request: Request): Promise<Response> {
+    async aim(name: string, request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      return answer(await library().aim(from as SkillLibraryName, name, body.audience));
+      return answer(await library().aim(name, body.audience));
     },
 
-    /** PUT /api/skills/<library>/<name>/enabled `{enabled}`: the Enable switch. */
-    async enable(from: string, name: string, request: Request): Promise<Response> {
+    /** PUT /api/skills/factory/<name>/enabled `{enabled}`: the Enable switch. */
+    async enable(name: string, request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      return answer(await library().setEnabled(from as SkillLibraryName, name, body.enabled as boolean));
+      return answer(await library().setEnabled(name, body.enabled as boolean));
     },
 
     /**
-     * POST /api/skills/<library>/<name>/update `{}` (Check for update, a
+     * POST /api/skills/factory/<name>/update `{}` (Check for update, a
      * GitHub Skill) or `{upload}` (Upload new version, an uploaded Skill): the
      * new version and which files change, saving nothing.
      */
-    async checkUpdate(from: string, name: string, request: Request): Promise<Response> {
+    async checkUpdate(name: string, request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
       const origin = body.upload === undefined ? undefined : originOf(body);
       if (origin !== undefined && "error" in origin) return answer({ ok: false, error: origin.error });
-      return answer(await library().checkUpdate(from as SkillLibraryName, name, origin));
+      return answer(await library().checkUpdate(name, origin));
     },
 
     /**
-     * POST /api/skills/<library>/<name>/update/approve `{commit}` or `{upload,
+     * POST /api/skills/factory/<name>/update/approve `{commit}` or `{upload,
      * hash}`: saves the version the owner checked, keeping whether the Skill
      * is enabled and who it's for.
      */
-    async approveUpdate(from: string, name: string, request: Request): Promise<Response> {
+    async approveUpdate(name: string, request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
       const origin: SkillOrigin | { error: string } =
         body.upload === undefined ? { kind: "github", link: "", ...(body.commit !== undefined && { commit: text(body.commit) }) } : originOf(body);
       if ("error" in origin) return answer({ ok: false, error: origin.error });
-      return answer(await library().approveUpdate(from as SkillLibraryName, name, origin));
+      return answer(await library().approveUpdate(name, origin));
     },
 
-    /** DELETE /api/skills/<library>/<name> `{}`: removes the Skill in one Brain commit, which git keeps. */
-    async remove(from: string, name: string, request: Request): Promise<Response> {
+    /** DELETE /api/skills/factory/<name> `{}`: removes the Skill in one Brain commit, which git keeps. */
+    async remove(name: string, request: Request): Promise<Response> {
       const body = await jsonBody(request);
       if (body instanceof Response) return body;
-      return answer(await library().remove(from as SkillLibraryName, name));
+      return answer(await library().remove(name));
     },
   };
-}
-
-/** The library a new Skill goes into, from the request, or the refusal. */
-function libraryOf(body: Record<string, unknown>): SkillLibraryName | Response {
-  if (isSkillLibraryName(body.library)) return body.library;
-  return Response.json({ ok: false, error: 'Choose the library the Skill goes into: Factory skills ("factory") or Assistant skills ("assistant").' }, { status: 400 });
 }
 
 /**

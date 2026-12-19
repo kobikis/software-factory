@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-/** Where this browser remembers which Settings sections the owner collapsed, by their anchor (`memory`, `assistant-skills`, …). */
+/** Where this browser remembers which Settings sections the owner collapsed, by their anchor (`factory-skills`, …). */
 export const SECTIONS_COLLAPSED_KEY = "sf.sections.collapsed";
 
 /** The names collapsed in this browser under `storeKey`. */

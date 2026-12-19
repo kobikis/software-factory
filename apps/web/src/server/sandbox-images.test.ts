@@ -1,5 +1,8 @@
 import { DockerSandboxImages } from "@software-factory/agent-runner-sandcastle";
 import { CANNED_BUILD_LOG, CANNED_REPO_BUILD_LOG, FAKE_BASE_IMAGE, FakeSandboxImages } from "@software-factory/foreman/fakes";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { FAKE_FAILING_BUILD_MS, FAKE_REPO_BUILD_MS, sandboxImagesFromEnv } from "./sandbox-images";
 
@@ -51,5 +54,20 @@ describe("the server's sandbox images", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("hold the base image's build with FACTORY_FAKE_SANDBOX_BUILD=hold until the hold file exists, so a test decides when the work in flight ends", async () => {
+    const release = join(mkdtempSync(join(tmpdir(), "sf-hold-build-")), "release");
+    const images = sandboxImagesFromEnv({ FACTORY_FAKE_SANDBOX_BUILD: "hold", FACTORY_FAKE_SANDBOX_HOLD_FILE: release }, "/data");
+    expect(await images.builtBase()).toBeUndefined();
+
+    let result: unknown;
+    void images.ensureBase().then((built) => (result = built));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(result).toBeUndefined();
+
+    writeFileSync(release, "");
+    await expect.poll(() => result, { timeout: 2_000 }).toEqual({ ok: true, image: FAKE_BASE_IMAGE });
+    expect(await images.builtBase()).toBe(FAKE_BASE_IMAGE);
   });
 });

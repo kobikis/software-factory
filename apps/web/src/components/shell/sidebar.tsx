@@ -18,16 +18,15 @@ import { Eyebrow } from "@/components/eyebrow";
 
 /**
  * The app shell's sidebar (the mockup's Sidebar): the factory's name and live
- * connection, the command menu button, then the places, keeping the factory
- * and the Assistant apart: the Inbox with its count (one list for both); the
- * Factory group (Orders, Brain, Factory settings); the Assistant group
- * (Assistant, Assistant settings), each under a rule; then, at the bottom,
+ * connection, the command menu button, then the places: the Inbox with its
+ * count; the Factory group (Orders, Brain, Factory settings) under a rule;
+ * then, at the bottom,
  * the Target Repos, the month's Cost card and General settings. Drawn fixed
  * on wide screens and in a Sheet on narrow ones.
  *
  * On wide screens it is `collapsible`: its button at the bottom (or **[**)
  * collapses it to an icon rail, which keeps the places' icons (named in their
- * tooltips), a rule between the groups, the Inbox count as a dot, ⌘K as an
+ * tooltips), a rule above the group, the Inbox count as a dot, ⌘K as an
  * icon and the live dot, and hides the Target Repos and the Cost card. The
  * `sidebar-collapsed:` styles do it, from `<html>` (see `@/lib/panels`).
  */
@@ -134,7 +133,7 @@ function Places() {
   );
 }
 
-/** A side's places under its name, with a rule above each group so the sides stay visibly apart. */
+/** A group's places under its name, with a rule above it. */
 function PlaceGroup({ group }: { group: NavGroup }) {
   // The sidebar is drawn twice at phone width (the hidden wide one, and the sheet's), so its ids are per drawing.
   const id = `${useId()}-${group.id}`;

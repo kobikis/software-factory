@@ -2,8 +2,7 @@
 # Canned agents and fakes only: no secrets, no real Claude, Docker, Slack or GitHub calls.
 #
 # The jobs run side by side: typecheck and unit tests in one, and the end-to-end tests split over
-# several shards, each with its own UI server. The tests that restart the Assistant's process get a
-# shard and a server of their own, since a restart fails other tests' Assistant Tasks.
+# several shards, each with its own UI server.
 name: CI
 
 on:
@@ -62,10 +61,6 @@ jobs:
           - { name: "2/4", args: "--project=chromium --shard=2/4" }
           - { name: "3/4", args: "--project=chromium --shard=3/4" }
           - { name: "4/4", args: "--project=chromium --shard=4/4" }
-          - { name: "Assistant restarts", args: "--project=assistant-restarts", alone: "1" }
-    env:
-      # The restart tests normally wait for every other test; on their own server they needn't.
-      SF_E2E_RESTARTS_ALONE: ${{ matrix.alone }}
     steps:
       - uses: actions/checkout@v4
 

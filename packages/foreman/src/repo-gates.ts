@@ -73,7 +73,7 @@ export function waitsForText(repos: readonly string[]): string {
 
 /**
  * One Target Repo's merge state as the owner reads it (#213): on the Order
- * page side by side, in Order status and the Assistant's `order_status`.
+ * page side by side, and in Order status.
  */
 export interface RepoGateRow {
   readonly targetRepo: string;

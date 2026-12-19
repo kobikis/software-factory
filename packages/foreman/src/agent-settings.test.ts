@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, latestOwnerSettings, type ForemanOptions } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryStateStore, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryStateStore, type FakePorts } from "./fakes/index.ts";
 
 // The agent mode (pretend or real agents) is a Setting like the others: saved with UpdateSettings,
 // recorded as SettingsChanged, kept in the checkpoint. The server keeps canned and real agents'
@@ -8,7 +8,7 @@ import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryStateStore, Scrip
 // more: the factory builds and picks it per Run (ADR-0018).
 
 async function restart(ports: FakePorts, options: ForemanOptions = {}) {
-  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
   const foreman = createForeman(restarted, options);
   await foreman.ready();
   return { foreman, ports: restarted };

@@ -1,8 +1,5 @@
-import { assistantModelWords, DEFAULT_ASSISTANT_MODEL, TASK_BUDGET_USD } from "./assistant-models.ts";
-import { GITHUB_PERMISSION_WORDS, type GitHubCheckedPermission } from "./github-connection.ts";
-import type { AssistantModelConnectionDetails, AssistantRuntime, ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
-import { localTaskLimitWords } from "./local-model.ts";
-import { SLACK_FILES_SCOPE, slackAppInstallUrl, slackMissingScopesWords } from "./slack-app.ts";
+import type { ConnectionName, ConnectionState, ConnectionView, SlackConnectionDetails } from "./connections.ts";
+import { slackAppInstallUrl } from "./slack-app.ts";
 import { clockTime, listed } from "./text.ts";
 
 /**
@@ -12,18 +9,12 @@ import { clockTime, listed } from "./text.ts";
 export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
   "factory-claude": "Claude for the factory",
   slack: "Slack",
-  telegram: "Telegram",
-  "github-assistant": "GitHub for the Assistant",
-  "assistant-model": "The Assistant's model",
 };
 
 /** What each connection is for, in one sentence. */
 export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
-  "factory-claude": "The Anthropic API key the factory's coding agents and its Supervisor run on, billed to your Claude Console account. Only the sandbox gateway and the Supervisor get it: no sandbox, and not the Assistant.",
+  "factory-claude": "The Anthropic API key the factory's coding agents and its Supervisor run on, billed to your Claude Console account. Only the sandbox gateway and the Supervisor get it: no sandbox.",
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
-  telegram: "Ask the Assistant from your phone, and get its answers, digest, urgent news and approvals in a private chat. Assistant only: Orders and Gates stay in the UI and Slack.",
-  "github-assistant": "Lets the Assistant search and read your issues and pull requests on GitHub, with a token of its own that the Assistant gateway holds. It can't write anything itself.",
-  "assistant-model": "Canned answers, Claude with credentials of the Assistant's own (never the factory's), or a local model on Ollama, where what it reads goes to no model provider.",
 };
 
 export const CONNECTION_STATE_LABELS: Readonly<Record<ConnectionState, string>> = {
@@ -73,86 +64,8 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       }
       break;
     }
-    case "telegram": {
-      const { bot, owner, fake } = connection.details;
-      add("Bot", bot === undefined ? undefined : `@${bot}${fake ? " (the fake Telegram the end-to-end tests use)" : ""}`);
-      if (bot !== undefined || owner !== undefined) add("Owner", owner === undefined ? "Not paired yet" : `Telegram user ${owner}`);
-      break;
-    }
-    case "github-assistant": {
-      const { login, repos, repoCount, moreRepos, permissions, missing, checkedOn, checkedOnPublic, emptyRepo, notifications, notificationsFromEnv, demo } =
-        connection.details;
-      add("Data", demo ? "Made-up issues and pull requests (demo)" : undefined);
-      add("Account", login === undefined ? undefined : `@${login}`);
-      if (repos !== undefined) {
-        const count = repoCount ?? repos.length;
-        const more = count - repos.length;
-        const rest = moreRepos ? ` and at least ${more} more` : more > 0 ? ` and ${more} more (all ${count} repos it can reach)` : "";
-        add("Repos", repos.length === 0 ? "None" : `${repos.join(", ")}${rest}`);
-      }
-      const permissionWords = (permission: GitHubCheckedPermission) =>
-        permission === "contents" && emptyRepo ? `${GITHUB_PERMISSION_WORDS.contents} (the repo is empty)` : GITHUB_PERMISSION_WORDS[permission];
-      add("Permissions", permissions === undefined || permissions.length === 0 ? undefined : `Read ${listed(permissions.map(permissionWords))}`);
-      add("Can't read", missing === undefined || missing.length === 0 ? undefined : listed(missing.map((permission) => GITHUB_PERMISSION_WORDS[permission])));
-      add(
-        "Checked on",
-        checkedOn === undefined
-          ? undefined
-          : checkedOnPublic
-            ? `${checkedOn}, a public repo: anyone can read its issues and pull requests, so that doesn't show the token can read them on your private repos`
-            : checkedOn,
-      );
-      add("Notifications", notifications === undefined ? undefined : notifications ? `Review requests and mentions${notificationsFromEnv ? " (set in the env file)" : ""}` : "Not connected");
-      break;
-    }
-    case "assistant-model": {
-      const { runtime, credentials, tokenCheckedAt, tokenWorks, localModel, localAddress, isolation } = connection.details;
-      add("Runtime", runtime === undefined ? undefined : RUNTIME_ROWS[runtime]);
-      add("Runs in", isolation === undefined ? undefined : isolation === "docker" ? "Its Docker container: it reaches nothing but its gateway on this Mac" : "A process on this Mac");
-      if (runtime === "ollama") {
-        // A local model needs no credentials, and a Claude token kept for later isn't in use.
-        add("Model", localModel === undefined ? undefined : `${localModel} · ${localTaskLimitWords()}`);
-        add("Address", localAddress);
-        add("Credentials", "None (a local model needs none)");
-        break;
-      }
-      add("Model", claudeModelWords(connection.details));
-      if (runtime !== undefined || credentials !== undefined) {
-        add(
-          "Credentials",
-          credentials === "claude-token"
-            ? "Its own Claude subscription token (personal use only)"
-            : credentials === "api-key"
-              ? "Its own Anthropic API key"
-              : runtime === "agent-sdk"
-                ? "None of its own: real Tasks fail"
-                : "None (canned answers need none)",
-        );
-      }
-      if (credentials !== undefined) {
-        add(
-          credentials === "api-key" ? "API key check" : "Token check",
-          tokenCheckedAt === undefined
-            ? "Not checked yet"
-            : `${tokenWorks ? "Worked" : "Refused"} on ${dayAndTime(tokenCheckedAt, timeZone)}`,
-        );
-      }
-      break;
-    }
   }
   return rows;
-}
-
-const RUNTIME_ROWS: Readonly<Record<AssistantRuntime, string>> = {
-  canned: "Canned answers (no model)",
-  "agent-sdk": "Claude on the Agent SDK",
-  ollama: "Local model on Ollama: what it reads goes to no model provider",
-};
-
-/** On Claude, the model and budget it runs with, e.g. "Sonnet 5.5 · up to $1 a Task"; nothing on canned answers, which use no model. */
-function claudeModelWords({ runtime, model, taskBudgetUsd }: AssistantModelConnectionDetails): string | undefined {
-  if (runtime !== "agent-sdk" || (model === undefined && taskBudgetUsd === undefined)) return undefined;
-  return assistantModelWords(model ?? DEFAULT_ASSISTANT_MODEL, taskBudgetUsd ?? TASK_BUDGET_USD.default);
 }
 
 /** Anthropic's legal and compliance page: who may use which Claude credential (README "Quick start"). */
@@ -163,16 +76,6 @@ export const CLAUDE_CONSOLE_KEYS_URL = "https://platform.claude.com/settings/key
 
 /** The label a Claude subscription token carries wherever the factory offers it. */
 export const PERSONAL_USE_ONLY = "Personal use only: your own Claude subscription, under Anthropic's terms";
-
-/**
- * The Assistant's model card's notice while the Assistant runs on a Claude
- * subscription token, which keeps working: it is for personal use only, and
- * an API key is the recommended method. Nothing on an API key or a local model.
- */
-export function assistantCredentialNotice(connection: ConnectionView): string | undefined {
-  if (connection.name !== "assistant-model" || connection.details.credentials !== "claude-token" || connection.details.runtime === "ollama") return undefined;
-  return "The Assistant runs on your own Claude subscription token: personal use only, under Anthropic's terms. An Anthropic API key is the recommended method.";
-}
 
 /**
  * Claude for the factory's notice while the env file's subscription token
@@ -197,14 +100,7 @@ function dayAndTime(at: string, timeZone: string | undefined): string {
 export function connectionSummary(connection: ConnectionView): string {
   const state = CONNECTION_STATE_LABELS[connection.state];
   // Who Slack is connected as reads as one phrase with the state: "Connected as @factory in Acme".
-  const who =
-    connection.name === "slack"
-      ? slackIdentity(connection.details)
-      : connection.name === "telegram" && connection.details.bot !== undefined
-        ? ` as @${connection.details.bot}`
-        : connection.name === "github-assistant" && connection.details.login !== undefined
-          ? ` as @${connection.details.login}`
-          : "";
+  const who = connection.name === "slack" ? slackIdentity(connection.details) : "";
   const line = [`${CONNECTION_TITLES[connection.name]}: ${state}${who}`, ...summaryParts(connection)].join(", ");
   const notes = [connection.problem, slackReinstallHint(connection)?.text].filter((note) => note !== undefined);
   return [line, ...notes].join(". ");
@@ -212,16 +108,13 @@ export function connectionSummary(connection: ConnectionView): string {
 
 /**
  * What Slack's card says when its app lacks scopes the factory's manifest
- * gained later: without channels:read and groups:read alone it still works,
- * and reinstalling the app adds them; without files:read it can't read files
- * (the card needs attention), so it asks the owner to add it and reinstall.
+ * gained later (channels:read and groups:read): it still works, and
+ * reinstalling the app adds them.
  */
 export function slackReinstallHint(connection: ConnectionView): { text: string; installUrl: string } | undefined {
   if (connection.name !== "slack" || connection.details.missingScopes === undefined || connection.details.missingScopes.length === 0) return undefined;
   return {
-    text: connection.details.missingScopes.includes(SLACK_FILES_SCOPE)
-      ? slackMissingScopesWords(connection.details.missingScopes)
-      : `The Slack app lacks ${listed(connection.details.missingScopes)}, which the factory's manifest gained later. It still works; reinstall the app to add them.`,
+    text: `The Slack app lacks ${listed(connection.details.missingScopes)}, which the factory's manifest gained later. It still works; reinstall the app to add them.`,
     installUrl: slackAppInstallUrl(connection.details.appId),
   };
 }
@@ -240,25 +133,6 @@ function summaryParts(connection: ConnectionView): string[] {
     case "slack": {
       const { channel } = connection.details;
       return channel === undefined ? [] : [`posting in ${channel}`];
-    }
-    case "telegram": {
-      // Who the owner is stays on the card: this line shows wherever connections are summed up.
-      const { bot, owner } = connection.details;
-      if (bot === undefined && owner === undefined) return [];
-      return [owner === undefined ? "not paired yet" : "paired with its owner"];
-    }
-    case "github-assistant": {
-      const { repoCount, repos, demo } = connection.details;
-      if (demo) return ["made-up issues and pull requests (demo)"];
-      const count = repoCount ?? repos?.length;
-      return count === undefined ? [] : [`reaching ${count} ${count === 1 ? "repo" : "repos"}`];
-    }
-    case "assistant-model": {
-      const { runtime, localModel } = connection.details;
-      if (runtime === undefined) return [];
-      if (runtime === "ollama") return [`a local model on Ollama${localModel === undefined ? "" : ` (${localModel})`}`];
-      const model = claudeModelWords(connection.details);
-      return [runtime === "agent-sdk" ? `Claude on the Agent SDK${model === undefined ? "" : ` (${model})`}` : "canned answers (no model)"];
     }
   }
 }

@@ -1,4 +1,3 @@
-import { assistantDataDirFromEnv, ProcessAssistant } from "@software-factory/assistant";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
@@ -7,7 +6,6 @@ import {
   isLocalRepo,
   ONBOARDING_FILES,
   SqliteEventLog,
-  defaultAssistantHeartbeat,
   defaultCodingHours,
   hostTimeZone,
   systemClock,
@@ -15,7 +13,6 @@ import {
   type BrainStore,
   type ClaudeAccountRefusalKind,
   type Foreman,
-  type ForemanOptions,
   type Repo,
   type RepoHost,
   type SecretStore,
@@ -60,13 +57,7 @@ import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
-import type { AssistantRunning } from "./connections";
-import { assistantLaunchEnv } from "./assistant-launch-env";
-import { getConnectionSecrets } from "./connection-secrets";
-import { mcpHostResolver } from "./mcp-connections";
 import { sandboxImagesFromEnv } from "./sandbox-images";
-import { mcpOAuthHttp } from "./mcp-oauth-http";
-import { assistantContainersFromEnv } from "./assistant-containers";
 import { realAgents } from "./factory-agents";
 import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
 import { carriedAgentSettings } from "./agent-mode";
@@ -95,15 +86,13 @@ import { join } from "node:path";
 // origin) always keeps its spec and Tickets as Markdown files in FACTORY_DATA_DIR;
 // with real agents its clone, files and docs come from the folder's committed default branch.
 // The Settings start from the env file; the owner edits them on the Settings screen.
-// The Assistant is always a separate process (ADR-0004), started on the first
-// Assistant Task, with its data in ASSISTANT_DATA_DIR: canned unless
-// ASSISTANT_RUNTIME=agent-sdk, and never inside the Brain or the Target Repo clones.
+// The Assistant moved to kobikis/qbot (spec #275): this server starts no Assistant process and no heartbeat,
+// and the Foreman has no Assistant, MCP, OAuth or connection-secrets port.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
   __softwareFactorySandboxImages?: SandboxImages;
-  __softwareFactoryAssistant?: ProcessAssistant;
 };
 
 /** The Brain the Foreman commits to. The Brain browser reads it; only the Foreman writes it. */
@@ -252,51 +241,6 @@ function supervisorOptions(): SupervisorOptions {
 }
 
 /**
- * Restarts the Assistant's process, which starts again with the connection
- * env as it is now: how a change on the Connections page reaches it. Then
- * asks it again whether it reads GitHub, so the GitHub card shows what the
- * new process says.
- */
-export async function restartAssistant(): Promise<void> {
-  const foreman = getForeman();
-  await holder.__softwareFactoryAssistant?.restart();
-  await foreman.refreshAssistantGitHub();
-}
-
-/** What answers the owner in the running Assistant (on Claude, with its model and budget), as its process said: what the model card shows. */
-export async function assistantRunning(): Promise<AssistantRunning | undefined> {
-  return holder.__softwareFactoryAssistant?.running();
-}
-
-/** Where the Assistant last started (its Docker container or a process on this Mac), and in its container why it couldn't. */
-export function assistantIsolation(): { readonly mode: "docker" | "process"; readonly problem?: string } | undefined {
-  return holder.__softwareFactoryAssistant?.isolation();
-}
-
-/** Hears where the Assistant runs change, or its container's problem start or clear. */
-export function onAssistantIsolationChanged(listener: () => void): void {
-  holder.__softwareFactoryAssistant?.onIsolationChanged(listener);
-}
-
-function assistant(): ProcessAssistant {
-  holder.__softwareFactoryAssistant = new ProcessAssistant({
-    dataDir: assistantDataDirFromEnv(process.env),
-    forbiddenDirs: [
-      sandcastleConfigFromEnv(process.env).reposDir,
-      ...(process.env.FACTORY_BRAIN_PATH?.trim() ? [process.env.FACTORY_BRAIN_PATH.trim()] : []),
-      factoryDataDirFromEnv(process.env),
-    ],
-    // Read when its process starts: the env file's values, with the Assistant's Keychain values filled in
-    // (and the fake GitHub's address only while the factory runs with it). Its tokens go only to the
-    // Assistant gateway it starts beside the Assistant; the Assistant gets the gateway's address and key.
-    env: () => assistantLaunchEnv(connectionEnv()),
-    // In its locked-down container when "Run the Assistant in" says so (ASSISTANT_ISOLATION=docker); never a process instead.
-    containers: assistantContainersFromEnv(process.env),
-  });
-  return holder.__softwareFactoryAssistant;
-}
-
-/**
  * Where Run Recipe secrets come from: the macOS Keychain with
  * FACTORY_SECRET_STORE=keychain, otherwise an empty in-memory store, so Runs
  * get no secrets (README "Secrets per Run").
@@ -306,21 +250,6 @@ function secretStore(): SecretStore {
   if (choice === "keychain") return new KeychainSecretStore();
   if (choice) console.error(`Ignoring FACTORY_SECRET_STORE=${choice}: the only secret store is keychain.`);
   return new InMemorySecretStore();
-}
-
-/**
- * The Assistant's heartbeat: every FACTORY_ASSISTANT_HEARTBEAT_MINUTES (30 by
- * default, 0 for none), with the digest at 08:00 on weekdays in the host's time zone.
- */
-function assistantHeartbeat(): Pick<ForemanOptions, "assistantHeartbeat"> {
-  const raw = process.env.FACTORY_ASSISTANT_HEARTBEAT_MINUTES?.trim();
-  const minutes = raw ? Number(raw) : 30;
-  if (!Number.isFinite(minutes) || minutes < 0) {
-    console.error(`Ignoring FACTORY_ASSISTANT_HEARTBEAT_MINUTES=${raw}: it must be a number of minutes, or 0 for no heartbeat.`);
-    return { assistantHeartbeat: defaultAssistantHeartbeat(hostTimeZone()) };
-  }
-  if (minutes === 0) return {};
-  return { assistantHeartbeat: { ...defaultAssistantHeartbeat(hostTimeZone()), everyMinutes: minutes } };
 }
 
 /** The env file's Settings, over Coding Hours of weekdays 09:00–19:00 in the host's time zone. */
@@ -424,28 +353,22 @@ export function getForeman(): Foreman {
       brainStore,
       evidenceStore: getEvidenceStore(),
       clock: systemClock,
-      assistant: assistant(),
       stateStore: stateStore(world),
       eventLog: eventLog(),
       supervisor,
-      // Add skill (Factory settings, Assistant settings) fetches from GitHub with the factory's gh, or a made-up GitHub for the e2e tests.
+      // Add skill (Factory settings) fetches from GitHub with the factory's gh, or a made-up GitHub for the e2e tests.
       skillSource: skillSourceFromEnv(process.env),
-      // An MCP connection's URL is checked after DNS when the owner saves it; the e2e tests' fake looks nothing up.
-      hostResolver: mcpHostResolver(process.env),
-      connectionSecrets: getConnectionSecrets(),
-      oauthHttp: mcpOAuthHttp(process.env),
       // Resume on a Claude account item checks the credential a new Run would take, as the connection env has it then.
       claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
       // The sandbox image each Run starts in: built by the factory with real agents (ADR-0018), the fake's otherwise.
       sandboxImages: getSandboxImages(),
     },
-    // Schedules keep the owner's time: the host's time zone, which TZ sets.
+    // The owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode, saved in either agents' checkpoint (README "Agents").
     // FACTORY_SANDBOX_IMAGE, when the env file sets it, is the image every Run uses instead.
     {
       settings: startingSettings(),
       ...(imageOverride !== undefined && { sandboxImage: imageOverride }),
-      ...assistantHeartbeat(),
       supervisor: supervisorOptions(),
       timeZone: hostTimeZone(),
       ...(carried !== undefined && { carriedSettings: carried }),

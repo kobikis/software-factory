@@ -2,16 +2,14 @@ import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
 import { orderInboxItems } from "./inbox-view.ts";
 import { orderBlockedNotice } from "./order-blocked.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
-import { isOpenOrder, ORDER_PHASE_LABELS } from "./order-summary.ts";
+import { isOpenOrder } from "./order-summary.ts";
 import { durationText, holdNote, orderRuns } from "./order-page.ts";
 import type { OrderView, TicketProgress, TicketView } from "./orders.ts";
-import { pullRequestName } from "./delivered-branches.ts";
-import { orderRepoGates } from "./repo-gates.ts";
 import { ticketName } from "./ticket-ids.ts";
 
 /**
  * An Order's status at a glance (spec #175, change 10), as the top of its
- * page shows it and the Assistant's `order_status` tool reads it: what works
+ * page shows it: what works
  * now, what waits on the owner, and what comes next. Plain values only, so
  * browser code can import it from `@software-factory/foreman/client`. It
  * reads the Order and the Inbox and changes nothing.
@@ -140,62 +138,4 @@ function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: New
     return `Next attempt ${inMs === 0 ? "now" : `in ${durationText(inMs)}`}, after a failed attempt`;
   }
   return "Waiting for a free Run";
-}
-
-/**
- * The status as plain text, for the Assistant's `order_status` tool and any
- * chat: the Order, then Now, Waiting on you and Next, one line each. Times
- * are durations, so no time zone is needed.
- */
-export function orderStatusText(order: OrderView, status: OrderStatus): string {
-  const repos = order.targetRepos.length < 2 ? order.targetRepo : `${order.targetRepos.slice(0, -1).join(", ")} and ${order.targetRepos.at(-1)}`;
-  const lines = [`Order ${order.id.slice(0, 8)} "${order.request}" on ${repos}: ${ORDER_PHASE_LABELS[order.phase]}.`, `Page: /orders/${order.id}`, "", "Now:"];
-  lines.push(...listed(status.now.map((run) => `${run.name}${run.pass ? `, ${run.pass}` : ""}: working for ${durationText(run.forMs)}`), "Nothing is working."));
-  lines.push("", "Waiting on you:");
-  lines.push(
-    ...listed(
-      status.waitingOnYou.map(
-        (wait) => `${wait.kind}: ${wait.title} (waiting ${durationText(wait.forMs)}; ${wait.blocks === undefined ? "" : `${wait.blocks}; `}${wait.itemId === undefined ? `answer on /orders/${order.id}` : `/inbox?item=${encodeURIComponent(wait.itemId)}`})`,
-      ),
-      "Nothing.",
-    ),
-  );
-  lines.push("", "Next:");
-  lines.push(...listed(status.next.map((ticket) => `${ticketName(order, ticket.ticketId)} ${ticket.title}: ${ticket.blockedOn}`), "No Ticket waits to start."));
-  // A multi-repo Order has a merge Gate per Target Repo (#210): each one's state.
-  const gates = orderRepoGates(order);
-  if (gates.length > 0) {
-    lines.push("", "Merge Gates:");
-    lines.push(...listed(gates.map((gate) => `${gate.targetRepo}: ${gate.label}. ${gate.text}${gate.pullRequest ? ` ${pullRequestName(gate.pullRequest, "parenthesized")}` : ""}`), ""));
-  }
-  return lines.join("\n");
-}
-
-function listed(lines: readonly string[], none: string): string[] {
-  return lines.length === 0 ? [`- ${none}`] : lines.map((line) => `- ${line}`);
-}
-
-/** The Orders the Assistant may ask about: those open, else every one; the newest first. */
-function newestFirst(orders: readonly OrderView[]): OrderView[] {
-  const open = orders.filter(isOpenOrder);
-  return (open.length > 0 ? open : orders).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-/**
- * What the Assistant's `order_status` tool answers: the status of the Order
- * with this id (or an id's first characters, as the UI shows it), or of the
- * latest open Order when none is given. Read-only: it reads the Orders and
- * the Inbox it is given and changes nothing.
- */
-export function orderStatusAnswer(orders: readonly OrderView[], inbox: readonly InboxItem[], now: Date, orderId?: string, newRuns?: NewRunsStatus): string {
-  const wanted = orderId?.trim().replace(/^#/, "");
-  if (wanted === undefined || wanted === "") {
-    const latest = newestFirst(orders)[0];
-    if (latest === undefined) return "There are no Orders.";
-    return orderStatusText(latest, orderStatus(latest, inbox, now, newRuns));
-  }
-  const matches = orders.filter((order) => order.id === wanted || (wanted.length >= 4 && order.id.startsWith(wanted)));
-  if (matches.length === 0) return `No Order has the id ${wanted}.`;
-  if (matches.length > 1) return `More than one Order's id starts with ${wanted}: ${matches.map((order) => order.id.slice(0, 8)).join(", ")}. Give more of it.`;
-  return orderStatusText(matches[0]!, orderStatus(matches[0]!, inbox, now, newRuns));
 }

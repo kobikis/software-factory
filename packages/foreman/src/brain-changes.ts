@@ -60,7 +60,7 @@ export function guardForemanWrites(store: BrainStore): BrainStore {
         page.path.startsWith(`${BRAIN_PATHS.skills}/`),
       );
       if (library !== undefined) {
-        throw new Error(`${library.path} is in the Skill Library, which only the owner changes, from Factory settings or Assistant settings.`);
+        throw new Error(`${library.path} is in the Skill Library, which only the owner changes, from Factory settings.`);
       }
       for (const page of change.pages) {
         if (!isDossierPage(page.path)) continue;

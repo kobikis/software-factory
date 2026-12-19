@@ -4,8 +4,8 @@ import { cannedVerdict, createFakePorts, InMemoryTracker } from "./fakes/index.t
 
 // Each repo's merge state where the owner reads it (spec #200, ticket #213):
 // the Order page's per-repo rows, the Orders list's activity, what the
-// factory works on, and the Assistant's `order_status`; and the phone's
-// notices naming the repo of the Ticket they are about.
+// factory works on; and the phone's notices naming the repo of the Ticket
+// they are about.
 
 const API = "kobikis/turncall-builder-api";
 const WEB = "kobikis/turncall-builder-web";
@@ -143,28 +143,6 @@ describe("each repo's merge Gate where the Order is summed up", () => {
       on: "factory",
       reason: `Reading ${API}'s Checks on main. ${WEB}'s merge Gate waits for ${API}'s merge and its Checks.`,
     });
-  });
-});
-
-describe("the Assistant's order_status for a multi-repo Order", () => {
-  it("reports every repo's merge Gate state", async () => {
-    const { ports, buildAll, passVerifying } = await multiRepoOrder();
-    await buildAll();
-    await passVerifying();
-
-    const answer = ports.assistant.askOrderStatus();
-    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.targetRepo === API)!;
-    expect(answer).toContain(
-      ["Merge Gates:", `- ${API}: Open. Waits for your approval in the Inbox. PR #${pr.number} (${pr.url})`, `- ${WEB}: Waiting. Waits for ${API}'s merge and its Checks.`].join("\n"),
-    );
-  });
-
-  it("says nothing of merge Gates for a one-repo Order", async () => {
-    const ports = createFakePorts();
-    const foreman = createForeman(ports);
-    await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
-
-    expect(ports.assistant.askOrderStatus()).not.toContain("Merge Gate");
   });
 });
 

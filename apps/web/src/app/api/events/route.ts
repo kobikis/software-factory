@@ -6,7 +6,7 @@ const HEARTBEAT_MS = 15_000;
 
 /**
  * The Foreman's event stream as Server-Sent Events. Each connection first gets
- * a `snapshot` of the current Orders, Inbox (and its recently resolved items), Cost totals, Settings, Assistant Tasks, Assistant notices, schedules, watches, to-dos, connections and MCP connections, then every Foreman event as it happens.
+ * a `snapshot` of the current Orders, Inbox (and its recently resolved items), Cost totals, Settings and connections, then every Foreman event as it happens.
  */
 export function GET(request: Request): Response {
   const foreman = getForeman();
@@ -29,13 +29,7 @@ export function GET(request: Request): Response {
         resolvedInbox: foreman.resolvedInbox(),
         costs: foreman.costs(),
         settings: foreman.settings(),
-        assistantTasks: foreman.assistantTasks(),
-        assistantNotices: foreman.assistantNotices(),
-        schedules: foreman.schedules(),
-        todos: foreman.todos(),
-        watches: foreman.watches(),
         connections: foreman.connections(),
-        mcpConnections: foreman.mcpConnections(),
         // The restart the owner asked for when idle, while it waits.
         drain: foreman.drain(),
       };

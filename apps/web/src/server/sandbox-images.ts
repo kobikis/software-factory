@@ -1,6 +1,7 @@
 import { dockerSandboxImagesFromEnv } from "@software-factory/agent-runner-sandcastle";
 import type { SandboxImages } from "@software-factory/foreman";
 import { FakeSandboxImages } from "@software-factory/foreman/fakes";
+import { access } from "node:fs/promises";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -22,6 +23,9 @@ export const FAKE_REPO_BUILD_MS = 1_500;
  * item's buttons can be tried: Retry fails again, Use the base image goes on.
  * With `fail-repo-once`, only the first fails, and each later Repo image
  * build takes a moment, so the Target Repo page's Rebuild can be followed.
+ * With `hold`, the base image is missing at start and its build finishes only
+ * once FACTORY_FAKE_SANDBOX_HOLD_FILE exists, so a test decides how long the
+ * factory has work in flight (Restart when idle).
  */
 export function sandboxImagesFromEnv(env: Env, dataDir: string): SandboxImages {
   if (env.FACTORY_AGENT_RUNNER === "sandcastle") return dockerSandboxImagesFromEnv(env, dataDir);
@@ -35,9 +39,29 @@ export function sandboxImagesFromEnv(env: Env, dataDir: string): SandboxImages {
     images.failNextRepo({ afterMs: FAKE_FAILING_BUILD_MS });
     images.repoBuildMs = FAKE_REPO_BUILD_MS;
   }
+  const holdFile = env.FACTORY_FAKE_SANDBOX_HOLD_FILE?.trim();
+  if (build === "hold" && holdFile) {
+    images.built = false;
+    images.outcomes.push(async () => {
+      await untilExists(holdFile);
+      return { ok: true, image: images.baseImage };
+    });
+  }
   if (build === "fail-repo-twice") {
     images.failNextRepo({ afterMs: FAKE_FAILING_BUILD_MS });
     images.failNextRepo({ afterMs: FAKE_FAILING_BUILD_MS });
   }
   return images;
+}
+
+/** Resolves once `path` exists, looking every 100 ms. */
+async function untilExists(path: string): Promise<void> {
+  for (;;) {
+    try {
+      await access(path);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }

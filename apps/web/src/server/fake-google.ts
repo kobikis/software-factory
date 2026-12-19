@@ -9,10 +9,6 @@ import type { CodeExchange, GoogleLoginProvider } from "./google-provider";
  * (localhost for 127.0.0.1 and back), so the round trip is cross-site as with
  * the real Google. It checks what Google checks (client, redirect URI, scope,
  * PKCE, one use per code) and signs ID tokens with a key of its own.
- *
- * The Assistant reaches Google only through MCP connections (spec #225), so
- * the fake has nothing of the Assistant's: MCP servers have fakes of their
- * own (FACTORY_FAKE_MCP=1).
  */
 
 /** Who signs in on the fake consent page, and how the fake may spoil the ID token (to test each refusal). */

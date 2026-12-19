@@ -44,13 +44,6 @@
     }
   }
 }
-@custom-variant assistant-side-collapsed {
-  @media (width >= 64rem) {
-    &:where(:root[data-panel-assistant-side="collapsed"] *) {
-      @slot;
-    }
-  }
-}
 
 /* Dark: the default. */
 :root {

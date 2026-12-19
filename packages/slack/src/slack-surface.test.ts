@@ -617,20 +617,18 @@ describe("the Order's conversation in its Slack thread", () => {
   it("lists each connection's state in the settings reply, and says connecting happens in the UI", async () => {
     const { slack, foreman } = setup();
     await foreman.setConnectionState({ name: "slack", state: "connected", details: { workspace: "Acme", bot: "factory", channel: "#factory" } }, "connected");
-    await foreman.setConnectionState({ name: "assistant-model", state: "from-env", details: { runtime: "canned" }, envVariables: ["ASSISTANT_RUNTIME"] }, "start");
+    await foreman.setConnectionState({ name: "factory-claude", state: "from-env", details: { credential: "api-key" }, envVariables: ["ANTHROPIC_API_KEY"] }, "start");
 
     await slack.receive(mention(slack.botUserId, "settings"));
 
     const reply = slack.messages().at(-1)!.text;
     expect(reply).toContain("*Connections*");
     expect(reply).toContain("Slack: Connected as @factory in Acme, posting in #factory");
-    expect(reply).toContain("GitHub for the Assistant: Not connected");
-    expect(reply).not.toContain("Google for the Assistant");
-    expect(reply).toContain("The Assistant's model: Set in the env file, canned answers (no model)");
-    // Each connection on its own side's settings page.
-    expect(reply).toContain(
-      "Connect or disconnect them in the factory UI: Claude for the factory on `/settings/factory`; GitHub for the Assistant and the Assistant's model on `/settings/assistant`; Slack and Telegram on `/settings`.",
-    );
+    expect(reply).toContain("Claude for the factory: Set in the env file, on an Anthropic API key");
+    expect(reply).not.toContain("Assistant");
+    expect(reply).not.toContain("Telegram");
+    // Each connection on its own settings page.
+    expect(reply).toContain("Connect or disconnect them in the factory UI: Claude for the factory on `/settings/factory`; Slack on `/settings`.");
   });
 
   it("refuses to abandon outside an Order's thread", async () => {

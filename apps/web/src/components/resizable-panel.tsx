@@ -205,7 +205,7 @@ export function PanelToggle({
   );
 }
 
-type SidePanelSpec = typeof PANELS.orderRail | typeof PANELS.assistantSide;
+type SidePanelSpec = typeof PANELS.orderRail;
 
 /**
  * Each right panel's classes, written out in full so Tailwind finds them:
@@ -218,11 +218,6 @@ const SIDE_STYLES: Readonly<Record<SidePanelSpec["id"], { panel: string; expande
     panel: "lg:w-(--panel-order-rail-width) lg:max-w-none lg:flex-none order-rail-collapsed:w-10",
     expanded: "order-rail-collapsed:hidden",
     collapsed: "hidden order-rail-collapsed:flex",
-  },
-  "assistant-side": {
-    panel: "lg:w-(--panel-assistant-side-width) assistant-side-collapsed:w-10",
-    expanded: "assistant-side-collapsed:hidden",
-    collapsed: "hidden assistant-side-collapsed:flex",
   },
 };
 

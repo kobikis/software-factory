@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
-import { cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
 const REPO = "kobikis/example-app";
 
@@ -283,7 +283,6 @@ async function restart(ports: FakePorts, keep: { eventLog?: boolean } = {}) {
   const restarted: FakePorts = {
     ...ports,
     clock: new FakeClock(ports.clock.now()),
-    assistant: new ScriptedAssistant(),
     eventLog: keep.eventLog === true ? ports.eventLog : new InMemoryEventLog(),
   };
   const foreman = createForeman(restarted);

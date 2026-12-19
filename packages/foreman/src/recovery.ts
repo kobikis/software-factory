@@ -1,7 +1,5 @@
-import type { AssistantNotice } from "./assistant-heartbeat.ts";
-import type { AssistantTasksState } from "./assistant-tasks.ts";
 import type { BudgetState } from "./budget.ts";
-import type { InboxItem } from "./inbox.ts";
+import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
 import type { MergeGateState } from "./merge-gate.ts";
 import type { OnboardingState } from "./onboarding.ts";
 import type { DeletedOrder } from "./order-deletion.ts";
@@ -10,13 +8,10 @@ import type { PausesState } from "./pauses.ts";
 import type { Ticket } from "./ports/index.ts";
 import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
-import type { SchedulesState } from "./schedules.ts";
-import type { TodosState } from "./todos.ts";
-import type { WatchesState } from "./watches.ts";
-import type { McpConnectionsState } from "./mcp-connections.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
 import type { OrderBlockedState } from "./order-blocked.ts";
 import { TICKET_ROLES } from "./tickets.ts";
+import { SENDER_CHANNELS } from "./unknown-senders.ts";
 
 /**
  * Restart recovery (ADR-0009). The tracker is the control plane: what it says
@@ -49,13 +44,6 @@ export interface Checkpoint {
   readonly mergeGate: MergeGateState;
   readonly retro: RetroState;
   readonly onboarding: OnboardingState;
-  readonly assistant: AssistantTasksState;
-  readonly assistantNotices: readonly AssistantNotice[];
-  /** Missing from checkpoints saved before schedules existed. */
-  readonly schedules?: SchedulesState;
-  /** The owner's to-dos (spec #263); missing from an older checkpoint. */
-  readonly todos?: TodosState;
-  readonly watches?: WatchesState;
   /**
    * The summary of each Running or InReview Ticket's latest finished
    * Implementer pass, by `<order id>#<ticket id>`, so a held next step can be
@@ -64,15 +52,22 @@ export interface Checkpoint {
   readonly passSummaries?: readonly (readonly [string, { readonly runId: string; readonly summary: string }])[];
   /** The Orders the owner deleted, which `orders` no longer holds. Missing from checkpoints saved before deleting existed. */
   readonly deletedOrders?: readonly DeletedOrder[];
-  /** The owner's MCP connections, as Assistant Settings (ADR-0017). Missing from checkpoints saved before they existed. */
-  readonly mcpConnections?: McpConnectionsState;
   /** The owner's Use the base image choices, by repo. Checkpoints from before per-repo images have none. */
   readonly sandboxImages?: SandboxImagesState;
   /** The open items whose OrderBlocked notice went out. Missing from checkpoints saved before the Foreman sent them. */
   readonly orderBlocked?: OrderBlockedState;
 }
 
-/** The checkpoint in `saved`, or undefined if there is none or it is from another version or isn't one. */
+/**
+ * The checkpoint in `saved`, or undefined if there is none or it is from
+ * another version or isn't one. A checkpoint saved before the Assistant moved
+ * to kobikis/qbot (spec #275) still holds its parts (`assistant`,
+ * `assistantNotices`, `schedules`, `todos`, `watches`, `mcpConnections`):
+ * recovery reads none of them, so the next save leaves them out. Its Inbox
+ * items of kinds the factory no longer has (the Assistant's actions, Order
+ * suggestions, proposed Skills, schedules and watches, and a stranger on
+ * Telegram) are dropped here.
+ */
 export function readCheckpoint(saved: unknown): Checkpoint | undefined {
   if (typeof saved !== "object" || saved === null) return undefined;
   const checkpoint = saved as Partial<Checkpoint>;
@@ -81,7 +76,13 @@ export function readCheckpoint(saved: unknown): Checkpoint | undefined {
     return undefined;
   }
   if (!Array.isArray(checkpoint.orders) || !Array.isArray(checkpoint.inbox)) return undefined;
-  return checkpoint as Checkpoint;
+  return { ...(checkpoint as Checkpoint), inbox: checkpoint.inbox.filter(isFactoryItem) };
+}
+
+/** Whether a saved Inbox item is of a kind the factory has now, rather than one only the Assistant had. */
+function isFactoryItem(item: InboxItem): boolean {
+  if (!Object.hasOwn(INBOX_KIND_LABELS, item.kind)) return false;
+  return item.kind !== "UnknownSender" || (SENDER_CHANNELS as readonly string[]).includes(item.channel);
 }
 
 /** Why a Run the factory lost in a restart failed. It isn't a failed attempt: its work starts again. */

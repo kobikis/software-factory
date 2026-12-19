@@ -246,11 +246,6 @@ function waitingOn(item: InboxItem, order: OrderView): string {
     case "MonthlyCeiling":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
-    case "AssistantAction":
-    case "OrderSuggestion":
-    case "AssistantSkill":
-    case "Schedule":
-    case "Watch":
     case "UnknownSender":
       return `${INBOX_KIND_LABELS[item.kind]} · waiting on you`;
   }

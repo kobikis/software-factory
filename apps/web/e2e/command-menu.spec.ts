@@ -78,6 +78,17 @@ test("the menu finds places, Orders by request, repo or short id, and Inbox item
   await commandMenu(page).getByRole("group", { name: "Go to" }).getByRole("option", { name: /^Brain/ }).click();
   await expect(page).toHaveURL(`${baseURL}/brain`);
 
+  // The Assistant moved to qbot: Go to has no place of its.
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(commandMenu(page).getByRole("group", { name: "Go to" }).getByRole("option")).toHaveText([
+    /^Inbox/,
+    /^Orders/,
+    /^Brain/,
+    /^Factory settings/,
+    /^General settings/,
+  ]);
+  await page.keyboard.press("Escape");
+
   await page.keyboard.press("ControlOrMeta+k");
   await search(page).fill(orderId.slice(0, 8));
   const order = commandMenu(page)
@@ -181,10 +192,8 @@ test("G then a letter goes to each place", async ({ page, baseURL }) => {
   await openLive(page, "/settings");
   for (const [letter, path, heading] of [
     ["i", "/inbox", "Inbox"],
-    ["a", "/assistant", "Assistant"],
     ["b", "/brain", "Brain"],
     ["f", "/settings/factory", "Factory settings"],
-    ["t", "/settings/assistant", "Assistant settings"],
     ["s", "/settings", "General settings"],
     ["o", "/", "Orders"],
   ] as const) {
@@ -206,15 +215,15 @@ test("? lists every shortcut, grouped by where it works, from any page", async (
     "New Order",
     "Go to Inbox",
     "Go to Orders",
-    "Go to Assistant",
     "Go to Brain",
     "Go to Factory settings",
-    "Go to Assistant settings",
     "Go to General settings",
   ]) {
     await expect(everywhere.getByRole("listitem").filter({ has: page.getByText(label, { exact: true }) })).toHaveCount(1);
   }
   await expect(everywhere.getByRole("listitem").filter({ hasText: "Go to Brain" })).toContainText("GB");
+  // The Assistant moved to qbot: nothing here goes to it.
+  await expect(overlay.getByText(/Assistant/)).toHaveCount(0);
   const inbox = overlay.getByRole("region", { name: "Inbox" });
   for (const label of ["Next item", "Previous item", "Go to the item's detail", "Approve", "Reject", "Answer"]) {
     await expect(inbox.getByRole("listitem").filter({ hasText: label }).first()).toBeVisible();
@@ -230,7 +239,7 @@ test("? lists every shortcut, grouped by where it works, from any page", async (
   await expect(overlay.getByRole("region", { name: "Inbox" }).getByRole("listitem")).toHaveCount(6);
   await expect(overlay.getByRole("region", { name: "Orders" }).getByRole("listitem").filter({ hasText: "Open the selected Order" })).toHaveCount(1);
   const inAField = overlay.getByRole("region", { name: "In a field" }).getByRole("listitem");
-  // One field shortcut, the Assistant chat's keys, in every text box.
+  // One field shortcut, in every text box.
   await expect(inAField).toHaveCount(1);
   await expect(inAField).toContainText("Send what you typed (⇧↵ or Ctrl+↵ for a new line)");
   await expect(inAField).toContainText("↵");
@@ -238,13 +247,13 @@ test("? lists every shortcut, grouped by where it works, from any page", async (
 });
 
 test("while typing in a field only ⌘K works: no other shortcut fires, Ctrl+K included", async ({ page, baseURL }) => {
-  await openLive(page, "/assistant");
-  const field = page.getByLabel("Ask the Assistant");
+  await openLive(page, "/brain");
+  const field = page.getByLabel("Search the Brain");
   await field.click();
   await page.keyboard.type("gi?n gb");
   await page.keyboard.press("Control+k");
   await expect(field).toHaveValue("gi?n gb");
-  await expect(page).toHaveURL(`${baseURL}/assistant`);
+  await expect(page).toHaveURL(`${baseURL}/brain`);
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await page.keyboard.press("Meta+k");

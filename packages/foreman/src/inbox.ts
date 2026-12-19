@@ -1,17 +1,11 @@
 import type { CapEstimate } from "./cap-estimate.ts";
 import type { DiffLine } from "./line-diff.ts";
 import type { RepeatedFailure } from "./failure-signatures.ts";
-import type { ScheduleRule, ScheduleSkipCheck } from "./schedule-rules.ts";
-import type { WatchSource, WatchThen } from "./watch-rules.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type {
   AgentQuestion,
-  AssistantGitHubWrite,
-  AssistantMcpCall,
-  AssistantOrderSuggestion,
-  AssistantOutboundAction,
   BrainProposal,
   ClaudeAccountCheckRefusal,
   ChangeSize,
@@ -29,9 +23,9 @@ import type {
  * So far: the spec Gate, agent Questions, to-spec's seam check, a Target Repo's Onboarding, Brain
  * changes, cap pauses, Tickets that failed every attempt, Verifying
  * escalations, a devops Run's request for real credentials, plan-limit
- * pauses, Claude's account refusing the work, the merge Gate, the Assistant's actions, Order suggestions and proposed Skills, and a
+ * pauses, Claude's account refusing the work, the merge Gate, a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
- * someone other than the owner trying to use a chat channel, a schedule or a watch asked for in chat,
+ * someone other than the owner trying to use a chat channel,
  * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, and a sandbox image
  * that failed to build.
  */
@@ -51,17 +45,12 @@ export type InboxItem =
   | PlanLimitItem
   | ClaudeAccountItem
   | MergeGateItem
-  | AssistantActionItem
-  | OrderSuggestionItem
-  | AssistantSkillItem
   | CreateRepoItem
   | DeliveryRefusedItem
   | PostMergeChecksItem
   | SandboxGatewayDownItem
   | SandboxBuildFailedItem
   | SandboxDockerfileOldFormItem
-  | ScheduleItem
-  | WatchItem
   | UnknownSenderItem;
 
 export type InboxItemKind = InboxItem["kind"];
@@ -83,17 +72,12 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   PlanLimit: "Plan limit",
   ClaudeAccount: "Claude account",
   MergeGate: "Merge Gate",
-  AssistantAction: "Assistant action",
-  OrderSuggestion: "Order suggestion",
-  AssistantSkill: "Proposed Assistant Skill",
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
   PostMergeChecks: "Checks after merge",
   SandboxGatewayDown: "Sandbox gateway down",
   SandboxBuildFailed: "Sandbox image failed",
   SandboxDockerfileOldForm: "Sandbox Dockerfile needs converting",
-  Schedule: "Schedule",
-  Watch: "Watch",
   UnknownSender: "Unknown sender",
 };
 
@@ -496,51 +480,6 @@ export function claudeAccountText(refusal: ClaudeAccountItem["refusal"]): InboxT
 }
 
 /**
- * The Assistant would send, create or change something outside itself
- * (ADR-0004). It does nothing until the owner approves; rejecting drops it.
- */
-export interface AssistantActionItem extends InboxItemBase {
-  readonly kind: "AssistantAction";
-  /** The Assistant Task that proposed it. */
-  readonly taskId: string;
-  /** The Assistant's id for the action. */
-  readonly actionId: string;
-  readonly action: AssistantOutboundAction;
-}
-
-/**
- * The Assistant suggests an Order (ADR-0004). Nothing becomes an Order until
- * the owner approves it, as it is or with their own text and Target Repo;
- * rejecting dismisses it. Only the approved request and Target Repo reach the
- * factory, never the Assistant's reason.
- */
-export interface OrderSuggestionItem extends InboxItemBase {
-  readonly kind: "OrderSuggestion";
-  /** The Assistant Task that suggested it. */
-  readonly taskId: string;
-  readonly suggestionId: string;
-  readonly suggestion: AssistantOrderSuggestion;
-}
-
-/**
- * A Skill the Assistant drafted (spec #266, #264), from an answer the owner
- * said to save as a Skill or a schedule's request: the whole SKILL.md, as
- * the factory checked it. Approving adds it to Assistant skills, enabled;
- * rejecting drops it. Nothing reaches the Skill Library without the approval.
- */
-export interface AssistantSkillItem extends InboxItemBase {
-  readonly kind: "AssistantSkill";
-  /** The Assistant Task that drafted it. */
-  readonly taskId: string;
-  readonly name: string;
-  readonly description: string;
-  /** The whole SKILL.md, as the model wrote it and the factory checked it: shown as text, never Markdown. */
-  readonly skill: string;
-  /** Set when a schedule's suggestion asked for it: approving then offers to switch that schedule to the Skill. */
-  readonly scheduleId?: string;
-}
-
-/**
  * A new Order's GitHub Target Repo doesn't exist. The factory asks before
  * creating it, so a typo doesn't make a stray repo. Approving (Create) makes
  * it private, with a README on main and the request as its description, and
@@ -704,43 +643,8 @@ export function sandboxDockerfileOldFormText(item: Pick<SandboxDockerfileOldForm
 }
 
 /**
- * The owner asked for a schedule in chat (Slack, or the Assistant chat), or
- * on a Surface other than the Assistant page's form. It runs only once the
- * owner approves it here; rejecting drops it. Nothing the Assistant says or
- * reads can open one.
- */
-export interface ScheduleItem extends InboxItemBase {
-  readonly kind: "Schedule";
-  readonly scheduleId: string;
-  /** What each run asks the Assistant. */
-  readonly text: string;
-  readonly rule: ScheduleRule;
-  /** The owner's time zone the rule's times are in. */
-  readonly timeZone: string;
-  readonly skipIf?: ScheduleSkipCheck;
-  /** The Surface it was asked on, where its runs answer. */
-  readonly from: Surface;
-}
-
-/**
- * The owner asked for a watch in chat (spec #262): Slack, Telegram or the
- * Assistant chat. It is checked on the heartbeat only once the owner
- * approves it here; rejecting drops it. Nothing the Assistant says or reads
- * can open one.
- */
-export interface WatchItem extends InboxItemBase {
-  readonly kind: "Watch";
-  readonly watchId: string;
-  readonly name: string;
-  readonly source: WatchSource;
-  readonly then: WatchThen;
-  /** The Surface it was asked on, where an "ask the Assistant" watch's Tasks answer. */
-  readonly from: Surface;
-}
-
-/**
- * Someone other than the owner tried to ask the Assistant or change the
- * factory from a chat channel (Slack). The Surface refused them with a
+ * Someone other than the owner tried to change the factory from a chat
+ * channel (Slack). The Surface refused them with a
  * neutral reply; this tells the owner, at most once per sender per day. It
  * holds who and where, never what they said. Got it and Dismiss both close
  * it; neither lets the sender in.
@@ -796,9 +700,6 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   MergeGate: { approve: "Merge", reject: "Reject" },
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
   ClaudeAccount: { approve: "Resume", reject: "Stop" },
-  AssistantAction: { approve: "Approve", reject: "Reject" },
-  OrderSuggestion: { approve: "Start Order", reject: "Dismiss" },
-  AssistantSkill: { approve: "Approve", reject: "Reject" },
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   PostMergeChecks: { approve: "Go on", reject: "Stop" },
@@ -806,8 +707,6 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   // A repo's: Retry or Use the base image. The Base image's has Retry only (isBaseImageBuildItem): no Surface offers its reject.
   SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
   SandboxDockerfileOldForm: { approve: "Check again", reject: "Use the base image" },
-  Schedule: { approve: "Approve", reject: "Reject" },
-  Watch: { approve: "Approve", reject: "Reject" },
   UnknownSender: { approve: "Got it", reject: "Dismiss" },
 };
 
@@ -815,11 +714,10 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
  * How the owner resolves each kind of item, so every Surface shows the same
  * controls: an answer in words (a Question, or the seam check), one of two
  * choices, approve or reject with a comment, the merge Gate's merge or reject
- * back to Building or Grilling, an Order suggestion's start, rewrite or
- * dismiss. (The Base image's failed build is a `choose` whose reject no
+ * back to Building or Grilling. (The Base image's failed build is a `choose` whose reject no
  * Surface offers: see `offersReject`.)
  */
-export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate" | "suggestion";
+export type InboxControl = "answer" | "seamCheck" | "choose" | "decideWithComment" | "mergeGate";
 
 export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   SpecGate: "decideWithComment",
@@ -837,9 +735,6 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   PlanLimit: "choose",
   ClaudeAccount: "choose",
   MergeGate: "mergeGate",
-  AssistantAction: "choose",
-  OrderSuggestion: "suggestion",
-  AssistantSkill: "choose",
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   PostMergeChecks: "choose",
@@ -847,8 +742,6 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   // A repo's has its two choices; the Base image's Retry only (isBaseImageBuildItem).
   SandboxBuildFailed: "choose",
   SandboxDockerfileOldForm: "choose",
-  Schedule: "choose",
-  Watch: "choose",
   UnknownSender: "choose",
 };
 
@@ -869,9 +762,6 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
   ClaudeAccount: "Resume lifts the hold once you have fixed the account, and every cut-off step starts again; Stop abandons the held Orders.",
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
-  AssistantAction: "Approve it, or reject it.",
-  OrderSuggestion: "Start the Order as suggested, rewrite it first, or dismiss it.",
-  AssistantSkill: "Approve adds it to Assistant skills, enabled, so later Tasks can use it; Reject drops it. Nothing reaches the Skill Library unless you approve.",
   CreateRepo: "Create makes it a private repo with a README, and the Order goes on; Cancel abandons the Order.",
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
   PostMergeChecks:
@@ -880,8 +770,6 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   SandboxBuildFailed: "Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.",
   SandboxDockerfileOldForm:
     "Check again reads .sandcastle/Dockerfile from the default branch again, once you have pushed the short form; Use the base image runs the repo's Runs on the base image until that file changes.",
-  Schedule: "Approve lets it run on its schedule; Reject drops it. It never runs before you approve.",
-  Watch: "Approve checks it on every heartbeat, from what's there now; Reject drops it. It's never checked before you approve.",
   UnknownSender: "They were refused and nothing ran. Got it or Dismiss closes this; neither lets them use the factory.",
 };
 
@@ -912,57 +800,8 @@ export function unknownSenderText(item: Pick<UnknownSenderItem, "channel" | "sen
   return [
     `${item.senderLabel} (`,
     { code: item.senderId },
-    `) tried to ask the Assistant or change the factory from ${SENDER_CHANNEL_TITLES[item.channel]}. Only you can. They got a neutral reply, nothing ran, and nothing about you was shown. You hear about each sender at most once a day.`,
+    `) tried to change the factory from ${SENDER_CHANNEL_TITLES[item.channel]}. Only you can. They got a neutral reply, nothing ran, and nothing about you was shown. You hear about each sender at most once a day.`,
   ];
-}
-
-/**
- * A GitHub action's words (ADR-0015), as every Surface shows it above its
- * buttons: the lead, each field as it would be posted, and the text, whole
- * and as it is, when there is one (a Surface shows it unformatted). A new
- * issue with no text says so as a field.
- */
-export interface GitHubActionText {
-  readonly lead: string;
-  readonly fields: readonly { readonly label: string; readonly value: string }[];
-  /** The comment's or issue's text, exactly as it would be posted; missing when there is none. */
-  readonly text?: string;
-}
-
-export function githubActionText(write: AssistantGitHubWrite): GitHubActionText {
-  const promise = "Nothing is posted unless you approve; then the factory posts exactly this, once.";
-  const fields =
-    write.op === "comment"
-      ? [
-          { label: "Repo", value: write.repo },
-          { label: "Issue or PR", value: `#${write.number}` },
-        ]
-      : [
-          { label: "Repo", value: write.repo },
-          { label: "Title", value: write.title },
-          ...(write.body === "" ? [{ label: "Text", value: "None" }] : []),
-        ];
-  return {
-    lead: write.op === "comment" ? `The Assistant would comment on a GitHub issue or pull request. ${promise}` : `The Assistant would open a GitHub issue. ${promise}`,
-    fields,
-    ...(write.body !== "" && { text: write.body }),
-  };
-}
-
-/**
- * A proposed call to an MCP connection's Ask tool (ADR-0017), as every Surface
- * shows it above its buttons: the lead, the connection and the tool, and the
- * arguments as pretty-printed JSON, whole (a Surface shows them unformatted).
- */
-export function mcpActionText(call: AssistantMcpCall): GitHubActionText {
-  return {
-    lead: `The Assistant would call a tool on your MCP connection ${call.connection}. Nothing is sent unless you approve; then the factory has the Assistant gateway make exactly this call, once, and shows the answer on the Task.`,
-    fields: [
-      { label: "Connection", value: call.connection },
-      { label: "Tool", value: call.tool },
-    ],
-    text: JSON.stringify(call.arguments, null, 2),
-  };
 }
 
 /** Where a Delivered branch is, leading up to the command that merges it. */
@@ -1112,17 +951,12 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
   ClaudeAccount: { Approved: "Resumed", Rejected: "Stopped" },
   MergeGate: { Approved: "Merged", Rejected: "Rejected" },
-  AssistantAction: { Approved: "Approved", Rejected: "Rejected" },
-  OrderSuggestion: { Approved: "Order started", Rejected: "Dismissed" },
-  AssistantSkill: { Approved: "Added to Assistant skills", Rejected: "Rejected" },
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   PostMergeChecks: { Approved: "Went on", Rejected: "Stopped" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
   SandboxBuildFailed: { Approved: "Retried", Rejected: "Using the base image" },
   SandboxDockerfileOldForm: { Approved: "Checked again", Rejected: "Using the base image" },
-  Schedule: { Approved: "Approved", Rejected: "Rejected" },
-  Watch: { Approved: "Approved", Rejected: "Rejected" },
   UnknownSender: { Approved: "Noted", Rejected: "Dismissed" },
 };
 

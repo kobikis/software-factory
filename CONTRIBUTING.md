@@ -13,8 +13,8 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 ## Making a change
 
 1. Open an issue first for anything bigger than a small fix, so we can agree on the approach.
-2. Work test-first, and test behaviour through the existing seams: the Foreman's commands and events, the Assistant's process protocol, the gateways as HTTP servers, the web page with Playwright.
-3. **Tests never touch real services.** No real Docker, GitHub, Slack, Telegram, Google, Anthropic, Ollama or Keychain in the default tests; use the in-memory fakes (`@software-factory/foreman/fakes` and friends). Contract tests that do touch real services are opt-in behind `SF_*_CONTRACT=1` and are for maintainers.
+2. Work test-first, and test behaviour through the existing seams: the Foreman's commands and events, the sandbox gateway as an HTTP server, the web page with Playwright.
+3. **Tests never touch real services.** No real Docker, GitHub, Slack, Google, Anthropic or Keychain in the default tests; use the in-memory fakes (`@software-factory/foreman/fakes` and friends). Contract tests that do touch real services are opt-in behind `SF_*_CONTRACT=1` and are for maintainers.
 4. Never commit secrets. Test tokens are built at runtime (for example `["xoxb-", "planted"].join("")`) and checked by the plant-and-scan tests.
 5. Run `make check` (typecheck, unit tests, browser tests) before opening a PR. CI runs the same.
 6. Keep PRs focused. Say what changed, show the evidence (a test, a screenshot), and how risky it is to merge.

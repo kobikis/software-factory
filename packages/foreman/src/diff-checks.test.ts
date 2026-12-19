@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { checkDiff, createForeman, DEFAULT_DIFF_CHECK_RULES, MAX_ATTEMPTS, type DiffCheckResult, type ForemanEvent } from "./index.ts";
-import { CANNED_RUN_RECIPE, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { CANNED_RUN_RECIPE, createFakePorts, FakeClock, InMemoryEventLog } from "./fakes/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 
 const REPO = "kobikis/example-app";
@@ -192,7 +192,7 @@ describe("the Diff check", () => {
     for (const line of [1, 2]) await finishPass(failing(line));
 
     // The factory restarts while the third pass (run-6) works on; the runner keeps it.
-    const restarted = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+    const restarted = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
     await restarted.ready();
     const again = () => restarted.orders().find((candidate) => candidate.id === order().id)!;
     expect(again().runs.find((run) => run.id === "run-4")?.diffCheck).toEqual(failing(1));

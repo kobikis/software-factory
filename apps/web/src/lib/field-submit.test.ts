@@ -45,7 +45,7 @@ function press(box: ReturnType<typeof textBox>, { key = "Enter", isComposing = f
   return { prevented };
 }
 
-describe("a text box's keys, as in the Assistant chat", () => {
+describe("a text box's keys, as in Slack", () => {
   // No browser here: no execCommand, so a new line goes in the way a browser without it would.
   beforeEach(() => vi.stubGlobal("document", {}));
   afterEach(() => vi.unstubAllGlobals());

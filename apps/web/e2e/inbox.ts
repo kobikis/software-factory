@@ -40,24 +40,6 @@ export async function openInboxItem(page: Page, text: string, { kind, timeout }:
   return selectedItem(page);
 }
 
-/**
- * Selects the row of `kind` whose detail shows `text`, for items whose row
- * doesn't name it (an Assistant action's row shows its summary, not its
- * message). Returns the selected item's pane.
- */
-export async function openInboxItemShowing(page: Page, kind: string, text: string): Promise<Locator> {
-  const detail = selectedItem(page);
-  await expect(async () => {
-    const rows = page.getByRole("list", { name: "Inbox items" }).getByRole("listitem").filter({ hasText: kind });
-    for (const row of await rows.all()) {
-      await row.getByRole("link").click();
-      await expect(row.getByRole("link")).toHaveAttribute("aria-current", "true");
-      if (((await detail.textContent()) ?? "").includes(text)) return;
-    }
-    throw new Error(`No ${kind} item shows ${text}`);
-  }).toPass();
-  return detail;
-}
 
 /** The id of the item a row links to (`?item=`). */
 export async function inboxItemId(row: Locator): Promise<string> {

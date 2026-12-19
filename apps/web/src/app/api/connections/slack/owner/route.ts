@@ -4,7 +4,7 @@ import { getSlackOwner } from "@/server/slack";
 export const dynamic = "force-dynamic";
 
 // The Slack card's owner (README "Slack"): the one Slack user the factory
-// takes Assistant requests and changes from.
+// takes requests and changes from.
 
 /** Sets the owner from `{owner}`, a Slack member id. Refused while the env file sets SLACK_OWNER_USER_ID (409). */
 export async function PUT(request: Request): Promise<Response> {
@@ -16,7 +16,7 @@ export async function PUT(request: Request): Promise<Response> {
   return reply(await owner.set(body.owner));
 }
 
-/** Clears the owner: Slack then takes Assistant requests and changes from no one. */
+/** Clears the owner: Slack then takes requests and changes from no one. */
 export async function DELETE(): Promise<Response> {
   const owner = getSlackOwner();
   if (owner === undefined) return stillStarting();

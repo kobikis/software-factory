@@ -10,7 +10,6 @@ import {
   FAKE_BASE_IMAGE,
   FakeClock,
   InMemoryEventLog,
-  ScriptedAssistant,
 } from "./fakes/index.ts";
 import { CHECKS_POLL_MS, CHECKS_SETTLE_MS } from "./merge-gate.ts";
 
@@ -721,7 +720,7 @@ describe("proving the Onboarding's sandbox image before its PR", () => {
     // The factory restarts after an update: a new Base image builds while the Onboarding Run waits on the owner.
     context.ports.sandboxImages.built = false;
     const build = context.ports.sandboxImages.holdNext();
-    const ports = { ...context.ports, clock: new FakeClock(context.ports.clock.now()), eventLog: new InMemoryEventLog(), assistant: new ScriptedAssistant() };
+    const ports = { ...context.ports, clock: new FakeClock(context.ports.clock.now()), eventLog: new InMemoryEventLog() };
     const foreman = createForeman(ports);
     await foreman.ready();
     await foreman.execute({ type: "Answer", orderId, text: "No.", from: "ui" });

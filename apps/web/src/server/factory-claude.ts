@@ -1,6 +1,6 @@
 import { connectionSecretValueProblem, type ConnectionChangeReason, type StateStore } from "@software-factory/foreman";
 import { apiKeyProblem, isSubscriptionToken, type ClaudeCredentialCheck } from "./claude-credential-check";
-import { connectionChanges, recordConnection, serialQueue, type ConnectionEnvContext } from "./connection-changes";
+import { connectionChanges, recordConnection, serialQueue, type ConnectorContext } from "./connection-changes";
 import { factoryClaudeState, type TokenCheck } from "./connections";
 
 /**
@@ -15,7 +15,7 @@ import { factoryClaudeState, type TokenCheck } from "./connections";
  * subscription token: that is the env file's alone.
  */
 
-export interface FactoryClaudeConnectionOptions extends ConnectionEnvContext {
+export interface FactoryClaudeConnectionOptions extends ConnectorContext {
   /** Checks an API key with Claude (one tiny request, sent as x-api-key), only when the owner asks or connects. */
   readonly checkCredential: ClaudeCredentialCheck;
   /** Where the owner's last check of the card's key is kept: the factory's data folder, never the key. */

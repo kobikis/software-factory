@@ -101,12 +101,10 @@ function stop(options: StopOptions = {}) {
 }
 
 describe("the finish-check hook's bundle", () => {
-  it("holds only the modules its checks need: nothing of the Telegram bot, the Surfaces or the Foreman's state", () => {
+  it("holds only the modules its checks need: nothing of the Surfaces or the Foreman's state", () => {
     const modules = [...HOOK.matchAll(/^\/\/ --- (\S+) ---$/gm)].map((match) => match[1]);
 
     expect(modules).toContain("secret-shapes.ts");
-    expect(modules).not.toContain("telegram-bot.ts");
-    expect(HOOK).not.toContain("BotFather");
   });
 });
 

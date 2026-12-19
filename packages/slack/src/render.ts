@@ -1,18 +1,8 @@
 import {
   agentModeLines,
-  assistantTaskFactoryLines,
   type RunningAgentMode,
-  type AssistantMemoryPage,
-  MEMORY_EXTERNAL_LABEL,
-  memoryEntrySource,
-  memoryEntryTitle,
-  memoryPageSummary,
-  type AssistantNotice,
-  type AssistantApprovalView,
-  type AssistantGitHubWrite,
-  type AssistantTaskView,
+  type OrderBlockedNotice,
   skillListings,
-  skillsUsedText,
   SKILL_LIBRARY_READ_ONLY,
   SETTINGS_PAGES,
   CONNECTION_SETTINGS_PAGES,
@@ -28,18 +18,12 @@ import {
   rejectionConfirmation,
   runActivityLine,
   runFailedRetryText,
-  githubActionText,
-  mcpActionText,
-  isGitHubLink,
-  SETTLED_APPROVAL_WORDS,
-  type SettledApprovalStatus,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
   decisionLabels,
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
-  INBOX_RESOLUTION,
   offersConflictResolution,
   offersReject,
   RESOLVE_CONFLICT_LABEL,
@@ -63,7 +47,6 @@ import {
   mergeGateChangeSize,
   INBOX_DECISION_LABELS,
   type DecisionItemKind,
-  tokenCount,
   usd,
   capEstimateText,
   type ConversationMessage,
@@ -82,23 +65,10 @@ import {
   type Settings,
   connectionSummary,
   type ConnectionView,
-  latestAssistantActivity,
-  type AssistantAccessEntry,
-  scheduleLastResult,
-  scheduleNextRun,
-  scheduleWhen,
-  type ScheduleView,
-  type ScheduleChange,
-  describeWatchSource,
-  describeWatchThen,
-  watchChangedText,
-  watchesText,
-  type WatchChange,
-  type WatchView,
 } from "@software-factory/foreman";
 import type { types } from "@slack/bolt";
 import type { SlackBlock, SlackModal } from "./slack-api.ts";
-import { richText, richTextBlocks, richTextElements } from "./rich-text.ts";
+import { richTextBlocks } from "./rich-text.ts";
 
 /** Slack mrkdwn treats these three characters as control characters. */
 export function escapeMrkdwn(text: string): string {
@@ -150,20 +120,6 @@ export function renderAbandonRefusal(error: string): string {
   return `Couldn't abandon: ${escapeMrkdwn(error)}`;
 }
 
-export const ASSISTANT_WORKING = "Asked the Assistant. It's working on it.";
-
-/** What the thread hears when `assistant memory` or `assistant activity` is asked in a channel: the answer itself goes to the owner's DM. */
-export const ANSWERED_BY_DM = "I've sent you that in a DM: what the Assistant read and remembers is for your eyes only.";
-
-/** The reply to a message with files while the Slack app lacks files:read (installed before the manifest gained it): no note is saved and no Task starts. */
-export const SLACK_FILES_SCOPE_MISSING =
-  "I can't read files until the Slack app is reinstalled with the files:read scope. Add files:read to the app's Bot Token Scopes (the factory's Slack card links to it), reinstall the app, then send the files again.";
-
-/** The reply to a `note` message: the factory saved it, without the Assistant. */
-export function renderSavedNote(title: string): string {
-  return `Saved note: ${title}`;
-}
-
 /** What the bot says to whoever claimed the factory from Slack with the Slack card's code. */
 export const OWNERSHIP_CLAIMED = "You're now this factory's owner.";
 
@@ -180,7 +136,6 @@ export const OWNERSHIP_CLAIM_REFUSED =
  * tried: neutral, naming no one and showing nothing of the owner's.
  */
 export const OWNER_ONLY_REPLIES = {
-  assistant: "Only this factory's owner can ask the Assistant.",
   change: "Only this factory's owner can change the factory from Slack.",
   read: "Only this factory's owner can ask that here. The factory channel shows it to anyone in it.",
 } as const;
@@ -188,79 +143,28 @@ export const OWNER_ONLY_REPLIES = {
 /** Why Slack refuses everything that would change something while no owner is set, and where to set one. */
 export function renderNoOwner(uiUrl?: string): string {
   const hint =
-    "Slack can't ask the Assistant or change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card in General settings, or SLACK_OWNER_USER_ID in the env file.";
+    "Slack can't change the factory until the factory knows who its owner is. Set your Slack member ID on the Slack card in General settings, or SLACK_OWNER_USER_ID in the env file.";
   return uiUrl === undefined ? hint : `${hint}\n<${uiUrl.replace(/\/$/, "")}${SETTINGS_PAGES.general.path}|Open ${SETTINGS_PAGES.general.title}>`;
 }
 
-export function renderAssistantRefusal(error: string): string {
-  return `Couldn't ask the Assistant: ${escapeMrkdwn(error)}\nMention me with \`ask\` and what you want to know.`;
-}
-
-/** How much of each memory `assistant memory` shows. */
-const MEMORY_PREVIEW_CHARS = 200;
+/**
+ * The reply to an old Assistant word (`ask`, `note`, `todo`, `schedule`, …)
+ * or a DM the factory doesn't take: the Assistant is qbot now, with its own
+ * Slack app (spec #275).
+ */
+export const ASSISTANT_MOVED = "The Assistant moved to qbot: message qbot's own Slack app.";
 
 /**
- * `assistant memory`: the newest things the Assistant remembers, each with
- * the Task it came from and the "from external content" mark, and where to
- * forget them.
+ * The notice for an Inbox item that stops an Order on the owner, still open
+ * a minute after it opened (`OrderBlocked`, spec #183): its title, why it
+ * blocks, and a link to it in the factory's Inbox (its path when the UI's
+ * address isn't known). A notice only: the item itself, with its buttons, is
+ * in the Order's thread.
  */
-export function renderAssistantMemory(page: AssistantMemoryPage, tasks: readonly AssistantTaskView[], uiUrl?: string): string {
-  const where = uiUrl === undefined ? "the Assistant page's Memory tab" : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=memory|the Assistant page's Memory tab>`;
-  const lines = page.entries.flatMap((entry) => {
-    const content = entry.content.replace(/\s+/g, " ").trim();
-    const preview = content.length > MEMORY_PREVIEW_CHARS ? `${content.slice(0, MEMORY_PREVIEW_CHARS - 1)}…` : content;
-    return [
-      `• *${entry.at.slice(0, 10)}* _${escapeMrkdwn(memoryEntryTitle(entry))}_${entry.external ? ` · ${MEMORY_EXTERNAL_LABEL}` : ""}`,
-      `      ${entry.failed ? "Failed: " : ""}${escapeMrkdwn(preview)}`,
-      `      ${escapeMrkdwn(memoryEntrySource(entry, tasks))}`,
-    ];
-  });
-  return ["*What the Assistant remembers*", memoryPageSummary(page), ...lines, `_Forget on ${where}._`].join("\n");
-}
-
-export function renderAssistantMemoryRefusal(error: string): string {
-  return `Couldn't read the Assistant's memory: ${escapeMrkdwn(error)}`;
-}
-
-/** The lines under a Task's answer: each MCP connection it skipped and the factory's lines (assistant-factory-lines.ts), its Cost and the Skills it used. */
-function assistantTaskFooter(task: AssistantTaskView): string[] {
-  return [
-    ...assistantTaskFactoryLines(task).map((line) => `_${escapeMrkdwn(line)}_`),
-    ...(task.status !== "Failed" && task.cost ? [`_Cost: ${usd(task.cost.estimatedUsd)} · ${tokenCount(task.cost)}_`] : []),
-    ...(task.skillsUsed === undefined ? [] : [`_Skills used: ${escapeMrkdwn(skillsUsedText(task.skillsUsed))}_`]),
-  ];
-}
-
-/** The Assistant's answer to a Task, or why it couldn't do it, as it reads in the Task's thread. */
-export function renderAssistantTaskEnded(task: AssistantTaskView): string {
-  const footer = assistantTaskFooter(task);
-  if (task.status === "Failed") return [`The Assistant couldn't do that: ${escapeMrkdwn(task.failure ?? "")}`, ...footer].join("\n");
-  return [`*Assistant:* ${escapeMrkdwn(task.result ?? "")}`, ...footer].join("\n");
-}
-
-/**
- * The Assistant's answer as a Slack message: the answer is the Markdown the
- * Assistant wrote, so its headings, lists, links and code read as rich text.
- */
-export function renderAssistantTaskEndedMessage(task: AssistantTaskView): { text: string; blocks: SlackBlock[] } {
-  const text = renderAssistantTaskEnded(task);
-  if (task.status === "Failed") return { text, blocks: [richText(text)] };
-  // The answer's first table is a table block, so the answer may be rich text, a table, then rich text.
-  const blocks: SlackBlock[] = richTextBlocks(task.result ?? "", "markdown");
-  const label = { type: "text" as const, text: "Assistant: ", style: { bold: true } };
-  const opening = blocks[0]!.type === "rich_text" ? blocks[0]!.elements : undefined;
-  const first = opening?.[0];
-  if (opening !== undefined && first?.type === "rich_text_section") opening[0] = { ...first, elements: [label, ...first.elements] };
-  else if (opening !== undefined) opening.unshift({ type: "rich_text_section", elements: [{ ...label, text: "Assistant:" }] });
-  else blocks.unshift({ type: "rich_text", elements: [{ type: "rich_text_section", elements: [{ ...label, text: "Assistant:" }] }] });
-  // The factory's lines, built from the Task, never picked out of the answer's text.
-  const footer = assistantTaskFooter(task);
-  if (footer.length > 0) {
-    const last = blocks.at(-1)!;
-    if (last.type === "rich_text") last.elements.push(...richTextElements(footer.join("\n")));
-    else blocks.push(richText(footer.join("\n")));
-  }
-  return { text, blocks };
+export function renderOrderBlocked(notice: OrderBlockedNotice, uiUrl?: string): string {
+  const path = `/inbox?${new URLSearchParams({ item: notice.itemId })}`;
+  const where = uiUrl === undefined ? `\`${path}\`` : `<${uiUrl.replace(/\/+$/, "")}${path}|Open it in the Inbox>`;
+  return `*${escapeMrkdwn(notice.title)}*\n${escapeMrkdwn(notice.reason)}.\n${where}`;
 }
 
 /** A Settings page: linked by its title when the UI's address is known, else its path. */
@@ -270,14 +174,12 @@ function settingsPageLink(page: SettingsPageName, uiUrl: string | undefined): st
 }
 
 /**
- * `skills`: the Skill Library, read-only, under a heading for each library:
- * each Factory skill's name, which factory agents it's for, whether it's
- * enabled and its version; each Assistant skill's name, whether it's enabled
- * and its version; then the Built-in skills, marked. Only each library's
- * settings page (Factory settings, Assistant settings) changes it.
+ * `skills`: the factory's Skill Library, read-only: each Factory skill's
+ * name, which factory agents it's for, whether it's enabled and its version;
+ * then the Built-in skills, marked. Only Factory settings changes it.
  */
 export function renderSkills(view: SkillLibraryView, uiUrl?: string): string {
-  const { factory, assistant, builtIns } = skillListings(view);
+  const { factory, builtIns } = skillListings(view);
   const line = (skill: SkillListing, builtIn = false) =>
     `• \`${skill.name}\`${builtIn ? " · Built-in" : ""}${skill.who === undefined ? "" : ` · ${escapeMrkdwn(skill.who)}`} · ${skill.state}${builtIn ? "" : ` · ${skill.version}`}`;
   return [
@@ -286,111 +188,20 @@ export function renderSkills(view: SkillLibraryView, uiUrl?: string): string {
     "*Factory skills* (they reach factory Runs)",
     ...(factory.length === 0 ? ["None yet."] : factory.map((skill) => line(skill))),
     "",
-    "*Assistant skills* (they reach Assistant Tasks)",
-    ...(assistant.length === 0 ? ["None yet."] : assistant.map((skill) => line(skill))),
-    "",
     "*Built-in skills* (Factory skills that come with the sandbox image)",
     ...builtIns.map((skill) => line(skill, true)),
-    `Add, change or remove Factory skills on ${settingsPageLink("factory", uiUrl)} and Assistant skills on ${settingsPageLink("assistant", uiUrl)} in the factory UI.`,
+    `Add, change or remove Factory skills on ${settingsPageLink("factory", uiUrl)} in the factory UI.`,
   ].join("\n");
 }
 
-/** Someone asked Slack to change the Skill Library, which only its settings pages do. */
+/** Someone asked Slack to change the Skill Library, which only its settings page does. */
 export function renderSkillChangeRefusal(uiUrl?: string): string {
-  const link = uiUrl === undefined ? [] : [`Open ${settingsPageLink("factory", uiUrl)} or ${settingsPageLink("assistant", uiUrl)}`];
+  const link = uiUrl === undefined ? [] : [`Open ${settingsPageLink("factory", uiUrl)}`];
   return [`${SKILL_LIBRARY_READ_ONLY} \`skills\` lists it here.`, ...link].join("\n");
 }
 
 export function renderSkillsRefusal(error: string): string {
   return `Couldn't read the Skill Library: ${escapeMrkdwn(error)}`;
-}
-
-/** The Assistant's digest, urgent news or one-off notice, as it reads in the factory channel. */
-export function renderAssistantNotice(notice: AssistantNotice): string {
-  const text = escapeMrkdwn(notice.text);
-  if (notice.kind === "Digest") return `*Assistant digest*\n${text}`;
-  return notice.kind === "Urgent" ? `:rotating_light: *Assistant:* ${text}` : `*Assistant:* ${text}`;
-}
-
-/**
- * `assistant activity`: the latest lookups the Assistant made, newest first,
- * each with what it was for, in the same words as the UI's Activity tab
- * (ADR-0005), and a link to all of it there. Never what a lookup read.
- */
-export function renderAssistantActivity(entries: readonly AssistantAccessEntry[], tasks: readonly AssistantTaskView[], uiUrl?: string): string {
-  // "What the Assistant read, in the factory UI", linked when the UI's address is known.
-  const link = (label: string) =>
-    uiUrl === undefined ? `${label} on the Assistant page's Activity tab in the factory UI` : `<${uiUrl.replace(/\/$/, "")}/assistant?tab=activity|${label}, in the factory UI>`;
-  if (entries.length === 0) return `The Assistant hasn't looked anything up in the last 30 days.\n${link("What the Assistant read")}`;
-  const latest = latestAssistantActivity(entries, tasks);
-  return [
-    `*What the Assistant read*, latest ${latest.length} of ${entries.length}:`,
-    ...latest.map(
-      ({ entry, title, line }) =>
-        `• <!date^${Math.floor(Date.parse(entry.at) / 1000)}^{date_short_pretty} {time}|${entry.at}> · ${escapeMrkdwn(title)} · ${escapeMrkdwn(line)}`,
-    ),
-    link("All of it, by Task"),
-  ].join("\n");
-}
-
-export function renderAssistantActivityRefusal(error: string): string {
-  return `Couldn't read what the Assistant read: ${escapeMrkdwn(error)}`;
-}
-
-/** A schedule's run starting, in the thread or DM it was made in. */
-export function renderScheduledTaskStarted(task: AssistantTaskView, schedule: ScheduleView | undefined): string {
-  const started = `Running ${schedule ? `schedule #${schedule.number}` : "a schedule"}: ${escapeMrkdwn(task.text)}`;
-  return task.late ? `${started}\n_Late: it was missed while the factory was off._` : started;
-}
-
-/** Every schedule, with its next run and last result, and how to change one. */
-export function renderSchedules(schedules: readonly ScheduleView[], tasks: readonly AssistantTaskView[]): string {
-  if (schedules.length === 0) {
-    return "No schedules yet. Mention me with `schedule every monday 8:00 …` or `schedule tomorrow at 9 …` to make one; it waits for your approval in the Inbox.";
-  }
-  const first = schedules[0]!.number;
-  return [
-    "*Schedules*",
-    ...schedules.flatMap((schedule) => [
-      `*#${schedule.number}* ${escapeMrkdwn(scheduleWhen(schedule))}: ${escapeMrkdwn(schedule.text)}`,
-      `      ${escapeMrkdwn(scheduleNextRun(schedule))} · ${escapeMrkdwn(scheduleLastResult(schedule, tasks))}`,
-    ]),
-    `_\`schedule pause ${first}\`, \`schedule resume ${first}\` or \`schedule delete ${first}\` changes one._`,
-  ].join("\n");
-}
-
-const SCHEDULE_CHANGED: Readonly<Record<ScheduleChange, string>> = { pause: "Paused", resume: "Resumed", delete: "Deleted" };
-
-/** A schedule the owner paused, resumed or deleted from Slack. */
-export function renderScheduleChanged(change: ScheduleChange, schedule: ScheduleView): string {
-  return `${SCHEDULE_CHANGED[change]} schedule #${schedule.number}: ${escapeMrkdwn(schedule.text)}`;
-}
-
-/** `watches`: every watch, where it looks, what it does and where it stands (spec #262). Item titles are untrusted: escaped, as text. */
-export function renderWatches(watches: readonly WatchView[]): string {
-  return escapeMrkdwn(watchesText(watches));
-}
-
-/** A watch the owner paused, resumed or deleted from Slack. */
-export function renderWatchChanged(change: WatchChange, watch: WatchView): string {
-  return escapeMrkdwn(watchChangedText(change, watch));
-}
-
-/** Why a watch couldn't be made or changed: the expected forms, for words the factory couldn't read. */
-export function renderWatchRefusal(error: string): string {
-  return `Couldn't make that watch: ${escapeMrkdwn(error)}`;
-}
-
-export function renderWatchChangeRefusal(name: string, error: string): string {
-  return `Couldn't change watch #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
-}
-
-export function renderScheduleChangeRefusal(name: string, error: string): string {
-  return `Couldn't change schedule #${escapeMrkdwn(name)}: ${escapeMrkdwn(error)}`;
-}
-
-export function renderScheduleRefusal(error: string): string {
-  return `Couldn't schedule that: ${escapeMrkdwn(error)}`;
 }
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
@@ -441,7 +252,7 @@ export function renderSettings(settings: Settings, uiUrl?: string, connections: 
   ].join("\n");
 }
 
-/** "Claude for the factory on Factory settings; Slack and Telegram on General settings": where each connection's card is. */
+/** "Claude for the factory on Factory settings; Slack on General settings": where each connection's card is. */
 function connectionPages(connections: readonly ConnectionView[], uiUrl: string | undefined): string {
   return (Object.keys(SETTINGS_PAGES) as SettingsPageName[])
     .map((page) => [page, connections.filter((connection) => CONNECTION_SETTINGS_PAGES[connection.name] === page)] as const)
@@ -502,14 +313,8 @@ export const ANSWER_ACTION = "inbox_answer";
 export const ANSWER_MODAL = "inbox_answer";
 /** The block and action id of the answer field in the answer modal. */
 export const ANSWER_INPUT = "answer";
-/** The button on an Order suggestion that opens the rewrite modal, and that modal's callback id. */
-export const REWRITE_ACTION = "inbox_rewrite";
 /** The button on a Ticket stopped on a repeated conflict that starts one more conflict pass ("Resolve the conflict"). */
 export const RESOLVE_CONFLICT_ACTION = "inbox_resolve_conflict";
-export const REWRITE_MODAL = "inbox_rewrite";
-/** The block and action ids of the rewrite modal's request and Target Repo fields. */
-export const REWRITE_REQUEST = "request";
-export const REWRITE_TARGET_REPO = "target_repo";
 /** The callback id of the modal that asks for a rejection's comment. */
 export const REJECT_MODAL = "inbox_reject";
 /** The block and action id of the comment field in the reject modal. */
@@ -551,17 +356,12 @@ function inboxHeadline(item: InboxItem): string {
     case "MergeGate":
     case "PlanLimit":
     case "ClaudeAccount":
-    case "AssistantAction":
-    case "OrderSuggestion":
-    case "AssistantSkill":
     case "CreateRepo":
     case "DeliveryRefused":
     case "PostMergeChecks":
     case "SandboxGatewayDown":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
-    case "Schedule":
-    case "Watch":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -646,55 +446,8 @@ function inboxDetail(item: InboxItem): string {
     }
     case "MergeGate":
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
-    case "AssistantAction": {
-      if (item.action.github !== undefined) return githubActionFields(item.action.github);
-      if (item.action.mcp !== undefined) return actionFields(mcpActionText(item.action.mcp), "Tool");
-      const { kind, target, body } = item.action;
-      const lead = `_The Assistant would ${kind} this (${escapeMrkdwn(target)}). Nothing happens unless you approve._`;
-      return truncate(body === "" ? lead : `${lead}\n\n${escapeMrkdwn(body)}`, SECTION_LIMIT);
-    }
-    case "OrderSuggestion": {
-      const { request, targetRepo, targetRepos, reason } = item.suggestion;
-      return truncate(
-        [
-          `*Request:* ${escapeMrkdwn(request)}`,
-          targetRepos === undefined
-            ? `*Target Repo:* ${targetRepo ? `\`${escapeMrkdwn(targetRepo)}\`` : "none named; Rewrite to give one"}`
-            : `*Target Repos:* ${targetRepos.map((repo) => `\`${escapeMrkdwn(repo)}\``).join(", ")}`,
-          ...(reason === "" ? [] : [`*Why:* ${escapeMrkdwn(reason)}`]),
-          "_No Order starts unless you approve. Only the request and the Target Repo reach the factory._",
-        ].join("\n"),
-        SECTION_LIMIT,
-      );
-    }
-    case "AssistantSkill":
-      return truncate(
-        [
-          `*Skill:* \`${escapeMrkdwn(item.name)}\`: ${escapeMrkdwn(item.description)}`,
-          "_The Assistant drafted it; the whole SKILL.md is below, as it would be saved. Nothing reaches Assistant skills unless you approve._",
-        ].join("\n"),
-        SECTION_LIMIT,
-      );
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
-    case "Schedule":
-      return truncate(
-        [
-          `*Task:* ${escapeMrkdwn(item.text)}`,
-          `*When:* ${escapeMrkdwn(scheduleWhen(item))}`,
-          `_Asked for in ${ORIGIN_NAMES[item.from]}. It never runs until you approve; nothing the Assistant reads can make a schedule._`,
-        ].join("\n"),
-        SECTION_LIMIT,
-      );
-    case "Watch":
-      return truncate(
-        [
-          `*Looks at:* ${escapeMrkdwn(describeWatchSource(item.source))}`,
-          `*Then:* ${escapeMrkdwn(describeWatchThen(item.then))}`,
-          `_Asked for in ${ORIGIN_NAMES[item.from]}. It's never checked until you approve, and its first check only records what's already there; nothing the Assistant reads can make a watch._`,
-        ].join("\n"),
-        SECTION_LIMIT,
-      );
     case "UnknownSender":
       return mrkdwnOf(unknownSenderText(item));
     case "DeliveryRefused":
@@ -789,16 +542,6 @@ function inboxActions(item: InboxItem, orders: readonly OrderView[]): { prompt: 
   const prompt = choiceText(item);
   if (isAnswerItem(item)) return { prompt, buttons: actions(button(ANSWER_ACTION, "Answer", "primary")) };
   const labels = decisionLabels(item);
-  if (INBOX_RESOLUTION[item.kind] === "suggestion") {
-    return {
-      prompt,
-      buttons: actions(
-        button(APPROVE_ACTION, labels.approve, "primary"),
-        button(REWRITE_ACTION, "Rewrite…"),
-        button(REJECT_ACTION, labels.reject, "danger"),
-      ),
-    };
-  }
   // Retry only (a failed sandbox base image build): there is nothing to reject.
   if (!offersReject(item)) return { prompt, buttons: actions(button(APPROVE_ACTION, labels.approve, "primary")) };
   // A repo's failed image build or old-form Dockerfile: Use the base image is a way on, not a refusal.
@@ -825,53 +568,6 @@ function rejectConfirmDialog(item: InboxItem & { readonly kind: DecisionItemKind
   };
 }
 
-/** A GitHub action's fields (ADR-0015), every one as it would be posted (the repo as code); its text follows in code blocks. */
-function githubActionFields(github: AssistantGitHubWrite): string {
-  return actionFields(githubActionText(github), "Repo");
-}
-
-/** An action's lead and fields, with the one field that names something exactly (`code`) as code. */
-function actionFields({ lead, fields }: { lead: string; fields: readonly { label: string; value: string }[] }, code: string): string {
-  return [`_${lead}_`, ...fields.map(({ label, value }) => `*${label}:* ${label === code ? `\`${escapeMrkdwn(value)}\`` : escapeMrkdwn(value)}`)].join("\n");
-}
-
-/** How many characters a text's code block may hold before the next block takes over: Slack caps a section at 3000. */
-const CODE_CHUNK = 2800;
-
-/**
- * A GitHub action's whole text as Slack code blocks, so none of it is read
- * as formatting, split where a block would pass Slack's limit: joined, they
- * are exactly the text that would be posted.
- */
-function githubTextBlocks(github: AssistantGitHubWrite): SlackBlock[] {
-  return textBlocks(github.body);
-}
-
-/**
- * `body` as Slack code blocks, so none of it is read as formatting, split
- * where a block would pass Slack's limit: joined, they are exactly `body`. A
- * GitHub action's text, or an MCP call's arguments as pretty-printed JSON.
- */
-function textBlocks(body: string): SlackBlock[] {
-  if (body === "") return [];
-  const chunks: string[] = [];
-  let chunk = "";
-  let size = 0;
-  for (const character of body) {
-    // What each character becomes in the block: an escape, or a backtick and the zero-width space that may follow it.
-    const cost = character === "&" ? 5 : character === "<" || character === ">" ? 4 : character === "`" ? 2 : character.length;
-    if (size + cost > CODE_CHUNK) {
-      chunks.push(chunk);
-      chunk = "";
-      size = 0;
-    }
-    chunk += character;
-    size += cost;
-  }
-  chunks.push(chunk);
-  return chunks.flatMap((text) => section(codeBlock(text, CODE_CHUNK + 50)));
-}
-
 /** An open Inbox item, with the buttons that resolve it. `orders` names the Orders an item about several holds. */
 export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = []): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
@@ -881,10 +577,6 @@ export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = 
     blocks: [
       ...section(headline),
       ...section(inboxDetail(item)),
-      ...(item.kind === "AssistantAction" && item.action.github !== undefined ? githubTextBlocks(item.action.github) : []),
-      ...(item.kind === "AssistantAction" && item.action.mcp !== undefined ? textBlocks(mcpActionText(item.action.mcp).text ?? "") : []),
-      // A proposed Skill's whole SKILL.md, as code blocks, so none of it is read as formatting.
-      ...(item.kind === "AssistantSkill" ? textBlocks(item.skill) : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       ...section(`_${prompt}_`),
@@ -1007,49 +699,6 @@ export function rejectModal(context: RejectContext, kind?: DecisionItemKind): Sl
         : []),
     ],
   };
-}
-
-/**
- * Holds an Order suggestion's request and Target Repo for the owner to
- * rewrite. Submitting starts the Order with what the fields hold.
- */
-export function rewriteModal(
-  context: RejectContext,
-  suggestion: { readonly request: string; readonly targetRepo?: string; readonly targetRepos?: readonly string[] },
-): SlackModal {
-  const field = (id: string, label: string, initial: string | undefined, multiline: boolean) => ({
-    type: "input" as const,
-    block_id: id,
-    label: { type: "plain_text" as const, text: label },
-    element: {
-      type: "plain_text_input" as const,
-      action_id: id,
-      multiline,
-      // Slack caps an input's initial value at 3000 characters.
-      ...(initial !== undefined && initial !== "" && { initial_value: truncate(initial, 3000) }),
-    },
-  });
-  return {
-    type: "modal",
-    callback_id: REWRITE_MODAL,
-    private_metadata: JSON.stringify(context),
-    title: { type: "plain_text", text: "Rewrite the Order" },
-    submit: { type: "plain_text", text: "Start Order" },
-    close: { type: "plain_text", text: "Cancel" },
-    blocks: [
-      field(REWRITE_REQUEST, "Request", suggestion.request, true),
-      field(REWRITE_TARGET_REPO, "Target Repo (owner/name or ~/path/to/repo; several separated by commas)", suggestion.targetRepos?.join(", ") ?? suggestion.targetRepo, false),
-    ],
-  };
-}
-
-/** What came of an approved Assistant action, as it reads in the Task's thread. */
-export function renderAssistantApprovalSettled(approval: AssistantApprovalView & { readonly status: SettledApprovalStatus }): string {
-  const what = escapeMrkdwn(approval.summary);
-  const detail = approval.detail ? ` ${escapeMrkdwn(approval.detail)}` : "";
-  // A GitHub write's link: on github.com only (the Foreman keeps no other), with no character that could end Slack's link early.
-  const link = approval.status === "Done" && isGitHubLink(approval.url) ? ` <${approval.url}|Open it on GitHub>` : "";
-  return `*Assistant:* ${SETTLED_APPROVAL_WORDS[approval.status]}: ${what}.${detail}${link}`;
 }
 
 /** Where an answer modal came from, so the Surface can answer in the same thread. */

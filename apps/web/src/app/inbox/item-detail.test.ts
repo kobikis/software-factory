@@ -141,31 +141,6 @@ const SAMPLES: Readonly<
     shows: ["Delivered branch", "/code/notes", "git merge factory/order-71c2a0e4", "Copy", "+1", "−1", "1 file changed", "Patch"],
     controls: ["Done", "Reject…"],
   },
-  AssistantAction: {
-    item: { id: "i15", openedAt: base.openedAt, kind: "AssistantAction", title: "Approve the Assistant's action", taskId: "t1", actionId: "a1", action: { kind: "send", target: "dana@example.com", summary: "Send a message", body: "Friday works." } },
-    shows: ["The Assistant would send this (dana@example.com)", "Friday works."],
-    controls: ["Approve", "Reject…"],
-  },
-  OrderSuggestion: {
-    item: { id: "i16", openedAt: base.openedAt, kind: "OrderSuggestion", title: "The Assistant suggests an Order", taskId: "t2", suggestionId: "s1", suggestion: { request: "Fix the CSV export", targetRepo: "kobikis/turncall", reason: "An email asked." } },
-    shows: ["Why: An email asked.", "Request", "Fix the CSV export", "Target Repo"],
-    // The rewrite's Target Repo fields can take more repos, for a multi-repo Order.
-    controls: ["Add a Target Repo", "Start Order", "Dismiss…"],
-  },
-  AssistantSkill: {
-    item: {
-      id: "i21",
-      openedAt: base.openedAt,
-      kind: "AssistantSkill",
-      title: "Proposed Assistant Skill: flight-check",
-      taskId: "t3",
-      name: "flight-check",
-      description: "Checks TLV–BKK fares for June.",
-      skill: "---\nname: flight-check\ndescription: Checks TLV–BKK fares for June.\n---\nList the **three** cheapest.\n",
-    },
-    shows: ["flight-check", "Checks TLV–BKK fares for June.", "List the **three** cheapest.", "Nothing reaches the Skill Library unless you approve"],
-    controls: ["Approve", "Reject…"],
-  },
   CreateRepo: {
     item: { ...base, id: "i17", kind: "CreateRepo", title: "kobikis/new doesn't exist on GitHub", targetRepo: "kobikis/new" },
     shows: ["kobikis/new", "a private repo"],
@@ -281,29 +256,9 @@ const SAMPLES: Readonly<
     shows: ["claude-code exited with code 1: the agent crashed", "Last activity", "Said: Reading the header.", "Read src/header.tsx", "grilling carries on from its conversation"],
     controls: ["Retry", "Abandon…"],
   },
-  Schedule: {
-    item: { id: "i20", openedAt: base.openedAt, kind: "Schedule", title: "Approve a schedule: every Monday at 08:00", scheduleId: "s1", text: "Summarise my mail", rule: { kind: "weekly", days: ["mon"], time: "08:00" }, timeZone: "Asia/Jerusalem", from: "slack" },
-    shows: ["Summarise my mail", "every Monday at 08:00 (Asia/Jerusalem)", "Asked for in Slack", "It never runs until you approve"],
-    controls: ["Approve", "Reject…"],
-  },
-  Watch: {
-    item: {
-      id: "i21",
-      openedAt: base.openedAt,
-      kind: "Watch",
-      title: "Approve a watch: Invoices from Dana",
-      watchId: "w1",
-      name: "Invoices from Dana",
-      source: { kind: "mail", query: "from:dana@x.com subject:invoice" },
-      then: { kind: "ask", instruction: "summarise it" },
-      from: "telegram",
-    },
-    shows: ["Looks at Gmail: from:dana@x.com subject:invoice", "Then: ask the Assistant: summarise it", "Asked for in Telegram", "never checked until you approve"],
-    controls: ["Approve", "Reject…"],
-  },
   UnknownSender: {
     item: { id: "i19", openedAt: base.openedAt, kind: "UnknownSender", title: "Slack user UCOLLEAGUE tried to use the factory from Slack", channel: "slack", senderId: "UCOLLEAGUE", senderLabel: "Slack user UCOLLEAGUE" },
-    shows: ["Slack user UCOLLEAGUE ( UCOLLEAGUE ) tried to ask the Assistant or change the factory from Slack", "nothing ran", "at most once a day"],
+    shows: ["Slack user UCOLLEAGUE ( UCOLLEAGUE ) tried to change the factory from Slack", "nothing ran", "at most once a day"],
     controls: ["Got it", "Dismiss…"],
   },
 };
@@ -331,39 +286,6 @@ describe("the Inbox's detail pane", () => {
       expect(buttons(item).filter((label) => label !== "Copy")).toEqual(controls);
     });
   }
-
-  it("shows a GitHub action field by field, with its text whole as it would be posted (ADR-0015)", () => {
-    const body = "Thanks for the report.\n\n  Fixed in #14 & <released>.";
-    const comment = {
-      ...SAMPLES.AssistantAction.item,
-      title: "Approve the Assistant's action: Reply on the crash issue",
-      action: { kind: "create", target: "octo-org/widgets#12", summary: "Reply on the crash issue", body, github: { op: "comment", repo: "octo-org/widgets", number: 12, body } },
-    } as InboxItem;
-    const html = renderToStaticMarkup(createElement(ItemDetail, { item: comment, orders: [order], onResolved: () => {} }));
-
-    expect(render(comment)).toContain("The Assistant would comment on a GitHub issue or pull request. Nothing is posted unless you approve; then the factory posts exactly this, once.");
-    const fields = /<dl aria-label="What would be posted"[^>]*>(.*?)<\/dl>/s.exec(html)?.[1] ?? "";
-    expect([...fields.matchAll(/<dt[^>]*>(.*?)<\/dt>\s*<dd[^>]*>(.*?)<\/dd>/gs)].map(([, term, value]) => [term, value])).toEqual([
-      ["Repo", "octo-org/widgets"],
-      ["Issue or PR", "#12"],
-    ]);
-    expect(html).toContain('data-testid="github-text"');
-    expect(/data-testid="github-text">(.*?)<\/div>/s.exec(html)?.[1]).toBe("Thanks for the report.\n\n  Fixed in #14 &amp; &lt;released&gt;.");
-    expect(buttons(comment).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
-
-    const issue = {
-      ...comment,
-      action: { kind: "create", target: "octo-org/gadgets", summary: "Open an issue", body: "", github: { op: "open-issue", repo: "octo-org/gadgets", title: "Docs say v1", body: "" } },
-    } as InboxItem;
-    const issueHtml = renderToStaticMarkup(createElement(ItemDetail, { item: issue, orders: [order], onResolved: () => {} }));
-    const issueFields = /<dl aria-label="What would be posted"[^>]*>(.*?)<\/dl>/s.exec(issueHtml)?.[1] ?? "";
-    expect([...issueFields.matchAll(/<dt[^>]*>(.*?)<\/dt>\s*<dd[^>]*>(.*?)<\/dd>/gs)].map(([, term, value]) => [term, value])).toEqual([
-      ["Repo", "octo-org/gadgets"],
-      ["Title", "Docs say v1"],
-      ["Text", "None"],
-    ]);
-    expect(issueHtml).not.toContain('data-testid="github-text"');
-  });
 
   it("shows a resolved item read-only, saying where it was resolved and how", () => {
     const item: InboxItem = { ...SAMPLES.OrderCap.item, resolution: { outcome: "Rejected", at: base.openedAt, from: "slack", comment: "Too dear." } } as InboxItem;
@@ -419,14 +341,13 @@ describe("agent prose in the Inbox's detail pane", () => {
     expectSafe(page);
   });
 
-  it("renders an Onboarding summary, an Order suggestion's reason and a Credential request's reason as Markdown, safely", () => {
+  it("renders an Onboarding summary and a Credential request's reason as Markdown, safely", () => {
     for (const item of [
       { ...SAMPLES.Onboarding.item, summary: `Added **docs/agents/run-recipe.md**. ${HOSTILE}` },
-      { ...SAMPLES.OrderSuggestion.item, suggestion: { ...(SAMPLES.OrderSuggestion.item as Extract<InboxItem, { kind: "OrderSuggestion" }>).suggestion, reason: `An **email** asked. ${HOSTILE}` } },
       { ...SAMPLES.CredentialRequest.item, reason: `To run the **migration**. ${HOSTILE}` },
     ] as InboxItem[]) {
       const page = html(item);
-      expect(page, item.kind).toMatch(/<strong[^>]*>(docs\/agents\/run-recipe.md|email|migration)<\/strong>/);
+      expect(page, item.kind).toMatch(/<strong[^>]*>(docs\/agents\/run-recipe.md|migration)<\/strong>/);
       expectSafe(page);
     }
   });

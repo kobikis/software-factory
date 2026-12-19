@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, orderStatus, orderStatusText, readOnlyRepoPath } from "./index.ts";
+import { createForeman, orderStatus, readOnlyRepoPath } from "./index.ts";
 import { createFakePorts, InMemoryTracker } from "./fakes/index.ts";
 
 const API = "kobikis/turncall-builder-api";
@@ -154,9 +154,5 @@ describe("a multi-repo Order's status", () => {
     expect(status.now.map((run) => run.name)).toEqual([`Ticket ${apiTicket} · backend`]);
     expect(status.waitingOnYou.map((wait) => wait.title)).toEqual([`Answer the FRONTEND Implementer on Ticket ${WEB}#2: Export help`]);
     expect(status.next).toEqual([expect.objectContaining({ ticketId: `${WEB}#1`, blockedOn: `Waits for ${apiTicket} (working)` })]);
-    const text = orderStatusText(order(), status);
-    expect(text).toContain(`Order ${order().id.slice(0, 8)} "Export orders as CSV" on ${API} and ${WEB}: Building.`);
-    expect(text).toContain(`- Ticket ${apiTicket} · backend, attempt 1: working for`);
-    expect(text).toContain(`- ${WEB}#1 Export button: Waits for ${apiTicket} (working)`);
   });
 });

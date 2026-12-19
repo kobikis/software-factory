@@ -31,7 +31,7 @@ function ownerWords(owner: string, ownerName: string | undefined): string {
 
 /**
  * Slack's owner on the Slack card: the one Slack user the factory takes
- * Assistant requests and changes from (README "Slack"). Claimed from Slack
+ * requests and changes from (README "Slack"). Claimed from Slack
  * (the card shows a one-time code to DM the bot) or set by member ID, even
  * while the env file sets Slack's tokens; SLACK_OWNER_USER_ID in the env
  * file wins over both. Without an owner, Slack refuses requests and changes.
@@ -51,7 +51,7 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
   useEffect(() => {
     if (claim === undefined || owner === undefined || owner === claim.replacing) return;
     setClaim(undefined);
-    showToast({ kind: "success", title: "Slack owner claimed", description: `Only ${ownerWords(owner, ownerName)} can ask the Assistant or change the factory from Slack.` });
+    showToast({ kind: "success", title: "Slack owner claimed", description: `Only ${ownerWords(owner, ownerName)} can use the factory from Slack.` });
   }, [claim, owner, ownerName]);
 
   // The bot refused a claim in a way that ended it: the code is dead, so stop showing it (the card says why below).
@@ -110,7 +110,7 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
     }
     setValue("");
     setClaim(undefined);
-    showToast({ kind: "success", title: "Slack owner saved", description: `Only ${typed} can ask the Assistant or change the factory from Slack.` });
+    showToast({ kind: "success", title: "Slack owner saved", description: `Only ${typed} can use the factory from Slack.` });
   }
 
   async function clear() {
@@ -123,7 +123,7 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
       return;
     }
     setClaim(undefined);
-    showToast({ kind: "success", title: "Slack owner cleared", description: "Slack takes Assistant requests and changes from no one now." });
+    showToast({ kind: "success", title: "Slack owner cleared", description: "Slack takes requests and changes from no one now." });
   }
 
   return (
@@ -131,14 +131,13 @@ export function SlackOwner({ details }: { details: SlackConnectionDetails }) {
       <h3 className="m-0 text-xs font-semibold">Owner</h3>
       {owner !== undefined ? (
         <Hint>
-          Only <strong className="font-medium text-foreground">{ownerWords(owner, ownerName)}</strong> can ask the Assistant or change the factory from
-          Slack. Anyone else gets a neutral reply, nothing runs, and you get an Inbox item, at most one per person a day. Anyone in the factory channel
+          Only <strong className="font-medium text-foreground">{ownerWords(owner, ownerName)}</strong> can use the factory from Slack. Anyone else gets a neutral reply, nothing runs, and you get an Inbox item, at most one per person a day. Anyone in the factory channel
           can still ask for status and settings.
         </Hint>
       ) : (
         <p role="note" className={cn("m-0 flex items-start gap-2 text-xs leading-relaxed", TONE_CLASSES.needsYou.text)}>
           <CircleAlert aria-hidden className="mt-px size-3.5 shrink-0" />
-          <span>No owner is set, so Slack refuses Assistant requests and changes from everyone, you included. Claim the factory from Slack, or set your Slack member ID.</span>
+          <span>No owner is set, so Slack refuses requests and changes from everyone, you included. Claim the factory from Slack, or set your Slack member ID.</span>
         </p>
       )}
       {ownerProblem !== undefined && (

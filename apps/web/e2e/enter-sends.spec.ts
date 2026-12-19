@@ -4,9 +4,9 @@ import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows, openInboxItem } from "./inbox";
 import { newOrderDialog } from "./new-order";
 
-// Every text box has the Assistant chat's keys, as in Slack: ↵ sends, ⇧↵ or
-// Ctrl+↵ starts a new line, and a hint under the box says so. The chat's own
-// box is in assistant.spec.ts, the Inbox's answer box in questions.spec.ts.
+// Every text box has the same keys, as in Slack: ↵ sends, ⇧↵ or Ctrl+↵
+// starts a new line, and a hint under the box says so. The Inbox's answer
+// box is in questions.spec.ts.
 
 /** Types `first`, then ⇧↵ and `second`, then Ctrl+↵ and `third` into `box`, which keeps all three lines and sends nothing. */
 async function typeThreeLines(box: Locator, [first, second, third]: readonly [string, string, string]) {
@@ -89,48 +89,4 @@ test("↵ starts an Order from the New Order dialog's request, sends a reply to 
   await expect(page.getByTestId("order-phase")).toHaveText("Grilling");
   await expect(conversation(page).nth(5)).toContainText("Keep the old URL working.");
   await expect(conversation(page).nth(5)).toContainText("Thanks.");
-});
-
-test("↵ in the new schedule's Task adds the schedule; ⇧↵ and Ctrl+↵ add lines", async ({ page }) => {
-  const text = `Summarise my unread mail ${randomUUID()}`;
-  await page.goto("/assistant");
-  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
-  const form = page.getByRole("form", { name: "New schedule" });
-  await form.getByLabel("Repeat").selectOption("daily");
-  await form.getByLabel("Time").fill("06:15");
-  const task = form.getByLabel("Task");
-  await typeThreeLines(task, [text, "from my manager", "only today's"]);
-  const row = page.getByRole("list", { name: "Schedules" }).getByRole("listitem").filter({ hasText: text });
-  await expect(row).toHaveCount(0);
-  await expectSendKeysHint(page, task);
-  await expectAccessibleInBothThemes(page);
-
-  await task.press("Enter");
-  await expect(row).toContainText("every day at 06:15");
-  await expect(task).toHaveValue("");
-});
-
-test("↵ in an Order suggestion's Request starts the Order with the rewritten text; ⇧↵ and Ctrl+↵ add lines", async ({ page }) => {
-  const id = randomUUID();
-  await page.goto("/assistant");
-  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
-  const ask = `suggest an Order: Fix the CSV export ${id} repo:kobikis/example-app`;
-  await page.getByLabel("Ask the Assistant").fill(ask);
-  await page.getByLabel("Ask the Assistant").press("Enter");
-  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: ask })).toContainText(
-    "waiting for you in the Inbox",
-  );
-
-  await page.goto("/inbox");
-  const item = await openInboxItem(page, id);
-  const requestBox = item.getByLabel("Request");
-  await typeThreeLines(requestBox, [`Export an empty CSV ${id}`, "with only the header row", "in UTF-8"]);
-  await expect(inboxRows(page, id)).toHaveCount(1);
-  await expectSendKeysHint(page, requestBox);
-  await expectAccessibleInBothThemes(page);
-
-  await requestBox.press("Enter");
-  await expect(inboxRows(page, id)).toHaveCount(0);
-  await page.goto("/");
-  await expect(page.getByText(`Export an empty CSV ${id}`)).toBeVisible();
 });

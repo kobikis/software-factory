@@ -121,8 +121,7 @@ const ROUTES: Readonly<Record<string, Route>> = {
  * Why a Messages request would have Anthropic's servers reach another server
  * for the sandbox (ADR-0012): MCP servers, and every server tool but web
  * search, which Claude Code's WebSearch uses. Claude Code's own tools have no
- * `type`, or `custom`. Twin (the `mcp_servers` check): checkedClaudeBody in
- * the assistant package's gateway.ts.
+ * `type`, or `custom`.
  */
 function reachesOtherServers(json: Readonly<Record<string, unknown>>): string | undefined {
   if (Object.hasOwn(json, "mcp_servers")) return "MCP servers are refused";
@@ -221,7 +220,6 @@ export function allows(allow: readonly string[], host: string): boolean {
   return allow.some((entry) => (entry.startsWith("*.") ? name.endsWith(entry.slice(1)) : name === entry));
 }
 
-// Twin: DROPPED_REQUEST_HEADERS in packages/assistant/src/gateway/gateway.ts (no package both gateways may import).
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -238,7 +236,6 @@ const HOP_BY_HOP = new Set([
 /** Headers that carry a credential: whatever a sandbox sends in them is dropped. */
 const CREDENTIAL_HEADERS = new Set(["authorization", "x-api-key", "cookie"]);
 
-// Twin: carriesKey in packages/assistant/src/gateway/gateway.ts.
 function sameSecret(given: string, expected: string): boolean {
   const a = Buffer.from(given);
   const b = Buffer.from(expected);
@@ -443,7 +440,7 @@ function answerHeaders(headers: IncomingHttpHeaders, from: string | undefined, t
   return kept;
 }
 
-/** The whole body, or undefined when it is longer than `limit` bytes. Twin: readBody in packages/assistant/src/gateway/gateway.ts. */
+/** The whole body, or undefined when it is longer than `limit` bytes. */
 function readUpTo(req: IncomingMessage, limit: number): Promise<Buffer | undefined> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];

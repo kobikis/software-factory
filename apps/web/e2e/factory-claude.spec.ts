@@ -126,12 +126,12 @@ test.describe("connecting Claude for the factory", () => {
     await expect(card.getByRole("status")).toHaveText("Claude took the API key.");
   });
 
-  test("the key is nowhere: not in the page, the event stream, an API answer, the checkpoint, the event log, the Assistant's folder, the server's log or the URL", async ({ page }) => {
+  test("the key is nowhere: not in the page, the event stream, an API answer, the checkpoint, the event log, the server's log or the URL", async ({ page }) => {
     await openConnections(page);
     const html = await page.content();
     const snapshot = await eventSnapshot(page);
     const answer = await page.evaluate(async () => (await fetch("/api/connections/factory-claude/check", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).text());
-    const files = filesUnder(factory.dataDir) + filesUnder(factory.assistantDataDir);
+    const files = filesUnder(factory.dataDir);
     const log = readFileSync(factory.logFile, "utf8");
 
     expect(snapshot).toContain('"name":"factory-claude"');

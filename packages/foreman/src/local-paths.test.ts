@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent, type InboxItem } from "./index.ts";
+import { createForeman, type ForemanEvent } from "./index.ts";
 import { createFakePorts, InMemoryLocalRepos } from "./fakes/index.ts";
 
 /** The owner's repos folder, as FACTORY_LOCAL_REPOS_ROOT would name it. */
@@ -73,35 +73,6 @@ describe("starting an Order from a local folder path", () => {
   });
 });
 
-describe("an Assistant Order suggestion with a local path", () => {
-  async function suggested(targetRepo: string) {
-    const { ports, foreman } = factory();
-    const started = await foreman.execute({ type: "StartAssistantTask", text: "Anything to fix?", from: "ui" });
-    if (!started.ok) throw new Error(started.error);
-    await ports.assistant.suggestOrder(started.taskId, "s1", { request: "Fix the CSV export", targetRepo, reason: "An email." });
-    const item = foreman.inbox().find((candidate): candidate is Extract<InboxItem, { kind: "OrderSuggestion" }> => candidate.kind === "OrderSuggestion")!;
-    return { foreman, item };
-  }
-
-  it("keeps the path, and approving it starts the Order on what the path resolves to", async () => {
-    const { foreman, item } = await suggested("~/PycharmProjects/turncall");
-    expect(item.suggestion.targetRepo).toBe("~/PycharmProjects/turncall");
-
-    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
-
-    expect(result).toEqual({ ok: true, orderId: expect.any(String) });
-    expect(foreman.orders()[0]).toMatchObject({ targetRepo: "kobikis/turncall", localPath: "~/PycharmProjects/turncall" });
-  });
-
-  it("gets the same checks and errors as the owner's own StartOrder", async () => {
-    const { foreman, item } = await suggested("~/.ssh");
-
-    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
-
-    expect(result).toEqual({ ok: false, error: expect.stringMatching(/outside FACTORY_LOCAL_REPOS_ROOT/) });
-    expect(foreman.orders()).toEqual([]);
-  });
-});
 
 describe("previewing the Target Repo a typed input resolves to, before starting", () => {
   it("says what a path, a local/… name or owner/name resolves to, or why it is refused, as StartOrder would", async () => {

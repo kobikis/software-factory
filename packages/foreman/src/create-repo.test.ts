@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, INBOX_DECISION_LABELS, INBOX_RESOLUTION, type ForemanEvent } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
 const MISSING = "kobikis/demo-factory";
 const REQUEST = "Build a demo factory landing page";
@@ -147,7 +147,6 @@ describe("an Order on a GitHub repo that doesn't exist", () => {
     const restarted: FakePorts = {
       ...ports,
       clock: new FakeClock(ports.clock.now()),
-      assistant: new ScriptedAssistant(),
       eventLog: new InMemoryEventLog(),
     };
     const again = createForeman(restarted);

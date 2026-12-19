@@ -58,20 +58,20 @@ export function connectionSecretsContract(
     it("keeps each name's value apart", { timeout }, () =>
       withSubject(async (secrets) => {
         await secrets.write("slack-bot", "bot-value");
-        await secrets.write("assistant-claude-token", "token-value");
+        await secrets.write("factory-anthropic-api-key", "key-value");
 
         expect(await secrets.read("slack-bot")).toBe("bot-value");
-        expect(await secrets.read("assistant-claude-token")).toBe("token-value");
+        expect(await secrets.read("factory-anthropic-api-key")).toBe("key-value");
         expect(await secrets.read("slack-app")).toBeUndefined();
       }));
 
     it("forgets a deleted secret, and deleting one never stored is fine", { timeout }, () =>
       withSubject(async (secrets) => {
-        await secrets.write("telegram-bot", "123:telegram");
-        await secrets.delete("telegram-bot");
-        await secrets.delete("telegram-bot");
+        await secrets.write("slack-channel", "C0123");
+        await secrets.delete("slack-channel");
+        await secrets.delete("slack-channel");
 
-        expect(await secrets.read("telegram-bot")).toBeUndefined();
+        expect(await secrets.read("slack-channel")).toBeUndefined();
       }));
 
     it("refuses a value that isn't one line of printable text, and keeps the old one", { timeout }, () =>
@@ -84,24 +84,6 @@ export function connectionSecretsContract(
         expect(await secrets.read("slack-bot")).toBe("kept");
       }));
 
-    it("keeps each MCP connection's secrets under its own names, and refuses one no connection could have", { timeout }, () =>
-      withSubject(async (secrets) => {
-        await secrets.write("mcp-notes-header-token", "notes-token");
-        await secrets.write("mcp-team-tasks-oauth-refresh", "tasks-refresh");
-        await secrets.write("mcp-team-tasks-oauth-client", '{"client_id":"abc"}');
-
-        expect(await secrets.read("mcp-notes-header-token")).toBe("notes-token");
-        expect(await secrets.read("mcp-team-tasks-oauth-refresh")).toBe("tasks-refresh");
-        expect(await secrets.read("mcp-team-tasks-oauth-client")).toBe('{"client_id":"abc"}');
-        await secrets.delete("mcp-notes-header-token");
-        expect(await secrets.read("mcp-notes-header-token")).toBeUndefined();
-        for (const name of ["mcp-notes-token", "mcp-Notes-header-token", "mcp--header-token", "mcp-a-very-long-notes-name-header-token", "mcp-notes-header-token -w"]) {
-          await expect(secrets.read(name as Parameters<ConnectionSecrets["read"]>[0]), name).rejects.toThrow(/not a connection secret/);
-        }
-        await secrets.delete("mcp-team-tasks-oauth-refresh");
-        await secrets.delete("mcp-team-tasks-oauth-client");
-      }));
-
     it("refuses a name it doesn't know", { timeout }, () =>
       withSubject(async (secrets) => {
         // Names come from Surfaces as JSON, so the type alone doesn't keep them honest.
@@ -109,6 +91,10 @@ export function connectionSecretsContract(
         await expect(secrets.read(unknown)).rejects.toThrow(/not a connection secret/);
         await expect(secrets.write(unknown, "value")).rejects.toThrow(/not a connection secret/);
         await expect(secrets.delete(unknown)).rejects.toThrow(/not a connection secret/);
+        // The Assistant's, which moved with it to kobikis/qbot, are none of the factory's.
+        for (const name of ["telegram-bot", "assistant-claude-token", "github-assistant-token", "mcp-notes-header-token", "google-assistant-refresh"]) {
+          await expect(secrets.read(name as Parameters<ConnectionSecrets["read"]>[0]), name).rejects.toThrow(/not a connection secret/);
+        }
       }));
   });
 }

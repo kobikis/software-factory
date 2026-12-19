@@ -50,9 +50,6 @@ class Factory {
         FACTORY_DATA_DIR: this.dataDir,
         FACTORY_BRAIN_PATH: "",
         FACTORY_CODING_HOURS: "off",
-        FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0",
-        ASSISTANT_DATA_DIR: join(this.dataDir, "..", "assistant"),
-        ASSISTANT_RUNTIME: "canned",
         FACTORY_FAKE_SLACK: "1",
         // The same owner token as the main server, so the saved login works here too.
         FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,

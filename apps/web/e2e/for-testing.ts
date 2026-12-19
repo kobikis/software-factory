@@ -1,7 +1,7 @@
 import { expect, type Locator } from "@playwright/test";
 
 // The "For testing" fold (components/ui/for-testing-fold.tsx): a native <details> holding a choice that
-// exists for trying the factory and for tests (Pretend agents, the Assistant's Canned runtime).
+// exists for trying the factory and for tests (Pretend agents).
 
 /** The For testing fold in `scope`. */
 export function forTestingFold(scope: Locator): Locator {

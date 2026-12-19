@@ -84,7 +84,7 @@ function MobileBar() {
         </SheetTrigger>
         <SheetContent side="left" className="w-sidebar max-w-[85vw] gap-0 border-border bg-sidebar p-0 sm:max-w-sidebar">
           <SheetTitle className="sr-only">Menu</SheetTitle>
-          <SheetDescription className="sr-only">The Inbox, the Factory&apos;s and the Assistant&apos;s places, and General settings.</SheetDescription>
+          <SheetDescription className="sr-only">The Inbox, the Factory&apos;s places, and General settings.</SheetDescription>
           <Sidebar />
         </SheetContent>
       </Sheet>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createOneTimeCode, ONE_TIME_CODE_MINUTES, ONE_TIME_CODE_WRONG_TRIES, PAIRING_CODE, SIX_DIGITS, type OneTimeCodeFormat } from "./one-time-code";
+import { createOneTimeCode, ONE_TIME_CODE_MINUTES, ONE_TIME_CODE_WRONG_TRIES, SIX_DIGITS, type OneTimeCodeFormat } from "./one-time-code";
 
 function codes(format: OneTimeCodeFormat, planted?: string) {
   let clock = Date.parse("2026-12-04T10:00:00Z");
@@ -8,11 +8,8 @@ function codes(format: OneTimeCodeFormat, planted?: string) {
 }
 
 describe("a one-time code", () => {
-  it("is six random digits for a Slack claim, and two groups of four unmistakable characters for Telegram pairing", () => {
-    for (let i = 0; i < 20; i++) {
-      expect(codes(SIX_DIGITS).code.start().code).toMatch(/^\d{6}$/);
-      expect(codes(PAIRING_CODE).code.start().code).toMatch(/^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
-    }
+  it("is six random digits for a Slack claim", () => {
+    for (let i = 0; i < 20; i++) expect(codes(SIX_DIGITS).code.start().code).toMatch(/^\d{6}$/);
   });
 
   it("works once, for ten minutes from when it was made", () => {
@@ -38,12 +35,6 @@ describe("a one-time code", () => {
 
     expect(code.pending()).toBe(false);
     expect(code.redeem("482913")).toBe(false);
-  });
-
-  it("takes a Telegram code however it was typed: spaces, dashes, lower case", () => {
-    const { code } = codes(PAIRING_CODE, "K7QX-M2PD");
-    code.start();
-    expect(code.redeem(" k7qx m2-pd ")).toBe(true);
   });
 
   it("takes a Slack code with spaces around it, and nothing that only looks like it", () => {

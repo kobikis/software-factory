@@ -184,7 +184,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await openConnections(page);
   const card = slackCard(page);
   const owner = card.getByRole("region", { name: "Slack owner" });
-  await expect(owner.getByRole("note")).toContainText("No owner is set, so Slack refuses Assistant requests and changes from everyone");
+  await expect(owner.getByRole("note")).toContainText("No owner is set, so Slack refuses requests and changes from everyone");
 
   await checkTokens(page, TOKENS.bot, TOKENS.app);
   await card.getByRole("group", { name: "Factory channel" }).getByRole("radio", { name: "#factory", exact: true }).check();
@@ -192,7 +192,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await expect(card.getByText("Connected", { exact: true })).toBeVisible();
 
   // No owner yet: even the owner's request is refused, with a hint to set one.
-  const before = await mentionAs(api, "UOWNER", "ask what's on my calendar?");
+  const before = await mentionAs(api, "UOWNER", "cap $5");
   await expect.poll(() => saidInThread(api, before)).toEqual([expect.stringContaining("until the factory knows who its owner is")]);
 
   const memberId = owner.getByLabel("Your Slack member ID");
@@ -204,15 +204,14 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await owner.getByRole("button", { name: "Save owner" }).click();
 
   await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory", "Olive Owner (UOWNER)"]);
-  await expect(owner).toContainText("Only Olive Owner (UOWNER) can ask the Assistant or change the factory from Slack.");
+  await expect(owner).toContainText("Only Olive Owner (UOWNER) can use the factory from Slack.");
   await expectAccessibleInBothThemes(page);
 
-  // The running Surface has it at once: the owner's request runs, a colleague's is refused.
-  const asked = await mentionAs(api, "UOWNER", "ask what's on my calendar?");
-  // Its "working on it" message, edited to say how long it took once the canned Task ends.
-  await expect.poll(() => saidInThread(api, asked)).toContainEqual(expect.stringMatching(/^Asked the Assistant\. It's working on it\.$|^Done in \d+s$/));
-  const refused = await mentionAs(api, "UCOLLEAGUE", "ask what's on the owner's calendar?");
-  await expect.poll(() => saidInThread(api, refused)).toEqual(["Only this factory's owner can ask the Assistant."]);
+  // The running Surface has it at once: the owner's request is taken, a colleague's is refused.
+  const asked = await mentionAs(api, "UOWNER", "cap $5");
+  await expect.poll(() => saidInThread(api, asked)).toEqual(["To set an Order's cap, mention me with `cap $<amount>` in that Order's thread."]);
+  const refused = await mentionAs(api, "UCOLLEAGUE", "cap $500 on the owner's calendar app");
+  await expect.poll(() => saidInThread(api, refused)).toEqual(["Only this factory's owner can change the factory from Slack."]);
 
   // The owner hears of it in the Inbox, with who and where but nothing they asked.
   await page.goto(`${factory.url}/inbox`);
@@ -220,6 +219,10 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await expect(row).toHaveCount(1);
   await expect(row).toContainText("Unknown sender");
   await expect(row).not.toContainText("calendar");
+
+  // An old Assistant word gets the owner a pointer to qbot, and starts nothing.
+  const moved = await mentionAs(api, "UOWNER", "ask what's on my calendar?");
+  await expect.poll(() => saidInThread(api, moved)).toEqual(["The Assistant moved to qbot: message qbot's own Slack app."]);
 
   await page.goto(`${factory.url}/settings`);
   await owner.getByRole("button", { name: "Clear owner" }).click();
@@ -233,11 +236,8 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
 
 test("when Slack refuses the stored tokens, the card needs attention and offers to connect again or disconnect", async ({ page }) => {
   const slack = { name: "slack", state: "needs-attention", details: {}, problem: "Slack refused the stored tokens. Connect Slack again." };
-  const others = [
-    { name: "github-assistant", state: "not-connected", details: {} },
-    { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
-  ];
-  const snapshot = { orders: [], inbox: [], resolvedInbox: [], assistantTasks: [], assistantNotices: [], connections: [slack, ...others] };
+  const others = [{ name: "factory-claude", state: "not-connected", details: { credential: "api-key" } }];
+  const snapshot = { orders: [], inbox: [], resolvedInbox: [], connections: [slack, ...others] };
   let calls = 0;
   // One stream with this snapshot; a reconnect fails, so the page keeps showing it.
   await page.route("**/api/events", (route) => {
@@ -284,7 +284,7 @@ test("when the env file sets Slack, the card is read-only and the server refuses
   expect(await claim.json()).toEqual({ ok: false, error: expect.stringContaining("The env file sets Slack's owner (SLACK_OWNER_USER_ID)") });
 });
 
-test("an app installed before the factory asked for channels:read, groups:read and files:read still runs, and its card says to reinstall it", async ({ page }) => {
+test("an app installed before the factory asked for channels:read and groups:read still runs, and its card says to reinstall it", async ({ page }) => {
   test.setTimeout(90_000);
   // Slack set in the env file, with an app installed from the old manifest.
   const old = await startOwnFactory({
@@ -299,7 +299,7 @@ test("an app installed before the factory asked for channels:read, groups:read a
 
     await expect(card.getByText("Set in the env file", { exact: true })).toBeVisible();
     const note = card.getByRole("note", { name: "Slack app scopes" });
-    await expect(note).toContainText("The Slack app lacks channels:read, groups:read and files:read");
+    await expect(note).toContainText("The Slack app lacks channels:read and groups:read");
     await expect(note.getByRole("link", { name: "Reinstall the app" })).toHaveAttribute("href", "https://api.slack.com/apps/AFAKEAPP/install-on-team");
     // The Surface runs all the same.
     expect((await page.request.get(`${old.url}/api/fake-slack`)).ok()).toBe(true);

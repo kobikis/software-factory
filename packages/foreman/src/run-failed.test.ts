@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanOptions, type InboxItem } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
 const REPO = "kobikis/example-app";
 const NEW_REPO = "kobikis/new-app";
@@ -47,7 +47,7 @@ function world(ports: FakePorts, foreman: ReturnType<typeof createForeman>) {
 /** Kills the factory and starts it again on the same fake world: working Runs are lost. */
 async function restart(ports: FakePorts) {
   ports.agentRunner.restart();
-  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
   const foreman = createForeman(restarted);
   await foreman.ready();
   return world(restarted, foreman);
