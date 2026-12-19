@@ -111,7 +111,7 @@ test("the filter chips show their counts and narrow the list to one group", asyn
  * states the shared Foreman can't be relied on to be in (no Orders at all).
  */
 async function serveSnapshot(page: Page, orders: unknown[]) {
-  const snapshot = { orders, inbox: [], assistantTasks: [], assistantNotices: [] };
+  const snapshot = { orders, inbox: [] };
   await page.route("**/api/events", (route) =>
     route.fulfill({ status: 200, contentType: "text/event-stream", body: `event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n` }),
   );
@@ -243,8 +243,8 @@ test("N opens the New Order dialog, but not while typing in a field", async ({ p
   await expect(dialog).toHaveCount(0);
 
   // In another page's field, N types an n and opens nothing.
-  await page.goto("/assistant");
-  const field = page.getByRole("textbox").first();
+  await page.goto("/brain");
+  const field = page.getByLabel("Search the Brain");
   await field.click();
   await page.keyboard.type("n");
   await expect(field).toHaveValue("n");

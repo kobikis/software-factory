@@ -1,8 +1,7 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { TELEGRAM_PAIRING_MINUTES } from "@software-factory/foreman";
 
-/** How long a one-time code works: the number the Telegram card and bot say (foreman's TELEGRAM_PAIRING_MINUTES). */
-export const ONE_TIME_CODE_MINUTES = TELEGRAM_PAIRING_MINUTES;
+/** How long a one-time code works. */
+export const ONE_TIME_CODE_MINUTES = 10;
 
 /** Wrong tries, from anyone, that void a code. */
 export const ONE_TIME_CODE_WRONG_TRIES = 5;
@@ -17,18 +16,6 @@ export interface OneTimeCodeFormat {
 export const SIX_DIGITS: OneTimeCodeFormat = {
   generate: () => String(randomInt(0, 1_000_000)).padStart(6, "0"),
   normalize: (typed) => typed.trim(),
-};
-
-/** Letters and digits that can't be mistaken for each other (no 0/O, 1/I/L). */
-const PAIRING_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-
-/** A Telegram pairing code: eight random characters (about 40 bits) shown as XXXX-XXXX, taken with any spaces, dashes or case. */
-export const PAIRING_CODE: OneTimeCodeFormat = {
-  generate() {
-    const characters = Array.from({ length: 8 }, () => PAIRING_ALPHABET[randomInt(PAIRING_ALPHABET.length)]);
-    return `${characters.slice(0, 4).join("")}-${characters.slice(4).join("")}`;
-  },
-  normalize: (typed) => typed.replace(/[\s-]/g, "").toUpperCase(),
 };
 
 /**
@@ -53,7 +40,7 @@ export interface OneTimeCodeOptions {
 
 /**
  * One one-time code at a time, for proving who someone is from another app:
- * the Slack card's claim and the Telegram card's pairing. The code is kept
+ * the Slack card's claim. The code is kept
  * only as a keyed hash (a random key per code, in this process's memory),
  * compared in constant time, and works once, for ONE_TIME_CODE_MINUTES;
  * ONE_TIME_CODE_WRONG_TRIES wrong tries void it, and a new one replaces it.

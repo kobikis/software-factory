@@ -83,7 +83,7 @@ describe("the script that applies saved panels before the first paint", () => {
     });
     expect(properties["--panel-sidebar-width"]).toBe("360px");
     expect(properties["--panel-order-rail-width"]).toBe("320px");
-    expect(properties["--panel-assistant-side-width"]).toBe("320px");
+    expect(Object.keys(properties).sort()).toEqual(["--panel-order-rail-width", "--panel-sidebar-width"]);
     expect(attributes).toEqual({ "data-panel-sidebar": "collapsed" });
   });
 

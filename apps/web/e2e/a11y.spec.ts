@@ -8,14 +8,11 @@ import { expectAccessibleInBothThemes } from "./axe";
 const PAGES = [
   { path: "/", heading: "Orders" },
   { path: "/inbox", heading: "Inbox" },
-  { path: "/assistant", heading: "Assistant" },
-  { path: "/assistant?tab=activity", heading: "Assistant" },
   { path: "/brain", heading: "Brain" },
   { path: "/brain/dossiers", heading: "Dossiers" },
   { path: "/brain?q=Dossier", heading: "Brain" },
   { path: "/settings", heading: "General settings" },
   { path: "/settings/factory", heading: "Factory settings" },
-  { path: "/settings/assistant", heading: "Assistant settings" },
 ];
 
 for (const { path, heading } of PAGES) {

@@ -1,21 +1,6 @@
 "use client";
 
-import type {
-  AssistantNotice,
-  AssistantTaskView,
-  ConnectionView,
-  CostReport,
-  DrainView,
-  ForemanEvent,
-  InboxItem,
-  McpConnectionView,
-  OrderView,
-  SandboxImageChanged,
-  ScheduleView,
-  Settings,
-  TodoView,
-  WatchView,
-} from "@software-factory/foreman";
+import type { ConnectionView, CostReport, DrainView, ForemanEvent, InboxItem, OrderView, SandboxImageChanged, Settings } from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
@@ -31,16 +16,7 @@ interface Snapshot {
   readonly resolvedInbox: InboxItem[];
   readonly costs: CostReport;
   readonly settings: Settings;
-  readonly assistantTasks: AssistantTaskView[];
-  readonly assistantNotices: AssistantNotice[];
-  readonly schedules: ScheduleView[];
-  /** Missing from an older server. */
-  readonly todos?: TodoView[];
-  /** Missing from an older server. */
-  readonly watches?: WatchView[];
   readonly connections: ConnectionView[];
-  /** Missing from an older server. */
-  readonly mcpConnections?: McpConnectionView[];
   /** Missing unless the factory drains (restart when idle). */
   readonly drain?: DrainView;
 }
@@ -55,21 +31,8 @@ export interface ForemanState {
   readonly costs: CostReport | undefined;
   /** Undefined until the first snapshot arrives. */
   readonly settings: Settings | undefined;
-  readonly assistantTasks: readonly AssistantTaskView[];
-  /** The Assistant's digests and urgent news, oldest first. */
-  readonly assistantNotices: readonly AssistantNotice[];
-  /** The owner's scheduled Assistant Tasks, in the order they were made. */
-  readonly schedules: readonly ScheduleView[];
-  /** The owner's to-dos, in the order they were added: open (snoozed or not) and done in the last 7 days. */
-  readonly todos: readonly TodoView[];
-  /** The owner's watches (spec #262), in the order they were made. */
-  readonly watches: readonly WatchView[];
-  /** Each connection (Slack, GitHub for the Assistant, the Assistant's model) and its state; empty until the first snapshot. */
+  /** Each connection (Claude for the factory, Slack) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
-  /** The owner's MCP connections, in the order they were added; empty until the first snapshot. */
-  readonly mcpConnections: readonly McpConnectionView[];
-  /** When the owner last cleared what the Assistant read, if since this page loaded: its Activity tab reads the log again. */
-  readonly assistantActivityClearedAt?: string;
   /** The latest change to a Target Repo's sandbox image (or the base image's), if since this page loaded: its page reads it again. */
   readonly sandboxImageChanged?: SandboxImageChanged;
   /** The restart the owner asked for when idle, while it waits for the work in flight; undefined when none. */
@@ -84,13 +47,7 @@ const INITIAL: ForemanState = {
   resolvedInbox: [],
   costs: undefined,
   settings: undefined,
-  assistantTasks: [],
-  assistantNotices: [],
-  schedules: [],
-  todos: [],
-  watches: [],
   connections: [],
-  mcpConnections: [],
   status: "Connecting…",
 };
 
@@ -99,7 +56,7 @@ const ForemanContext = createContext<ForemanState | undefined>(undefined);
 /**
  * Holds the UI's one connection to the Foreman's event stream, for every page
  * inside the app shell. It holds no rules: it keeps the snapshot it is sent,
- * replaces an Order or an Assistant Task whenever an event carries one, drops a
+ * replaces an Order whenever an event carries one, drops a
  * deleted Order (and its Inbox items), adds or
  * drops Inbox items as they open and resolve (keeping the latest resolved ones), and keeps the latest totals and
  * Settings. When the stream drops it reconnects with backoff (a fresh snapshot
@@ -184,33 +141,11 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   }
   if (event.type === "CostUpdated") change.costs = event.report;
   if (event.type === "SettingsChanged") change.settings = event.settings;
-  const task = "task" in event ? event.task : event.type === "CostUpdated" ? event.assistantTask : undefined;
-  if (task) change.assistantTasks = upsert(current.assistantTasks, task);
-  if (event.type === "AssistantNoticePosted") change.assistantNotices = upsert(current.assistantNotices, event.notice);
   if (event.type === "ConnectionChanged") {
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
-  if (event.type === "McpConnectionChanged") {
-    // A renamed connection replaces the one it was.
-    const was = event.previousName ?? event.connection.name;
-    const at = current.mcpConnections.findIndex((connection) => connection.name === was);
-    change.mcpConnections = at === -1 ? [...current.mcpConnections, event.connection] : current.mcpConnections.with(at, event.connection);
-  }
-  if (event.type === "McpConnectionRemoved") change.mcpConnections = current.mcpConnections.filter((connection) => connection.name !== event.name);
-  if (event.type === "AssistantActivityCleared") change.assistantActivityClearedAt = event.at;
   if (event.type === "SandboxImageChanged") change.sandboxImageChanged = event;
   if (event.type === "DrainChanged") change.drain = event.drain;
-  if (event.type === "ScheduleCreated" || event.type === "ScheduleChanged" || event.type === "ScheduleRan" || event.type === "ScheduleSkipped" || event.type === "ScheduleTracked") {
-    const gone = event.type === "ScheduleChanged" && (event.change === "deleted" || event.change === "rejected");
-    change.schedules = gone ? current.schedules.filter((schedule) => schedule.id !== event.schedule.id) : upsert(current.schedules, event.schedule);
-  }
-  if (event.type === "WatchCreated" || event.type === "WatchChanged") {
-    const gone = event.type === "WatchChanged" && (event.change === "deleted" || event.change === "rejected");
-    change.watches = gone ? current.watches.filter((watch) => watch.id !== event.watch.id) : upsert(current.watches, event.watch);
-  }
-  if (event.type === "TodoChanged") {
-    change.todos = event.change === "deleted" ? current.todos.filter((todo) => todo.id !== event.todo.id) : upsert(current.todos, event.todo);
-  }
   return change;
 }
 
@@ -220,8 +155,8 @@ function upsert<T extends { readonly id: string }>(items: readonly T[], item: T)
 }
 
 /**
- * The Orders, the Inbox, the Cost totals, the Settings, the Assistant Tasks and
- * the connections as the Foreman reports them, live, plus the stream's status. Every page in
+ * The Orders, the Inbox, the Cost totals, the Settings and the connections
+ * as the Foreman reports them, live, plus the stream's status. Every page in
  * the app shell shares one connection (ForemanProvider in the root layout).
  */
 export function useForemanOrders(): ForemanState {

@@ -12,7 +12,7 @@ import { SettingsSection } from "./settings-section";
 
 /**
  * Factory settings → Restart (spec #175 change 9): Restart when idle sends
- * Drain, so no new Run or Assistant Task starts and the factory restarts once
+ * Drain, so no new Run starts and the factory restarts once
  * the work in flight is done; while it drains, the section says what it waits
  * for, with Cancel (CancelDrain). Offered only under the always-on service,
  * where launchd starts the factory again.
@@ -44,7 +44,7 @@ export function RestartWhenIdle({ underService }: { underService: boolean }) {
             {drain.restarting ? "Restarting" : `Draining since ${clockTime(drain.since)}`}
           </p>
           <p data-testid="drain-text" className="m-0 text-xs leading-relaxed text-muted-foreground">
-            {drainText(drain)} No new Run or Assistant Task starts meanwhile.
+            {drainText(drain)} No new Run starts meanwhile.
           </p>
           {!drain.restarting && (
             <div>
@@ -57,7 +57,7 @@ export function RestartWhenIdle({ underService }: { underService: boolean }) {
       ) : underService ? (
         <div className="flex flex-col items-start gap-2">
           <p className="m-0 text-xs leading-relaxed text-muted-foreground">
-            No new Run or Assistant Task starts; the ones at work finish. Then the factory restarts, and its Orders carry on where they stopped.
+            No new Run starts; the ones at work finish. Then the factory restarts, and its Orders carry on where they stopped.
           </p>
           <Button type="button" size="sm" disabled={sending} onClick={() => send("Drain")}>
             Restart when idle

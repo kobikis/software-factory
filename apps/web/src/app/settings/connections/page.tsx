@@ -2,12 +2,12 @@ import { SETTINGS_PAGES } from "@software-factory/foreman/client";
 import { redirect } from "next/navigation";
 
 /**
- * The old Connections page. Its cards are on each side's Settings page now
- * (CONNECTION_SETTINGS_PAGES); most are the Assistant's, so an old link (or a
- * bookmark) lands on Assistant settings, with its query kept.
+ * The old Connections page. Its cards left are on General settings (Slack)
+ * and Factory settings (Claude for the factory), so an old link (or a
+ * bookmark) lands on General settings, with its query kept.
  */
 export default async function ConnectionsPage({ searchParams }: PageProps<"/settings/connections">) {
-  redirect(`${SETTINGS_PAGES.assistant.path}${queryOf(await searchParams)}`);
+  redirect(`${SETTINGS_PAGES.general.path}${queryOf(await searchParams)}`);
 }
 
 function queryOf(params: Record<string, string | string[] | undefined>): string {

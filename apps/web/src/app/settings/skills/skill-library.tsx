@@ -1,7 +1,6 @@
 "use client";
 
 import type {
-  AssistantSkill,
   BuiltInSkillView,
   FactorySkill,
   LibrarySkill,
@@ -12,7 +11,6 @@ import type {
   SkillUpdate,
 } from "@software-factory/foreman";
 import {
-  crowdedAssistantSkills,
   crowdedSkillAudiences,
   EVERYONE,
   LESSON_AUDIENCE_LABELS,
@@ -48,17 +46,13 @@ function skillPath(skill: { readonly library: SkillLibraryName; readonly name: s
   return `/api/skills/${skill.library}/${encodeURIComponent(skill.name)}`;
 }
 
-/** What a Skill is to the other library: it stays where it was added. */
-const ONE_LIBRARY = "A Skill is in one library and stays there. To use it on the other side, add it there too: each copy has its own version, switch and updates.";
-
 /**
  * Factory settings' Factory skills: Add skill, each Factory skill with its
- * switch and who it's for, and the Built-in skills. Assistant skills are on
- * Assistant settings; the two libraries share nothing.
+ * switch and who it's for, and the Built-in skills.
  */
 export function FactorySkills({ view }: { view: Pick<SkillLibraryView, "factory" | "builtIns"> }) {
   return (
-    <LibrarySection library="factory" summary={librarySummary(view.factory)} description={<>They reach factory Runs only: turn each on for the agents it helps. {ONE_LIBRARY}</>}>
+    <LibrarySection library="factory" summary={librarySummary(view.factory)} description="They reach factory Runs only: turn each on for the agents it helps.">
       <CrowdedAudiences skills={view.factory} />
       {view.factory.length === 0 ? (
         <p className="m-0 text-sm text-muted-foreground">No Factory skills yet. One you add stays off until you choose who it&apos;s for and enable it.</p>
@@ -84,33 +78,6 @@ export function FactorySkills({ view }: { view: Pick<SkillLibraryView, "factory"
           <BuiltInRow key={skill.name} skill={skill} />
         ))}
       </ul>
-    </LibrarySection>
-  );
-}
-
-/** Assistant settings' Assistant skills: Add skill, and each Assistant skill with its switch. */
-export function AssistantSkills({ view }: { view: Pick<SkillLibraryView, "assistant"> }) {
-  return (
-    <LibrarySection
-      library="assistant"
-      summary={librarySummary(view.assistant)}
-      description={
-        <>
-          They reach Assistant Tasks only, and the Enable switch alone decides whether the Assistant gets one. The Assistant has no shell, so a Skill
-          that runs code can&apos;t be one. {ONE_LIBRARY}
-        </>
-      }
-    >
-      <CrowdedAssistant skills={view.assistant} />
-      {view.assistant.length === 0 ? (
-        <p className="m-0 text-sm text-muted-foreground">No Assistant skills yet. One you add stays off until you enable it.</p>
-      ) : (
-        <ul aria-label={SKILL_LIBRARY_LABELS.assistant} className="m-0 flex list-none flex-col gap-3 p-0">
-          {view.assistant.map((skill) => (
-            <SkillRow key={`${skill.name}@${skill.version}`} skill={skill} />
-          ))}
-        </ul>
-      )}
     </LibrarySection>
   );
 }
@@ -163,18 +130,6 @@ function CrowdedAudiences({ skills }: { skills: readonly FactorySkill[] }) {
         </TooMany>
       ))}
     </div>
-  );
-}
-
-/** A warning when more than 20 Assistant skills are on: their descriptions are in every Task's prompt. */
-function CrowdedAssistant({ skills }: { skills: readonly AssistantSkill[] }) {
-  const count = crowdedAssistantSkills(skills);
-  if (count === undefined) return null;
-  return (
-    <TooMany>
-      More than {SKILLS_PER_AUDIENCE_WARNING} Assistant skills are on ({count}). Each enabled Skill&apos;s description is in every Task&apos;s prompt,
-      which costs tokens; disable the ones the Assistant doesn&apos;t need.
-    </TooMany>
   );
 }
 

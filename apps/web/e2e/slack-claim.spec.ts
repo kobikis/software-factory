@@ -116,7 +116,7 @@ test("the owner claims the factory from Slack with the card's code while the env
 
   // The card follows at once, with the owner's Slack name, and the spent code is gone.
   await expect(card.getByRole("definition").last()).toHaveText("Olive Owner (UOWNER)");
-  await expect(owner).toContainText("Only Olive Owner (UOWNER) can ask the Assistant or change the factory from Slack.");
+  await expect(owner).toContainText("Only Olive Owner (UOWNER) can use the factory from Slack.");
   await expect(owner.getByLabel("Message to send")).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
 

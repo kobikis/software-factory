@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 
 // Resizing and collapsing the side panels (ticket #56): the app sidebar on
-// every page, the Order page's rail and the Assistant's side column. Each
+// every page and the Order page's rail. Each
 // test starts with fresh storage, so every panel starts at its default.
 
 function sidebar(page: Page) {
@@ -116,9 +116,8 @@ test.describe("the sidebar", () => {
     await expect(connection(page)).toBeVisible();
     await expect(page.getByTestId("cost-card")).toBeHidden();
     await expect(page.getByText("Target Repos")).toBeHidden();
-    // The groups stay, named for screen readers, each side's settings in its own.
+    // The group stays, named for screen readers, with Factory settings in it.
     await expect(nav.getByRole("group", { name: "Factory" }).getByRole("link", { name: "Factory settings" })).toBeVisible();
-    await expect(nav.getByRole("group", { name: "Assistant" }).getByRole("link", { name: "Assistant settings" })).toBeVisible();
     await expect(nav.getByRole("link", { name: "General settings" })).toBeVisible();
     await expectAccessibleInBothThemes(page);
 
@@ -250,57 +249,6 @@ test.describe("the Order page's rail", () => {
   });
 });
 
-test.describe("the Assistant's side column", () => {
-  test("is resized, collapsed and expanded by button, ], and the handle, and remembered", async ({ page }) => {
-    await page.goto("/assistant");
-    await expect(page.getByRole("heading", { level: 1, name: "Assistant" })).toBeVisible();
-    const side = page.getByRole("complementary", { name: "Digest and urgent news" });
-    const handle = page.getByRole("separator", { name: "Resize the side panel" });
-    await expect(handle).toHaveAttribute("aria-valuenow", "320");
-    expect(await width(side)).toBe(320);
-
-    await drag(page, handle, -100);
-    await expect(handle).toHaveAttribute("aria-valuenow", "420");
-    await handle.focus();
-    await page.keyboard.press("End");
-    await expect(handle).toHaveAttribute("aria-valuenow", "480");
-    expect(await width(side)).toBe(480);
-
-    await side.getByRole("button", { name: "Collapse the side panel" }).click();
-    await expect(side.getByRole("heading", { name: "Digest and urgent news" })).toBeHidden();
-    expect(await width(side)).toBe(40);
-    await page.keyboard.press("]");
-    await expect(side.getByRole("heading", { name: "Digest and urgent news" })).toBeVisible();
-    await page.keyboard.press("]");
-    await expect(side.getByRole("heading", { name: "Digest and urgent news" })).toBeHidden();
-
-    await page.reload();
-    await expect(side.getByRole("button", { name: "Expand the side panel" })).toBeVisible();
-    expect(await width(side)).toBe(40);
-    await handle.focus();
-    await page.keyboard.press("Enter");
-    await expect(side.getByRole("heading", { name: "Digest and urgent news" })).toBeVisible();
-    expect(await width(side)).toBe(480);
-  });
-
-  test("ignores ] while typing to the Assistant", async ({ page }) => {
-    await page.goto("/assistant");
-    const box = page.getByRole("textbox", { name: "Ask the Assistant" });
-    await box.press("]");
-    await expect(box).toHaveValue("]");
-    await expect(page.getByRole("button", { name: "Collapse the side panel" })).toBeVisible();
-  });
-
-  test("has no serious accessibility violations, collapsed", async ({ page }) => {
-    await page.goto("/assistant");
-    await expect(connection(page)).toHaveText("Live");
-    await page.getByRole("button", { name: "Collapse the side panel" }).click();
-    await page.getByRole("button", { name: "Collapse the sidebar" }).click();
-    await expect(page.getByRole("button", { name: "Expand the side panel" })).toBeVisible();
-    await expectAccessibleInBothThemes(page);
-  });
-});
-
 test("[ and ] are in the shortcuts overlay", async ({ page }) => {
   await page.goto("/");
   await expect(connection(page)).toHaveText("Live");
@@ -308,7 +256,6 @@ test("[ and ] are in the shortcuts overlay", async ({ page }) => {
   const overlay = page.getByRole("dialog", { name: "Keyboard shortcuts" });
   await expect(overlay.getByRole("listitem").filter({ hasText: "Collapse or expand the sidebar" })).toContainText("[");
   await expect(overlay.getByRole("region", { name: "An Order" }).getByRole("listitem").filter({ hasText: "side panel" })).toContainText("]");
-  await expect(overlay.getByRole("region", { name: "Assistant" }).getByRole("listitem").filter({ hasText: "side panel" })).toContainText("]");
 });
 
 test("at phone width nothing resizes: the sidebar is a sheet and the side panels stack as before", async ({ page }) => {
@@ -323,10 +270,6 @@ test("at phone width nothing resizes: the sidebar is a sheet and the side panels
   await page.keyboard.press("]");
   await page.keyboard.press("[");
   await expect(page.getByRole("region", { name: "Waiting on" })).toBeVisible();
-
-  await page.goto("/assistant");
-  await expect(page.getByRole("heading", { name: "Digest and urgent news" })).toBeVisible();
-  await expect(page.getByRole("separator", { name: /^Resize/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Open menu" }).click();
   await expect(page.getByRole("dialog", { name: "Menu" }).getByTestId("cost-card")).toBeVisible();
 });

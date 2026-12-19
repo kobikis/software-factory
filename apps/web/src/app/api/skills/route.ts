@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 
 const api = skillsApi(() => getForeman().skills);
 
-/** Factory skills, Assistant skills and the Built-in skills (on Factory settings and Assistant settings). */
+/** Factory skills, Assistant skills and the Built-in skills (Factory settings shows the Factory and Built-in ones). */
 export async function GET(): Promise<Response> {
   return api.list();
 }

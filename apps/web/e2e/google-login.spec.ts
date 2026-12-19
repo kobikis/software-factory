@@ -52,9 +52,6 @@ test.beforeAll(async () => {
       FACTORY_DATA_DIR: dataDir,
       FACTORY_BRAIN_PATH: "",
       FACTORY_CODING_HOURS: "off",
-      FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0",
-      ASSISTANT_DATA_DIR: join(dataDir, "..", "assistant"),
-      ASSISTANT_RUNTIME: "canned",
       // The same owner token as the main server, so both logins can be compared.
       FACTORY_OWNER_TOKEN: OWNER_TOKEN,
       FACTORY_FAKE_GOOGLE_LOGIN: "1",

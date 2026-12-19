@@ -97,7 +97,7 @@ test("a Question answered in the UI Inbox resumes the Run, unpauses the Order an
   const question = await openInboxItem(page, request, { kind: "Question" });
   await expect(question).toContainText("Where should the choice be saved?");
   await expect(question).toContainText("Recommended: In the browser's local storage.");
-  // E goes to the answer box, where ⇧↵ and Ctrl+↵ start a new line and ↵ sends the answer, as in the Assistant chat.
+  // E goes to the answer box, where ⇧↵ and Ctrl+↵ start a new line and ↵ sends the answer, as in every text box.
   await page.keyboard.press("e");
   const answer = question.getByLabel("Your answer");
   await expect(answer).toBeFocused();

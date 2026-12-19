@@ -15,7 +15,7 @@
  * typed in (`field`: the field handles it itself, see `@/lib/field-submit`; the
  * registry never fires while typing).
  */
-export type ShortcutScope = "global" | "orders" | "inbox" | "order" | "assistant" | "field";
+export type ShortcutScope = "global" | "orders" | "inbox" | "order" | "field";
 /** The page the owner is on, as far as shortcuts care. */
 export type PageScope = Exclude<ShortcutScope, "global" | "field">;
 
@@ -25,7 +25,6 @@ const SCOPE_TITLES: Readonly<Record<ShortcutScope, string>> = {
   orders: "Orders",
   inbox: "Inbox",
   order: "An Order",
-  assistant: "Assistant",
   field: "In a field",
 };
 
@@ -68,7 +67,6 @@ export const SHORTCUTS = {
   inboxReject: { keys: ["R"], scope: "inbox", label: "Reject (with a comment where it's used)" },
   inboxAnswer: { keys: ["E"], scope: "inbox", label: "Answer" },
   orderRailToggle: { keys: ["]"], scope: "order", label: "Collapse or expand the side panel" },
-  assistantSideToggle: { keys: ["]"], scope: "assistant", label: "Collapse or expand the side panel" },
   chatSend: { keys: ["Enter"], scope: "field", label: "Send what you typed (⇧↵ or Ctrl+↵ for a new line)" },
 } as const satisfies Record<string, ShortcutDefinition>;
 
@@ -100,7 +98,6 @@ export function goToShortcut(place: { readonly label: string; readonly goKey: st
 export function pageScope(pathname: string): PageScope | undefined {
   if (pathname === "/inbox") return "inbox";
   if (pathname === "/") return "orders";
-  if (pathname === "/assistant") return "assistant";
   if (/^\/orders\/[^/]+$/.test(pathname)) return "order";
   return undefined;
 }

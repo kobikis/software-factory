@@ -1,10 +1,8 @@
-import { assistantProcessEnv, gatewayConfigFromEnv } from "@software-factory/assistant";
 import { claudeCredentialFromEnv } from "@software-factory/agent-runner-sandcastle";
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assistantLaunchEnv } from "./assistant-launch-env";
 import { checkClaudeCredential, fakeClaudeFetch, type ClaudeCredentialCheck } from "./claude-credential-check";
 import type { Env } from "./connection-changes";
 import { effectiveEnv, resolveConnections } from "./connections";
@@ -215,7 +213,7 @@ describe("the env file wins", () => {
 describe("no key from the card leaves the server's connector", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("puts a key saved and checked on the card in no event, event log, checkpoint, log line, answer, kept check or Assistant env", async () => {
+  it("puts a key saved and checked on the card in no event, event log, checkpoint, log line, answer or kept check", async () => {
     const logged: unknown[] = [];
     for (const method of ["log", "info", "warn", "error", "debug"] as const) {
       vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args));
@@ -226,9 +224,6 @@ describe("no key from the card leaves the server's connector", () => {
     const answers = [await connection.check({ apiKey: key }), await connection.connect({ apiKey: key }), await connection.check({})];
     await connection.report("start");
     await foreman.execute({ type: "StartOrder", request: "Checkpoint this", targetRepo: "kobikis/example-app" });
-    const launch = assistantLaunchEnv(connectionEnv());
-    const gateway = gatewayConfigFromEnv(launch, "sf-gateway-test-key");
-    const assistant = assistantProcessEnv(launch, "/data", gateway && { holds: gateway.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" });
 
     expect(connectionEnv().ANTHROPIC_API_KEY).toBe(key);
     const everything = JSON.stringify({
@@ -239,8 +234,6 @@ describe("no key from the card leaves the server's connector", () => {
       checks: await checks.load(),
       logged,
       connections: foreman.connections(),
-      gateway,
-      assistant,
     });
     expect(ports.stateStore.text).toBeDefined();
     expect(everything).not.toContain(key);

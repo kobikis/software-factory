@@ -4,7 +4,7 @@ import { inboxRows, openInboxItem } from "./inbox";
 import { fillNewOrder } from "./new-order";
 
 // Multi-repo Orders (spec #200, ticket #206): one Order on several Target
-// Repos, placed from the New Order dialog or an Assistant suggestion, listed
+// Repos, placed from the New Order dialog, listed
 // under each of its repos in the sidebar and with all of them on the Orders
 // page. Every end-to-end test shares one Foreman, so each uses its own repos.
 
@@ -71,25 +71,6 @@ test("the dialog says why one of several Target Repos is refused", async ({ page
 
   await expect(dialog.getByRole("alert")).toContainText("not-a-repo");
   await expect(page).toHaveURL(/\/$/);
-});
-
-test("an Assistant suggestion with a repeated repo: becomes one Order on every repo", async ({ page }) => {
-  const { id, api, web } = twoRepos();
-  await page.goto("/assistant");
-  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
-  await page.getByLabel("Ask the Assistant").fill(`suggest an Order: Add a CSV export ${id} repo:${api} repo:${web}`);
-  await page.getByRole("button", { name: "Ask" }).click();
-
-  await page.goto("/inbox");
-  const item = await openInboxItem(page, id);
-  await expect(item.getByLabel("Target Repo", { exact: true })).toHaveValue(api);
-  await expect(item.getByLabel("Target Repo 2", { exact: true })).toHaveValue(web);
-  await item.getByRole("button", { name: "Start Order" }).click();
-  await expect(inboxRows(page, id)).toHaveCount(0);
-
-  await page.goto("/");
-  await expect(orderCard(page, `Add a CSV export ${id}`)).toHaveCount(1);
-  await expect(orderCard(page, `Add a CSV export ${id}`).getByTestId("target-repo")).toHaveText(`${api}, ${web}`);
 });
 
 test("the spec Gate of a multi-repo Order shows its merge order, and why each repo is safe on its own", async ({ page }) => {

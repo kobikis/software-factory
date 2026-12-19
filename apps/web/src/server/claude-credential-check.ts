@@ -2,16 +2,16 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { ClaudeAccountCheckResult } from "@software-factory/foreman";
 
 /**
- * One of the Assistant's Claude credentials: a Console API key (the
- * recommended one), or a Claude subscription token from `claude setup-token`
- * (personal use only, under Anthropic's terms).
+ * A Claude credential: a Console API key (the recommended one), or a Claude
+ * subscription token from `claude setup-token` (personal use only, under
+ * Anthropic's terms), which only the env file sets for the factory.
  */
 export interface ClaudeCredential {
   readonly kind: "api-key" | "oauth-token";
   readonly value: string;
 }
 
-/** What a check of the Assistant's Claude credential found, in words for the owner. Never holds the credential. */
+/** What a check of a Claude credential found, in words for the owner. Never holds the credential. */
 export type ClaudeCredentialCheckResult = { readonly ok: boolean; readonly message: string };
 
 /** Checks a Claude credential with Claude. */
@@ -39,7 +39,7 @@ export function apiKeyProblem(value: string): string | undefined {
   return value.startsWith("sk-ant-") ? undefined : "That isn't an Anthropic API key (they start sk-ant-). Make one in the Claude Console.";
 }
 
-/** Why `token` can't be the Assistant's subscription token because it is a Console API key, if it is one. The words never repeat it. */
+/** Why `token` can't be a subscription token because it is a Console API key, if it is one. The words never repeat it. */
 export function consoleKeyProblem(token: string): string | undefined {
   return token.startsWith("sk-ant-") && !isSubscriptionToken(token) ? "That's a Console API key: paste it as the API key, the recommended option, not as a subscription token." : undefined;
 }
@@ -181,7 +181,7 @@ function apiMessage(error: InstanceType<typeof Anthropic.APIError>): string {
  * or API key) with "refused" in it as Claude refuses a revoked one, answers
  * one with "no-credit" in it as Claude answers an account out of credit, and
  * takes any other. It answers only a check on the cheapest model, so a check that
- * used the Assistant's own model would fail.
+ * used another model would fail.
  */
 export async function fakeClaudeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const request = new Request(input, init);

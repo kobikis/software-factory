@@ -12,7 +12,7 @@ export interface SegmentedChoice<V extends string> {
 
 /**
  * One of a few choices side by side, as a radio group: the Theme chooser,
- * the Assistant's runtime and model. Name it with `label`, or with
+ * the Inbox filter. Name it with `label`, or with
  * `labelledBy` when a visible label names it. In a disabled fieldset it
  * looks locked like a disabled button, still showing the choice made.
  * With no `value`, nothing is chosen yet.

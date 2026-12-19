@@ -1,17 +1,9 @@
-import {
-  errorText,
-  type ConnectionChangeReason,
-  type ConnectionName,
-  type ConnectionReport,
-  type ConnectionSecrets,
-  type Foreman,
-} from "@software-factory/foreman";
-import { effectiveEnv, resolveConnections, type ResolvedConnections } from "./connections";
+import { type ConnectionChangeReason, type ConnectionReport, type ConnectionSecrets, type Foreman } from "@software-factory/foreman";
+import { effectiveEnv, resolveConnections, type FactoryConnectionName, type ResolvedConnections } from "./connections";
 
 /**
- * What the Connections page's server sides share (README "Connections"):
- * one change at a time, the env file winning over the page, and the
- * Assistant restarted with the values as they are now.
+ * What the connection cards' server sides share (README "Connections"):
+ * one change at a time, and the env file winning over the page.
  */
 
 export type Env = Readonly<Record<string, string | undefined>>;
@@ -23,14 +15,12 @@ export interface ConnectorContext {
   readonly secrets: ConnectionSecrets;
   /** The env file's values, which win over the Keychain's. */
   readonly env: () => Env;
-  /** Hands the env with connection values filled in to whatever starts processes with it (the Assistant's launcher). */
+  /** Hands the env with connection values filled in to whatever reads it when it starts something (new Runs, the Supervisor). */
   readonly setConnectionEnv: (env: Env) => void;
-  /** Stops the Assistant's process and starts it again with the connection env as it is now, and asks it again what it reads. */
-  readonly restartAssistant: () => Promise<void>;
   readonly now: () => Date;
 }
 
-/** Runs each piece of work after every earlier one has finished, so two changes never interleave their writes and restarts. */
+/** Runs each piece of work after every earlier one has finished, so two changes never interleave their writes. */
 export function serialQueue(): <T>(work: () => Promise<T>) => Promise<T> {
   let queue: Promise<unknown> = Promise.resolve();
   return <T>(work: () => Promise<T>): Promise<T> => {
@@ -51,16 +41,12 @@ export async function recordConnection(
   if (!result.ok) console.error(`Couldn't record the ${report.name} connection's state: ${result.error}`);
 }
 
-/** What a connection that doesn't touch the Assistant works with: no restart (Claude for the factory). */
-export type ConnectionEnvContext = Omit<ConnectorContext, "restartAssistant"> & Partial<Pick<ConnectorContext, "restartAssistant">>;
-
 /**
- * The steps every change to one of the Assistant's connections takes:
- * resolve its values (env file, then Keychain), refuse while the env file
- * sets it (`what` names it, e.g. "the Assistant's model"), and give the
- * Assistant its values by restarting it.
+ * The steps every change to a connection takes: resolve its values (env
+ * file, then Keychain), refuse while the env file sets it (`what` names it,
+ * e.g. "Claude for the factory"), and hand the connection env on.
  */
-export function connectionChanges(context: ConnectionEnvContext, name: ConnectionName, what: string) {
+export function connectionChanges(context: ConnectorContext, name: FactoryConnectionName, what: string) {
   async function resolved(): Promise<{
     env: Env;
     connections: ResolvedConnections;
@@ -83,23 +69,10 @@ export function connectionChanges(context: ConnectionEnvContext, name: Connectio
       };
     },
 
-    /** Hands the connection env as it is now to whatever reads it when it starts something: new Runs, the Supervisor, the Assistant's launcher. */
+    /** Hands the connection env as it is now to whatever reads it when it starts something: new Runs, the Supervisor. */
     async refreshConnectionEnv(): Promise<void> {
       const { env, connections } = await resolved();
       context.setConnectionEnv(effectiveEnv(env, connections));
-    },
-
-    /** Gives the Assistant its values as they are now and restarts it; says why it couldn't, if it couldn't (never naming a value). */
-    async restartAssistant(): Promise<string | undefined> {
-      const { env, connections } = await resolved();
-      context.setConnectionEnv(effectiveEnv(env, connections));
-      try {
-        if (context.restartAssistant === undefined) throw new Error("this connection has no Assistant to restart");
-        await context.restartAssistant();
-        return undefined;
-      } catch (error) {
-        return `the Assistant couldn't restart: ${errorText(error)}`;
-      }
     },
   };
 }

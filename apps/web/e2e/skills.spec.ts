@@ -8,7 +8,7 @@ import { zipArchive } from "../../../packages/foreman/src/testing/zip.ts";
 import { expectAccessibleInBothThemes } from "./axe";
 import { startOwnFactory, type OwnFactory } from "./own-factory";
 
-// The Skill Library (Factory settings, Assistant settings) on the e2e server's made-up GitHub (FACTORY_FAKE_SKILL_SOURCE=1,
+// The Skill Library (Factory settings) on the e2e server's made-up GitHub (FACTORY_FAKE_SKILL_SOURCE=1,
 // apps/web/src/server/skill-source.ts): github.com/e2e/skills/tree/main/<name>
 // holds a Skill called <name>, with a script when the name has "scripted" in it,
 // and a new version each time it is reviewed again when the name has "evolving".
@@ -24,29 +24,27 @@ function commitsAbout(name: string, log = brainLog()): string[] {
   return log.filter((subject) => subject.includes(` skill ${name} `) || subject.startsWith(`Factory skill ${name} `) || subject.startsWith(`Assistant skill ${name} `));
 }
 
-type Library = "Factory skills" | "Assistant skills";
-
-/** Each library's own side's Settings page. */
-const LIBRARY_PAGES: Readonly<Record<Library, string>> = { "Factory skills": "/settings/factory", "Assistant skills": "/settings/assistant" };
-
-/** One of the two libraries, on its own Settings page. */
-function library(page: Page, name: Library) {
+/**
+ * A library's card. Only Factory skills is on a page: the Assistant skills
+ * went with the Assistant to kobikis/qbot, so they are only checked for absence.
+ */
+function library(page: Page, name: "Factory skills" | "Assistant skills") {
   return page.getByRole("region", { name, exact: true });
 }
 
-/** Opens Add skill on the library's own card, going to its Settings page first when another page is open. */
-async function openAdd(page: Page, into: Library) {
+/** Opens Add skill on the Factory skills card, going to Factory settings first when another page is open. */
+async function openAdd(page: Page) {
   const { origin, pathname } = new URL(page.url());
-  if (pathname !== LIBRARY_PAGES[into]) await page.goto(`${origin}${LIBRARY_PAGES[into]}`);
-  await library(page, into).getByRole("button", { name: "Add skill" }).click();
-  const dialog = page.getByRole("dialog", { name: `Add a skill to ${into}` });
+  if (pathname !== "/settings/factory") await page.goto(`${origin}/settings/factory`);
+  await library(page, "Factory skills").getByRole("button", { name: "Add skill" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a skill to Factory skills" });
   // The library is the card's: the dialog doesn't ask for it.
   await expect(dialog.getByRole("radiogroup", { name: "Library" })).toHaveCount(0);
   return dialog;
 }
 
-async function addFromGitHub(page: Page, link: string, into: Library = "Factory skills") {
-  const dialog = await openAdd(page, into);
+async function addFromGitHub(page: Page, link: string) {
+  const dialog = await openAdd(page);
   await expect(dialog.getByRole("radio", { name: "GitHub" })).toBeChecked();
   await dialog.getByRole("textbox", { name: "GitHub link" }).fill(link);
   await dialog.getByRole("button", { name: "Review" }).click();
@@ -56,7 +54,7 @@ async function addFromGitHub(page: Page, link: string, into: Library = "Factory 
 test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses who it's for and enables it", async ({ page }) => {
   const name = `trip-${randomUUID().slice(0, 8)}`;
   await page.goto("/settings/factory");
-  // Factory settings holds only the Factory skills; the Assistant skills are on Assistant settings.
+  // Factory settings holds the Factory skills; the Assistant skills went with the Assistant.
   await expect(library(page, "Factory skills")).toBeVisible();
   await expect(library(page, "Assistant skills")).toHaveCount(0);
 
@@ -108,19 +106,11 @@ test("the owner adds a Skill from GitHub, reviews it, saves it disabled, chooses
   await expectAccessibleInBothThemes(page);
 });
 
-test("a Skill with scripts is flagged on review in Factory skills, and refused for Assistant skills, saying why", async ({ page }) => {
+test("a Skill with scripts is flagged on review in Factory skills", async ({ page }) => {
   const name = `scripted-${randomUUID().slice(0, 8)}`;
-  await page.goto("/settings/assistant");
+  await page.goto("/settings/factory");
 
-  const toAssistant = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`, "Assistant skills");
-  await expect(toAssistant.getByRole("alert")).toHaveText(
-    `${name} can't be an Assistant skill, because this file runs code: scripts/collect.sh. The Assistant has no shell. Add it to Factory skills instead.`,
-  );
-  await expect(toAssistant.getByRole("button", { name: "Save skill" })).toBeDisabled();
-  await toAssistant.getByRole("button", { name: "Cancel" }).click();
-  await expect(library(page, "Assistant skills").getByRole("article", { name })).toHaveCount(0);
-
-  const toFactory = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`, "Factory skills");
+  const toFactory = await addFromGitHub(page, `https://github.com/e2e/skills/tree/main/${name}`);
   const files = toFactory.getByRole("region", { name: "Review" }).getByRole("list", { name: "Files" });
   await expect(files.getByRole("listitem").filter({ hasText: "scripts/collect.sh" })).toContainText("runs code");
   await expect(files.getByRole("listitem").filter({ hasText: "SKILL.md" })).not.toContainText("runs code");
@@ -151,8 +141,8 @@ function skillMd(name: string): string {
   return `---\nname: ${name}\ndescription: Uploaded Skill ${name} for the end-to-end tests.\n---\n\n# ${name}\n`;
 }
 
-async function openUpload(page: Page, into: Library = "Factory skills") {
-  const dialog = await openAdd(page, into);
+async function openUpload(page: Page) {
+  const dialog = await openAdd(page);
   await dialog.getByRole("radio", { name: "Upload" }).click();
   return dialog;
 }
@@ -231,8 +221,8 @@ test("the owner uploads a folder and reviews it the same way", async ({ page }) 
   }
 });
 
-async function openMenuItem(page: Page, name: string, item: string, from: Library = "Factory skills") {
-  await library(page, from).getByRole("article", { name }).getByRole("button", { name: `${name} menu` }).click();
+async function openMenuItem(page: Page, name: string, item: string) {
+  await library(page, "Factory skills").getByRole("article", { name }).getByRole("button", { name: `${name} menu` }).click();
   await page.getByRole("menuitem", { name: item }).click();
 }
 
@@ -474,86 +464,5 @@ test.describe("on a factory of its own with a git Brain", () => {
       .poll(() => ownLog()[0])
       .toBe("Enable Built-in skill domain-modeling (from the sandbox image's mattpocock-skills plugin): back in the backend and data Implementers' Role packs");
     expect(ownLog()).toHaveLength(commits + 1);
-  });
-});
-
-test.describe("the same Skill in both libraries, on a factory of its own with a git Brain", () => {
-  // Its Factory copy is on for the PM, which would reach every Order's PM Runs on the shared server.
-  let factory: OwnFactory | undefined;
-  let brain: string;
-  test.beforeAll(async () => {
-    brain = await mkdtemp(join(tmpdir(), "sf-e2e-skills-both-"));
-    factory = await startOwnFactory({ FACTORY_FAKE_SKILL_SOURCE: "1", FACTORY_BRAIN_PATH: brain });
-  });
-  test.afterAll(async () => {
-    factory?.stop();
-    await rm(brain, { recursive: true, force: true });
-  });
-  const ownLog = () => execFileSync("git", ["log", "--format=%s"], { cwd: brain, encoding: "utf8" }).trim().split("\n");
-
-  test("the owner adds the same Skill to Factory skills and Assistant skills, and each copy reaches only its own side", async ({ page }) => {
-    test.slow();
-    const url = factory!.url;
-    // "evolving": the made-up GitHub has a newer version each time it is reviewed again, so the two copies differ.
-    const name = `evolving-both-${randomUUID().slice(0, 8)}`;
-    const link = `https://github.com/e2e/skills/tree/main/${name}`;
-    await page.goto(`${url}/settings/factory`);
-
-    // Into Assistant skills: the review shows the library; the row has only the Enable switch.
-    const toAssistant = await addFromGitHub(page, link, "Assistant skills");
-    await expect(toAssistant.getByRole("region", { name: "Review" }).getByRole("definition").first()).toHaveText("Assistant skills");
-    await toAssistant.getByRole("button", { name: "Save skill" }).click();
-    await expect(toAssistant).toBeHidden();
-    const assistantRow = library(page, "Assistant skills").getByRole("article", { name });
-    await expect(assistantRow.getByRole("form", { name: `Turn on ${name} for` })).toHaveCount(0);
-    await assistantRow.getByRole("switch", { name: `Enable ${name}` }).click();
-    await expect(assistantRow.getByRole("switch", { name: `Enable ${name}` })).toHaveAttribute("aria-checked", "true");
-    const assistantVersion = (await assistantRow.locator("code[title]").first().getAttribute("title"))!;
-
-    // The same Skill into Factory skills, under the same name: on for the PM.
-    const toFactory = await addFromGitHub(page, link, "Factory skills");
-    await expect(toFactory.getByRole("region", { name: "Review" }).getByRole("definition").first()).toHaveText("Factory skills");
-    await toFactory.getByRole("button", { name: "Save skill" }).click();
-    await expect(toFactory).toBeHidden();
-    const factoryRow = library(page, "Factory skills").getByRole("article", { name });
-    await factoryRow.getByRole("checkbox", { name: "PM" }).check();
-    await factoryRow.getByRole("button", { name: "Save who it's for" }).click();
-    await expect.poll(() => commitsAbout(name, ownLog())[0]).toMatch(/is now for PM$/);
-    await factoryRow.getByRole("switch", { name: `Enable ${name}` }).click();
-    await expect(factoryRow.getByRole("switch", { name: `Enable ${name}` })).toHaveAttribute("aria-checked", "true");
-    const factoryVersion = (await factoryRow.locator("code[title]").first().getAttribute("title"))!;
-    expect(factoryVersion).not.toBe(assistantVersion);
-    await expectAccessibleInBothThemes(page);
-
-    // Each owner action is one Brain commit naming its library.
-    const short = (version: string) => version.slice(0, 7);
-    expect(commitsAbout(name, ownLog())).toEqual([
-      expect.stringMatching(new RegExp(`^Enable Factory skill ${name} \\(version ${short(factoryVersion)}, `)),
-      expect.stringMatching(new RegExp(`^Factory skill ${name} \\(version ${short(factoryVersion)}, .*\\) is now for PM$`)),
-      expect.stringMatching(new RegExp(`^Add Factory skill ${name} \\(version ${short(factoryVersion)}, .*\\), disabled and for nobody$`)),
-      expect.stringMatching(new RegExp(`^Enable Assistant skill ${name} \\(version ${short(assistantVersion)}, `)),
-      expect.stringMatching(new RegExp(`^Add Assistant skill ${name} \\(version ${short(assistantVersion)}, .*\\), disabled$`)),
-    ]);
-
-    // A factory Run gets the Factory copy: the canned agent loads every library Skill its Run was given.
-    const started = await page.request.post(`${url}/api/commands`, { data: { type: "StartOrder", request: "Add a print stylesheet", targetRepo: "kobikis/example-app" } });
-    const { orderId } = (await started.json()) as { orderId: string };
-    await page.goto(`${url}/orders/${orderId}?tab=runs`);
-    await expect(page.getByRole("region", { name: "Run log" }).getByRole("region", { name: "Skills used" })).toContainText(`${name} version ${short(factoryVersion)}`);
-
-    // An Assistant Task gets the Assistant copy.
-    await page.goto(`${url}/assistant`);
-    await page.getByLabel("Ask the Assistant").fill(`Please use the ${name} skill for a weekend in Lisbon`);
-    await page.getByRole("button", { name: "Ask" }).click();
-    const task = page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: "a weekend in Lisbon" });
-    await expect(task).toContainText(`Loaded the ${name} Skill (version ${short(assistantVersion)})`);
-
-    // With the Assistant copy off, the Factory copy, still on, doesn't reach the Assistant.
-    expect((await page.request.put(`${url}/api/skills/assistant/${name}/enabled`, { data: { enabled: false } })).ok()).toBe(true);
-    await page.getByLabel("Ask the Assistant").fill(`Use the ${name} skill now`);
-    await page.getByRole("button", { name: "Ask" }).click();
-    await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: "skill now" })).toContainText(
-      `No Skill called ${name} was given for this Task.`,
-    );
   });
 });

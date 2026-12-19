@@ -20,8 +20,6 @@ function connection(page: Page) {
 
 const PLACES = [
   { link: "Inbox", path: "/inbox", heading: "Inbox" },
-  { link: "Assistant", path: "/assistant", heading: "Assistant" },
-  { link: "Assistant settings", path: "/settings/assistant", heading: "Assistant settings" },
   { link: "Brain", path: "/brain", heading: "Brain" },
   { link: "Factory settings", path: "/settings/factory", heading: "Factory settings" },
   { link: "General settings", path: "/settings", heading: "General settings" },
@@ -42,31 +40,30 @@ test("every page sits in the shell, whose links all work and mark the page you'r
   await expect(page.getByRole("button", { name: /Search or jump to/ })).toBeVisible();
 });
 
-test("the sidebar keeps the factory and the Assistant apart: Inbox, the Factory group, the Assistant group, then General settings", async ({ page }) => {
+test("the sidebar holds the Inbox, the Factory group, then General settings, and nothing of the Assistant", async ({ page }) => {
   await page.goto("/");
   await expect(connection(page)).toHaveText("Live");
   const nav = sidebarNav(page);
   // In this order, top to bottom.
   const names = await nav.getByRole("link").evaluateAll((links) => links.map((link) => link.querySelector("span span")?.textContent));
-  expect(names).toEqual(["Inbox", "Orders", "Brain", "Factory settings", "Assistant", "Assistant settings", "General settings"]);
+  expect(names).toEqual(["Inbox", "Orders", "Brain", "Factory settings", "General settings"]);
 
   const factory = nav.getByRole("group", { name: "Factory" });
   await expect(factory.getByRole("link")).toHaveText(["Orders", "Brain", "Factory settings"]);
-  const assistant = nav.getByRole("group", { name: "Assistant" });
-  await expect(assistant.getByRole("link")).toHaveText(["Assistant", "Assistant settings"]);
-  // The Target Repos and the monthly ceiling's meter sit at the bottom, below both groups.
+  // The Assistant moved to qbot: no group or place of its own.
+  await expect(nav.getByRole("group", { name: "Assistant" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: /Assistant/ })).toHaveCount(0);
+  // The Target Repos and the monthly ceiling's meter sit at the bottom, below the group.
   await expect(nav.getByTestId("cost-card").getByRole("meter", { name: "Share of the monthly ceiling spent" })).toBeVisible();
   await expect(factory.getByTestId("cost-card")).toHaveCount(0);
-  await expect(assistant.getByTestId("cost-card")).toHaveCount(0);
   const below = await nav.evaluate((element) => {
     const card = element.querySelector("[data-testid=cost-card]")!;
     const group = [...element.querySelectorAll("[role=group]")].at(-1)!;
     return card.getBoundingClientRect().top >= group.getBoundingClientRect().bottom;
   });
   expect(below).toBe(true);
-  // Inbox and General settings belong to neither side.
+  // Inbox and General settings sit outside the group.
   await expect(factory.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
-  await expect(assistant.getByRole("link", { name: /Inbox|General settings/ })).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
 });
 

@@ -13,8 +13,7 @@ import { useNow } from "./parts";
  * The Order's status at a glance, at the top of its page (spec #175): the
  * Runs at work now, what waits on the owner (each with its age and a link to
  * where it is answered), and the Tickets next, each with what it waits for.
- * The words come from the Foreman's `orderStatus`, the same model the
- * Assistant's `order_status` reads. An Order that is over has none.
+ * The words come from the Foreman's `orderStatus`. An Order that is over has none.
  */
 export function StatusHeader({ order }: { order: OrderView }) {
   const { inbox, orders, costs, settings, drain } = useForemanOrders();

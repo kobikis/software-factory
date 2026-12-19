@@ -7,7 +7,7 @@ import { sameSecret } from "./owner-auth";
  * a sign-in attempt, and the ID token's signature and claims. Google's own
  * endpoints sit behind the `GoogleLoginProvider` port in google-provider.ts.
  *
- * Separate from the Assistant's Google connection (ADR-0004): its own client,
+ * The owner's Google sign-in alone: its own client,
  * only `openid email`, and no Google token is kept after sign-in.
  */
 

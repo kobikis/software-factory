@@ -1,6 +1,6 @@
 /**
  * The panels the owner can resize and collapse (ticket #56): the app sidebar
- * on the left, and a right panel on the Order page and the Assistant page.
+ * on the left, and the right panel on the Order page.
  * Pure: the limits, the drag and keyboard arithmetic, how a saved state is
  * read, and the `<head>` script that applies the saved states before the
  * first paint. `@/components/resizable-panel` holds the live state and the
@@ -39,7 +39,6 @@ export interface PanelState {
 export const PANELS = {
   sidebar: { id: "sidebar", edge: "right", defaultWidth: 240, minWidth: 200, maxWidth: 360, collapsedWidth: 56, name: "sidebar", media: "(width >= 48rem)" },
   orderRail: { id: "order-rail", edge: "left", defaultWidth: 320, minWidth: 240, maxWidth: 480, collapsedWidth: 40, name: "side panel", media: "(width >= 64rem)" },
-  assistantSide: { id: "assistant-side", edge: "left", defaultWidth: 320, minWidth: 240, maxWidth: 480, collapsedWidth: 40, name: "side panel", media: "(width >= 64rem)" },
 } as const satisfies Record<string, PanelSpec>;
 
 /** How far one arrow press moves a handle. */

@@ -1,8 +1,8 @@
 // The env as what the factory runs uses it: the env file's values, with each
 // connection's Keychain values filled in (`effectiveEnv` in ./connections).
-// Kept on globalThis, like the Foreman, so every route and the Assistant's
-// launcher see the same one. Until the connections are resolved at start, it
-// is the process's own env.
+// Kept on globalThis, like the Foreman, so every route, new Runs and the
+// Supervisor see the same one. Until the connections are resolved at start,
+// it is the process's own env.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryConnectionEnv?: Readonly<Record<string, string | undefined>>;
 };

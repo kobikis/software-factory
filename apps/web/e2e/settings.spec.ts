@@ -1,10 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { expectAccessibleInBothThemes } from "./axe";
 
-// The three Settings pages: each side's own (Factory settings, Assistant
-// settings) and General settings, which both use. Every end-to-end test
-// shares one Foreman, so the save here changes nothing: the form sends only
-// what changed.
+// The two Settings pages: Factory settings and General settings (Slack and
+// Appearance). The Assistant moved to qbot, so nothing of its settings is
+// left. Every end-to-end test shares one Foreman, so the save here changes
+// nothing: the form sends only what changed.
 
 /** The page's top-level parts: its sections and connection cards, by name. */
 function part(page: Page, name: string) {
@@ -28,15 +28,13 @@ const PAGES = [
       "Factory skills",
     ],
   },
-  {
-    path: "/settings/assistant",
-    heading: "Assistant settings",
-    holds: ["The Assistant's model", "GitHub for the Assistant", "MCP connections", "Assistant skills", "Memory"],
-  },
-  { path: "/settings", heading: "General settings", holds: ["Slack", "Telegram", "Appearance"] },
+  { path: "/settings", heading: "General settings", holds: ["Slack", "Appearance"] },
 ];
 
-const EVERY_PART = PAGES.flatMap((settings) => settings.holds);
+/** The Assistant's cards and sections, which no Settings page holds any more. */
+const ASSISTANT_PARTS = ["The Assistant's model", "GitHub for the Assistant", "Telegram", "MCP connections", "Assistant skills", "Memory", "Morning digest"];
+
+const EVERY_PART = [...PAGES.flatMap((settings) => settings.holds), ...ASSISTANT_PARTS];
 
 for (const { path, heading, holds } of PAGES) {
   test(`${heading} holds only its own side's settings, and axe is clean in both themes`, async ({ page }) => {
@@ -60,35 +58,27 @@ test("Factory settings is in sections, and a toast confirms each save", async ({
   await expect(page.locator("[data-sonner-toaster]").getByText("Settings saved", { exact: true })).toBeVisible();
 });
 
-test("General settings holds what both sides use, and links to each side's own", async ({ page, baseURL }) => {
+test("General settings holds Slack and Appearance for the factory alone, and links to Factory settings", async ({ page, baseURL }) => {
   await page.goto("/settings");
   await expect(part(page, "Appearance").getByRole("radiogroup", { name: "Theme" })).toBeVisible();
   const main = page.getByRole("main");
-  await main.getByRole("link", { name: "Assistant settings" }).click();
-  await expect(page).toHaveURL(`${baseURL}/settings/assistant`);
-  await page.goBack();
+  await expect(main.getByText("Slack and Appearance", { exact: true })).toBeVisible();
+  await expect(main.getByText(/Assistant/)).toHaveCount(0);
   await main.getByRole("link", { name: "Factory settings" }).click();
   await expect(page).toHaveURL(`${baseURL}/settings/factory`);
 });
 
-test("the old Settings pages and the Assistant's Memory tab go to their new place", async ({ page, baseURL }) => {
-  // Connections: most of its cards are the Assistant's, and its query comes along.
+test("the old Settings pages go to their new place", async ({ page, baseURL }) => {
+  // Connections: its cards left are on General settings (Slack) and Factory settings; its query comes along.
   await page.goto("/settings/connections?from=bookmark");
-  await expect(page.getByRole("heading", { level: 1, name: "Assistant settings" })).toBeVisible();
-  await expect(page).toHaveURL(`${baseURL}/settings/assistant?from=bookmark`);
+  await expect(page.getByRole("heading", { level: 1, name: "General settings" })).toBeVisible();
+  await expect(page).toHaveURL(`${baseURL}/settings?from=bookmark`);
 
   await page.goto("/settings/skills");
   await expect(page).toHaveURL(`${baseURL}/settings/factory#factory-skills`);
   await expect(part(page, "Factory skills")).toBeInViewport();
 
+  // The Assistant skills went with the Assistant: an old link lands on the Factory skills.
   await page.goto("/settings/skills?library=assistant");
-  await expect(page).toHaveURL(`${baseURL}/settings/assistant#assistant-skills`);
-  await expect(part(page, "Assistant skills")).toBeVisible();
-
-  await page.goto("/assistant?tab=memory");
-  await expect(page).toHaveURL(`${baseURL}/settings/assistant#memory`);
-  await expect(part(page, "Memory").getByRole("searchbox", { name: "Search memory" })).toBeVisible();
-  // The Assistant page has no Memory tab any more.
-  await page.goto("/assistant");
-  await expect(page.getByRole("tablist", { name: "Assistant sections" }).getByRole("tab")).toHaveText(["Chat", "Activity", "Notes", "To-dos"]);
+  await expect(page).toHaveURL(`${baseURL}/settings/factory#factory-skills`);
 });

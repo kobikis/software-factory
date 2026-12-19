@@ -174,16 +174,15 @@ describe("every shortcut, for the ? overlay", () => {
     { label: "Orders", goKey: "o" },
   ];
 
-  it("lists every shortcut the app has by scope, whichever page is open: everywhere, the Orders, the Inbox, an Order, the Assistant, then in a field", () => {
+  it("lists every shortcut the app has by scope, whichever page is open: everywhere, the Orders, the Inbox, an Order, then in a field", () => {
     const groups = allShortcuts(places);
-    expect(groups.map((group) => group.title)).toEqual(["Everywhere", "Orders", "Inbox", "An Order", "Assistant", "In a field"]);
+    expect(groups.map((group) => group.title)).toEqual(["Everywhere", "Orders", "Inbox", "An Order", "In a field"]);
     const labels = (title: string) => groups.find((group) => group.title === title)!.shortcuts.map((shortcut) => shortcut.keys.join(" "));
     expect(labels("Everywhere")).toEqual(expect.arrayContaining(["Mod+K", "?", "N", "[", "G I", "G O"]));
     expect(labels("Orders")).toEqual(["J", "K", "Enter"]);
     expect(labels("Inbox")).toEqual(["J", "K", "Enter", "A", "R", "E"]);
     expect(labels("An Order")).toEqual(["]"]);
-    expect(labels("Assistant")).toEqual(["]"]);
-    // Every text box has the Assistant chat's keys: ↵ sends, ⇧↵ or Ctrl+↵ starts a new line.
+    // Every text box has the same keys: ↵ sends, ⇧↵ or Ctrl+↵ starts a new line.
     expect(labels("In a field")).toEqual(["Enter"]);
   });
 
@@ -196,11 +195,12 @@ describe("every shortcut, for the ? overlay", () => {
 });
 
 describe("the page a shortcut works on", () => {
-  it("knows the pages with their own shortcuts: the Orders, the Inbox, an Order and the Assistant", () => {
+  it("knows the pages with their own shortcuts: the Orders, the Inbox and an Order", () => {
     expect(pageScope("/")).toBe("orders");
     expect(pageScope("/inbox")).toBe("inbox");
     expect(pageScope("/orders/0b6c3f1e-1111-2222-3333-444455556666")).toBe("order");
-    expect(pageScope("/assistant")).toBe("assistant");
+    // The Assistant moved to qbot: its old page has no shortcuts.
+    expect(pageScope("/assistant")).toBeUndefined();
     expect(pageScope("/settings")).toBeUndefined();
     expect(pageScope("/orders")).toBeUndefined();
   });

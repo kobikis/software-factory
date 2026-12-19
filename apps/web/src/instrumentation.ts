@@ -20,16 +20,13 @@ export async function register(): Promise<void> {
       process.exit(1);
     }
     // Each connection's values come from the env file, else the Keychain, and are handed on before the Foreman
-    // starts the Assistant's process. The Foreman recovers from its checkpoint first (ADR-0009), so every Surface
-    // sees the state it left off in; then Slack and Telegram attach and each connection's card says where it stands.
-    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, { attachTelegram }, github, model, factoryClaude] = await Promise.all([
+    // starts. The Foreman recovers from its checkpoint first (ADR-0009), so every Surface sees the state it
+    // left off in; then Slack attaches and each connection's card says where it stands.
+    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, factoryClaude] = await Promise.all([
       import("./server/foreman"),
       import("./server/start-connections"),
       import("./server/connection-env"),
       import("./server/slack"),
-      import("./server/telegram"),
-      import("./server/github-assistant-connection"),
-      import("./server/assistant-model-connection"),
       import("./server/factory-claude-connection"),
     ]);
     await startFactory({
@@ -38,12 +35,7 @@ export async function register(): Promise<void> {
       setConnectionEnv,
       foreman: getForeman,
       attachSlack: (foreman, env, { describe }) => attachSlack(foreman, env, { secrets: getConnectionSecrets(), describe }),
-      attachTelegram: (foreman, env) => attachTelegram(foreman, env, { secrets: getConnectionSecrets() }),
-      connectors: () => ({
-        factoryClaude: factoryClaude.getFactoryClaudeConnection(),
-        github: github.getGitHubAssistantConnection(),
-        model: model.getAssistantModelConnection(),
-      }),
+      connectors: () => ({ factoryClaude: factoryClaude.getFactoryClaudeConnection() }),
       fakeSlackChannel: FAKE_FACTORY_CHANNEL,
     });
   }

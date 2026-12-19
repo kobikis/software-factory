@@ -37,7 +37,7 @@ const holder = globalThis as typeof globalThis & {
 /**
  * The owner's Slack user id as the running Slack Surface reads it, at every
  * message: the env file's, else the Slack card's (see ./slack-owner). With
- * none, Slack refuses Assistant requests and changes.
+ * none, Slack refuses requests and changes.
  */
 function slackOwnerId(): string | undefined {
   return connectionEnv()[SLACK_OWNER_VARIABLE];

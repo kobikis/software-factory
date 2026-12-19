@@ -5,9 +5,10 @@ import { inboxRows, openInboxItem } from "./inbox";
 
 // The Inbox's All / Factory / Assistant filter. Each item kind is the
 // factory's, the Assistant's or shared (INBOX_SIDES); shared items show under
-// both. The filter is remembered in this browser, and the sidebar's count
-// stays the whole Inbox. Other tests share the server's Inbox, so this one
-// finds its own items by text.
+// both. The Assistant moved to kobikis/qbot, so nothing opens its items here
+// any more: under Assistant only the shared ones show. The filter is
+// remembered in this browser, and the sidebar's count stays the whole Inbox.
+// Other tests share the server's Inbox, so this one finds its own items by text.
 
 function filter(page: Page) {
   return page.getByRole("radiogroup", { name: "Show" });
@@ -38,31 +39,21 @@ test("the Inbox filter shows one side's items, shared ones under both, and is re
       event: { type: "app_mention", user: stranger, text: `<@${slack.botUserId}> abandon everything`, channel: "CWORK", ts, event_ts: ts },
     },
   });
-  // An Assistant item: the canned Assistant suggests an Order.
-  await page.goto("/assistant");
-  await expect(page.getByTestId("assistant-status")).toHaveText("Live");
-  const suggestion = `suggest an Order: Filtered suggestion ${id} repo:kobikis/example-app`;
-  await page.getByLabel("Ask the Assistant").fill(suggestion);
-  await page.getByRole("button", { name: "Ask" }).click();
-  await expect(page.getByRole("list", { name: "Assistant Tasks" }).getByRole("listitem").filter({ hasText: suggestion })).toContainText("waiting for you in the Inbox");
 
   await page.goto("/inbox");
   const factoryRow = inboxRows(page, repo, "New repo");
-  const assistantRow = inboxRows(page, `Filtered suggestion ${id}`);
   const sharedRow = inboxRows(page, stranger);
   await expect(filter(page).getByRole("radio", { name: "All" })).toBeChecked();
-  for (const row of [factoryRow, assistantRow, sharedRow]) await expect(row).toHaveCount(1);
+  for (const row of [factoryRow, sharedRow]) await expect(row).toHaveCount(1);
   // Our own item open, so what axe sees doesn't change as other tests' items arrive.
-  await openInboxItem(page, `Filtered suggestion ${id}`);
+  await openInboxItem(page, repo, { kind: "New repo" });
   await expectAccessibleInBothThemes(page);
 
   await filter(page).getByRole("radio", { name: "Factory" }).click();
   await expect(factoryRow).toHaveCount(1);
   await expect(sharedRow).toHaveCount(1);
-  await expect(assistantRow).toHaveCount(0);
 
   await filter(page).getByRole("radio", { name: "Assistant" }).click();
-  await expect(assistantRow).toHaveCount(1);
   await expect(sharedRow).toHaveCount(1);
   await expect(factoryRow).toHaveCount(0);
   // The sidebar still counts the whole Inbox, and the header says how many of them the filter shows.
@@ -74,7 +65,7 @@ test("the Inbox filter shows one side's items, shared ones under both, and is re
   // This browser remembers the choice.
   await page.reload();
   await expect(filter(page).getByRole("radio", { name: "Assistant" })).toBeChecked();
-  await expect(assistantRow).toHaveCount(1);
+  await expect(sharedRow).toHaveCount(1);
   await expect(factoryRow).toHaveCount(0);
 
   await filter(page).getByRole("radio", { name: "All" }).click();

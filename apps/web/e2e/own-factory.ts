@@ -29,8 +29,6 @@ export interface OwnFactory {
   readonly dataDir: string;
   /** The file its server's output goes to: every log line. */
   readonly logFile: string;
-  /** The Assistant's private folder (ASSISTANT_DATA_DIR), unless `env` set another: its memory, workspace and Claude config. */
-  readonly assistantDataDir: string;
   stop(): void;
 }
 
@@ -46,7 +44,6 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
   const logFile = join(home, "server.log");
   const log = openSync(logFile, "a");
   const url = `http://127.0.0.1:${port}`;
-  const assistantDataDir = join(dataDir, "..", "assistant");
   const child: ChildProcess = spawn(process.execPath, [NEXT_BIN, "start", "-H", "127.0.0.1", "--port", String(port)], {
     cwd: WEB_DIR,
     detached: true,
@@ -56,23 +53,16 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
       FACTORY_DATA_DIR: dataDir,
       FACTORY_BRAIN_PATH: "",
       FACTORY_CODING_HOURS: "off",
-      FACTORY_ASSISTANT_HEARTBEAT_MINUTES: "0",
-      ASSISTANT_DATA_DIR: assistantDataDir,
-      ASSISTANT_RUNTIME: "canned",
-      ASSISTANT_CONNECTORS: "demo",
       FACTORY_CONNECTION_SECRETS: "memory",
       FACTORY_FAKE_SLACK: "",
       SLACK_BOT_TOKEN: "",
       SLACK_APP_TOKEN: "",
       SLACK_FACTORY_CHANNEL: "",
       SLACK_OWNER_USER_ID: "",
-      // Never real Telegram, whatever the test's own env says.
-      TELEGRAM_BOT_TOKEN: "",
       // Factory settings → Agents asks a fake Docker unless the test says otherwise: never the docker CLI.
       FACTORY_FAKE_DOCKER: "unreachable",
       FACTORY_OWNER_TOKEN: process.env.SF_E2E_OWNER_TOKEN,
       ...(typeof env === "function" ? env(url) : env),
-      FACTORY_FAKE_TELEGRAM: "1",
     },
   });
   closeSync(log);
@@ -101,5 +91,5 @@ export async function startOwnFactory(env: Readonly<Record<string, string>> | ((
     stop();
     throw error;
   }
-  return { url, stop, assistantDataDir, dataDir, logFile };
+  return { url, stop, dataDir, logFile };
 }

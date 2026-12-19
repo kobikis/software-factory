@@ -1,22 +1,23 @@
-import { assistantProcessEnv, gatewayConfigFromEnv, STALE_IMAGE } from "@software-factory/assistant";
 import { createForeman, type ForemanEvent } from "@software-factory/foreman";
 import { createFakePorts, InMemoryConnectionSecrets } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { recordConnection } from "./connection-changes";
 import {
-  assistantModelState,
   effectiveEnv,
+  factoryClaudeState,
   resolveConnections,
   slackState,
-  telegramState,
   type ResolvedConnections,
   type SlackStateOptions,
 } from "./connections";
 
 /** Every card's state at once, as the factory works them out at start. */
 function connectionStates(resolved: ResolvedConnections, options: SlackStateOptions = {}) {
-  return [slackState(resolved, options), assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings })];
+  return [slackState(resolved, options), factoryClaudeState(resolved["factory-claude"])];
 }
+
+/** A made-up value of a token's shape, put together at run time so no token-shaped literal sits in the source. */
+const made = (...parts: string[]) => parts.join("-");
 
 const SLACK_ENV = { SLACK_BOT_TOKEN: "xoxb-env-bot", SLACK_APP_TOKEN: "xapp-env-app", SLACK_FACTORY_CHANNEL: "CENV" };
 
@@ -26,22 +27,12 @@ describe("where each connection's values come from", () => {
 
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "not-connected" },
-      { name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } },
+      { name: "factory-claude", state: "not-connected" },
     ]);
   });
 
-  it("shows today's env values as from-env, naming the variables but never their values, and no card for the retired Google for the Assistant's (spec #225)", async () => {
-    const resolved = await resolveConnections(
-      {
-        ...SLACK_ENV,
-        ASSISTANT_RUNTIME: "agent-sdk",
-        ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-env",
-        ASSISTANT_GOOGLE_CLIENT_ID: "id.apps.googleusercontent.com",
-        ASSISTANT_GOOGLE_CLIENT_SECRET: "GOCSPX-env",
-        ASSISTANT_GOOGLE_REFRESH_TOKEN: "1//env-refresh",
-      },
-      new InMemoryConnectionSecrets(),
-    );
+  it("shows today's env values as from-env, naming the variables but never their values", async () => {
+    const resolved = await resolveConnections({ ...SLACK_ENV, ANTHROPIC_API_KEY: made("sk", "ant", "api03", "env") }, new InMemoryConnectionSecrets());
 
     expect(connectionStates(resolved)).toEqual([
       {
@@ -50,13 +41,31 @@ describe("where each connection's values come from", () => {
         details: { channel: "CENV" },
         envVariables: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
       },
-      {
-        name: "assistant-model",
-        state: "from-env",
-        details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
-        envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN"],
-      },
+      { name: "factory-claude", state: "from-env", details: { credential: "api-key" }, envVariables: ["ANTHROPIC_API_KEY"] },
     ]);
+  });
+
+  it("reads nothing of the Assistant's connections, which moved to qbot, and leaves their Keychain entries alone", async () => {
+    // The Owner's Keychain still holds them until they delete them by hand (spec #275).
+    const secrets = new InMemoryConnectionSecrets({
+      "assistant-runtime": "agent-sdk",
+      "assistant-claude-token": made("sk", "ant", "oat01", "keychain"),
+      "github-assistant-token": made("made", "up", "github"),
+      "github-assistant-notifications-token": made("made", "up", "notifications"),
+      "telegram-bot": made("made", "up", "telegram"),
+      "telegram-owner-user-id": "4242",
+    });
+    const read: string[] = [];
+    const watched = { read: async (name: Parameters<typeof secrets.read>[0]) => (read.push(name), secrets.read(name)), write: secrets.write.bind(secrets), delete: secrets.delete.bind(secrets) };
+    const env = { PATH: "/usr/bin", ASSISTANT_RUNTIME: "agent-sdk" };
+
+    const resolved = await resolveConnections(env, watched);
+
+    expect(Object.keys(resolved).sort()).toEqual(["factory-claude", "fakeSlack", "slack", "slackOwner"]);
+    expect(read.filter((name) => /^(assistant|github-assistant|telegram|mcp|google-assistant)-/.test(name))).toEqual([]);
+    // The env file's own values pass through untouched; nothing from the Keychain is added for the Assistant.
+    expect(effectiveEnv(env, resolved)).toEqual({ PATH: "/usr/bin", ASSISTANT_RUNTIME: "agent-sdk", SLACK_OWNER_USER_ID: undefined });
+    expect(await secrets.read("telegram-bot")).toBeDefined();
   });
 
   it("lets the env file win over the Keychain, for the whole connection", async () => {
@@ -79,8 +88,7 @@ describe("where each connection's values come from", () => {
       "slack-bot": "xoxb-keychain-bot",
       "slack-app": "xapp-keychain-app",
       "slack-channel": "CKEYCHAIN",
-      "assistant-runtime": "agent-sdk",
-      "assistant-claude-token": "sk-ant-oat01-keychain",
+      "factory-anthropic-api-key": made("sk", "ant", "api03", "keychain"),
     });
 
     const resolved = await resolveConnections({}, secrets);
@@ -91,7 +99,7 @@ describe("where each connection's values come from", () => {
     });
     expect(connectionStates(resolved)).toEqual([
       { name: "slack", state: "connected", details: { channel: "CKEYCHAIN" } },
-      { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 1 } },
+      { name: "factory-claude", state: "connected", details: { credential: "api-key" } },
     ]);
   });
 
@@ -175,17 +183,6 @@ describe("where each connection's values come from", () => {
     expect(slackState(resolved)).toEqual({ name: "slack", state: "not-connected", details: { ownerProblem: problem, ownerFromEnv: true } });
   });
 
-  it("takes the Assistant's Console API key from the env file only, and says so", async () => {
-    const resolved = await resolveConnections({ ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_ANTHROPIC_API_KEY: "sk-ant-api03-env" }, new InMemoryConnectionSecrets());
-
-    expect(connectionStates(resolved)[1]).toEqual({
-      name: "assistant-model",
-      state: "from-env",
-      details: { runtime: "agent-sdk", isolation: "process", credentials: "api-key", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
-      envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_ANTHROPIC_API_KEY"],
-    });
-  });
-
   it("needs attention when the Keychain holds only some of a connection's values, or can't be read", async () => {
     const secrets = new InMemoryConnectionSecrets({ "slack-bot": "xoxb-keychain-bot" });
     const locked = {
@@ -211,12 +208,14 @@ describe("where each connection's values come from", () => {
   });
 
   it("shows the fake Slack as set in the env file", async () => {
-    const resolved = await resolveConnections({ FACTORY_FAKE_SLACK: "1", ASSISTANT_CONNECTORS: "demo", ASSISTANT_RUNTIME: "canned" }, new InMemoryConnectionSecrets());
+    const resolved = await resolveConnections({ FACTORY_FAKE_SLACK: "1" }, new InMemoryConnectionSecrets());
 
-    expect(connectionStates(resolved, { fakeSlackChannel: "CFACTORY" })).toEqual([
-      { name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" }, envVariables: ["FACTORY_FAKE_SLACK"] },
-      { name: "assistant-model", state: "from-env", details: { runtime: "canned", isolation: "process" }, envVariables: ["ASSISTANT_RUNTIME"] },
-    ]);
+    expect(connectionStates(resolved, { fakeSlackChannel: "CFACTORY" })[0]).toEqual({
+      name: "slack",
+      state: "from-env",
+      details: { fake: true, channel: "CFACTORY" },
+      envVariables: ["FACTORY_FAKE_SLACK"],
+    });
   });
 
   it("says when Slack's values are there but Slack wouldn't connect", async () => {
@@ -240,201 +239,6 @@ describe("where each connection's values come from", () => {
     });
   });
 
-  it("takes Telegram's token from the env file, else the Keychain, and says which", async () => {
-    const TOKEN = "7123456789:AAkeychain-telegram-bot-token_0123456789";
-    const fromEnv = await resolveConnections({ TELEGRAM_BOT_TOKEN: TOKEN }, new InMemoryConnectionSecrets());
-    const fromKeychain = await resolveConnections({}, new InMemoryConnectionSecrets({ "telegram-bot": TOKEN }));
-    const none = await resolveConnections({}, new InMemoryConnectionSecrets());
-    const started = { details: { bot: "acme_factory_bot", owner: "4242" } };
-
-    expect(telegramState(fromEnv.telegram, started)).toEqual({ name: "telegram", state: "from-env", details: started.details, envVariables: ["TELEGRAM_BOT_TOKEN"] });
-    expect(telegramState(fromKeychain.telegram, started)).toEqual({ name: "telegram", state: "connected", details: started.details });
-    expect(telegramState(fromKeychain.telegram, { problem: "Telegram refused the bot token." })).toEqual({
-      name: "telegram",
-      state: "needs-attention",
-      details: {},
-      problem: "Telegram refused the bot token.",
-    });
-    expect(telegramState(none.telegram)).toEqual({ name: "telegram", state: "not-connected" });
-    expect(JSON.stringify([telegramState(fromEnv.telegram), telegramState(fromKeychain.telegram)])).not.toContain(TOKEN);
-  });
-
-  it("gives the Assistant's process its Keychain values, and nothing of Slack's or Telegram's", async () => {
-    const secrets = new InMemoryConnectionSecrets({
-      "telegram-bot": "7123456789:AAkeychain-telegram-bot-token_0123456789",
-      "slack-bot": "xoxb-keychain-bot",
-      "slack-app": "xapp-keychain-app",
-      "slack-channel": "CKEYCHAIN",
-      "assistant-claude-token": "sk-ant-oat01-keychain",
-    });
-    const env = { PATH: "/usr/bin", ASSISTANT_MODEL: "claude-sonnet-5-5" };
-
-    const effective = effectiveEnv(env, await resolveConnections(env, secrets));
-
-    expect(effective.SLACK_BOT_TOKEN).toBe("xoxb-keychain-bot");
-    // Its token goes to its Assistant gateway; the Assistant's process gets the gateway's address and key, and nothing of Slack's.
-    const gateway = gatewayConfigFromEnv(effective, "sf-gateway-test-key");
-    expect(gateway).toEqual({ holds: { claude: "oauth-token" }, config: { key: "sf-gateway-test-key", claude: { kind: "oauth-token", value: "sk-ant-oat01-keychain" } } });
-    expect(assistantProcessEnv(effective, "/data", { holds: gateway!.holds, url: "http://127.0.0.1:4100", key: "sf-gateway-test-key" })).toEqual({
-      PATH: "/usr/bin",
-      ASSISTANT_MODEL: "claude-sonnet-5-5",
-      ASSISTANT_DATA_DIR: "/data",
-      ASSISTANT_GATEWAY_URL: "http://127.0.0.1:4100",
-      ASSISTANT_GATEWAY_KEY: "sf-gateway-test-key",
-      ASSISTANT_GATEWAY_CLAUDE: "oauth-token",
-    });
-  });
-});
-
-describe("the Assistant's Claude model and Task budget", () => {
-  const CLAUDE = { "assistant-runtime": "agent-sdk", "assistant-claude-token": "sk-ant-oat01-keychain" } as const;
-
-  it("reach the Assistant's process from the Keychain, and show on the card", async () => {
-    const secrets = new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-model-id": "claude-opus-5-5", "assistant-task-budget": "2.5" });
-
-    const resolved = await resolveConnections({}, secrets);
-
-    expect(assistantProcessEnv(effectiveEnv({}, resolved), "/data")).toMatchObject({ ASSISTANT_MODEL: "claude-opus-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
-    expect(connectionStates(resolved)[1]).toEqual({
-      name: "assistant-model",
-      state: "connected",
-      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
-    });
-  });
-
-  it("are set field by field by the env file, which wins over the Keychain for that field only and doesn't take over the card", async () => {
-    const secrets = new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-model-id": "claude-opus-5-5", "assistant-task-budget": "2.5" });
-    const env = { ASSISTANT_MODEL: "claude-haiku-5-5" };
-
-    const resolved = await resolveConnections(env, secrets);
-
-    expect(assistantProcessEnv(effectiveEnv(env, resolved), "/data")).toMatchObject({ ASSISTANT_MODEL: "claude-haiku-5-5", ASSISTANT_TASK_BUDGET_USD: "2.5" });
-    expect(connectionStates(resolved)[1]).toEqual({
-      name: "assistant-model",
-      state: "connected",
-      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"] },
-    });
-  });
-
-  it("come from the env file or the defaults while the env file sets the rest of the card, never the Keychain", async () => {
-    const secrets = new InMemoryConnectionSecrets({ "assistant-model-id": "claude-opus-5-5", "assistant-task-budget": "2.5" });
-    const env = { ASSISTANT_RUNTIME: "agent-sdk", ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-env", ASSISTANT_TASK_BUDGET_USD: "3" };
-
-    const resolved = await resolveConnections(env, secrets);
-
-    const started = assistantProcessEnv(effectiveEnv(env, resolved), "/data");
-    expect(started.ASSISTANT_MODEL).toBeUndefined();
-    expect(started.ASSISTANT_TASK_BUDGET_USD).toBe("3");
-    expect(connectionStates(resolved)[1]).toEqual({
-      name: "assistant-model",
-      state: "from-env",
-      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-sonnet-5-5", taskBudgetUsd: 3, settingsFromEnv: ["ASSISTANT_TASK_BUDGET_USD"] },
-      envVariables: ["ASSISTANT_RUNTIME", "ASSISTANT_CLAUDE_CODE_OAUTH_TOKEN", "ASSISTANT_TASK_BUDGET_USD"],
-    });
-  });
-
-  it("show as the defaults, with what's wrong, when the env file names an unknown model or a budget out of range", async () => {
-    const env = { ASSISTANT_MODEL: "claude-planted-9", ASSISTANT_TASK_BUDGET_USD: "500" };
-
-    const resolved = await resolveConnections(env, new InMemoryConnectionSecrets(CLAUDE));
-
-    expect(connectionStates(resolved)[1]).toEqual({
-      name: "assistant-model",
-      state: "needs-attention",
-      details: {
-        runtime: "agent-sdk",
-        isolation: "process",
-        credentials: "claude-token",
-        model: "claude-sonnet-5-5",
-        taskBudgetUsd: 1,
-        settingsFromEnv: ["ASSISTANT_MODEL", "ASSISTANT_TASK_BUDGET_USD"],
-      },
-      problem:
-        "The env file's ASSISTANT_MODEL isn't a model the Assistant knows, so it runs on Sonnet 5.5. The env file's ASSISTANT_TASK_BUDGET_USD isn't dollars and cents from $0.05 to $20, so each Task stops at $1.",
-    });
-    expect(JSON.stringify(connectionStates(resolved))).not.toContain("planted");
-  });
-
-  it("show what the running Assistant says it runs on, and need attention when that isn't what is set", async () => {
-    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-model-id": "claude-opus-5-5" }));
-
-    const state = assistantModelState(resolved["assistant-model"], {
-      settings: resolved.assistantSettings,
-      running: { runtime: "agent-sdk", model: "claude-haiku-5-5", taskBudgetUsd: 1 },
-    });
-
-    expect(state).toEqual({
-      name: "assistant-model",
-      state: "needs-attention",
-      details: { runtime: "agent-sdk", isolation: "process", credentials: "claude-token", model: "claude-haiku-5-5", taskBudgetUsd: 1 },
-      problem: "The Assistant is running Haiku 5.5 · up to $1 a Task, not Opus 5.5 · up to $1 a Task as set. Save again to restart it.",
-    });
-  });
-
-  it("stay out of a canned card's details unless something sets them", async () => {
-    const [unset, set] = await Promise.all([
-      resolveConnections({}, new InMemoryConnectionSecrets()),
-      resolveConnections({}, new InMemoryConnectionSecrets({ "assistant-model-id": "claude-opus-5-5" })),
-    ]);
-
-    expect(connectionStates(unset)[1]).toEqual({ name: "assistant-model", state: "not-connected", details: { runtime: "canned", isolation: "process" } });
-    expect(connectionStates(set)[1]).toEqual({
-      name: "assistant-model",
-      state: "not-connected",
-      details: { runtime: "canned", isolation: "process", model: "claude-opus-5-5", taskBudgetUsd: 1 },
-    });
-  });
-});
-
-describe("where the Assistant runs (Run the Assistant in)", () => {
-  const CLAUDE = { "assistant-runtime": "agent-sdk", "assistant-claude-token": "sk-ant-oat01-keychain" } as const;
-
-  it("reaches the factory's launcher from the Keychain, and the env file's ASSISTANT_ISOLATION wins", async () => {
-    const [keychain, env] = await Promise.all([
-      resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" })),
-      resolveConnections({ ASSISTANT_ISOLATION: "process" }, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" })),
-    ]);
-
-    expect(effectiveEnv({}, keychain).ASSISTANT_ISOLATION).toBe("docker");
-    expect(effectiveEnv({ ASSISTANT_ISOLATION: "process" }, env).ASSISTANT_ISOLATION).toBe("process");
-    expect(assistantModelState(env["assistant-model"], { settings: env.assistantSettings }).details).toMatchObject({
-      isolation: "process",
-      settingsFromEnv: ["ASSISTANT_ISOLATION"],
-    });
-  });
-
-  it("needs attention with the container's plain reason when it can't start, even while the env file sets the card", async () => {
-    const reason = "The Assistant's image software-factory-assistant is missing, so the Assistant can't start in its container.";
-    const resolved = await resolveConnections({ ASSISTANT_RUNTIME: "canned", ASSISTANT_ISOLATION: "docker" }, new InMemoryConnectionSecrets());
-
-    const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: reason } });
-
-    expect(state).toMatchObject({ name: "assistant-model", state: "needs-attention", problem: reason, details: { runtime: "canned", isolation: "docker" } });
-  });
-
-  it("needs attention, saying to rebuild it, while the Assistant runs from an image older than the factory's code", async () => {
-    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" }));
-
-    const state = assistantModelState(resolved["assistant-model"], { settings: resolved.assistantSettings, isolation: { mode: "docker", problem: STALE_IMAGE } });
-
-    expect(state).toMatchObject({ state: "needs-attention", problem: "The Assistant's image is older than the factory's code. Rebuild it with `make assistant-image`, then restart." });
-  });
-
-  it("needs attention when the Assistant runs somewhere other than where it is set", async () => {
-    const resolved = await resolveConnections({}, new InMemoryConnectionSecrets({ ...CLAUDE, "assistant-isolation": "docker" }));
-
-    const state = assistantModelState(resolved["assistant-model"], {
-      settings: resolved.assistantSettings,
-      running: { runtime: "agent-sdk", model: "claude-sonnet-5-5", taskBudgetUsd: 1 },
-      isolation: { mode: "process" },
-    });
-
-    expect(state).toMatchObject({
-      state: "needs-attention",
-      problem: "The Assistant is running as a process on this Mac, not in its Docker container as set. Save again to restart it.",
-      details: { isolation: "process" },
-    });
-  });
 });
 
 describe("no secret leaves the server's connectors", () => {
@@ -444,11 +248,10 @@ describe("no secret leaves the server's connectors", () => {
     const planted = {
       env: { SLACK_BOT_TOKEN: "xoxb-PLANTED-env-bot", SLACK_APP_TOKEN: "xapp-PLANTED-env-app", SLACK_FACTORY_CHANNEL: "CPLANTED" },
       keychain: {
-        "assistant-runtime": "agent-sdk",
-        "assistant-claude-token": "PLANTED-claude-token",
+        "factory-anthropic-api-key": made("sk", "ant", "api03", "PLANTED", "factory"),
       },
     } as const;
-    const secretValues = [planted.env.SLACK_BOT_TOKEN, planted.env.SLACK_APP_TOKEN, ...Object.values(planted.keychain).filter((value) => value.startsWith("PLANTED"))];
+    const secretValues = [planted.env.SLACK_BOT_TOKEN, planted.env.SLACK_APP_TOKEN, ...Object.values(planted.keychain)];
     const logged: unknown[] = [];
     for (const method of ["log", "info", "warn", "error", "debug"] as const) {
       vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args));

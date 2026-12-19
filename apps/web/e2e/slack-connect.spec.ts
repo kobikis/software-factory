@@ -184,7 +184,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await openConnections(page);
   const card = slackCard(page);
   const owner = card.getByRole("region", { name: "Slack owner" });
-  await expect(owner.getByRole("note")).toContainText("No owner is set, so Slack refuses Assistant requests and changes from everyone");
+  await expect(owner.getByRole("note")).toContainText("No owner is set, so Slack refuses requests and changes from everyone");
 
   await checkTokens(page, TOKENS.bot, TOKENS.app);
   await card.getByRole("group", { name: "Factory channel" }).getByRole("radio", { name: "#factory", exact: true }).check();
@@ -204,7 +204,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
   await owner.getByRole("button", { name: "Save owner" }).click();
 
   await expect(card.getByRole("definition")).toHaveText(["Acme", "@factory", "#factory", "Olive Owner (UOWNER)"]);
-  await expect(owner).toContainText("Only Olive Owner (UOWNER) can ask the Assistant or change the factory from Slack.");
+  await expect(owner).toContainText("Only Olive Owner (UOWNER) can use the factory from Slack.");
   await expectAccessibleInBothThemes(page);
 
   // The running Surface has it at once: the owner's request runs, a colleague's is refused.
@@ -233,11 +233,8 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
 
 test("when Slack refuses the stored tokens, the card needs attention and offers to connect again or disconnect", async ({ page }) => {
   const slack = { name: "slack", state: "needs-attention", details: {}, problem: "Slack refused the stored tokens. Connect Slack again." };
-  const others = [
-    { name: "github-assistant", state: "not-connected", details: {} },
-    { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
-  ];
-  const snapshot = { orders: [], inbox: [], resolvedInbox: [], assistantTasks: [], assistantNotices: [], connections: [slack, ...others] };
+  const others = [{ name: "factory-claude", state: "not-connected", details: { credential: "api-key" } }];
+  const snapshot = { orders: [], inbox: [], resolvedInbox: [], connections: [slack, ...others] };
   let calls = 0;
   // One stream with this snapshot; a reconnect fails, so the page keeps showing it.
   await page.route("**/api/events", (route) => {

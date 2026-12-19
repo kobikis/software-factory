@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * "Skills used": the Skill Library's Skills a Run or an Assistant Task loaded,
+ * "Skills used": the Skill Library's Skills a Run loaded,
  * each at the version it started with. With none used, `none` says so.
  */
 export function SkillsUsed({ skills, none, className }: { skills: readonly SkillVersion[]; none?: ReactNode; className?: string }) {
