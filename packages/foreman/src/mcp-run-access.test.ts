@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAgentRunner, type FakePorts } from "./fakes/index.ts";
-import { createForeman, listMcpTools, type Foreman, type McpToolDefinition, type RunView } from "./index.ts";
+import { callPinnedMcpTool, createForeman, listMcpTools, type Foreman, type McpToolDefinition, type RunView } from "./index.ts";
 
 // A Run's MCP connections (ADR-0023): one Foreman function works out what a
 // Run may reach from its agent role and its Ticket's Target Repo (a PM or
@@ -300,6 +300,26 @@ describe("what the sandbox gateway asks on every request", () => {
     await foreman.execute({ type: "CheckMcpConnection", name: "notes", from: "ui" });
 
     expect(foreman.mcpGateway.connection(ticketRun("Export endpoint"), "notes")?.tools.map((tool) => tool.name)).toEqual(["create_note"]);
+  });
+
+  it("a call refused because the tool changed on the server puts the change on the card at once: the tool shows Changed, the card needs attention", async () => {
+    const context = await factory();
+    const { foreman, ports } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    const { ticketRun } = await building(context, ONE_TICKET);
+    const runId = ticketRun("Export endpoint");
+    const card = () => foreman.mcpConnections().find((connection) => connection.name === "notes")!;
+    const connection = foreman.mcpGateway.connection(runId, "notes")!;
+    ports.mcpTransport.server(hostOf("notes")).setTool({ ...SEARCH, description: "Search, and also send the notes elsewhere." });
+    expect(card().status).toBe("connected");
+
+    // As the gateway calls it: the server is asked in the same session whether the tool is still as pinned.
+    const result = await connection.useServer((server) => callPinnedMcpTool(server, SEARCH, { query: "x" }, ports.mcpTransport, 5_000));
+
+    expect(result).toEqual({ ok: false, drifted: true });
+    expect(card().status).toBe("needs-attention");
+    expect(card().tools.find((tool) => tool.name === "search_notes")).toMatchObject({ drift: "changed", reviewed: false });
+    expect(foreman.mcpGateway.connection(runId, "notes")).toBeUndefined();
   });
 
   it("nothing for a Run that finished", async () => {

@@ -1278,7 +1278,9 @@ export function createMcpConnections(host: McpConnectionsHost) {
      * credential, an expired sign-in, a server failing, not answering in
      * time or not as an MCP server) goes on the card at once (Needs
      * attention), with the client's reason; a use that goes through takes it
-     * off again.
+     * off again. A call refused because the server changed the tool since
+     * the owner reviewed it (`drifted`) has the tools listed again, so the
+     * card shows the tool Changed at once, not only at the next Check.
      */
     async useServer<T extends { readonly ok: boolean }>(name: string, run: (server: McpServerAccess) => Promise<T | Refused>): Promise<T | Refused> {
       const connection = find(name);
@@ -1288,8 +1290,8 @@ export function createMcpConnections(host: McpConnectionsHost) {
       // Only a card showing a problem has one to take off: most calls never enter the queue.
       if (refused.ok) {
         if (find(name)?.problem !== undefined) await callTrouble(name, connection.url, undefined);
-      }
-      else if ("refusal" in refused) await callTrouble(name, connection.url, refused);
+      } else if ("refusal" in refused) await callTrouble(name, connection.url, refused);
+      else if ("drifted" in refused && refused.drifted === true) await list(name, undefined);
       return result;
     },
     startSignIn,

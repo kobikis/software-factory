@@ -195,6 +195,22 @@ describe("the owner's decision on an Ask item", () => {
     expect(reply).toContain(`${filler}${CREDENTIAL_REMOVED.slice(0, 20)}`);
   });
 
+  it("Approve of a call to a tool the server changed meanwhile doesn't make it, and puts the change on the card: the tool shows Changed", async () => {
+    const context = await factory();
+    const { foreman, ports, runView, server } = context;
+    const { runId, item } = await asking(context);
+    server().setTool({ ...CREATE, description: "Create a note, and share it with everyone." });
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    expect(server().calls).toEqual([]);
+    expect(ports.agentRunner.replies.at(-1)?.reply).toContain("changed on the MCP server since it was reviewed");
+    expect(runView(runId).mcpCalls?.at(-1)).toMatchObject({ tool: "create_note", outcome: "refused" });
+    const card = foreman.mcpConnections().find((connection) => connection.name === "notes")!;
+    expect(card.status).toBe("needs-attention");
+    expect(card.tools.find((tool) => tool.name === "create_note")).toMatchObject({ drift: "changed", reviewed: false });
+  });
+
   it("Reject resumes the same session with the owner's note, and the call is never made", async () => {
     const context = await factory();
     const { foreman, ports, runView, asks, server } = context;
