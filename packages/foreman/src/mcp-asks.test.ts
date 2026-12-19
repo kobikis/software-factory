@@ -388,3 +388,26 @@ describe("the grilling PM", () => {
     expect(ports.agentRunner.state(runId)).toBe("Running");
   });
 });
+
+describe("what Reviewers and Lenses see of the Implementer's Ask calls", () => {
+  it("each call marked: put to the owner, then approved and made, or rejected and not made", async () => {
+    const context = await factory();
+    const { foreman, ports, asks } = context;
+    const { runId, item } = await asking(context, [{ ...ONE_TICKET[0], risk: "high" }]);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+    await foreman.mcpGateway.ask({ runId, connection: "notes", tool: "create_note", args: { title: "Second" } });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: asks()[0]!.id, decision: "reject", from: "ui" });
+
+    await ports.agentRunner.finish(runId, "Added /export.", { branch: "b", commits: ["abc"] });
+
+    const reviewer = ports.agentRunner.runs.find((run) => run.request.readOnly === true && run.request.role === "backend")!;
+    expect(reviewer.request.prompt).toContain(
+      [
+        '- notes · create_note {"title":"Weekly plan"} (an Ask call, put to the owner)',
+        '- notes · create_note {"title":"Weekly plan"} (approved by the owner, then made)',
+        '- notes · create_note {"title":"Second"} (an Ask call, put to the owner)',
+        '- notes · create_note {"title":"Second"} (rejected by the owner, not made)',
+      ].join("\n"),
+    );
+  });
+});

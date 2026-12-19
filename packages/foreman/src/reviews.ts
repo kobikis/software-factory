@@ -2,7 +2,8 @@ import type { ForemanContext } from "./context.ts";
 import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, reviewerName, type Lens } from "./lenses.ts";
-import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunView, type TicketView } from "./orders.ts";
+import { mcpCallsForReviewers } from "./mcp-run-access.ts";
+import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunMcpCall, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
@@ -33,7 +34,7 @@ export function parseReview(summary: string): { readonly verdict: ReviewVerdict;
 /**
  * The prompt for one Role's Reviewer of a Ticket, or one of its Lenses: Matt
  * Pocock's code-review of the work since the Integration Branch, with how the
- * Implementer's finish check went.
+ * Implementer's finish check went and the MCP calls it made in the pass.
  */
 export function reviewerPrompt(
   role: string,
@@ -44,7 +45,9 @@ export function reviewerPrompt(
   evidenceMap?: EvidenceMap,
   contradiction?: string,
   name = `#${ticket.id}`,
+  mcpCalls?: readonly RunMcpCall[],
 ): string {
+  const calls = mcpCallsForReviewers(mcpCalls);
   const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
   return [
     skillPrompt(REVIEWER_SKILL, `the changes on this branch since ${integrationBranch}, for Ticket ${name}: ${ticket.title}, ${perspective}`),
@@ -57,6 +60,7 @@ export function reviewerPrompt(
     ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
     ...(finishCheck === undefined ? [] : ["", "The Implementer's finish check, when it said it was done:", describeFinishCheck(finishCheck)]),
     ...(evidenceMap === undefined ? [] : ["", ...evidenceMapForReviewers(evidenceMap)]),
+    ...(calls.length === 0 ? [] : ["", ...calls]),
     "",
     `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
     FINDING_MARKS,
@@ -192,6 +196,8 @@ export function createReviews(deps: ReviewsDeps) {
   function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review, contradiction?: string): Promise<string | undefined> {
     const { implementerRunId, branch, summary } = review;
     const order = deps.order(orderId);
+    // The pass under review is one Implementer Run: its own calls, never an earlier pass's.
+    const implementer = order.runs.find((run) => run.id === implementerRunId);
     return deps.startReviewer(
       order,
       {
@@ -202,10 +208,11 @@ export function createReviews(deps: ReviewsDeps) {
           tracked,
           order.integrationBranch ?? "the default branch",
           summary,
-          order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
+          implementer?.finishCheck,
           order.tickets.find((ticket) => ticket.id === tracked.id)?.evidenceMap,
           contradiction,
           ticketName(order, tracked.id),
+          implementer?.mcpCalls,
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },

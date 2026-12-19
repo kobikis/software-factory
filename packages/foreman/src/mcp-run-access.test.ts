@@ -360,3 +360,63 @@ describe("a Run's MCP calls, as the gateway reports them", () => {
     expect(runView(runId).mcpCalls).toBeUndefined();
   });
 });
+
+describe("what Reviewers and Lenses see of the Implementer's MCP calls", () => {
+  const HIGH_RISK = [{ ...ONE_TICKET[0], risk: "high" }];
+  const reviewerPrompts = (context: Awaited<ReturnType<typeof factory>>) =>
+    context.ports.agentRunner.runs
+      .filter((run) => run.request.readOnly === true && context.ports.agentRunner.state(run.runId) === "Running")
+      .map((run) => [run.request.role, run.request.prompt] as const);
+
+  it("each Reviewer's and Lens's prompt lists the calls of the pass under review, and only those: connection, tool and shortened arguments", async () => {
+    const context = await factory();
+    const { foreman, ports } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    const { ticketRun } = await building(context, HIGH_RISK);
+    const first = ticketRun("Export endpoint");
+    await foreman.mcpGateway.report({ runId: first, connection: "notes", tool: "search_notes", args: { query: "first pass" }, outcome: "called" });
+    await foreman.mcpGateway.report({ runId: first, connection: "notes", tool: "create_note", args: { title: "y".repeat(1000) }, outcome: "refused", reason: "create_note is Off for this Run." });
+
+    await ports.agentRunner.finish(first, "Added /export.", { branch: "b", commits: ["abc"] });
+
+    const firstRound = reviewerPrompts(context);
+    expect(firstRound.map(([role]) => role).sort()).toEqual(["backend", "doubt", "security"]);
+    for (const [, prompt] of firstRound) {
+      expect(prompt).toContain("The MCP calls the Implementer made in this pass");
+      expect(prompt).toContain('- notes · search_notes {"query":"first pass"}');
+      expect(prompt).toContain(`- notes · create_note {"title":"${"y".repeat(289)}… (refused by the gateway, not made)`);
+      expect(prompt).not.toContain("y".repeat(290));
+    }
+
+    // Findings send the work back: the second pass is its own Run, reviewed with its own calls only.
+    const reviewerRuns = ports.agentRunner.runs.filter((run) => run.request.readOnly === true && ports.agentRunner.state(run.runId) === "Running");
+    for (const run of reviewerRuns) {
+      await ports.agentRunner.finish(run.runId, run.request.role === "backend" ? "1. Export misses the header.\n\n<verdict>changes</verdict>" : "Fine.\n\n<verdict>pass</verdict>");
+    }
+    const second = ticketRun("Export endpoint");
+    expect(second).not.toBe(first);
+    await foreman.mcpGateway.report({ runId: second, connection: "notes", tool: "search_notes", args: { query: "second pass" }, outcome: "called" });
+    await ports.agentRunner.finish(second, "Added the header.", { branch: "b", commits: ["def"] });
+
+    const secondRound = reviewerPrompts(context);
+    expect(secondRound.length).toBeGreaterThan(0);
+    for (const [, prompt] of secondRound) {
+      expect(prompt).toContain('- notes · search_notes {"query":"second pass"}');
+      expect(prompt).not.toContain("first pass");
+      expect(prompt).not.toContain("create_note");
+    }
+  });
+
+  it("a pass with no calls adds nothing to their prompts", async () => {
+    const context = await factory();
+    const { foreman, ports } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    const { ticketRun } = await building(context, HIGH_RISK);
+
+    await ports.agentRunner.finish(ticketRun("Export endpoint"), "Added /export.", { branch: "b", commits: ["abc"] });
+
+    const prompts = reviewerPrompts(context);
+    expect(prompts.length).toBeGreaterThan(0);
+    for (const [, prompt] of prompts) expect(prompt).not.toContain("MCP calls");
+  });
+});
