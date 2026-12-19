@@ -1,6 +1,6 @@
 # The Assistant reaches MCP connections through its gateway, each tool Off, Ask or On
 
-Status: Superseded (2026-12-19): the Assistant moved to kobikis/qbot.
+Status: Superseded (2026-12-19): the Assistant moved to kobikis/qbot. Factory Runs now get MCP connections under ADR-0023.
 
 Amends ADR-0004 and extends ADR-0015. The owner can link any remote MCP server to the Assistant as an MCP connection, from Assistant settings (UI only: no env file or config file, since choosing tools needs the server's live tool list). Factory Runs never get one; their only MCP server stays the Brain's, and the Assistant never reaches that.
 
