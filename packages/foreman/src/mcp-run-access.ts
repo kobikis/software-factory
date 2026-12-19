@@ -20,8 +20,8 @@ export const MCP_CALLS_KEPT = 50;
 /** The most of a call's arguments, as JSON, a Run's activity and view keep. */
 export const MCP_ARGS_SHOWN = 300;
 
-/** The most of an Ask call's arguments, as JSON, the owner is shown: longer ones are refused, never cut, so the owner approves exactly what is sent. */
-export const MCP_ASK_ARGUMENTS_LIMIT = 4_000;
+/** The most of an Ask call's arguments, as JSON, the owner is shown: longer ones are refused, never cut, so the owner approves exactly what is sent, whole on every Surface (a Slack message included). */
+export const MCP_ASK_ARGUMENTS_LIMIT = 2_000;
 
 /** The most of a tool's result, in characters of text, handed to the agent: the rest is cut, saying so. */
 export const MCP_RESULT_LIMIT = 100_000;
