@@ -260,19 +260,16 @@ You can change all of these in **Factory settings**, and **Pause new Runs** in t
 
 ## Architecture
 
-```text
-  You ──▶ Web page / Slack (Surfaces)
-                 │
-                 ▼
-            The Foreman ──── runs every Order step by step, keeps the Inbox
-             │       │
-             │       └──▶ Brain (a git folder: decisions, lessons, Order pages)
-             ▼
-   Agent Runs (Claude Code in Docker sandboxes, one per step)
-             │
-             ▼
-   Sandbox gateway ──▶ Claude, GitHub and a short allowlist (adds real tokens on the way out)
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
+    <img src="docs/images/architecture-light.svg" alt="Software Factory architecture: you talk to the factory through its web page or Slack. The Foreman runs every Order, with the Brain, checkpoint, Supervisor and Keychain beside it, and starts one agent Run per step in locked-down Docker sandboxes on an internal network. Sandboxes reach the internet only through the sandbox gateway, which swaps placeholder keys for real tokens and allows only Anthropic, GitHub reads and package registries. The Foreman itself pushes branches and opens pull requests on GitHub, and you approve every merge." width="100%">
+  </picture>
+</p>
+
+- **The Foreman** is the one piece that decides anything. The web page and Slack only show its state and pass on your answers.
+- **Agents never hold a real key.** Each sandbox gets placeholder keys. The gateway checks them and swaps in the real Claude or GitHub token on the way out, so a leaked sandbox has nothing worth stealing.
+- **Only the Foreman writes to GitHub.** Sandboxes can fetch and read; the Foreman pushes the branches and opens the pull requests, and only you merge.
 
 The code is an npm workspaces monorepo:
 
