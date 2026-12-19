@@ -4,7 +4,8 @@ import { expect, test } from "@playwright/test";
 // page, API route or fake of its. Its old addresses answer 404 like any
 // unknown one; the Brain's MCP server for Runs (/api/mcp) stays, and
 // /api/fake-mcp/<host> came back as the factory's own test-only fake of MCP
-// servers for Runs (spec #277).
+// servers for Runs (spec #277), as did /api/connections/mcp/start and
+// /api/connections/mcp/callback, an MCP connection's OAuth sign-in for Runs.
 
 const GONE_PAGES = ["/assistant", "/assistant?tab=activity", "/settings/assistant"];
 
@@ -16,7 +17,6 @@ const GONE_ROUTES = [
   "/api/assistant/notes",
   "/api/connections/assistant-model",
   "/api/connections/github",
-  "/api/connections/mcp/start",
   "/api/connections/telegram",
   "/api/fake-github/api/user",
   "/api/fake-telegram",
