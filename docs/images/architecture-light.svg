@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+<title id="t">Software Factory architecture</title>
+<desc id="d">You talk to the factory through its web page or Slack. The Foreman runs every Order, keeping its Brain, checkpoint, Supervisor and Keychain beside it, and starts one agent Run per step in locked-down Docker sandboxes. Sandboxes reach the internet only through the sandbox gateway, which adds real tokens on the way out and allows only a short list of hosts. The Foreman itself pushes branches and opens pull requests on GitHub; you approve every merge.</desc>
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker>
+<marker id="at" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker>
+<filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#000" flood-opacity="0.10"/></filter>
+</defs>
+<rect x="0.5" y="0.5" width="1279" height="799" rx="16" fill="#ffffff" stroke="#d0d7de" stroke-width="1.2"/>
+<rect x="200" y="60" width="690" height="400" rx="14" fill="#ffffff" stroke="#8c959f" stroke-width="1.4"/>
+<text x="220" y="86" font-size="11.5" font-weight="700" fill="#1f2328" text-anchor="start" letter-spacing="0.08em">YOUR MAC  ·  THE FACTORY SERVICE</text>
+<text x="220" y="103" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">one Node process, always on (LaunchAgent)</text>
+<rect x="200" y="500" width="690" height="270" rx="14" fill="#f3f8ff" stroke="#54aeff" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="220" y="526" font-size="11.5" font-weight="700" fill="#0969da" text-anchor="start" letter-spacing="0.08em">DOCKER  ·  INTERNAL NETWORK sf-sandbox</text>
+<text x="220" y="543" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">no route out · no root · no real keys</text>
+<rect x="930" y="60" width="320" height="710" rx="14" fill="#fbfbfc" stroke="#d0d7de" stroke-width="1.4" stroke-dasharray="6 4"/>
+<text x="950" y="86" font-size="11.5" font-weight="700" fill="#59636e" text-anchor="start" letter-spacing="0.08em">THE INTERNET</text>
+<rect x="30" y="130" width="130" height="170" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="95.0" y="182.5" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">You</text>
+<text x="95.0" y="203.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">the owner</text>
+<text x="95.0" y="218.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle"></text>
+<text x="95.0" y="233.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">answer questions,</text>
+<text x="95.0" y="248.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">approve the spec</text>
+<text x="95.0" y="263.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">and the merge</text>
+<rect x="225" y="120" width="185" height="80" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="317.5" y="150.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Web page</text>
+<text x="317.5" y="171.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">Orders · Inbox · Settings</text>
+<text x="317.5" y="186.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">owner login (Next.js)</text>
+<rect x="225" y="230" width="185" height="80" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="317.5" y="260.0" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Slack bot</text>
+<text x="317.5" y="281.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">start Orders, answer,</text>
+<text x="317.5" y="296.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">approve with buttons</text>
+<rect x="455" y="120" width="230" height="230" rx="10" fill="#ddf4ff" stroke="#0969da" stroke-width="1.6" filter="url(#sh)"/>
+<text x="570.0" y="189.0" font-size="17" font-weight="600" fill="#0550ae" text-anchor="middle">Foreman</text>
+<text x="570.0" y="210.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">runs every Order step by step:</text>
+<text x="570.0" y="225.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">grill → spec → Tickets → build</text>
+<text x="570.0" y="240.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">→ verify → merge → retro</text>
+<text x="570.0" y="255.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle"></text>
+<text x="570.0" y="270.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">the Inbox and its Gates</text>
+<text x="570.0" y="285.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">cost caps, working hours</text>
+<text x="570.0" y="300.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">picks up after a crash</text>
+<rect x="725" y="120" width="145" height="50" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="797.5" y="142.0" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Brain</text>
+<text x="797.5" y="163.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">decisions &amp; lessons (git)</text>
+<path d="M685,145 L725,145" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<rect x="725" y="180" width="145" height="50" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="797.5" y="202.0" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Checkpoint</text>
+<text x="797.5" y="223.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">state + event log</text>
+<path d="M685,205 L725,205" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<rect x="725" y="240" width="145" height="50" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="797.5" y="262.0" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Supervisor</text>
+<text x="797.5" y="283.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">watches Runs</text>
+<path d="M685,265 L725,265" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<rect x="725" y="300" width="145" height="50" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="797.5" y="322.0" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Keychain</text>
+<text x="797.5" y="343.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">tokens &amp; secrets</text>
+<path d="M685,325 L725,325" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<rect x="545" y="375" width="325" height="70" rx="10" fill="#fff8c5" stroke="#bf8700" stroke-width="1.6" filter="url(#sh)"/>
+<text x="707.5" y="400.0" font-size="14" font-weight="600" fill="#7d4e00" text-anchor="middle">Sandbox gateway</text>
+<text x="707.5" y="421.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">swaps placeholder keys for real tokens</text>
+<text x="707.5" y="436.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">allowlist only · never a push · Brain read-only</text>
+<rect x="225" y="580" width="105" height="90" rx="10" fill="#ffffff" stroke="#54aeff" stroke-width="1.2" filter="url(#sh)"/>
+<text x="277.5" y="614.5" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">PM</text>
+<text x="277.5" y="635.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">grills you,</text>
+<text x="277.5" y="650.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">writes the spec</text>
+<path d="M277.5,670 L277.5,705" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M277.5,560 L277.5,580" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<rect x="340" y="580" width="105" height="90" rx="10" fill="#ffffff" stroke="#54aeff" stroke-width="1.2" filter="url(#sh)"/>
+<text x="392.5" y="614.5" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Implementer</text>
+<text x="392.5" y="635.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">builds a Ticket</text>
+<text x="392.5" y="650.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">test-first</text>
+<path d="M392.5,670 L392.5,705" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M392.5,560 L392.5,580" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<rect x="455" y="580" width="105" height="90" rx="10" fill="#ffffff" stroke="#54aeff" stroke-width="1.2" filter="url(#sh)"/>
+<text x="507.5" y="614.5" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Reviewer</text>
+<text x="507.5" y="635.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">reads the change</text>
+<text x="507.5" y="650.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">(+ Lenses)</text>
+<path d="M507.5,670 L507.5,705" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M507.5,560 L507.5,580" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<rect x="570" y="580" width="105" height="90" rx="10" fill="#ffffff" stroke="#54aeff" stroke-width="1.2" filter="url(#sh)"/>
+<text x="622.5" y="614.5" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Verifier</text>
+<text x="622.5" y="635.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">runs hidden</text>
+<text x="622.5" y="650.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">test scenarios</text>
+<path d="M622.5,670 L622.5,705" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M622.5,560 L622.5,580" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<rect x="735" y="580" width="135" height="90" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="802.5" y="607.0" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">Relay</text>
+<text x="802.5" y="628.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">sf-gateway</text>
+<text x="802.5" y="643.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">passes traffic to</text>
+<text x="802.5" y="658.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">the gateway</text>
+<path d="M277.5,705 L802.5,705 L802.5,670" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<text x="545" y="750" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">Each Run: Claude Code in its own sandbox and git worktree, one fresh agent per step</text>
+<rect x="960" y="95" width="260" height="95" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="1090.0" y="133.0" font-size="15" font-weight="600" fill="#1f2328" text-anchor="middle">GitHub</text>
+<text x="1090.0" y="154.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">issues, branches, pull requests</text>
+<text x="1090.0" y="169.0" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">you approve every merge</text>
+<rect x="960" y="340" width="260" height="60" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="1090.0" y="367.5" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Anthropic API</text>
+<text x="1090.0" y="388.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">Claude for every agent</text>
+<rect x="960" y="420" width="260" height="60" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.2" filter="url(#sh)"/>
+<text x="1090.0" y="447.5" font-size="14" font-weight="600" fill="#1f2328" text-anchor="middle">Package registries</text>
+<text x="1090.0" y="468.5" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">npm · PyPI · your allowlist</text>
+<path d="M160,160 L225,160" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<path d="M160,270 L225,270" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<path d="M410,160 L455,160" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<path d="M410,270 L455,270" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" marker-start="url(#at)"/>
+<path d="M640,120 L640,106 L960,106" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<rect x="714.7" y="98" width="170.6" height="17" rx="4" fill="#ffffff"/>
+<text x="800.0" y="110" font-size="11" font-weight="500" fill="#6e7781" text-anchor="middle">pushes branches, opens PRs</text>
+<path d="M510,350 L510,560" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M277.5,560 L622.5,560" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<rect x="433.9" y="470" width="152.3" height="17" rx="4" fill="#ffffff"/>
+<text x="510.0" y="482" font-size="11" font-weight="500" fill="#6e7781" text-anchor="middle">starts one Run per step</text>
+<path d="M797.5,350 L797.5,375" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)" stroke-dasharray="3 3"/>
+<path d="M802.5,580 L802.5,445" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<rect x="756.9" y="470" width="91.3" height="17" rx="4" fill="#ffffff"/>
+<text x="802.5" y="482" font-size="11" font-weight="500" fill="#6e7781" text-anchor="middle">every request</text>
+<path d="M870,410 L940,410" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M940,165 L940,450" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round"/>
+<path d="M940,165 L960,165" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<path d="M940,370 L960,370" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<path d="M940,450 L960,450" fill="none" stroke="#57606a" stroke-width="1.6" stroke-linejoin="round" marker-end="url(#ah)"/>
+<text x="1090" y="215" font-size="11" font-weight="500" fill="#6e7781" text-anchor="middle">from sandboxes: fetch and read only</text>
+</svg>
