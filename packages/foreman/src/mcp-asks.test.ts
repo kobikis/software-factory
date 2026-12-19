@@ -157,17 +157,22 @@ describe("the owner's decision on an Ask item", () => {
     ]);
   });
 
-  it("Approve of a call the server can't take resumes the Run saying so, the call recorded as failed", async () => {
+  it("Approve of a call the server can't take resumes the Run saying so, the call recorded as failed, and the connection's trouble told as the gateway's is", async () => {
     const context = await factory();
     const { foreman, ports, runView, server } = context;
-    const { runId, item } = await asking(context);
+    const { runId, item, order } = await asking(context);
     server().refuse = true;
 
     await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
 
-    expect(ports.agentRunner.replies.at(-1)?.reply).toContain("The owner approved your call to create_note on the MCP connection notes, but the connection couldn't make it:");
-    expect(runView(runId).mcpCalls?.at(-1)?.outcome).toBe("failed");
+    expect(ports.agentRunner.replies.at(-1)?.reply).toBe(
+      "The owner approved your call to create_note on the MCP connection notes, but it wasn't made or didn't finish: The notes connection's server refused the factory's credential, so the owner needs to sign in again or give it a new token. The owner has been told. Carry on without this connection.",
+    );
+    expect(runView(runId).mcpCalls?.at(-1)).toMatchObject({ outcome: "failed", reason: "The notes connection's server refused the factory's credential, so the owner needs to sign in again or give it a new token." });
     expect(runView(runId).status).toBe("Running");
+    // The same path as the gateway's calls: the card needs attention, and the Order hears of it once.
+    expect(foreman.mcpConnections().find((connection) => connection.name === "notes")?.status).toBe("needs-attention");
+    expect(order().conversation.filter((message) => message.text.includes("The notes connection")).length).toBe(1);
   });
 
   it("Reject resumes the same session with the owner's note, and the call is never made", async () => {

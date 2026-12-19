@@ -171,6 +171,29 @@ export function shortMcpArgs(args: unknown): string {
 /** Why the client didn't reach a server, in words for the owner: as `McpToolsResult`'s and `McpCallResult`'s refusals. */
 export type McpServerRefused = { readonly ok: false; readonly refusal: McpRefusal; readonly reason: string };
 
+/**
+ * What's wrong with a connection whose server a Run couldn't use, in fixed
+ * words naming it: what the agent is told, the reason its failed call is
+ * recorded with, and the Order's notice. Never the server's own words, a
+ * credential or anything of a call's result.
+ */
+export function mcpTroubleText(name: string, refusal: McpRefusal): string {
+  switch (refusal) {
+    case "sign-in-expired":
+      return `The ${name} connection needs the owner to sign in again.`;
+    case "server-refused":
+      return `The ${name} connection's server refused the factory's credential, so the owner needs to sign in again or give it a new token.`;
+    case "timeout":
+      return `The ${name} connection's server took too long to answer.`;
+    case "server-error":
+      return `The ${name} connection's server isn't answering as an MCP server should.`;
+    case "unreachable":
+      return `The factory couldn't reach the ${name} connection's server.`;
+    case "refused-host":
+      return `The ${name} connection's server isn't on the public internet, so the factory won't reach it.`;
+  }
+}
+
 /** One connection as a Run's turn may reach it now: its tools for the Run (never Off), and its server for the gateway's client only. */
 export interface RunMcpServer {
   readonly tools: McpConnectionAccess["tools"];
@@ -180,8 +203,9 @@ export interface RunMcpServer {
    * Runs `run` (a listing, a call) against the server, signed in: the URL
    * and credential go to the gateway's MCP client only, never a response,
    * the sandbox or a log line. An OAuth access token is refreshed when need
-   * be; a refused credential or an expired sign-in goes on the card at once.
-   * Called outside the Foreman's queue (it enters it itself).
+   * be. Any trouble (a refused credential, an expired sign-in, a server
+   * failing or not answering as an MCP server) goes on the card at once
+   * (Needs attention) and is told in the Run's Order once. Called outside the Foreman's queue (it enters it itself).
    */
   useServer<T extends { readonly ok: boolean }>(run: (server: McpServerAccess) => Promise<T | McpServerRefused>): Promise<T | McpServerRefused>;
 }

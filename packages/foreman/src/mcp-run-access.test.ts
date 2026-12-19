@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createFakePorts, ScriptedAgentRunner, type FakePorts } from "./fakes/index.ts";
-import { createForeman, type Foreman, type McpToolDefinition, type RunView } from "./index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAgentRunner, type FakePorts } from "./fakes/index.ts";
+import { createForeman, listMcpTools, type Foreman, type McpToolDefinition, type RunView } from "./index.ts";
 
 // A Run's MCP connections (ADR-0023): one Foreman function works out what a
 // Run may reach from its agent role and its Ticket's Target Repo (a PM or
@@ -418,5 +418,90 @@ describe("what Reviewers and Lenses see of the Implementer's MCP calls", () => {
     const prompts = reviewerPrompts(context);
     expect(prompts.length).toBeGreaterThan(0);
     for (const [, prompt] of prompts) expect(prompt).not.toContain("MCP calls");
+  });
+});
+
+describe("an MCP connection in trouble mid-Run", () => {
+  /** What the gateway does on the Run's behalf: lists the connection's tools on its server, through the Foreman's useServer. */
+  const use = (context: Awaited<ReturnType<typeof factory>>, runId: string, name: string) =>
+    context.foreman.mcpGateway.connection(runId, name)!.useServer((server) => listMcpTools(server, context.ports.mcpTransport));
+  const notices = (context: Awaited<ReturnType<typeof factory>>, orderId: string) =>
+    context.foreman
+      .orders()
+      .find((order) => order.id === orderId)!
+      .conversation.filter((message) => message.author === "Factory" && message.text.includes("MCP connection"))
+      .map((message) => message.text);
+  const card = (foreman: Foreman, name: string) => foreman.mcpConnections().find((connection) => connection.name === name)!;
+
+  it("puts the connection on Needs attention with the reason, and tells the Order once per connection, however often it fails; the Run carries on", async () => {
+    const context = await factory();
+    const { foreman, ports, runView } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    await connect(foreman, ports, "tracker", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    const { order, ticketRun } = await building(context, ONE_TICKET);
+    const runId = ticketRun("Export endpoint");
+    const runsBefore = ports.agentRunner.runs.length;
+    ports.mcpTransport.server(hostOf("notes")).refuse = true;
+    ports.mcpTransport.names[hostOf("tracker")] = [];
+
+    expect(await use(context, runId, "notes")).toMatchObject({ ok: false, refusal: "server-refused" });
+    await use(context, runId, "notes");
+    await use(context, runId, "tracker");
+    await use(context, runId, "tracker");
+
+    expect(card(foreman, "notes")).toMatchObject({ status: "needs-attention", problem: "The MCP server refused the factory's credential." });
+    expect(card(foreman, "tracker")).toMatchObject({ status: "needs-attention", problem: "The factory couldn't reach the MCP server." });
+    expect(notices(context, order().id)).toEqual([
+      "A Run couldn't use an MCP connection: The notes connection's server refused the factory's credential, so the owner needs to sign in again or give it a new token. This Order's Runs carry on without it until it's fixed on Factory settings → MCP connections; this is said once for this Order.",
+      "A Run couldn't use an MCP connection: The factory couldn't reach the tracker connection's server. This Order's Runs carry on without it until it's fixed on Factory settings → MCP connections; this is said once for this Order.",
+    ]);
+    expect(runView(runId).status).toBe("Running");
+    expect(ports.agentRunner.runs).toHaveLength(runsBefore);
+  });
+
+  it("a call that goes through again takes the connection off Needs attention", async () => {
+    const context = await factory();
+    const { foreman, ports } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    const { order, ticketRun } = await building(context, ONE_TICKET);
+    const runId = ticketRun("Export endpoint");
+    const server = ports.mcpTransport.server(hostOf("notes"));
+    server.hang = true;
+    const slow = await foreman.mcpGateway.connection(runId, "notes")!.useServer((at) => listMcpTools(at, ports.mcpTransport, 20));
+    expect(slow).toMatchObject({ ok: false, refusal: "timeout" });
+    expect(card(foreman, "notes").status).toBe("needs-attention");
+
+    server.hang = false;
+    expect(await use(context, runId, "notes")).toMatchObject({ ok: true });
+
+    expect(card(foreman, "notes").status).toBe("connected");
+    expect(card(foreman, "notes").problem).toBeUndefined();
+    expect(notices(context, order().id)).toHaveLength(1);
+  });
+
+  it("is told once per connection in each Order, and still only once after a restart", async () => {
+    const context = await factory();
+    const { foreman, ports } = context;
+    await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
+    const { order, ticketRun } = await building(context, ONE_TICKET);
+    ports.mcpTransport.server(hostOf("notes")).refuse = true;
+    await use(context, ticketRun("Export endpoint"), "notes");
+    expect(notices(context, order().id)).toHaveLength(1);
+
+    ports.agentRunner.restart();
+    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
+    const again = createForeman(restarted, { reconcileEveryMs: 0 });
+    await again.ready();
+    const context2 = { ...context, ports: restarted, foreman: again };
+    const runId = again.orders().find((candidate) => candidate.id === order().id)!.tickets[0]!.runId!;
+    expect(again.mcpGateway.connection(runId, "notes")).toBeDefined();
+    await use(context2, runId, "notes");
+
+    expect(notices(context2, order().id)).toHaveLength(1);
+
+    const other = await building(context2, ONE_TICKET);
+    await use(context2, other.ticketRun("Export endpoint"), "notes");
+    expect(notices(context2, other.order().id)).toHaveLength(1);
+    expect(notices(context2, order().id)).toHaveLength(1);
   });
 });

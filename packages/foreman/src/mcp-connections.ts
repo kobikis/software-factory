@@ -712,12 +712,16 @@ export function createMcpConnections(host: McpConnectionsHost) {
     }
   }
 
-  /** Puts a call's refused sign-in on the card at once, not only at the next listing. */
-  async function signInRefused(name: string, url: string, refused: Refused): Promise<void> {
+  /**
+   * Puts a call's trouble on the card at once (Needs attention), not only at
+   * the next listing; a call that went through takes it off again.
+   */
+  async function callTrouble(name: string, url: string, refused: Refused | undefined): Promise<void> {
     await host.serially(async () => {
       const now = find(name);
-      if (now === undefined || now.url !== url) return;
-      const next: StoredConnection = { ...now, problem: { at: host.now(), refusal: refused.refusal, reason: refused.reason } };
+      if (now === undefined || now.url !== url || (refused === undefined && now.problem === undefined)) return;
+      const { problem: _problem, ...rest } = now;
+      const next: StoredConnection = refused === undefined ? rest : { ...now, problem: { at: host.now(), refusal: refused.refusal, reason: refused.reason } };
       replace(name, next);
       await changed(next, "checked", undefined);
     });
@@ -1270,15 +1274,22 @@ export function createMcpConnections(host: McpConnectionsHost) {
     /**
      * Runs `run` (a tool call, say) against the connection's server, signed
      * in: an OAuth connection's access token is refreshed when need be, and
-     * once more if the server refuses one held. A refused credential or an
-     * expired sign-in goes on the card at once (Needs attention).
+     * once more if the server refuses one held. Any trouble (a refused
+     * credential, an expired sign-in, a server failing, not answering in
+     * time or not as an MCP server) goes on the card at once (Needs
+     * attention), with the client's reason; a use that goes through takes it
+     * off again.
      */
     async useServer<T extends { readonly ok: boolean }>(name: string, run: (server: McpServerAccess) => Promise<T | Refused>): Promise<T | Refused> {
       const connection = find(name);
       if (connection === undefined) return { ok: false, refusal: "server-refused", reason: `There is no MCP connection named ${String(name).slice(0, 40)}.` };
       const result = await signedIn(connection, run);
       const refused = result as T | Refused;
-      if (!refused.ok && "refusal" in refused && (refused.refusal === "sign-in-expired" || refused.refusal === "server-refused")) await signInRefused(name, connection.url, refused);
+      // Only a card showing a problem has one to take off: most calls never enter the queue.
+      if (refused.ok) {
+        if (find(name)?.problem !== undefined) await callTrouble(name, connection.url, undefined);
+      }
+      else if ("refusal" in refused) await callTrouble(name, connection.url, refused);
       return result;
     },
     startSignIn,

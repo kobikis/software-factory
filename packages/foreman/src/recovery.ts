@@ -11,6 +11,7 @@ import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
 import type { OrderBlockedState } from "./order-blocked.ts";
+import type { McpTroubleNoticesState } from "./mcp-trouble-notices.ts";
 import { TICKET_ROLES } from "./tickets.ts";
 import { SENDER_CHANNELS } from "./unknown-senders.ts";
 
@@ -63,6 +64,8 @@ export interface Checkpoint {
    * `mcpConnections`, which recovery never reads.
    */
   readonly factoryMcpConnections?: McpConnectionsState;
+  /** Which Orders were told of which MCP connections' trouble mid-Run. Missing from checkpoints saved before those notices. */
+  readonly mcpTroubleNotices?: McpTroubleNoticesState;
 }
 
 /**

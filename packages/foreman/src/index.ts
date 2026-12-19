@@ -345,6 +345,7 @@ export {
   mcpAgentRoleOf,
   mcpAskArgumentsProblem,
   mcpResultParts,
+  mcpTroubleText,
   shortMcpArgs,
   withoutCredentials,
 } from "./mcp-run-access.ts";

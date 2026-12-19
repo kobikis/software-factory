@@ -28,6 +28,7 @@ import {
   mcpAgentRoleOf,
   mcpAskArgumentsProblem,
   mcpResultParts,
+  mcpTroubleText,
   withoutCredentials,
   type McpAskAnswer,
   type McpAskCall,
@@ -48,8 +49,8 @@ export interface McpAsksDeps extends ForemanContext {
   access(order: OrderView, run: RunView): readonly McpConnectionAccess[];
   /** The connection's server URL now; none when there is no such connection. */
   serverUrl(name: string): string | undefined;
-  /** Runs `run` against the connection's server, signed in (the connections module's `useServer`). Outside the queue only. */
-  useServer<T extends { readonly ok: boolean }>(name: string, run: (server: McpServerAccess) => Promise<T | McpServerRefused>): Promise<T | McpServerRefused>;
+  /** Runs `run` against the connection's server, signed in, for the Run, as the gateway's calls are: trouble reaches the card and the Order. Outside the queue only. */
+  useServer<T extends { readonly ok: boolean }>(runId: string, name: string, run: (server: McpServerAccess) => Promise<T | McpServerRefused>): Promise<T | McpServerRefused>;
   /** Records a call in the Run's activity and view, whatever its status. */
   recordCall(runId: string, call: Omit<McpCallReport, "runId">): Promise<void>;
   /** Marks the Run failed and tells the owner why. */
@@ -151,7 +152,7 @@ export function createMcpAsks(deps: McpAsksDeps): McpAsks {
     const subject = `your call to ${item.tool} on the MCP connection ${item.connection}`;
     let result: Awaited<ReturnType<typeof callPinnedMcpTool>> | McpServerRefused;
     try {
-      result = await deps.useServer(item.connection, (server) => {
+      result = await deps.useServer(item.runId, item.connection, (server) => {
         const token = server.credential?.token;
         if (token !== undefined) tokens.add(token);
         return callPinnedMcpTool(server, tool, item.args, deps.ports.mcpTransport, MCP_APPROVED_CALL_TIMEOUT_MS);
@@ -164,8 +165,12 @@ export function createMcpAsks(deps: McpAsksDeps): McpAsks {
         const reason = `${item.tool} changed on the MCP server since it was reviewed, so the factory didn't make the call.`;
         return { report: { ...call, outcome: "refused", reason }, reply: `The owner approved ${subject}, but ${reason} Carry on without it.` };
       }
-      const reason = withoutCredentials(result.reason, tokens);
-      return { report: { ...call, outcome: "failed", reason }, reply: `The owner approved ${subject}, but the connection couldn't make it: ${reason} Carry on without it.` };
+      // Fixed words, never the server's, as the gateway's: the card and the Order's conversation say what to fix.
+      const trouble = mcpTroubleText(item.connection, result.refusal);
+      return {
+        report: { ...call, outcome: "failed", reason: trouble },
+        reply: `The owner approved ${subject}, but it wasn't made or didn't finish: ${trouble} The owner has been told. Carry on without this connection.`,
+      };
     }
     const text = withoutCredentials(
       mcpResultParts(result.content)
