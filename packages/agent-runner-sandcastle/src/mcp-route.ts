@@ -11,7 +11,6 @@ import {
   type McpServerAccess,
   type McpTransport,
   type RunMcpServer,
-  withoutCredentials,
 } from "@software-factory/foreman";
 
 /**

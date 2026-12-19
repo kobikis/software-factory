@@ -1833,6 +1833,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #failedPms = new Set<string>();
   /** Ticket Runs that asked their Question; each finishes once resumed. */
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
+  /** How each Ticket Run finishes, for one held on an MCP Ask call: it finishes once resumed. */
+  readonly #ticketFinishes = new Map<string, () => Promise<void>>();
+  /** Ticket Runs held on an MCP Ask call, waiting for the owner's decision. */
+  readonly #held = new Set<string>();
   /** The refusals still to come, one per Run started. */
   readonly #refusals: ClaudeAccountRefusalKind[];
   readonly #mcp: CannedAgentRunnerOptions["mcp"];
@@ -1891,6 +1895,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
         const diffCheck = request.diffCheck === undefined ? undefined : await checkDiff(this.#cannedDiff(request, ticketId), request.diffCheck);
         await this.finish(runId, cannedTicketSummary(ticketId, work), { ...work, ...(diffCheck !== undefined && { diffCheck }) });
       };
+      this.#ticketFinishes.set(runId, finish);
       // In Markdown, as a real agent writes: the Runs tab renders it.
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket **#${ticketId}**.` }));
       for (const connection of request.mcpConnections ?? []) this.#later(runId, () => this.#lookUp(runId, connection, ticketId));
@@ -1951,8 +1956,17 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       this.finishTests({ outcome: "passed", output: CANNED_TEST_OUTPUT }, index).catch((error: unknown) => console.error("Canned tests failed to report", error));
     }, this.#reviewRunMs);
   }
+  /** An MCP Ask call holds a canned Ticket Run as the real runner does: its turn ends, and it finishes once resumed. */
+  override async holdRun(runId: string): Promise<void> {
+    await super.holdRun(runId);
+    if (this.#ticketFinishes.has(runId)) this.#held.add(runId);
+  }
   override async resumeRun(runId: string, reply: string, turn?: ResumedTurn): Promise<void> {
     await super.resumeRun(runId, reply, turn);
+    if (this.#held.delete(runId)) {
+      this.#later(runId, this.#ticketFinishes.get(runId)!, this.#ticketRunMs);
+      return;
+    }
     const finish = this.#ticketRunsAsking.get(runId);
     if (finish !== undefined) this.#later(runId, finish, this.#ticketRunMs);
     else if (this.#asked.has(runId)) this.#next(runId);

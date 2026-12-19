@@ -6,6 +6,7 @@ import {
   brainChangeDestination,
   claudeAccountText,
   createRepoText,
+  mcpAskText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -309,6 +310,29 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           </Para>
         </div>
       );
+    case "McpAsk": {
+      // The exact arguments, whole: what Approve sends, never cut (an Ask call's are at most MCP_ASK_ARGUMENTS_LIMIT long).
+      const { lead, fields, args } = mcpAskText(item);
+      return (
+        <div className="flex flex-col gap-3">
+          <Para>{lead}</Para>
+          <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+            {fields.map(({ label, value }) => (
+              <div key={label} className="contents">
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="m-0 font-mono break-all">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <section aria-label="Arguments" className="flex flex-col gap-1">
+            <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Arguments</span>
+            <pre data-testid="mcp-arguments" className="m-0 max-h-96 overflow-auto rounded-xl border border-border bg-muted/40 px-4 py-3 font-mono text-sm whitespace-pre-wrap break-all">
+              {args}
+            </pre>
+          </section>
+        </div>
+      );
+    }
     case "CreateRepo":
       return (
         <Para>
