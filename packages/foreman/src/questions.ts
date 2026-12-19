@@ -33,13 +33,13 @@ function numbered(questions: readonly AgentQuestion[]): string[] {
 
 /**
  * True when nothing in the Order can move until the owner answers: every
- * remaining Ticket waits on a Question itself, or is blocked behind Tickets
- * that do. A Ticket working, Ready for a free Run, or failed keeps the Order going.
+ * remaining Ticket waits on a Question itself, or on the owner's decision on
+ * one of its Runs' MCP calls (`waitsOnAsk`, an Ask item), or is blocked
+ * behind Tickets that do. A Ticket working, Ready for a free Run, or failed
+ * keeps the Order going.
  */
-export function waitsOnlyOnQuestions(order: OrderView): boolean {
+export function waitsOnlyOnQuestions(order: OrderView, waitsOnAsk: (ticketId: string) => boolean = () => false): boolean {
   const remaining = order.tickets.filter((ticket) => ticket.state !== "Done");
-  return (
-    remaining.some((ticket) => ticket.state === "NeedsInfo") &&
-    remaining.every((ticket) => ticket.state === "NeedsInfo" || ticket.state === "Blocked")
-  );
+  const waits = (ticket: TicketView) => ticket.state === "NeedsInfo" || ((ticket.state === "Running" || ticket.state === "InReview") && waitsOnAsk(ticket.id));
+  return remaining.some(waits) && remaining.every((ticket) => waits(ticket) || ticket.state === "Blocked");
 }

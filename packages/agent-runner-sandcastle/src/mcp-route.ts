@@ -1,12 +1,16 @@
 import {
   callPinnedMcpTool,
+  CREDENTIAL_REMOVED,
   listMcpTools,
+  mcpResultParts,
   sameMcpDefinition,
+  type McpAskAnswer,
   type McpCallReport,
   type McpRunGateway,
   type McpServerAccess,
   type McpTransport,
   type RunMcpServer,
+  withoutCredentials,
 } from "@software-factory/foreman";
 
 /**
@@ -38,15 +42,13 @@ export interface GatewayMcp {
 /** How long one tools/list or tools/call to a server may take, all told. */
 export const MCP_GATEWAY_TIMEOUT_MS = 60_000;
 
-/** The most of a tool's result, in characters of text, handed to the agent: the rest is cut, saying so. */
-export const MCP_RESULT_LIMIT = 100_000;
+// The most of a tool's result handed to the agent, and what stands in for a credential: the same for an approved Ask call.
+export { CREDENTIAL_REMOVED, MCP_RESULT_LIMIT } from "@software-factory/foreman";
 
 /** The protocol versions the gateway speaks to the sandbox; it answers with the client's when it knows it. */
 const VERSIONS = new Set(["2025-06-18", "2025-03-26", "2025-11-25"]);
 const LATEST_VERSION = "2025-06-18";
 
-/** What stands in for the credential in anything the server sent that held it. */
-export const CREDENTIAL_REMOVED = "[the connection's credential, removed by the factory]";
 
 /** The gateway's answer to one message: an HTTP status and a JSON-RPC body (none for 202), and the log line, never a name, path or argument. */
 export interface McpRouteAnswer {
@@ -129,7 +131,13 @@ async function call(
   const tool = connection.tools.find((candidate) => candidate.name === toolName);
   if (tool === undefined) return refuse(`${toolName} isn't one of the tools this Run may use on the MCP connection ${name}.`);
   if (tool.switch === "ask") {
-    return refuse(`${toolName} asks the owner before each call, and approving calls isn't in the factory yet, so this call wasn't made. Carry on without it.`);
+    // Never made here: the Foreman ends the turn and puts the exact call to the owner; Approve has the factory make it.
+    const asked = await runs.ask({ runId, connection: name, tool: toolName, args }).catch((error: unknown): McpAskAnswer => ({
+      ok: false,
+      reason: `The factory couldn't put the call to the owner: ${error instanceof Error ? error.message : String(error)}`,
+    }));
+    if (!asked.ok) return refuse(asked.reason);
+    return rpcResult(id, { content: [{ type: "text", text: askWaits(toolName) }], isError: false });
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) return refuse(`A call to ${toolName} takes its arguments as one JSON object.`);
   const host = new URL(connection.url).hostname;
@@ -139,25 +147,17 @@ async function call(
   );
   if (!result.ok) {
     if ("drifted" in result) return refuse(`${toolName} changed on the MCP server since the owner reviewed it, so no Run may call it until they review it again.`, host);
-    const reason = scrubbedText(result.reason, tokens);
+    const reason = withoutCredentials(result.reason, tokens);
     await report("failed", reason);
     return scrubbed(toolError(id, `The MCP connection ${name} couldn't make the call: ${reason}`, host), tokens);
   }
   await report("called");
-  return scrubbed(rpcResult(id, { content: resultContent(result.content), isError: result.isError }, host), tokens);
+  return scrubbed(rpcResult(id, { content: mcpResultParts(result.content), isError: result.isError }, host), tokens);
 }
 
-/** A result's content as the agent gets it: its text, and words for anything the client passed on by its type only, cut to the limit. */
-function resultContent(content: readonly { readonly type: string; readonly text?: string | undefined }[]): { type: "text"; text: string }[] {
-  let left = MCP_RESULT_LIMIT;
-  const parts: { type: "text"; text: string }[] = [];
-  for (const part of content) {
-    const text = part.type === "text" && part.text !== undefined ? part.text : `(The server sent ${part.type} content, which the factory's gateway doesn't pass on.)`;
-    if (left <= 0) break;
-    parts.push({ type: "text", text: text.length <= left ? text : `${text.slice(0, left)}\n\n(The factory cut the rest of this result: it was longer than ${MCP_RESULT_LIMIT} characters.)` });
-    left -= text.length;
-  }
-  return parts;
+/** What the agent hears of a call to an Ask tool: it waits for the owner, and the turn is over. */
+export function askWaits(tool: string): string {
+  return `This call to ${tool} wasn't made: ${tool} asks the owner before each call, so it now waits for the owner's approval in the factory's Inbox. End your turn now, saying nothing more: the factory resumes you with the result if the owner approves it, or with their note if they reject it.`;
 }
 
 /** The server as `useServer` handed it, noting its credential (each one tried: a refreshed access token too) for `scrubbed`. */
@@ -165,12 +165,6 @@ function signedIn(server: McpServerAccess, tokens: Set<string>): McpServerAccess
   const token = server.credential?.token;
   if (token !== undefined && token !== "") tokens.add(token);
   return server;
-}
-
-function scrubbedText(text: string, tokens: ReadonlySet<string>): string {
-  let out = text;
-  for (const token of tokens) out = out.split(token).join(CREDENTIAL_REMOVED);
-  return out;
 }
 
 /** The answer with the connection's credential taken out of anything that holds it. */

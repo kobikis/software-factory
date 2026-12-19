@@ -29,7 +29,7 @@ import {
   type TestRunResult,
   type WorkInProgress,
 } from "@software-factory/foreman";
-import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
@@ -505,8 +505,11 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.request.criteriaCount !== undefined && { criteriaCount: run.request.criteriaCount }),
         model: run.model,
         prompt,
-        appendSystemPrompt:
-          run.request.role === CREDENTIALS_ROLE ? `${REPLY_PROTOCOL}\n\n${CREDENTIALS_PROTOCOL}` : REPLY_PROTOCOL,
+        appendSystemPrompt: [
+          REPLY_PROTOCOL,
+          ...(run.request.role === CREDENTIALS_ROLE ? [CREDENTIALS_PROTOCOL] : []),
+          ...((run.request.mcpConnections ?? []).length > 0 ? [MCP_ASK_PROTOCOL] : []),
+        ].join("\n\n"),
         ...(env !== undefined && { env }),
         ...(run.claude !== undefined && { claude: run.claude }),
         ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),

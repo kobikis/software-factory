@@ -8,9 +8,13 @@ export interface McpCallOutcome {
   readonly tool: string;
   /** Its arguments as JSON, shortened. */
   readonly args: string;
-  /** `called`: the server answered; `refused`: the gateway didn't make it; `failed`: the server couldn't be reached or failed. */
-  readonly outcome: "called" | "refused" | "failed";
-  /** Why it was refused or failed, in words. */
+  /**
+   * `called`: the server answered; `asked`: a call to an Ask tool, put to the
+   * owner in the Inbox; `refused`: the gateway (or the owner) didn't let it be
+   * made; `failed`: the server couldn't be reached or failed.
+   */
+  readonly outcome: "called" | "asked" | "refused" | "failed";
+  /** Why it was refused or failed, in words; for an approved call, that the owner approved it. */
   readonly reason?: string;
 }
 

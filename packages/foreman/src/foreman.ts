@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
+import { createMcpAsks, isMcpAskItem } from "./mcp-asks.ts";
 import { createMcpConnections, isMcpConnectionCommand, type McpConnectionAccess, type McpConnectionView, type McpSignInFinish, type McpSignInStart } from "./mcp-connections.ts";
 import {
   everyCallAsks,
@@ -849,14 +850,40 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     report(call) {
       return serially(() => mcpCallReported(call));
     },
+    ask(call) {
+      return serially(() => mcpAsks.ask(call));
+    },
   };
+
+  /** Ask calls (ADR-0023): Ask items, the Runs waiting on them, and the owner's decisions. */
+  const mcpAsks = createMcpAsks({
+    ...context,
+    ports,
+    runOf: (runId) => {
+      const order = orders.get(runOrders.get(runId) ?? "");
+      const run = order?.runs.find((candidate) => candidate.id === runId);
+      return order === undefined || run === undefined ? undefined : { order, run };
+    },
+    access: (order, run) => mcpAccessOf(order, run, pmSteps.get(run.id)),
+    serverUrl: (name) => mcpConnections.server(name)?.url,
+    useServer: (name, run) => mcpConnections.useServer(name, run),
+    recordCall: (runId, call) => recordMcpCall({ ...call, runId }),
+    failRun: (runId, reason) => failRun(runId, reason),
+    reconcile: () => reconcile(),
+  });
 
   /** A Run's MCP call, as the gateway reported it: in its activity, and kept on its view. */
   async function mcpCallReported(call: McpCallReport): Promise<void> {
-    const working = workingRun(call.runId);
-    if (working === undefined) return;
-    const { order, run } = working;
-    watchdog.touch(run.id);
+    if (workingRun(call.runId) === undefined) return;
+    watchdog.touch(call.runId);
+    await recordMcpCall(call);
+  }
+
+  /** A Run's MCP call in its activity, and kept on its view, whatever the Run's status (an Ask call's decision comes while it waits). */
+  async function recordMcpCall(call: McpCallReport): Promise<void> {
+    const order = orders.get(runOrders.get(call.runId) ?? "");
+    const run = order?.runs.find((candidate) => candidate.id === call.runId);
+    if (order === undefined || run === undefined) return;
     const at = now();
     const outcome = {
       connection: call.connection,
@@ -1781,10 +1808,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await reconcile();
   }
 
+  /** Whether nothing in the Order can move until the owner answers a Question or decides on an MCP call (an Ask item). */
+  function waitsOnlyOnTheOwner(order: OrderView): boolean {
+    return waitsOnlyOnQuestions(order, (ticketId) => mcpAsks.waitsOnAsk(order, ticketId));
+  }
+
   /** An Order paused on Questions builds again once its Tickets no longer wait only on them, e.g. when one's attempt failed and withdrew them. */
   async function resumeUnlessWaitingOnQuestions(orderId: string): Promise<void> {
     const current = orders.get(orderId)!;
-    if (current.phase !== "Paused" || waitsOnlyOnQuestions(current)) return;
+    if (current.phase !== "Paused" || waitsOnlyOnTheOwner(current)) return;
     const building = save({ ...current, phase: "Building" });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
   }
@@ -1852,7 +1884,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const current = orders.get(orderId)!;
     save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
     const asked = [...inbox.values()].filter(
-      (item) => (item.kind === "Question" || item.kind === "CredentialRequest") && working.includes(item.runId),
+      (item) => (item.kind === "Question" || item.kind === "CredentialRequest" || item.kind === "McpAsk") && working.includes(item.runId),
     );
     for (const item of asked) await closeInboxItem(item, { outcome: "Withdrawn", comment: REVIEW_ENDED_REASON });
     if (asked.some((item) => item.kind === "Question")) await untagNeedsInfo(orders.get(orderId)!, ticketId);
@@ -2133,12 +2165,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         // Without an Integration Branch no Ticket of the Order can start.
         if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
       }
-      if (waitsOnlyOnQuestions(orders.get(id)!)) {
+      if (waitsOnlyOnTheOwner(orders.get(id)!)) {
         const paused = save({ ...orders.get(id)!, phase: "Paused" });
         await emit({ type: "OrderPhaseChanged", at: now(), order: paused });
         await post(paused, {
           author: "Factory",
-          text: "Paused: every remaining Ticket waits on your answer to a Question in the Inbox.",
+          text: [...inbox.values()].some((item) => isMcpAskItem(item) && item.orderId === id)
+            ? "Paused: every remaining Ticket waits on you in the Inbox, to answer a Question or decide on an MCP call."
+            : "Paused: every remaining Ticket waits on your answer to a Question in the Inbox.",
         });
       }
     }
@@ -2341,7 +2375,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       );
       await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
       for (const item of [...inbox.values()]) {
-        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest") && item.runId === run.id) {
+        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest" || item.kind === "McpAsk") && item.runId === run.id) {
           await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
           if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
         }
@@ -2848,6 +2882,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
     },
+    McpAsk: async (item, command, comment) => {
+      // Approve never comes this way: `execute` makes the approved call outside the queue (mcpAsks.approve).
+      if (command.decision === "approve") return { ok: false, error: "Press Approve again." };
+      return mcpAsks.reject(item, command.from, comment);
+    },
     CredentialRequest: async (item, command, comment) => {
       const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
@@ -3043,6 +3082,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return typeof command === "object" && command !== null && (command as Partial<ResolveInboxItem>).type === "ResolveInboxItem" && (command as Partial<ResolveInboxItem>).decision === "approve";
   }
 
+  /** True for the owner's Approve on an open Ask item, from a Surface. */
+  function isMcpAskApproval(command: unknown): command is ResolveInboxItem {
+    if (typeof command !== "object" || command === null) return false;
+    const { type, decision, itemId, from } = command as Partial<ResolveInboxItem>;
+    if (type !== "ResolveInboxItem" || decision !== "approve" || !isSurface(from) || typeof itemId !== "string") return false;
+    return inbox.get(itemId)?.kind === "McpAsk";
+  }
+
   /** True for the owner's Resume on an open Claude account item, which a Surface may send it. */
   function isClaudeAccountResume(command: unknown): command is ResolveInboxItem {
     if (typeof command !== "object" || command === null) return false;
@@ -3092,7 +3139,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
     // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
     // An MCP connection's URL is looked up and its tools listed outside the queue: a slow server holds up nothing else.
-    if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
+    // After a change to the connections, an Ask item they no longer allow is withdrawn.
+    if (isMcpConnectionCommand(command)) {
+      return recovered.then(async () => {
+        const result = await mcpConnections.execute(command);
+        if (result.ok) await serially(() => mcpAsks.withdrawStale());
+        return result;
+      }) as Promise<CommandResult<C>>;
+    }
+    // Approve on an Ask item makes the call outside the queue: a slow server holds up nothing else.
+    if (isMcpAskApproval(command)) return mcpAsks.approve(command.itemId, command.from) as Promise<CommandResult<C>>;
     if (isClaudeAccountResume(command)) {
       return checkClaudeAccount().then((checked) => serially(() => resumeClaudeAccount(command, checked))) as Promise<CommandResult<C>>;
     }

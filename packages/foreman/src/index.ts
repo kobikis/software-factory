@@ -47,6 +47,7 @@ export {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  mcpAskText,
   decisionLabels,
   offersConflictResolution,
   RESOLVE_CONFLICT_LABEL,
@@ -334,8 +335,20 @@ export type {
 export type * from "./mcp-protocol.ts";
 export { sameMcpDefinition } from "./mcp-protocol.ts";
 export { callMcpTool, callPinnedMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
-export { MCP_ARGS_SHOWN, MCP_CALLS_KEPT, mcpAgentRoleOf, shortMcpArgs } from "./mcp-run-access.ts";
-export type { McpCallReport, McpRunGateway, McpServerRefused, RunMcpServer } from "./mcp-run-access.ts";
+export {
+  CREDENTIAL_REMOVED,
+  MCP_APPROVED_CALL_TIMEOUT_MS,
+  MCP_ARGS_SHOWN,
+  MCP_ASK_ARGUMENTS_LIMIT,
+  MCP_CALLS_KEPT,
+  MCP_RESULT_LIMIT,
+  mcpAgentRoleOf,
+  mcpAskArgumentsProblem,
+  mcpResultParts,
+  shortMcpArgs,
+  withoutCredentials,
+} from "./mcp-run-access.ts";
+export type { McpAskAnswer, McpAskCall, McpCallReport, McpRunGateway, McpServerRefused, RunMcpServer } from "./mcp-run-access.ts";
 export { httpsMcpTransport } from "./adapters/mcp-transport.ts";
 export { isMcpConnectionName } from "./mcp-connection-name.ts";
 export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";

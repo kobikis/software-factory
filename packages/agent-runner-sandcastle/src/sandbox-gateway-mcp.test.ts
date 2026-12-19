@@ -1,5 +1,5 @@
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
-import type { McpCallReport, McpRunGateway, McpToolDefinition, RunMcpServer } from "@software-factory/foreman";
+import type { McpAskAnswer, McpAskCall, McpCallReport, McpRunGateway, McpToolDefinition, RunMcpServer } from "@software-factory/foreman";
 import { FakeMcpServers } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_EGRESS_ALLOW, startSandboxGateway, type GatewayLogEntry, type SandboxGateway, type SandboxGatewayOptions, type TurnKey } from "./sandbox-gateway.ts";
@@ -38,16 +38,25 @@ afterEach(async () => {
 function fakeForeman() {
   const access = new Map<string, Map<string, RunMcpServer>>();
   const reports: McpCallReport[] = [];
+  const asks: McpAskCall[] = [];
+  let askAnswer: McpAskAnswer = { ok: true };
   const runs: McpRunGateway = {
     connection: (runId, name) => access.get(runId)?.get(name),
     report: async (call) => void reports.push(call),
+    ask: async (call) => {
+      asks.push(call);
+      return askAnswer;
+    },
   };
   const give = (runId: string, name: string, server: RunMcpServer | undefined) => {
     if (!access.has(runId)) access.set(runId, new Map());
     if (server === undefined) access.get(runId)!.delete(name);
     else access.get(runId)!.set(name, server);
   };
-  return { runs, give, reports };
+  const answerAsks = (answer: McpAskAnswer) => {
+    askAnswer = answer;
+  };
+  return { runs, give, reports, asks, answerAsks };
 }
 
 /** The connection as the Foreman hands it: `useServer` signs in with the header token. */
@@ -166,22 +175,49 @@ describe("the gateway's /mcp/<name> route", () => {
     expect(logs).toContainEqual({ host: HOST, outcome: "forwarded" });
   });
 
-  it("refuses a call to an Off or unknown tool, and to an Ask tool until approvals come, without reaching the server", async () => {
+  it("refuses a call to an Off or unknown tool without reaching the server", async () => {
     const { port, server, foreman } = await mcpGateway();
 
     const off = await call(port, "export_notes", {});
     const unknown = await call(port, "delete_everything", {});
-    const ask = await call(port, "create_note", { title: "Plan" });
 
-    for (const reply of [off, unknown, ask]) expect(reply.json?.result?.isError).toBe(true);
+    for (const reply of [off, unknown]) expect(reply.json?.result?.isError).toBe(true);
     expect(text(off)).toBe("export_notes isn't one of the tools this Run may use on the MCP connection notes.");
-    expect(text(ask)).toContain("create_note asks the owner before each call");
     expect(server.calls).toEqual([]);
     expect(foreman.reports.map((report) => [report.tool, report.outcome])).toEqual([
       ["export_notes", "refused"],
       ["delete_everything", "refused"],
-      ["create_note", "refused"],
     ]);
+  });
+
+  it("answers a call to an Ask tool at once, telling the agent it waits for the owner and to end its turn, and hands the call to the Foreman, never to the server", async () => {
+    const { port, server, foreman, logs } = await mcpGateway();
+
+    const reply = await call(port, "create_note", { title: "Plan", tags: ["work"] });
+
+    expect(reply.status).toBe(200);
+    expect(reply.json?.result?.isError).toBe(false);
+    expect(text(reply)).toBe(
+      "This call to create_note wasn't made: create_note asks the owner before each call, so it now waits for the owner's approval in the factory's Inbox. End your turn now, saying nothing more: the factory resumes you with the result if the owner approves it, or with their note if they reject it.",
+    );
+    expect(foreman.asks).toEqual([{ runId: RUN, connection: "notes", tool: "create_note", args: { title: "Plan", tags: ["work"] } }]);
+    // The Foreman records the Ask call itself, as it opens the item.
+    expect(foreman.reports).toEqual([]);
+    expect(server.calls).toEqual([]);
+    expect(server.seen).toEqual([]);
+    expect(JSON.stringify(logs)).not.toContain("Plan");
+  });
+
+  it("refuses an Ask call the Foreman couldn't put to the owner, with its reason, and reports it", async () => {
+    const { port, server, foreman } = await mcpGateway();
+    foreman.answerAsks({ ok: false, reason: "The arguments are too long for the owner to approve." });
+
+    const reply = await call(port, "create_note", { title: "Plan" });
+
+    expect(reply.json?.result?.isError).toBe(true);
+    expect(text(reply)).toBe("The arguments are too long for the owner to approve.");
+    expect(foreman.reports.map((report) => [report.tool, report.outcome, report.reason])).toEqual([["create_note", "refused", "The arguments are too long for the owner to approve."]]);
+    expect(server.calls).toEqual([]);
   });
 
   it("refuses a tool the server changed since the owner reviewed it, checked on the server as the call is made", async () => {

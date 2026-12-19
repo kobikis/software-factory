@@ -204,7 +204,8 @@ export function ticketAttempts(order: Pick<OrderView, "runs">, ticketId: string)
 
 /** An MCP call as a Run's log and Run page show it: the tool, its shortened arguments, and what came of it unless it was answered. */
 export function mcpCallText(call: Pick<McpCallOutcome, "tool" | "args" | "outcome" | "reason">): string {
-  const ending = call.outcome === "called" ? "" : ` (${call.outcome}${call.reason === undefined ? "" : `: ${call.reason}`})`;
+  const ending =
+    call.outcome === "called" ? (call.reason === undefined ? "" : ` (${call.reason})`) : ` (${call.outcome}${call.reason === undefined ? "" : `: ${call.reason}`})`;
   return `${call.tool} ${call.args}${ending}`;
 }
 

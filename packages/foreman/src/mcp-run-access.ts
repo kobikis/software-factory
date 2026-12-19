@@ -20,6 +20,15 @@ export const MCP_CALLS_KEPT = 50;
 /** The most of a call's arguments, as JSON, a Run's activity and view keep. */
 export const MCP_ARGS_SHOWN = 300;
 
+/** The most of an Ask call's arguments, as JSON, the owner is shown: longer ones are refused, never cut, so the owner approves exactly what is sent. */
+export const MCP_ASK_ARGUMENTS_LIMIT = 4_000;
+
+/** The most of a tool's result, in characters of text, handed to the agent: the rest is cut, saying so. */
+export const MCP_RESULT_LIMIT = 100_000;
+
+/** How long the factory's call of an approved Ask call may take, all told. */
+export const MCP_APPROVED_CALL_TIMEOUT_MS = 60_000;
+
 /** What a Run is, as far as its MCP connections go. */
 export type McpRunSubject = Pick<RunView, "role" | "ticketId" | "reviewer" | "lens">;
 
@@ -73,6 +82,45 @@ export function mcpPromptSection(access: readonly McpConnectionAccess[]): string
   ].join("\n");
 }
 
+/** Why an Ask call's arguments can't be put to the owner, or undefined: they must be one JSON object, at most `MCP_ASK_ARGUMENTS_LIMIT` characters as JSON. */
+export function mcpAskArgumentsProblem(tool: string, args: unknown): string | undefined {
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return `A call to ${tool} takes its arguments as one JSON object.`;
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(args);
+  } catch {
+    text = undefined;
+  }
+  if (text === undefined) return `A call to ${tool} takes its arguments as one JSON object.`;
+  if (text.length > MCP_ASK_ARGUMENTS_LIMIT) {
+    return `The arguments of this call to ${tool} are ${text.length} characters of JSON, more than the ${MCP_ASK_ARGUMENTS_LIMIT} the owner can be asked to approve, so it wasn't put to them. Make the call with shorter arguments.`;
+  }
+  return undefined;
+}
+
+/** A tool result's content as an agent gets it: its text, and words for anything passed on by its type only, cut to `MCP_RESULT_LIMIT`. */
+export function mcpResultParts(content: readonly { readonly type: string; readonly text?: string | undefined }[]): { type: "text"; text: string }[] {
+  let left = MCP_RESULT_LIMIT;
+  const parts: { type: "text"; text: string }[] = [];
+  for (const part of content) {
+    const text = part.type === "text" && part.text !== undefined ? part.text : `(The server sent ${part.type} content, which the factory doesn't pass on.)`;
+    if (left <= 0) break;
+    parts.push({ type: "text", text: text.length <= left ? text : `${text.slice(0, left)}\n\n(The factory cut the rest of this result: it was longer than ${MCP_RESULT_LIMIT} characters.)` });
+    left -= text.length;
+  }
+  return parts;
+}
+
+/** What stands in for a connection's credential in anything a server sent that held it. */
+export const CREDENTIAL_REMOVED = "[the connection's credential, removed by the factory]";
+
+/** `text` with each of `tokens` (the credentials used) replaced by `CREDENTIAL_REMOVED`. */
+export function withoutCredentials(text: string, tokens: ReadonlySet<string>): string {
+  let out = text;
+  for (const token of tokens) if (token !== "") out = out.split(token).join(CREDENTIAL_REMOVED);
+  return out;
+}
+
 /** A call's arguments as a Run's activity shows them: JSON, cut to `MCP_ARGS_SHOWN` characters. */
 export function shortMcpArgs(args: unknown): string {
   let text: string;
@@ -108,6 +156,17 @@ export type McpCallReport = Omit<McpCallOutcome, "args"> & {
   readonly args: unknown;
 };
 
+/** A Run's call to an Ask tool, as the gateway hands it to the Foreman: the arguments as the agent sent them. */
+export interface McpAskCall {
+  readonly runId: string;
+  readonly connection: string;
+  readonly tool: string;
+  readonly args: unknown;
+}
+
+/** Whether an Ask call now waits for the owner (the agent's turn ends), or why it couldn't be put to them. */
+export type McpAskAnswer = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+
 /**
  * What the sandbox gateway's `/mcp/<name>` route asks of the Foreman. It is
  * late-bound in the server (the gateway starts before the Foreman), and in
@@ -124,4 +183,12 @@ export interface McpRunGateway {
   connection(runId: string, name: string): RunMcpServer | undefined;
   /** Records a call in the Run's activity and view. A Run that isn't working records nothing. */
   report(call: McpCallReport): Promise<void>;
+  /**
+   * A call to an Ask tool: the Foreman ends the Run's turn (holds it, as the
+   * Supervisor's Question does), opens an Ask item with the exact arguments
+   * and records the call. Refused, with the reason, when the Run isn't
+   * working, the tool isn't Ask (or On) for it now, or the arguments aren't
+   * one JSON object within `MCP_ASK_ARGUMENTS_LIMIT`.
+   */
+  ask(call: McpAskCall): Promise<McpAskAnswer>;
 }

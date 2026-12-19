@@ -37,6 +37,13 @@ export const CREDENTIALS_PROTOCOL = `Your environment holds only dev and test va
 </credentials>
 The owner approves or denies every request. If approved, your next turn has the values in its environment, for that one turn only; ask again if a later turn needs them. If denied, the Run ends. Never print, log, commit or write a credential to a file.`;
 
+/**
+ * Appended after REPLY_PROTOCOL for Runs with MCP connections (ADR-0023): a
+ * call to an Ask tool waits for the owner in the Inbox, and the factory ends
+ * the turn itself, whatever the agent says next.
+ */
+export const MCP_ASK_PROTOCOL = `An MCP call that waits for the owner's approval ends your turn: when a tool answers that your call waits for the owner, stop at once and say nothing more. The factory resumes this session with the call's result once the owner approves it, or with their note if they reject it.`;
+
 /** What the agent's last turn means for its Run. */
 export type Reply =
   | { readonly kind: "asked"; readonly questions: readonly AgentQuestion[]; readonly preamble?: string }

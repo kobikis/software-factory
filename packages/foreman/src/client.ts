@@ -10,6 +10,7 @@ export {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  mcpAskText,
   decisionLabels,
   offersConflictResolution,
   RESOLVE_CONFLICT_LABEL,
