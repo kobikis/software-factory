@@ -21,14 +21,15 @@ export const CONNECTION_SECRET_NAMES = [
 
 /**
  * What an MCP connection for Factory Runs (ADR-0023) keeps in the Keychain,
- * each under its own name, `factory-mcp-<connection>-<kind>`: a header token
- * now; OAuth's refresh token and client come with #279. The `factory-`
+ * each under its own name, `factory-mcp-<connection>-<kind>`: a header token,
+ * or OAuth's refresh token (`oauth-refresh`) and its client (`oauth-client`:
+ * one line of JSON, the client's id and secret and where it signs in). The `factory-`
  * prefix keeps them apart from the Assistant's old `mcp-<connection>-…`
  * entries, which qbot may still hold. Connection names are lowercase letters,
  * digits and single hyphens, and no kind ends another, so each secret name
  * belongs to one connection.
  */
-export const MCP_CONNECTION_SECRET_KINDS = ["header-token"] as const;
+export const MCP_CONNECTION_SECRET_KINDS = ["header-token", "oauth-refresh", "oauth-client"] as const;
 export type McpConnectionSecretKind = (typeof MCP_CONNECTION_SECRET_KINDS)[number];
 export type McpConnectionSecretName = `factory-mcp-${string}-${McpConnectionSecretKind}`;
 

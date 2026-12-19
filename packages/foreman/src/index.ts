@@ -319,7 +319,18 @@ export {
   mcpToolNameProblem,
   mcpUrlProblem,
 } from "./mcp-connections.ts";
-export type { McpConnectionAccess, McpConnectionStatus, McpConnectionView, McpConnectionsState, McpToolDriftKind, McpToolView } from "./mcp-connections.ts";
+export type {
+  McpConnectionAccess,
+  McpConnectionStatus,
+  McpConnectionView,
+  McpConnectionsState,
+  McpOAuthView,
+  McpSignInFinish,
+  McpSignInOutcome,
+  McpSignInStart,
+  McpToolDriftKind,
+  McpToolView,
+} from "./mcp-connections.ts";
 export type * from "./mcp-protocol.ts";
 export { callMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
 export { httpsMcpTransport } from "./adapters/mcp-transport.ts";

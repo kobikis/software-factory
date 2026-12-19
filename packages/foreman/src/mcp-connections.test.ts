@@ -171,7 +171,7 @@ describe("adding an MCP connection on Factory settings (ADR-0023)", () => {
   it("takes only the sign-in methods there are", async () => {
     const { foreman } = await factory();
 
-    expect(await foreman.execute({ ...ADD, signIn: "password" as "none" })).toEqual({ ok: false, error: "An MCP connection signs in with none or a header token." });
+    expect(await foreman.execute({ ...ADD, signIn: "password" as "none" })).toEqual({ ok: false, error: "An MCP connection signs in with none, a header token or OAuth." });
   });
 });
 

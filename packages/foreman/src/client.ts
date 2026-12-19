@@ -167,9 +167,11 @@ export {
   MCP_HEADER_NAME_LIMIT,
   MCP_SIGN_IN_LABELS,
   MCP_SIGN_IN_METHODS,
+  MCP_SIGN_IN_OUTCOME_MESSAGES,
   MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   MCP_TOOL_SWITCH_VALUES,
+  mcpOAuthText,
   mcpTokenHeaderText,
   mcpToolInputs,
 } from "./mcp-connection-words.ts";

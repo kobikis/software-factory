@@ -165,7 +165,7 @@ describe("replacing, moving and deleting a header token (ADR-0023)", () => {
 
     expect(await foreman.execute({ type: "RemoveMcpConnection", name: "notes", from: "ui" })).toEqual({
       ok: false,
-      error: "The factory couldn't delete the connection's token from the Keychain: The Keychain is locked.",
+      error: "The factory couldn't delete the connection's secrets from the Keychain: The Keychain is locked.",
     });
     expect(foreman.mcpConnections()).toHaveLength(1);
   });

@@ -3,7 +3,8 @@
  * (ADR-0023): DNS, and one HTTP request to an address the client already
  * checked, never resolving the name again and never following a redirect.
  * The Foreman checks a connection's URL with `resolve` when the owner saves
- * it, and lists the server's tools through `request`. In production it is
+ * it, lists the server's tools through `request`, and signs in to an OAuth
+ * connection's authorization server through it too (mcp-oauth.ts). In production it is
  * HTTPS on Node (adapters/mcp-transport.ts); tests and the end-to-end
  * server stand a fake MCP server behind it (fakes/fake-mcp.ts).
  */
@@ -15,7 +16,7 @@ export interface McpTransport {
 }
 
 export interface McpHttpRequest {
-  readonly method: "POST" | "DELETE";
+  readonly method: "GET" | "POST" | "DELETE";
   readonly url: string;
   readonly address: string;
   readonly headers: Readonly<Record<string, string>>;

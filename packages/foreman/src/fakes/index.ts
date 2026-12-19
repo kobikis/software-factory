@@ -2463,3 +2463,5 @@ export function createFakePorts(
 
 export { FAKE_MCP_ADDRESS, FAKE_MCP_PROTOCOL_VERSION, FAKE_MCP_TOOLS, FakeMcpServer, FakeMcpServers } from "./fake-mcp.ts";
 export type { FakeMcpAnswer, FakeMcpCall, FakeMcpCallResult, FakeMcpRequest, FakeMcpSeen } from "./fake-mcp.ts";
+export { FakeOAuthServer } from "./fake-oauth-server.ts";
+export type { FakeOAuthAuthorization, FakeOAuthClientAuth, FakeOAuthTokenRequest } from "./fake-oauth-server.ts";
