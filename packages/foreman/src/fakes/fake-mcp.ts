@@ -17,8 +17,16 @@
  * request without it, as a server that keeps sessions does. It keeps each
  * request's method, JSON-RPC method and whether it carried the header it
  * requires, so a test can see what reached it, never a header's value.
+ *
+ * With `useOAuth`, it is an OAuth-protected server, as MCP's authorization
+ * spec has one: its fake authorization server (fake-oauth-server.ts)
+ * answers the OAuth paths (the metadata, registration, consent page and
+ * token endpoint, by the request's `url`), and every MCP request needs an
+ * access token it handed out, else 401 naming the protected-resource
+ * metadata.
  */
 import type { McpToolDefinition } from "../mcp-protocol.ts";
+import { FakeOAuthServer } from "./fake-oauth-server.ts";
 import type { McpHttpRequest, McpHttpResponse, McpTransport } from "../ports/mcp-transport.ts";
 
 /** The tools the fake serves unless a test gives others: two everyday ones, and one whose name is too long for the model once it is combined. */
@@ -48,6 +56,8 @@ export const FAKE_MCP_ADDRESS = "93.184.215.14";
 
 export interface FakeMcpRequest {
   readonly method: string;
+  /** The URL as the client meant it (`https://<host><path>?<query>`): an OAuth server's paths are told apart by it. */
+  readonly url?: string;
   /** Header names in lowercase. */
   readonly headers: Readonly<Record<string, string | undefined>>;
   readonly body: string;
@@ -94,7 +104,9 @@ export class FakeMcpServer {
   requireHeader: { readonly name: string; readonly value: string } | undefined;
   /** List at most this many tools a page, with a cursor for the rest. */
   pageSize: number | undefined;
-  /** Every request, in order. */
+  /** Its authorization server, when it takes OAuth access tokens only. */
+  oauth: FakeOAuthServer | undefined;
+  /** Every MCP request, in order (not its authorization server's). */
   readonly seen: FakeMcpSeen[] = [];
   /** Every `tools/call`, in order. */
   readonly calls: FakeMcpCall[] = [];
@@ -118,12 +130,20 @@ export class FakeMcpServer {
     this.tools = this.tools.filter((tool) => tool.name !== name);
   }
 
+  /** Makes it an OAuth-protected server with its own fake authorization server, which it returns. */
+  useOAuth(server = new FakeOAuthServer()): FakeOAuthServer {
+    this.oauth = server;
+    return server;
+  }
+
   /** How many times its tools were listed. */
   get listings(): number {
     return this.seen.filter((seen) => seen.rpc === "tools/list").length;
   }
 
   handle(request: FakeMcpRequest): Promise<FakeMcpAnswer> {
+    const oauthAnswer = this.oauth !== undefined && request.url !== undefined ? this.oauth.handle({ ...request, url: request.url }) : undefined;
+    if (oauthAnswer !== undefined) return Promise.resolve(oauthAnswer);
     let message: { id?: unknown; method?: unknown; params?: unknown } | undefined;
     try {
       message = JSON.parse(request.body) as typeof message;
@@ -140,6 +160,11 @@ export class FakeMcpServer {
     if (this.redirect !== undefined) return Promise.resolve({ status: 307, headers: { location: this.redirect }, body: "" });
     if (this.refuse) return Promise.resolve(plain(401, { error: "unauthorized" }));
     if (this.requireHeader !== undefined && header(this.requireHeader.name) !== this.requireHeader.value) return Promise.resolve(plain(401, { error: "unauthorized" }));
+    if (this.oauth !== undefined && !this.oauth.accepts(header("authorization"))) {
+      const where = request.url === undefined ? undefined : new URL(request.url);
+      const metadata = where === undefined ? "" : `${where.origin}/.well-known/oauth-protected-resource${where.pathname.replace(/\/$/, "")}`;
+      return Promise.resolve({ ...plain(401, { error: "invalid_token" }), headers: { "content-type": "application/json", "www-authenticate": `Bearer resource_metadata="${metadata}"` } });
+    }
     if (request.method === "DELETE") {
       this.#sessions.delete(header("mcp-session-id") ?? "");
       return Promise.resolve({ status: 204, headers: {}, body: "" });
@@ -204,6 +229,8 @@ async function* once(text: string): AsyncIterable<string> {
 export class FakeMcpServers implements McpTransport {
   /** What each host name resolves to. */
   readonly names: Record<string, readonly string[]> = {};
+  /** Every request, as `METHOD url` with the address it was sent to: never a header or a body. */
+  readonly requests: { readonly request: string; readonly address: string }[] = [];
   readonly servers = new Map<string, FakeMcpServer>();
   readonly #resolveAll: boolean;
 
@@ -228,7 +255,8 @@ export class FakeMcpServers implements McpTransport {
   async request(request: McpHttpRequest): Promise<McpHttpResponse> {
     const headers: Record<string, string | undefined> = {};
     for (const [name, value] of Object.entries(request.headers)) headers[name.toLowerCase()] = value;
-    const answer = await this.server(new URL(request.url).hostname).handle({ method: request.method, headers, body: request.body ?? "" });
+    this.requests.push({ request: `${request.method} ${request.url}`, address: request.address });
+    const answer = await this.server(new URL(request.url).hostname).handle({ method: request.method, url: request.url, headers, body: request.body ?? "" });
     return { status: answer.status, headers: answer.headers, body: once(answer.body) };
   }
 }

@@ -1,4 +1,13 @@
-import { callPinnedMcpTool, listMcpTools, sameMcpDefinition, type McpCallReport, type McpRunGateway, type McpTransport, type RunMcpServer } from "@software-factory/foreman";
+import {
+  callPinnedMcpTool,
+  listMcpTools,
+  sameMcpDefinition,
+  type McpCallReport,
+  type McpRunGateway,
+  type McpServerAccess,
+  type McpTransport,
+  type RunMcpServer,
+} from "@software-factory/foreman";
 
 /**
  * The sandbox gateway's `/mcp/<name>` route (ADR-0023), as far as MCP goes:
@@ -7,8 +16,9 @@ import { callPinnedMcpTool, listMcpTools, sameMcpDefinition, type McpCallReport,
  * the only MCP client of the owner's server: it answers `initialize` and
  * `ping` itself, lists the Run's usable tools (those the server still lists
  * as pinned), and makes an On tool's call with the factory's MCP client,
- * which adds the credential and reaches only HTTPS on public addresses, with
- * no redirects. It asks the Foreman (`McpRunGateway`) on every message, so
+ * which adds the credential (an OAuth access token refreshed when need be,
+ * through the connections module's `useServer`) and reaches only HTTPS on
+ * public addresses, with no redirects. It asks the Foreman (`McpRunGateway`) on every message, so
  * a change applies from the next one, and reports every call.
  *
  * Nothing it answers holds the connection's credential: an answer that
@@ -79,9 +89,9 @@ export async function answerMcpMessage(mcp: GatewayMcp, runId: string, name: str
     case "ping":
       return rpcResult(id, {});
     case "tools/list":
-      return scrubbed(await list(mcp, id, connection), connection);
+      return list(mcp, id, connection);
     case "tools/call":
-      return scrubbed(await call(mcp, runs, runId, name, id, connection, given), connection);
+      return call(mcp, runs, runId, name, id, connection, given);
     default:
       return rpcError(200, id, -32601, `The factory's gateway offers tools only, not ${method.slice(0, 40)}.`);
   }
@@ -89,13 +99,14 @@ export async function answerMcpMessage(mcp: GatewayMcp, runId: string, name: str
 
 /** The Run's usable tools that the server still lists exactly as the owner reviewed them. */
 async function list(mcp: GatewayMcp, id: unknown, connection: RunMcpServer): Promise<McpRouteAnswer> {
-  const host = new URL(connection.server.url).hostname;
-  const listed = await listMcpTools(connection.server, mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS);
-  if (!listed.ok) return { ...rpcError(200, id, -32002, listed.reason), reached: host };
+  const host = new URL(connection.url).hostname;
+  const tokens = new Set<string>();
+  const listed = await connection.useServer((server) => listMcpTools(signedIn(server, tokens), mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS));
+  if (!listed.ok) return scrubbed({ ...rpcError(200, id, -32002, listed.reason), reached: host }, tokens);
   const tools = connection.tools
     .filter((tool) => listed.tools.some((now) => sameMcpDefinition(now, tool)))
     .map((tool) => ({ name: tool.name, ...(tool.description !== undefined && { description: tool.description }), inputSchema: tool.inputSchema }));
-  return rpcResult(id, { tools }, host);
+  return scrubbed(rpcResult(id, { tools }, host), tokens);
 }
 
 async function call(
@@ -121,16 +132,19 @@ async function call(
     return refuse(`${toolName} asks the owner before each call, and approving calls isn't in the factory yet, so this call wasn't made. Carry on without it.`);
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) return refuse(`A call to ${toolName} takes its arguments as one JSON object.`);
-  const host = new URL(connection.server.url).hostname;
-  const result = await callPinnedMcpTool(connection.server, tool, args as Record<string, unknown>, mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS);
+  const host = new URL(connection.url).hostname;
+  const tokens = new Set<string>();
+  const result = await connection.useServer((server) =>
+    callPinnedMcpTool(signedIn(server, tokens), tool, args as Record<string, unknown>, mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS),
+  );
   if (!result.ok) {
     if ("drifted" in result) return refuse(`${toolName} changed on the MCP server since the owner reviewed it, so no Run may call it until they review it again.`, host);
-    const text = `The MCP connection ${name} couldn't make the call: ${result.reason}`;
-    await report("failed", result.reason);
-    return toolError(id, text, host);
+    const reason = scrubbedText(result.reason, tokens);
+    await report("failed", reason);
+    return scrubbed(toolError(id, `The MCP connection ${name} couldn't make the call: ${reason}`, host), tokens);
   }
   await report("called");
-  return rpcResult(id, { content: resultContent(result.content), isError: result.isError }, host);
+  return scrubbed(rpcResult(id, { content: resultContent(result.content), isError: result.isError }, host), tokens);
 }
 
 /** A result's content as the agent gets it: its text, and words for anything the client passed on by its type only, cut to the limit. */
@@ -146,13 +160,30 @@ function resultContent(content: readonly { readonly type: string; readonly text?
   return parts;
 }
 
+/** The server as `useServer` handed it, noting its credential (each one tried: a refreshed access token too) for `scrubbed`. */
+function signedIn(server: McpServerAccess, tokens: Set<string>): McpServerAccess {
+  const token = server.credential?.token;
+  if (token !== undefined && token !== "") tokens.add(token);
+  return server;
+}
+
+function scrubbedText(text: string, tokens: ReadonlySet<string>): string {
+  let out = text;
+  for (const token of tokens) out = out.split(token).join(CREDENTIAL_REMOVED);
+  return out;
+}
+
 /** The answer with the connection's credential taken out of anything that holds it. */
-function scrubbed(answer: McpRouteAnswer, connection: RunMcpServer): McpRouteAnswer {
-  const token = connection.server.credential?.token;
-  if (token === undefined || token === "" || answer.body === undefined) return answer;
-  // As the token stands inside the JSON text of the answer.
-  const escaped = JSON.stringify(token).slice(1, -1);
-  const text = JSON.stringify(answer.body);
-  if (!text.includes(escaped)) return answer;
-  return { ...answer, body: JSON.parse(text.split(escaped).join(CREDENTIAL_REMOVED)) as unknown };
+function scrubbed(answer: McpRouteAnswer, tokens: ReadonlySet<string>): McpRouteAnswer {
+  if (tokens.size === 0 || answer.body === undefined) return answer;
+  let text = JSON.stringify(answer.body);
+  let changed = false;
+  for (const token of tokens) {
+    // As the token stands inside the JSON text of the answer.
+    const escaped = JSON.stringify(token).slice(1, -1);
+    if (!text.includes(escaped)) continue;
+    text = text.split(escaped).join(JSON.stringify(CREDENTIAL_REMOVED).slice(1, -1));
+    changed = true;
+  }
+  return changed ? { ...answer, body: JSON.parse(text) as unknown } : answer;
 }

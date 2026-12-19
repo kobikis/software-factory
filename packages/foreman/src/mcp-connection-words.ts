@@ -17,13 +17,29 @@ export const MCP_CONNECTION_STATUS_LABELS: Readonly<Record<McpConnectionStatus, 
   "needs-attention": "Needs attention",
 };
 
-/** The ways a connection signs in, in the order the Add form offers them. OAuth comes with #279. */
-export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token"];
+/** The ways a connection signs in, in the order the Add form offers them. */
+export const MCP_SIGN_IN_METHODS: readonly McpSignIn[] = ["none", "header-token", "oauth"];
 
 /** Each sign-in method, as the Add form offers it. */
 export const MCP_SIGN_IN_LABELS: Readonly<Record<McpSignIn, string>> = {
   none: "None",
   "header-token": "Header token",
+  oauth: "OAuth",
+};
+
+/** What a card says of an OAuth connection's sign-in, never a token: where it signed in, or that it hasn't. */
+export function mcpOAuthText(oauth: { readonly signedIn: boolean; readonly issuer?: string }): string {
+  if (!oauth.signedIn) return "Signs in with OAuth: press Connect to sign in at the server's consent page.";
+  const at = oauth.issuer === undefined ? "" : ` at ${oauth.issuer.replace(/^https:\/\//, "").replace(/\/$/, "")}`;
+  return `Signs in with OAuth${at}. The refresh token is kept in the Keychain; the factory refreshes access tokens itself.`;
+}
+
+/** What the factory says when the owner comes back from an OAuth consent page, by the callback's outcome. */
+export const MCP_SIGN_IN_OUTCOME_MESSAGES: Readonly<Record<"connected" | "denied" | "expired" | "failed", string>> = {
+  connected: "Signed in. The factory now lists the server's tools.",
+  denied: "You didn't allow the factory to sign in.",
+  expired: "That sign-in had expired or was already used. Press Connect to try again.",
+  failed: "The sign-in didn't work. The card says why.",
 };
 
 /** A tool's switch positions, in the order its row shows them. */

@@ -6,9 +6,12 @@ import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy 
  * "Owner login"). Agents reach this server from their sandboxes for the
  * Brain's MCP server, so nothing else may answer them: `/api/mcp` checks its
  * own bearer token instead, and only the login page and routes are open
- * (with the test-only fake Google's consent page when it is on).
+ * (with the test-only fake Google's consent page when it is on). An MCP
+ * connection's OAuth callback is open too: the authorization server's
+ * redirect back is cross-site, so it carries no SameSite=Strict session, and
+ * the callback checks its own attempt.
  */
-const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback"]);
+const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback", "/api/connections/mcp/callback"]);
 
 export function proxy(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;

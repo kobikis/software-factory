@@ -7,8 +7,11 @@
  * parts.
  */
 
-/** How a connection signs in to its server. OAuth comes with #279. */
-export type McpSignIn = "none" | "header-token";
+/** How a connection signs in to its server. */
+export type McpSignIn = "none" | "header-token" | "oauth";
+
+/** How an OAuth client proves itself at the token endpoint: a public client (none), or its secret in a Basic header or the form. */
+export type McpOAuthClientAuth = "none" | "client_secret_basic" | "client_secret_post";
 
 /** A tool's three-way switch: Off reaches nothing, Ask waits for the owner's approval of each call, On runs it. */
 export type McpToolSwitch = "off" | "ask" | "on";
@@ -21,13 +24,20 @@ export interface McpToolDefinition {
   readonly inputSchema: { readonly [key: string]: unknown };
 }
 
-/** How the MCP client signs in to a server: it adds this to every request, and never says it anywhere else. */
-export interface McpCredential {
-  readonly kind: "header-token";
-  /** The header the token goes in, as the owner named it; none for `Authorization: Bearer …`. */
-  readonly header?: string;
-  readonly token: string;
-}
+/**
+ * How the MCP client signs in to a server: it adds this to every request,
+ * and never says it anywhere else. A header token as the owner pasted it,
+ * or an OAuth connection's access token (sent as `Authorization: Bearer …`),
+ * which the MCP connections module refreshes; never the refresh token.
+ */
+export type McpCredential =
+  | {
+      readonly kind: "header-token";
+      /** The header the token goes in, as the owner named it; none for `Authorization: Bearer …`. */
+      readonly header?: string;
+      readonly token: string;
+    }
+  | { readonly kind: "oauth"; readonly token: string };
 
 /** One server as the MCP client reaches it: its URL and the credential, if any. Never in a view, an event or a log. */
 export interface McpServerAccess {
@@ -40,11 +50,12 @@ export interface McpServerAccess {
  * Why the MCP client didn't list (or call) a server's tools:
  * - `refused-host`: the URL isn't HTTPS, or its name or an address it resolves to isn't on the public internet;
  * - `server-refused`: the server answered 401 or 403;
+ * - `sign-in-expired`: an OAuth connection's authorization server refused its refresh token: the owner connects again;
  * - `unreachable`: the name didn't resolve, or the server couldn't be reached;
  * - `timeout`: the server took too long;
  * - `server-error`: the server answered, but not as an MCP server would (an error, a redirect, too much, not JSON-RPC).
  */
-export type McpRefusal = "refused-host" | "server-refused" | "unreachable" | "timeout" | "server-error";
+export type McpRefusal = "refused-host" | "server-refused" | "sign-in-expired" | "unreachable" | "timeout" | "server-error";
 
 /** What came of listing a server's tools: their definitions, in the server's order, or why not, in words for the owner. */
 export type McpToolsResult =
@@ -66,7 +77,8 @@ export type McpCallResult = ({ readonly ok: true } & McpCallAnswer) | { readonly
 /** The headers a credential adds to every request to its server. */
 export function mcpCredentialHeaders(credential: McpCredential | undefined): Record<string, string> {
   if (credential === undefined) return {};
-  return credential.header === undefined ? { authorization: `Bearer ${credential.token}` } : { [credential.header.toLowerCase()]: credential.token };
+  if (credential.kind === "oauth" || credential.header === undefined) return { authorization: `Bearer ${credential.token}` };
+  return { [credential.header.toLowerCase()]: credential.token };
 }
 
 /** The longest tool name the factory takes from a server, as MCP allows it. */

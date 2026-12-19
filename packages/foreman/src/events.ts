@@ -139,10 +139,10 @@ export interface ConnectionChanged {
 
 /**
  * What changed an MCP connection (ADR-0023): the owner added or edited it,
- * switched or reviewed a tool, ticked its agent roles or Target Repos, or
- * the factory listed its tools.
+ * switched or reviewed a tool, ticked its agent roles or Target Repos, signed
+ * in with OAuth (or a Connect failed), or the factory listed its tools.
  */
-export type McpConnectionChange = "added" | "edited" | "checked" | "tool-switched" | "tool-reviewed" | "roles-ticked" | "repos-ticked";
+export type McpConnectionChange = "added" | "edited" | "checked" | "tool-switched" | "tool-reviewed" | "roles-ticked" | "repos-ticked" | "signed-in" | "sign-in-failed";
 
 /** How a listing differs from the pins, by tool name: changed since reviewed, not reviewed yet, and reviewed but no longer listed. */
 export interface McpToolDrift {

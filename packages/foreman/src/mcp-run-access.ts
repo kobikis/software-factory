@@ -8,7 +8,7 @@
  */
 import type { McpConnectionAccess } from "./mcp-connections.ts";
 import { isMcpAgentRole, type McpAgentRole } from "./mcp-agent-roles.ts";
-import type { McpServerAccess } from "./mcp-protocol.ts";
+import type { McpRefusal, McpServerAccess } from "./mcp-protocol.ts";
 import type { OrderView, RunMcpConnection, RunView } from "./orders.ts";
 import { ticketRepo } from "./orders.ts";
 import { ONBOARDING_ROLE, PM_ROLE } from "./phase-roles.ts";
@@ -84,11 +84,22 @@ export function shortMcpArgs(args: unknown): string {
   return text.length <= MCP_ARGS_SHOWN ? text : `${text.slice(0, MCP_ARGS_SHOWN - 1)}…`;
 }
 
-/** One connection as a Run's turn may reach it now: its tools for the Run (never Off) and, for the gateway's client only, its server. */
+/** Why the client didn't reach a server, in words for the owner: as `McpToolsResult`'s and `McpCallResult`'s refusals. */
+export type McpServerRefused = { readonly ok: false; readonly refusal: McpRefusal; readonly reason: string };
+
+/** One connection as a Run's turn may reach it now: its tools for the Run (never Off), and its server for the gateway's client only. */
 export interface RunMcpServer {
   readonly tools: McpConnectionAccess["tools"];
-  /** The URL and credential: for the gateway's MCP client only, never a response, the sandbox or a log line. */
-  readonly server: McpServerAccess;
+  /** The server's URL, never with a credential. */
+  readonly url: string;
+  /**
+   * Runs `run` (a listing, a call) against the server, signed in: the URL
+   * and credential go to the gateway's MCP client only, never a response,
+   * the sandbox or a log line. An OAuth access token is refreshed when need
+   * be; a refused credential or an expired sign-in goes on the card at once.
+   * Called outside the Foreman's queue (it enters it itself).
+   */
+  useServer<T extends { readonly ok: boolean }>(run: (server: McpServerAccess) => Promise<T | McpServerRefused>): Promise<T | McpServerRefused>;
 }
 
 /** One call the gateway made or refused for a Run, as it reports it. `args` as the agent sent them: the Foreman shortens them. */
@@ -105,7 +116,7 @@ export type McpCallReport = Omit<McpCallOutcome, "args"> & {
 export interface McpRunGateway {
   /**
    * What the working Run may reach of the connection now: its tools for the
-   * Run (the grilling PM's all Ask), and the server. Undefined when the Run
+   * Run (the grilling PM's all Ask), and its server through `useServer`. Undefined when the Run
    * isn't working, its runner reaches no connection, or the connection no
    * longer reaches it. Asked on every request, so a change applies from the
    * Run's next call.

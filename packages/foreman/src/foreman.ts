@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
-import { createMcpConnections, isMcpConnectionCommand, type McpConnectionAccess, type McpConnectionView } from "./mcp-connections.ts";
+import { createMcpConnections, isMcpConnectionCommand, type McpConnectionAccess, type McpConnectionView, type McpSignInFinish, type McpSignInStart } from "./mcp-connections.ts";
 import {
   everyCallAsks,
   MCP_CALLS_KEPT,
@@ -391,6 +391,20 @@ export interface Foreman {
    * credential. Checkpointed; changed only by the UI's MCP connection commands.
    */
   mcpConnections(): readonly McpConnectionView[];
+  /**
+   * Starts an OAuth MCP connection's Connect (ADR-0023): reads where to sign
+   * in, registers the factory as a client where the server offers that, and
+   * keeps an attempt (state, PKCE verifier) in memory. Not a command: only
+   * the web's start route calls it, and sends the owner's browser to `url`
+   * with the attempt's id in a cookie.
+   */
+  startMcpSignIn(input: { readonly name: string; readonly redirectUri: string }): Promise<McpSignInStart>;
+  /**
+   * The OAuth callback (ADR-0023): checks its own attempt (unknown, reused or
+   * expired ones are refused), trades the code for a refresh token kept only
+   * in the Keychain, and lists the tools. Only the web's callback route calls it.
+   */
+  finishMcpSignIn(input: { readonly attemptId: string | undefined; readonly query: URLSearchParams }): Promise<McpSignInFinish>;
   /**
    * Records a connection's state as the server's connectors found it, and
    * tells the Surfaces why (ConnectionChanged). Only the server calls it:
@@ -828,8 +842,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const working = workingRun(runId);
       if (working === undefined) return undefined;
       const access = mcpAccessOf(working.order, working.run, pmSteps.get(runId)).find((connection) => connection.name === name);
-      const server = access === undefined ? undefined : mcpConnections.server(name);
-      return access === undefined || server === undefined ? undefined : { tools: access.tools, server };
+      const url = access === undefined ? undefined : mcpConnections.server(name)?.url;
+      if (access === undefined || url === undefined) return undefined;
+      return { tools: access.tools, url, useServer: (run) => mcpConnections.useServer(name, run) };
     },
     report(call) {
       return serially(() => mcpCallReported(call));
@@ -3181,6 +3196,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     mcpConnections() {
       return mcpConnections.all();
+    },
+    startMcpSignIn(input) {
+      return recovered.then(() => mcpConnections.startSignIn(input));
+    },
+    finishMcpSignIn(input) {
+      return recovered.then(() => mcpConnections.finishSignIn(input));
     },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));

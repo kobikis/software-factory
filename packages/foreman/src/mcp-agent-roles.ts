@@ -7,6 +7,8 @@
  * browser too: mcp-agent-roles.test.ts holds it to TICKET_ROLES and LENSES.
  */
 
+import type { McpToolSwitch } from "./mcp-protocol.ts";
+
 /** The Implementers' agent roles, one per Ticket Role. */
 export const MCP_IMPLEMENTER_ROLES = ["backend", "frontend", "data", "devops"] as const;
 /** The Role Reviewers' agent roles. */
@@ -47,3 +49,35 @@ export const MCP_VERIFIER_ROW = {
   label: "Verifier",
   reason: "Never: the Verifier holds the Holdout Scenarios, so no MCP connection reaches it.",
 } as const;
+
+/** What the Access table needs of a tool: how it stands against the owner's review, and its switch per agent role (a card's `McpToolView`). */
+export interface McpToolStanding {
+  readonly reviewed: boolean;
+  readonly unusable?: string;
+  readonly drift?: "changed" | "new" | "gone";
+  readonly switches: Readonly<Record<McpAgentRole, McpToolSwitch>>;
+}
+
+/**
+ * A tool's switch for an agent role as a Run would get it: its switch only
+ * while it is usable (reviewed, its pin holding, its name fitting the
+ * model). A Changed or New tool, or one whose name doesn't fit, is Off.
+ */
+export function mcpUsableSwitch(tool: McpToolStanding, role: McpAgentRole): McpToolSwitch {
+  return tool.reviewed && tool.unusable === undefined ? tool.switches[role] : "off";
+}
+
+/** One cell of the Access table: the role isn't ticked, or how many of the connection's tools are Off, Ask and On for it. */
+export type McpAccessCell = { readonly ticked: false } | { readonly ticked: true; readonly off: number; readonly ask: number; readonly on: number };
+
+/**
+ * The Access table's cell for a connection and an agent role: whether the
+ * role is ticked and, if it is, its tools counted by their usable switch.
+ * A tool the server no longer lists (Gone) isn't counted.
+ */
+export function mcpAccessCell(connection: { readonly roles: readonly McpAgentRole[]; readonly tools: readonly McpToolStanding[] }, role: McpAgentRole): McpAccessCell {
+  if (!connection.roles.includes(role)) return { ticked: false };
+  const counts = { off: 0, ask: 0, on: 0 };
+  for (const tool of connection.tools) if (tool.drift !== "gone") counts[mcpUsableSwitch(tool, role)] += 1;
+  return { ticked: true, ...counts };
+}

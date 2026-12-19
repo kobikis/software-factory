@@ -168,15 +168,18 @@ export {
   MCP_HEADER_NAME_LIMIT,
   MCP_SIGN_IN_LABELS,
   MCP_SIGN_IN_METHODS,
+  MCP_SIGN_IN_OUTCOME_MESSAGES,
   MCP_TOOL_DRIFT_LABELS,
   MCP_TOOL_SWITCH_LABELS,
   MCP_TOOL_SWITCH_VALUES,
+  mcpOAuthText,
   mcpTokenHeaderText,
   mcpToolInputs,
 } from "./mcp-connection-words.ts";
 export type { McpToolInput } from "./mcp-connection-words.ts";
 export {
   isMcpAgentRole,
+  mcpAccessCell,
   MCP_AGENT_ROLE_GROUPS,
   MCP_AGENT_ROLES,
   MCP_IMPLEMENTER_ROLES,
@@ -185,5 +188,7 @@ export {
   MCP_REVIEWER_ROLES,
   MCP_VERIFIER_ROW,
   mcpAgentRoleLabel,
+  mcpUsableSwitch,
 } from "./mcp-agent-roles.ts";
+export type { McpAccessCell, McpToolStanding } from "./mcp-agent-roles.ts";
 export { MCP_CONNECTION_NAME_LIMIT } from "./mcp-connection-name.ts";

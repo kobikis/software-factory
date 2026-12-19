@@ -50,7 +50,12 @@ function fakeForeman() {
   return { runs, give, reports };
 }
 
-const notes = (tools: RunMcpServer["tools"], url = `https://${HOST}/mcp`): RunMcpServer => ({ tools, server: { url, credential: { kind: "header-token", token: MCP_TOKEN } } });
+/** The connection as the Foreman hands it: `useServer` signs in with the header token. */
+const notes = (tools: RunMcpServer["tools"], url = `https://${HOST}/mcp`): RunMcpServer => ({
+  tools,
+  url,
+  useServer: (run) => run({ url, credential: { kind: "header-token", token: MCP_TOKEN } }),
+});
 
 async function mcpGateway(setUp: (servers: FakeMcpServers) => void = () => {}, options: Partial<SandboxGatewayOptions> = {}) {
   const servers = new FakeMcpServers();
@@ -259,6 +264,33 @@ describe("the gateway's /mcp/<name> route", () => {
     expect(text(answers[2]!)).toBe("Your token is [the connection's credential, removed by the factory].");
     expect(JSON.stringify(logs)).not.toContain(MCP_TOKEN);
     expect(JSON.stringify(logs)).not.toMatch(/search_notes|query|\/mcp/);
+  });
+
+  it("reaches the server through the connection's useServer, so an OAuth sign-in's refreshed token is used, and neither token reaches the sandbox", async () => {
+    const stale = ["oauth-access-", "PLANTED-STALE"].join("");
+    const fresh = ["oauth-access-", "PLANTED-FRESH"].join("");
+    const { port, server, foreman } = await mcpGateway();
+    server.requireHeader = { name: "authorization", value: `Bearer ${fresh}` };
+    server.results.set("search_notes", { content: [{ type: "text", text: `Seen ${stale} and ${fresh}.` }] });
+    const url = `https://${HOST}/mcp`;
+    let uses = 0;
+    // As the connections module does for OAuth: the held token, refused, then once more with a refreshed one.
+    foreman.give(RUN, "notes", {
+      tools: [{ ...SEARCH, switch: "on" }],
+      url,
+      useServer: async (run) => {
+        uses += 1;
+        const first = await run({ url, credential: { kind: "oauth", token: stale } });
+        return first.ok ? first : run({ url, credential: { kind: "oauth", token: fresh } });
+      },
+    });
+
+    const reply = await call(port, "search_notes", { query: "x" });
+
+    expect(uses).toBe(1);
+    expect(text(reply)).toBe("Seen [the connection's credential, removed by the factory] and [the connection's credential, removed by the factory].");
+    expect(reply.body).not.toContain(stale);
+    expect(reply.body).not.toContain(fresh);
   });
 
   it("answers what isn't MCP over POST as an error, and offers no stream to GET", async () => {

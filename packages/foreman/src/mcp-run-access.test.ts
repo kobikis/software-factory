@@ -258,10 +258,10 @@ describe("what the sandbox gateway asks on every request", () => {
     await connect(foreman, ports, "notes", { roles: ["backend"], repos: [API], on: ["search_notes"] });
     const { ticketRun } = await building(context, ONE_TICKET);
 
-    expect(foreman.mcpGateway.connection(ticketRun("Export endpoint"), "notes")).toEqual({
-      tools: [{ ...SEARCH, switch: "on" }],
-      server: { url: `https://${hostOf("notes")}/mcp` },
-    });
+    const connection = foreman.mcpGateway.connection(ticketRun("Export endpoint"), "notes")!;
+    expect(connection.tools).toEqual([{ ...SEARCH, switch: "on" }]);
+    expect(connection.url).toBe(`https://${hostOf("notes")}/mcp`);
+    expect(await connection.useServer(async (server) => ({ ok: true, server }))).toEqual({ ok: true, server: { url: `https://${hostOf("notes")}/mcp` } });
     expect(foreman.mcpGateway.connection(ticketRun("Export endpoint"), "nothing-such")).toBeUndefined();
     expect(foreman.mcpGateway.connection("no-such-run", "notes")).toBeUndefined();
   });
