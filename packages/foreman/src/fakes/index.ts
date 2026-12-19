@@ -1231,10 +1231,13 @@ export class ScriptedAgentRunner implements AgentRunner {
   readonly turnSecrets: { readonly runId: string; readonly secrets: Readonly<Record<string, string>> }[] = [];
   readonly #runs = new Map<string, { state: FakeRunState; onEvent: (event: RunEvent) => Promise<void> }>();
   readonly #prefix: string;
+  /** Whether its Runs reach MCP connections, as the real runner's do. Off unless a test (or the end-to-end server's fake MCP) says so. */
+  readonly reachesMcpConnections: boolean;
 
   /** Runs are named `<runIdPrefix>-1`, `-2`, …; a runner after a restart needs a prefix of its own. */
-  constructor(options: { readonly runIdPrefix?: string } = {}) {
+  constructor(options: { readonly runIdPrefix?: string; readonly reachesMcpConnections?: boolean } = {}) {
     this.#prefix = options.runIdPrefix ?? "run";
+    this.reachesMcpConnections = options.reachesMcpConnections === true;
   }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
@@ -1775,6 +1778,15 @@ export interface CannedAgentRunnerOptions {
    * Runs after them work as usual. None by default.
    */
   readonly refusals?: readonly ClaudeAccountRefusalKind[];
+  /**
+   * Test-only (the end-to-end server's FACTORY_FAKE_MCP=1): the sandbox
+   * gateway's MCP route as the canned agents reach it, by Run and
+   * connection, answering one JSON-RPC message. With it, canned Runs get
+   * their MCP connections like real ones, and each canned Implementer lists
+   * its connections' tools and calls the first one. Without it (always,
+   * outside the end-to-end tests), canned Runs get no connection.
+   */
+  readonly mcp?: (runId: string, connection: string, message: Readonly<Record<string, unknown>>) => Promise<unknown>;
 }
 
 /** What a canned agent reports when Claude's account refuses it, by kind, as Claude Code words it. */
@@ -1823,6 +1835,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #ticketRunsAsking = new Map<string, () => Promise<void>>();
   /** The refusals still to come, one per Run started. */
   readonly #refusals: ClaudeAccountRefusalKind[];
+  readonly #mcp: CannedAgentRunnerOptions["mcp"];
 
   constructor({
     rounds = CANNED_GRILLING,
@@ -1835,9 +1848,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     evidenceStore,
     runIdPrefix,
     refusals = [],
+    mcp,
   }: CannedAgentRunnerOptions = {}) {
-    super(runIdPrefix === undefined ? {} : { runIdPrefix });
+    super({ ...(runIdPrefix !== undefined && { runIdPrefix }), reachesMcpConnections: mcp !== undefined });
     this.#refusals = [...refusals];
+    this.#mcp = mcp;
     this.#evidenceStore = evidenceStore;
     this.#rounds = rounds;
     this.#ticketRunMs = ticketRunMs;
@@ -1878,6 +1893,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       };
       // In Markdown, as a real agent writes: the Runs tab renders it.
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket **#${ticketId}**.` }));
+      for (const connection of request.mcpConnections ?? []) this.#later(runId, () => this.#lookUp(runId, connection, ticketId));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
       if (title === undefined) {
         this.#later(runId, finish, this.#ticketRunMs);
@@ -1998,6 +2014,16 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       if (this.state(runId) === "Running") await speak();
     });
   }
+  /** A canned Implementer looks something up on one of its MCP connections, as Claude Code would through the gateway: lists the tools, calls the first. */
+  async #lookUp(runId: string, connection: string, ticketId: string): Promise<void> {
+    const send = this.#mcp;
+    if (send === undefined) return;
+    const listed = (await send(runId, connection, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })) as { result?: { tools?: { name?: unknown }[] } } | undefined;
+    const first = listed?.result?.tools?.[0]?.name;
+    if (typeof first !== "string") return;
+    await send(runId, connection, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: first, arguments: { query: `canned lookup for Ticket #${ticketId}` } } });
+  }
+
   #later(runId: string, speak: () => Promise<void>, ms = 0): void {
     setTimeout(() => {
       if (this.state(runId) !== "Running") return;

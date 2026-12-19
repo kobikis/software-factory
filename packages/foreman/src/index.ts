@@ -321,7 +321,10 @@ export {
 } from "./mcp-connections.ts";
 export type { McpConnectionAccess, McpConnectionStatus, McpConnectionView, McpConnectionsState, McpToolDriftKind, McpToolView } from "./mcp-connections.ts";
 export type * from "./mcp-protocol.ts";
-export { callMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
+export { sameMcpDefinition } from "./mcp-protocol.ts";
+export { callMcpTool, callPinnedMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
+export { MCP_ARGS_SHOWN, MCP_CALLS_KEPT, mcpAgentRoleOf, shortMcpArgs } from "./mcp-run-access.ts";
+export type { McpCallReport, McpRunGateway, RunMcpServer } from "./mcp-run-access.ts";
 export { httpsMcpTransport } from "./adapters/mcp-transport.ts";
 export { isMcpConnectionName } from "./mcp-connection-name.ts";
 export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";

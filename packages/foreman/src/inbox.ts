@@ -241,7 +241,9 @@ export function runActivityLine(entry: RunActivityEntry): string {
       ? `Said: ${entry.text}`
       : entry.kind === "toolCall"
         ? `${entry.name} ${entry.args}`.trimEnd()
-        : `Finish check ${entry.check.outcome}${entry.check.command === undefined ? "" : `: ${entry.check.command}`}`;
+        : entry.kind === "mcpCall"
+          ? `MCP ${entry.connection} ${entry.tool} ${entry.args} (${entry.outcome})`
+          : `Finish check ${entry.check.outcome}${entry.check.command === undefined ? "" : `: ${entry.check.command}`}`;
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= ACTIVITY_TEXT_LIMIT ? line : `${line.slice(0, ACTIVITY_TEXT_LIMIT - 1)}…`;
 }

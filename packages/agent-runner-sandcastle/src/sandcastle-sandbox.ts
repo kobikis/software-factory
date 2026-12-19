@@ -49,7 +49,7 @@ import {
   type AgentUser,
   type SandboxLimits,
 } from "./sandbox-hardening.ts";
-import type { LockedSandboxNetwork } from "./sandbox-network.ts";
+import type { LockedSandboxNetwork, OpenMcpGateway } from "./sandbox-network.ts";
 import {
   CompanionDown,
   SandboxRefused,
@@ -91,6 +91,12 @@ export interface SandcastleSandboxOptions {
    * always passes it otherwise (`sandcastleAgentRunnerFromEnv`).
    */
   readonly network?: LockedSandboxNetwork;
+  /**
+   * With FACTORY_SANDBOX_EGRESS=open (no `network`): the gateway a Run's MCP
+   * connections are still reached through (ADR-0023). Without it, and
+   * without `network`, Runs get no connection.
+   */
+  readonly mcpGateway?: OpenMcpGateway;
   /** A turn with no output for this long fails (the spec's 20-minute stall). */
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
@@ -365,7 +371,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       // The Run's own Claude credential (the one it started with): locked, the gateway holds it for a key of this
       // turn's own, released when the turn ends; open, the agent gets it in place of the env file's.
       const claude = invocation.claude;
-      const admitted = claude !== undefined ? options.network?.admit(claude) : undefined;
+      const admitted = claude !== undefined ? options.network?.admit(claude, invocation.runId) : undefined;
+      // Its MCP connections go through the gateway, with this turn's key, which names the Run (ADR-0023).
+      const mcp = await mcpTurn(invocation, admitted?.agentEnv.FACTORY_GATEWAY_TOKEN);
       let secretsFolder: string | undefined;
       try {
         // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash, and
@@ -381,7 +389,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           // A Verifier's Companion repos come up first, and go once the turn is over, however it ends.
           const companions = await startCompanions(invocation.companions ?? [], invocation.runId);
           try {
-            return await turn(invocation, cwd, secretsFolder, companions.network, readOnly.mounts);
+            return await turn(invocation, cwd, secretsFolder, companions.network, readOnly.mounts, mcp?.servers);
           } finally {
             await companions.stop();
           }
@@ -389,6 +397,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           await readOnly.remove();
         }
       } finally {
+        mcp?.release();
         admitted?.release();
         // Nothing of the turn's secrets stays on disk, production credentials least of all.
         if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
@@ -413,6 +422,36 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       return runCommandIn(command, cwd);
     },
   };
+
+  /**
+   * The turn's MCP connections as Claude Code reaches them: one server each at
+   * the gateway's `/mcp/<name>`, with a key of the turn's own for its Run.
+   * Locked, the network's admitted key; open, a key of the MCP-only gateway's,
+   * released when the turn ends. None when the Run has none, or when the
+   * open gateway can't start (the turn then runs without them).
+   */
+  async function mcpTurn(
+    invocation: SandboxInvocation,
+    lockedKey: string | undefined,
+  ): Promise<{ readonly servers: readonly McpServerEntry[]; release(): void } | undefined> {
+    const names = invocation.mcpConnections ?? [];
+    if (names.length === 0 || invocation.runId === undefined) return undefined;
+    if (options.network !== undefined) {
+      if (lockedKey === undefined) return undefined;
+      const network = options.network;
+      return { servers: names.map((name) => ({ name, url: network.mcpUrl(name), key: lockedKey })), release: () => {} };
+    }
+    const gateway = options.mcpGateway;
+    if (gateway === undefined) return undefined;
+    try {
+      await gateway.ready();
+    } catch (error) {
+      console.warn(`The gateway for Runs' MCP connections isn't running, so this turn has none: ${errorText(error)}`);
+      return undefined;
+    }
+    const admitted = gateway.admit(invocation.runId);
+    return { servers: names.map((name) => ({ name, url: gateway.mcpUrl(name), key: admitted.key })), release: admitted.release };
+  }
 
   /**
    * One command in a sandbox of `command.image` (the one the repo's Runs start in), with no agent and none of
@@ -620,6 +659,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     secretsFolder: string | undefined,
     joining?: string,
     readOnlyMounts: NonNullable<DockerOptions["mounts"]> = [],
+    mcpServers: readonly McpServerEntry[] = [],
   ) {
     const env = {
       ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
@@ -646,7 +686,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         invocation.appendSystemPrompt,
         // The finish-check hook's reports reach the runner as `hook_response` lines in the stream.
         "--include-hook-events",
-        ...(options.brainMcpUrl === undefined ? [] : ["--mcp-config", brainMcpConfig(options.brainMcpUrl, options.brainMcpToken)]),
+        ...(options.brainMcpUrl === undefined && mcpServers.length === 0 ? [] : ["--mcp-config", mcpConfig(options.brainMcpUrl, options.brainMcpToken, mcpServers)]),
         // The Run's Skills from the Skill Library: available by description, never forced into the prompt.
         ...(invocation.pluginDir === undefined ? [] : ["--plugin-dir", SANDBOX_LIBRARY_DIR]),
         ...(options.extraArgs ?? []),
@@ -1019,6 +1059,25 @@ function startingAgent(agent: AgentProvider, started: () => void): AgentProvider
   };
 }
 
+
+/** One of a Run's MCP connections as its turn's Claude Code reaches it: the gateway's `/mcp/<name>`, and the turn's key. */
+interface McpServerEntry {
+  readonly name: string;
+  readonly url: string;
+  readonly key: string;
+}
+
+/**
+ * Claude Code's `--mcp-config`: the Brain's read-only MCP server, and each
+ * of the Run's MCP connections at the gateway with the turn's key (a
+ * placeholder, never a credential), all over HTTP. A connection is never
+ * named `brain` (mcpConnectionNameProblem).
+ */
+function mcpConfig(brainUrl: string | undefined, brainToken: string | undefined, connections: readonly McpServerEntry[]): string {
+  const servers: Record<string, unknown> = brainUrl === undefined ? {} : JSON.parse(brainMcpConfig(brainUrl, brainToken)).mcpServers;
+  for (const { name, url, key } of connections) servers[name] ??= { type: "http", url, headers: { Authorization: `Bearer ${key}` } };
+  return JSON.stringify({ mcpServers: servers });
+}
 
 /** Claude Code's `--mcp-config` for the Brain's read-only MCP server, over HTTP. */
 function brainMcpConfig(url: string, token: string | undefined): string {

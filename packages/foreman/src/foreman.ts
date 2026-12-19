@@ -2,7 +2,19 @@ import { randomUUID } from "node:crypto";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
-import { createMcpConnections, isMcpConnectionCommand, type McpConnectionView } from "./mcp-connections.ts";
+import { createMcpConnections, isMcpConnectionCommand, type McpConnectionAccess, type McpConnectionView } from "./mcp-connections.ts";
+import {
+  everyCallAsks,
+  MCP_CALLS_KEPT,
+  mcpAgentRoleOf,
+  mcpPromptSection,
+  mcpReposOf,
+  runMcpConnections,
+  shortMcpArgs,
+  type McpCallReport,
+  type McpRunGateway,
+  type McpRunSubject,
+} from "./mcp-run-access.ts";
 import type {
   AbandonOrder,
   Answer,
@@ -404,6 +416,13 @@ export interface Foreman {
    */
   readonly skills: SkillLibrary;
   /**
+   * What the sandbox gateway's `/mcp/<name>` route asks of the Foreman
+   * (ADR-0023): a working Run's access to one of its MCP connections, with
+   * the server's credential for the gateway's client, and each call to
+   * report. Only the server wires it to the gateway; no Surface gets it.
+   */
+  readonly mcpGateway: McpRunGateway;
+  /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
    */
@@ -415,7 +434,7 @@ export interface Foreman {
  * list-only, since only the owner changes it, on Factory settings. The types
  * keep a Surface from adding, removing or switching a Skill.
  */
-export type SurfaceForeman = Omit<Foreman, "skills"> & { readonly skills: Pick<SkillLibrary, "list"> };
+export type SurfaceForeman = Omit<Foreman, "skills" | "mcpGateway"> & { readonly skills: Pick<SkillLibrary, "list"> };
 
 export interface ForemanOptions {
   /** How often the reconcile loop runs on its own, besides after events. Defaults to a minute; 0 turns it off. */
@@ -694,8 +713,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const readOnlyRepos = otherTargetRepos(order, order.targetRepo);
     const started =
       readOnlyRepos.length === 0
-        ? await startPhaseRun(order, PM_ROLE, prompt)
-        : await launchRun(order, { role: PM_ROLE, prompt: `${prompt}\n\n${readOnlyReposNote(order, order.targetRepo, readOnlyRepos)}`, readOnlyRepos }, {}, "pm");
+        ? await launchRun(order, { role: PM_ROLE, prompt }, {}, "pm", step)
+        : await launchRun(order, { role: PM_ROLE, prompt: `${prompt}\n\n${readOnlyReposNote(order, order.targetRepo, readOnlyRepos)}`, readOnlyRepos }, {}, "pm", step);
     if (started) pmSteps.set(started.runs.at(-1)!.id, step);
     return started;
   }
@@ -717,6 +736,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     request: Omit<RunRequest, "orderId" | "model" | "budgetUsd" | "image">,
     view: Partial<RunView>,
     modelRole: ModelRole,
+    pmStep?: PmStep,
   ): Promise<OrderView | undefined> {
     let runId: string;
     // Every Run reads the Brain lessons aimed at it, and no others.
@@ -731,16 +751,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // Chosen just before it starts; a Run that is working keeps the image it started in.
     const image = await sandboxImages.imageForRun(targetRepo);
     if (image === undefined) return withoutImage(order, targetRepo, request.role, view);
+    // The MCP connections it may use as it starts (ADR-0023): named in its prompt and its --mcp-config; the gateway asks again on every call.
+    const mcp = mcpAccessOf(order, { role: request.role, ...(request.ticketId !== undefined && { ticketId: request.ticketId }), ...pick(view) }, pmStep);
+    const mcpSection = mcpPromptSection(mcp);
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
           ...request,
-          prompt: withLessons(request.prompt, lessons),
+          prompt: withLessons(mcpSection === undefined ? request.prompt : `${request.prompt}\n\n${mcpSection}`, lessons),
           orderId: order.id,
           targetRepo,
           image,
           ...budget.runLimits(modelRole),
           ...(delivered.length > 0 && { skills: delivered }),
+          ...(mcp.length > 0 && { mcpConnections: mcp.map((connection) => connection.name) }),
         },
         (event) => serially(() => onRunEvent(event)),
       ));
@@ -764,6 +788,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           startedAt: now(),
           image,
           ...(versions.length > 0 && { skills: versions }),
+          ...(mcp.length > 0 && { mcpConnections: runMcpConnections(mcp) }),
           // A Run started for one of the Order's repos without a Ticket (Onboarding) has its Cost counted under that repo.
           // Not a Verifier's: it works in one repo but checks the whole Order (#212).
           ...(request.ticketId === undefined && request.targetRepo !== undefined && request.role !== VERIFIER_ROLE && { targetRepo: request.targetRepo }),
@@ -771,6 +796,63 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         },
       ],
     });
+  }
+
+  /**
+   * The one place a Run's MCP access is worked out (ADR-0023): the
+   * connections that tick its agent role and serve its Ticket's repo (a PM
+   * or Onboarding Run: one of its Order's Target Repos), with their tools not
+   * Off; the grilling PM's all Ask. A runner whose agents reach no
+   * connection (pretend, canned) gets none, and so do the Verifier, the
+   * Retro and the Changelog Runs.
+   */
+  function mcpAccessOf(order: OrderView, run: McpRunSubject, pmStep: PmStep | undefined): McpConnectionAccess[] {
+    if (ports.agentRunner.reachesMcpConnections !== true) return [];
+    const role = mcpAgentRoleOf(run);
+    if (role === undefined) return [];
+    const access = mcpConnections.access(role, mcpReposOf(order, run));
+    return role === "pm" && pmStep === "grilling" ? everyCallAsks(access) : access;
+  }
+
+  /** The working Run, and its Order, the gateway asks about; none for a Run that isn't working. */
+  function workingRun(runId: string): { order: OrderView; run: RunView } | undefined {
+    const orderId = runOrders.get(runId);
+    const order = orderId === undefined ? undefined : orders.get(orderId);
+    const run = order?.runs.find((candidate) => candidate.id === runId);
+    return order !== undefined && run?.status === "Running" ? { order, run } : undefined;
+  }
+
+  /** The sandbox gateway's questions about Runs' MCP connections, and its reports of their calls. */
+  const mcpGateway: McpRunGateway = {
+    connection(runId, name) {
+      const working = workingRun(runId);
+      if (working === undefined) return undefined;
+      const access = mcpAccessOf(working.order, working.run, pmSteps.get(runId)).find((connection) => connection.name === name);
+      const server = access === undefined ? undefined : mcpConnections.server(name);
+      return access === undefined || server === undefined ? undefined : { tools: access.tools, server };
+    },
+    report(call) {
+      return serially(() => mcpCallReported(call));
+    },
+  };
+
+  /** A Run's MCP call, as the gateway reported it: in its activity, and kept on its view. */
+  async function mcpCallReported(call: McpCallReport): Promise<void> {
+    const working = workingRun(call.runId);
+    if (working === undefined) return;
+    const { order, run } = working;
+    watchdog.touch(run.id);
+    const at = now();
+    const outcome = {
+      connection: call.connection,
+      tool: call.tool,
+      args: shortMcpArgs(call.args),
+      outcome: call.outcome,
+      ...(call.reason !== undefined && { reason: call.reason }),
+    };
+    const calls = [...(run.mcpCalls ?? []), { ...outcome, at }].slice(-MCP_CALLS_KEPT);
+    const progressed = save(withRun(order, run.id, { ...withActivity(run, { kind: "mcpCall", ...outcome }, at), mcpCalls: calls }));
+    await emit({ type: "RunProgressed", at, order: progressed, runId: run.id });
   }
 
   /** The library Skills a Run of these audiences gets, with their files, or why the Skill Library couldn't be read. Never throws. */
@@ -3107,8 +3189,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return serially(() => unknownSenders.report(sender));
     },
     skills,
+    mcpGateway,
     ready() {
       return recovered;
     },
+  };
+}
+
+/** A Run's view fields that say which agent role it uses MCP connections as. */
+function pick(view: Partial<RunView>): Partial<McpRunSubject> {
+  return {
+    ...(view.ticketId !== undefined && { ticketId: view.ticketId }),
+    ...(view.reviewer !== undefined && { reviewer: view.reviewer }),
+    ...(view.lens !== undefined && { lens: view.lens }),
   };
 }

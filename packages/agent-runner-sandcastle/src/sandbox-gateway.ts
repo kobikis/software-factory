@@ -2,6 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
+import { isMcpConnectionName } from "@software-factory/foreman";
+import { answerMcpMessage, type GatewayMcp } from "./mcp-route.ts";
 
 /**
  * The hosts a sandbox may reach by default (FACTORY_SANDBOX_EGRESS_ALLOW
@@ -40,6 +42,12 @@ export interface GatewayCredentials {
 
 /** The Claude credential one turn's key carries: the one its Run started with (an API key, else a subscription token). */
 export type TurnClaudeCredential = Pick<GatewayCredentials, "anthropicApiKey" | "claudeOAuthToken">;
+
+/** What one turn's key stands for: the Claude credential its Run started with, and the Run, whose MCP connections the key reaches. */
+export type TurnKey = TurnClaudeCredential & {
+  /** The Run the turn is for. Only a key with one reaches `/mcp/<name>`. */
+  readonly runId?: string;
+};
 
 /** Which of the factory's credentials a route adds. */
 type Credential = "anthropic" | "github";
@@ -154,6 +162,12 @@ async function jsonRequest(req: IncomingMessage, limit: number): Promise<{ json?
 /** The route name the factory's own Brain MCP server is reached by. */
 const BRAIN_ROUTE = "brain-mcp";
 
+/** The route a Run's MCP connections are reached by: `/mcp/<name>`. */
+const MCP_ROUTE = "mcp";
+
+/** The most of one MCP message the gateway reads. */
+const MAX_MCP_MESSAGE = 4 * 1024 * 1024;
+
 /** Where the gateway's logs name a request that went to no host: an unknown route on the gateway itself. */
 const GATEWAY_ITSELF = "(gateway)";
 
@@ -185,9 +199,16 @@ export interface SandboxGatewayOptions {
    * gets that credential on Anthropic's route, and `credentials.github` on
    * GitHub's; once the turn is over its key is gone and refused.
    */
-  readonly turnKeys?: ReadonlyMap<string, TurnClaudeCredential>;
+  readonly turnKeys?: ReadonlyMap<string, TurnKey>;
   /** The factory's own Brain MCP server (`http://127.0.0.1:<port>/api/mcp`), reached at `<gateway>/brain-mcp`. */
   readonly brainMcpUrl?: string;
+  /**
+   * Runs' MCP connections (ADR-0023), reached at `<gateway>/mcp/<name>` with
+   * a turn's key: what the Run may reach is asked of the Foreman on every
+   * request, and the server reached with the factory's MCP client. Without
+   * it the route doesn't exist.
+   */
+  readonly mcp?: GatewayMcp;
   /** Default: one console line per refusal. */
   readonly log?: (entry: GatewayLogEntry) => void;
   /** The base URL the gateway forwards a routed host's requests to. Default `https://<host>`; tests stand in fakes. */
@@ -281,7 +302,11 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
   function credentialsFor(key: string): GatewayCredentials {
     const turn = key === options.key ? undefined : options.turnKeys?.get(key);
     if (turn === undefined) return options.credentials;
-    return { ...turn, ...(options.credentials.github !== undefined && { github: options.credentials.github }) };
+    return {
+      ...(turn.anthropicApiKey !== undefined && { anthropicApiKey: turn.anthropicApiKey }),
+      ...(turn.claudeOAuthToken !== undefined && { claudeOAuthToken: turn.claudeOAuthToken }),
+      ...(options.credentials.github !== undefined && { github: options.credentials.github }),
+    };
   }
 
   /** Whether a header's value holds a key sandboxes are given: never forwarded. */
@@ -304,6 +329,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     if (name === BRAIN_ROUTE && options.brainMcpUrl !== undefined && (path === "/" || path.startsWith("/?"))) {
       return forward(req, res, "brain-mcp", options.brainMcpUrl + path.slice(1), { keepAuthorization: true });
     }
+    if (name === MCP_ROUTE && options.mcp !== undefined) return mcpRoute(req, res, options.mcp, rest);
     const route = Object.hasOwn(ROUTES, name) ? ROUTES[name] : undefined;
     if (route === undefined) return refuse(res, 404, GATEWAY_ITSELF, "no such route");
     if (!allows(options.allow, route.host)) return refuse(res, 403, route.host, "not on the egress allowlist");
@@ -328,6 +354,45 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     const why = await route.refuses(req.method ?? "GET", path, readBody, json);
     if (why !== undefined) return refuse(res, 403, route.host, why);
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
+  }
+
+  /**
+   * `/mcp/<name>`: one MCP message from a working turn's Claude Code, for
+   * that turn's Run. Only a turn's key with a Run opens it, never the shared
+   * key. Its answer is JSON; the log has the server's host and the outcome only.
+   */
+  async function mcpRoute(req: IncomingMessage, res: ServerResponse, mcp: GatewayMcp, rest: readonly string[]): Promise<void> {
+    const answer = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { ...(body !== undefined && { "content-type": "application/json" }), ...headers });
+      res.end(body === undefined ? undefined : JSON.stringify(body));
+    };
+    const refused = (status: number, reason: string, message: string) => {
+      log({ host: GATEWAY_ITSELF, outcome: "refused", reason });
+      answer(status, { jsonrpc: "2.0", id: null, error: { code: -32001, message } });
+    };
+    const [connection = "", ...deeper] = rest;
+    const name = connection.split("?", 1)[0]!;
+    if (!isMcpConnectionName(name) || deeper.some((part) => part !== "" && !part.startsWith("?"))) return refused(404, "no such route", "The factory's gateway has no such MCP route.");
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const key = bearer === undefined ? undefined : [...(options.turnKeys?.keys() ?? [])].find((candidate) => sameSecret(bearer, candidate));
+    const runId = key === undefined ? undefined : options.turnKeys?.get(key)?.runId;
+    if (runId === undefined) return refused(401, "the request doesn't carry a working turn's key", "The factory's gateway takes an MCP request only with a working turn's key.");
+    if (req.method === "GET") return answer(405, undefined, { allow: "POST, DELETE" });
+    // No session is ever handed out, so there is none to end.
+    if (req.method === "DELETE") return answer(204, undefined);
+    if (req.method !== "POST") return answer(405, undefined, { allow: "POST, DELETE" });
+    const raw = await readUpTo(req, MAX_MCP_MESSAGE);
+    let message: unknown;
+    try {
+      message = raw === undefined ? undefined : JSON.parse(raw.toString("utf8"));
+    } catch {
+      message = undefined;
+    }
+    if (message === undefined) return refused(400, "not one JSON-RPC message", "The factory's gateway takes one JSON-RPC message, as JSON.");
+    const answered = await answerMcpMessage(mcp, runId, name, message);
+    if (answered.refused !== undefined) log({ host: GATEWAY_ITSELF, outcome: "refused", reason: answered.refused });
+    else if (answered.reached !== undefined) log({ host: answered.reached, outcome: "forwarded" });
+    answer(answered.status, answered.body);
   }
 
   /** Sends the request on to `target` and its answer back, with the sandbox's credentials (and anything holding the key) dropped. */

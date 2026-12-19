@@ -212,6 +212,40 @@ describe("SandcastleAgentRunner", () => {
     ]);
   });
 
+  describe("MCP connections (ADR-0023)", () => {
+    it("reaches them only when given the gateway for them, and hands each turn the Run's connections", async () => {
+      const sandbox = new ScriptedSandbox();
+      expect(new SandcastleAgentRunner({ sandbox }).reachesMcpConnections).toBe(false);
+      const runner = new SandcastleAgentRunner({ sandbox, reachesMcpConnections: true });
+      expect(runner.reachesMcpConnections).toBe(true);
+
+      const events: RunEvent[] = [];
+      const { runId } = await runner.startRun({ ...PM_REQUEST, mcpConnections: ["notes"] }, async (event) => void events.push(event));
+      const first = await sandbox.next();
+      expect(first.invocation.mcpConnections).toEqual(["notes"]);
+      first.stream(line.init("s"), line.result({ text: "Who?", sessionId: "s" })).exit();
+      await vi.waitFor(() => expect(events.some((event) => event.type === "RunAsked")).toBe(true));
+      await runner.resumeRun(runId, "Everyone.");
+
+      expect((await sandbox.next()).invocation.mcpConnections).toEqual(["notes"]);
+    });
+
+    it("leaves a connection's tool calls to the gateway's report, which shortens them; the Brain's and the others stay in its activity", async () => {
+      const { sandbox, runner, onEvent, reported, events } = harness();
+      const { runId } = await runner.startRun({ ...PM_REQUEST, mcpConnections: ["notes"] }, onEvent);
+
+      (await sandbox.next())
+        .stream(line.init("s"), line.toolUse("mcp__notes__search_notes", { query: "x".repeat(5000) }), line.toolUse("mcp__brain__search_brain", { query: "dark mode" }))
+        .stream(line.result({ text: "Who is this for?" }))
+        .exit();
+      await reported("RunAsked");
+
+      expect(events.filter((event) => event.type === "RunProgressed")).toEqual([
+        { type: "RunProgressed", runId, activity: { kind: "toolCall", name: "mcp__brain__search_brain", args: '{"query":"dark mode"}' } },
+      ]);
+    });
+  });
+
   describe("Cost", () => {
     it("reports the turn's tokens across every model and Claude Code's cost estimate before the Run asks", async () => {
       const { sandbox, runner, onEvent, reported, events } = harness();

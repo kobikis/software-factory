@@ -112,6 +112,7 @@ const LOCKED: LockedSandboxNetwork = {
   env: { HTTPS_PROXY: "http://sf-gateway:8080" },
   agentEnv: { FACTORY_GATEWAY_TOKEN: "sf-gateway-placeholder" },
   brainMcpUrl: "http://sf-gateway:8080/brain-mcp",
+  mcpUrl: (name) => `http://sf-gateway:8080/mcp/${name}`,
   reservedNames: new Set(["HTTPS_PROXY", "FACTORY_GATEWAY_TOKEN"]),
   ready: async () => {},
   holdsCredential: () => false,

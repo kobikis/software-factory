@@ -40,8 +40,10 @@ import {
 } from "@software-factory/foreman/fakes";
 import { KeychainSecretStore } from "@software-factory/secret-store-keychain";
 import {
+  answerMcpMessage,
   CLONE_LOCKS,
   DirectoryEvidenceStore,
+  type GatewayMcp,
   evidenceStoreFromEnv,
   localClones,
   sandboxImageOverrideFromEnv,
@@ -63,7 +65,7 @@ import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check
 import { carriedAgentSettings } from "./agent-mode";
 import { drainExitFromEnv } from "./agent-mode-changes";
 import { getConnectionSecrets } from "./connection-secrets";
-import { mcpTransportFromEnv } from "./mcp-connections";
+import { fakeMcpOn, mcpTransportFromEnv } from "./mcp-connections";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -89,13 +91,22 @@ import { join } from "node:path";
 // with real agents its clone, files and docs come from the folder's committed default branch.
 // The Settings start from the env file; the owner edits them on the Settings screen.
 // The Assistant moved to kobikis/qbot (spec #275): this server starts no Assistant process and no heartbeat,
-// and the Foreman has no Assistant, MCP, OAuth or connection-secrets port.
+// and the Foreman has no Assistant port; its MCP connections are for Factory Runs (ADR-0023).
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;
   __softwareFactoryEvidence?: DirectoryEvidenceStore | InMemoryEvidenceStore;
   __softwareFactorySandboxImages?: SandboxImages;
 };
+
+/**
+ * Runs' MCP connections as the sandbox gateway reaches them (ADR-0023): the
+ * Foreman's side late-bound, since the gateway starts before the Foreman,
+ * in this same process; servers reached over HTTPS (or the test-only fakes).
+ */
+function gatewayMcp(): GatewayMcp {
+  return { runs: () => holder.__softwareFactoryForeman?.mcpGateway, transport: mcpTransportFromEnv(process.env) };
+}
 
 /** The Brain the Foreman commits to. The Brain browser reads it; only the Foreman writes it. */
 export function getBrainStore(): BrainStore {
@@ -157,6 +168,7 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
           brainMcpToken(),
           localRepoClones,
           claude,
+          gatewayMcp(),
         ),
     });
     // Once at start: with no credential yet, or a setup on the subscription token, which keeps working.
@@ -179,6 +191,9 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
       // Canned Runs die with the server, so the ones started after a restart need names of their own.
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
       refusals: cannedRefusals(process.env.FACTORY_FAKE_CLAUDE_REFUSALS),
+      // Test-only: with the fake MCP servers, canned Runs reach their connections through the gateway's MCP route,
+      // as real ones do, so the end-to-end tests see a Run's connections and calls. Otherwise canned Runs get none.
+      ...(fakeMcpOn() && { mcp: async (runId: string, connection: string, message: Readonly<Record<string, unknown>>) => (await answerMcpMessage(gatewayMcp(), runId, connection, message)).body }),
     }),
     repo,
     repoHost: fakeRepoHost(repo, local),

@@ -1,0 +1,158 @@
+import { callPinnedMcpTool, listMcpTools, sameMcpDefinition, type McpCallReport, type McpRunGateway, type McpTransport, type RunMcpServer } from "@software-factory/foreman";
+
+/**
+ * The sandbox gateway's `/mcp/<name>` route (ADR-0023), as far as MCP goes:
+ * one JSON-RPC message from a Run's Claude Code, answered for the Run whose
+ * turn's key it carried. The gateway is the MCP server the sandbox sees and
+ * the only MCP client of the owner's server: it answers `initialize` and
+ * `ping` itself, lists the Run's usable tools (those the server still lists
+ * as pinned), and makes an On tool's call with the factory's MCP client,
+ * which adds the credential and reaches only HTTPS on public addresses, with
+ * no redirects. It asks the Foreman (`McpRunGateway`) on every message, so
+ * a change applies from the next one, and reports every call.
+ *
+ * Nothing it answers holds the connection's credential: an answer that
+ * would (a server echoing it) has it removed before it goes back.
+ */
+
+/** What the gateway needs for its MCP route. */
+export interface GatewayMcp {
+  /** The Foreman's side, late-bound: the gateway starts before the Foreman. Undefined while there is none. */
+  readonly runs: () => McpRunGateway | undefined;
+  /** How the factory's MCP client reaches servers: HTTPS with DNS, or fakes in tests. */
+  readonly transport: McpTransport;
+  /** How long one call (or listing) may take. Default `MCP_GATEWAY_TIMEOUT_MS`. */
+  readonly timeoutMs?: number;
+}
+
+/** How long one tools/list or tools/call to a server may take, all told. */
+export const MCP_GATEWAY_TIMEOUT_MS = 60_000;
+
+/** The most of a tool's result, in characters of text, handed to the agent: the rest is cut, saying so. */
+export const MCP_RESULT_LIMIT = 100_000;
+
+/** The protocol versions the gateway speaks to the sandbox; it answers with the client's when it knows it. */
+const VERSIONS = new Set(["2025-06-18", "2025-03-26", "2025-11-25"]);
+const LATEST_VERSION = "2025-06-18";
+
+/** What stands in for the credential in anything the server sent that held it. */
+export const CREDENTIAL_REMOVED = "[the connection's credential, removed by the factory]";
+
+/** The gateway's answer to one message: an HTTP status and a JSON-RPC body (none for 202), and the log line, never a name, path or argument. */
+export interface McpRouteAnswer {
+  readonly status: number;
+  readonly body?: unknown;
+  /** The server's host when the gateway reached it; undefined when it answered by itself. */
+  readonly reached?: string;
+  /** Why it refused, for the log: fixed words, never a name or argument. */
+  readonly refused?: string;
+}
+
+const rpcError = (status: number, id: unknown, code: number, message: string, refused?: string): McpRouteAnswer => ({
+  status,
+  body: { jsonrpc: "2.0", id: id ?? null, error: { code, message } },
+  ...(refused !== undefined && { refused }),
+});
+
+const rpcResult = (id: unknown, result: unknown, reached?: string): McpRouteAnswer => ({ status: 200, body: { jsonrpc: "2.0", id, result }, ...(reached !== undefined && { reached }) });
+
+/** A tool result the agent sees as an error, with `text` its words. */
+const toolError = (id: unknown, text: string, reached?: string): McpRouteAnswer => rpcResult(id, { content: [{ type: "text", text }], isError: true }, reached);
+
+/** Answers one JSON-RPC message the Run `runId` sent to its connection `name`. */
+export async function answerMcpMessage(mcp: GatewayMcp, runId: string, name: string, message: unknown): Promise<McpRouteAnswer> {
+  if (typeof message !== "object" || message === null || Array.isArray(message)) {
+    return rpcError(400, null, -32600, "The factory's gateway takes one JSON-RPC message at a time.", "not one JSON-RPC message");
+  }
+  const { id, method, params } = message as { id?: unknown; method?: unknown; params?: unknown };
+  // A notification, or the client answering something: nothing to answer.
+  if (typeof method !== "string" || id === undefined) return { status: 202 };
+  const runs = mcp.runs();
+  const connection = runs?.connection(runId, name);
+  if (runs === undefined || connection === undefined) return rpcError(404, id, -32001, `This Run has no MCP connection named ${name}.`, "no such connection for the turn's Run");
+  const given = (typeof params === "object" && params !== null ? params : {}) as Record<string, unknown>;
+  switch (method) {
+    case "initialize": {
+      const asked = typeof given.protocolVersion === "string" && VERSIONS.has(given.protocolVersion) ? given.protocolVersion : LATEST_VERSION;
+      return rpcResult(id, { protocolVersion: asked, capabilities: { tools: { listChanged: false } }, serverInfo: { name: `factory-${name}`, version: "1.0.0" } });
+    }
+    case "ping":
+      return rpcResult(id, {});
+    case "tools/list":
+      return scrubbed(await list(mcp, id, connection), connection);
+    case "tools/call":
+      return scrubbed(await call(mcp, runs, runId, name, id, connection, given), connection);
+    default:
+      return rpcError(200, id, -32601, `The factory's gateway offers tools only, not ${method.slice(0, 40)}.`);
+  }
+}
+
+/** The Run's usable tools that the server still lists exactly as the owner reviewed them. */
+async function list(mcp: GatewayMcp, id: unknown, connection: RunMcpServer): Promise<McpRouteAnswer> {
+  const host = new URL(connection.server.url).hostname;
+  const listed = await listMcpTools(connection.server, mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS);
+  if (!listed.ok) return { ...rpcError(200, id, -32002, listed.reason), reached: host };
+  const tools = connection.tools
+    .filter((tool) => listed.tools.some((now) => sameMcpDefinition(now, tool)))
+    .map((tool) => ({ name: tool.name, ...(tool.description !== undefined && { description: tool.description }), inputSchema: tool.inputSchema }));
+  return rpcResult(id, { tools }, host);
+}
+
+async function call(
+  mcp: GatewayMcp,
+  runs: McpRunGateway,
+  runId: string,
+  name: string,
+  id: unknown,
+  connection: RunMcpServer,
+  params: Record<string, unknown>,
+): Promise<McpRouteAnswer> {
+  const toolName = typeof params.name === "string" ? params.name.slice(0, 128) : "";
+  const args = params.arguments === undefined ? {} : params.arguments;
+  const report = (outcome: McpCallReport["outcome"], reason?: string) =>
+    runs.report({ runId, connection: name, tool: toolName, args, outcome, ...(reason !== undefined && { reason }) }).catch(() => undefined);
+  const refuse = async (text: string, reached?: string) => {
+    await report("refused", text);
+    return toolError(id, text, reached);
+  };
+  const tool = connection.tools.find((candidate) => candidate.name === toolName);
+  if (tool === undefined) return refuse(`${toolName} isn't one of the tools this Run may use on the MCP connection ${name}.`);
+  if (tool.switch === "ask") {
+    return refuse(`${toolName} asks the owner before each call, and approving calls isn't in the factory yet, so this call wasn't made. Carry on without it.`);
+  }
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return refuse(`A call to ${toolName} takes its arguments as one JSON object.`);
+  const host = new URL(connection.server.url).hostname;
+  const result = await callPinnedMcpTool(connection.server, tool, args as Record<string, unknown>, mcp.transport, mcp.timeoutMs ?? MCP_GATEWAY_TIMEOUT_MS);
+  if (!result.ok) {
+    if ("drifted" in result) return refuse(`${toolName} changed on the MCP server since the owner reviewed it, so no Run may call it until they review it again.`, host);
+    const text = `The MCP connection ${name} couldn't make the call: ${result.reason}`;
+    await report("failed", result.reason);
+    return toolError(id, text, host);
+  }
+  await report("called");
+  return rpcResult(id, { content: resultContent(result.content), isError: result.isError }, host);
+}
+
+/** A result's content as the agent gets it: its text, and words for anything the client passed on by its type only, cut to the limit. */
+function resultContent(content: readonly { readonly type: string; readonly text?: string | undefined }[]): { type: "text"; text: string }[] {
+  let left = MCP_RESULT_LIMIT;
+  const parts: { type: "text"; text: string }[] = [];
+  for (const part of content) {
+    const text = part.type === "text" && part.text !== undefined ? part.text : `(The server sent ${part.type} content, which the factory's gateway doesn't pass on.)`;
+    if (left <= 0) break;
+    parts.push({ type: "text", text: text.length <= left ? text : `${text.slice(0, left)}\n\n(The factory cut the rest of this result: it was longer than ${MCP_RESULT_LIMIT} characters.)` });
+    left -= text.length;
+  }
+  return parts;
+}
+
+/** The answer with the connection's credential taken out of anything that holds it. */
+function scrubbed(answer: McpRouteAnswer, connection: RunMcpServer): McpRouteAnswer {
+  const token = connection.server.credential?.token;
+  if (token === undefined || token === "" || answer.body === undefined) return answer;
+  // As the token stands inside the JSON text of the answer.
+  const escaped = JSON.stringify(token).slice(1, -1);
+  const text = JSON.stringify(answer.body);
+  if (!text.includes(escaped)) return answer;
+  return { ...answer, body: JSON.parse(text.split(escaped).join(CREDENTIAL_REMOVED)) as unknown };
+}

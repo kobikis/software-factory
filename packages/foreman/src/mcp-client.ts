@@ -22,6 +22,7 @@
 import {
   checkMcpToolDefinition,
   mcpCredentialHeaders,
+  sameMcpDefinition,
   type McpCallAnswer,
   type McpCallContent,
   type McpCallResult,
@@ -115,6 +116,28 @@ export async function callMcpTool(
 ): Promise<McpCallResult> {
   const called = await inSession(server, transport, timeoutMs, async (session) => callAnswer(await session.call("tools/call", { name: tool, arguments: args })));
   return called.ok ? { ok: true, ...called.value } : called;
+}
+
+/**
+ * Calls a tool only if the server still lists it exactly as pinned: in one
+ * session, its tools are listed, then the tool is called. A tool the server
+ * changed or no longer lists isn't called (`drifted`), however the
+ * Foreman's last listing had it. The sandbox gateway's calls go this way.
+ */
+export async function callPinnedMcpTool(
+  server: McpServerAccess,
+  pinned: McpToolDefinition,
+  args: { readonly [key: string]: unknown },
+  transport: McpTransport,
+  timeoutMs: number,
+): Promise<McpCallResult | { readonly ok: false; readonly drifted: true }> {
+  const called = await inSession(server, transport, timeoutMs, async (session): Promise<McpCallAnswer | "drifted"> => {
+    const listed = (await list(session)).find((tool) => tool.name === pinned.name);
+    if (listed === undefined || !sameMcpDefinition(listed, pinned)) return "drifted";
+    return callAnswer(await session.call("tools/call", { name: pinned.name, arguments: args }));
+  });
+  if (!called.ok) return called;
+  return called.value === "drifted" ? { ok: false, drifted: true } : { ok: true, ...called.value };
 }
 
 /** A `tools/call` result as the client hands it on: its text content, the type alone of anything else, and whether the tool failed. */

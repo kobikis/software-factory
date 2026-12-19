@@ -352,3 +352,48 @@ describe("a locked sandbox fails closed when the gateway is down", () => {
     expect([execs, dockers]).toEqual([[], []]);
   });
 });
+
+describe("a Run's MCP connections (ADR-0023), locked", () => {
+  /** The `--mcp-config` the turn's Claude Code was started with. */
+  const mcpConfigOf = (runs: RunOptions[]) => {
+    const command = runs[0]!.agent.buildPrintCommand({ prompt: "p", dangerouslySkipPermissions: true }).command;
+    const quoted = /'--mcp-config' '([^']*)'/.exec(command)?.[1];
+    return quoted === undefined ? undefined : (JSON.parse(quoted) as { mcpServers: Record<string, { type: string; url: string; headers?: Record<string, string> }> });
+  };
+
+  it("gives Claude Code one HTTP server per connection at the gateway's /mcp/<name>, with the turn's own key, beside the Brain's; the key names the Run", async () => {
+    const { network } = scriptedNetwork();
+    const admitted: { runId?: string; key?: string }[] = [];
+    const watched: typeof network = {
+      ...network,
+      admit(claude, runId) {
+        const turn = network.admit(claude, runId);
+        admitted.push({ ...(runId !== undefined && { runId }), key: turn.agentEnv.FACTORY_GATEWAY_TOKEN! });
+        return turn;
+      },
+    };
+    const { sandbox, runs, agentVisible } = recorded({ network: watched, agentEnv: {} });
+
+    await sandbox.invoke(invocation({ runId: "run-7", mcpConnections: ["notes", "tracker"], claude: { name: "CLAUDE_CODE_OAUTH_TOKEN", value: CLAUDE_TOKEN } }));
+
+    const key = admitted[0]!.key!;
+    expect(admitted).toEqual([{ runId: "run-7", key }]);
+    expect(mcpConfigOf(runs)).toEqual({
+      mcpServers: {
+        brain: { type: "http", url: `${GATEWAY_URL}/brain-mcp`, headers: { Authorization: "Bearer brain-token" } },
+        notes: { type: "http", url: `${GATEWAY_URL}/mcp/notes`, headers: { Authorization: `Bearer ${key}` } },
+        tracker: { type: "http", url: `${GATEWAY_URL}/mcp/tracker`, headers: { Authorization: `Bearer ${key}` } },
+      },
+    });
+    expect(plantedIn(agentVisible())).toEqual([]);
+  });
+
+  it("gives only the Brain's when the Run has no connection", async () => {
+    const { network } = scriptedNetwork();
+    const { sandbox, runs } = recorded({ network, agentEnv: {} });
+
+    await sandbox.invoke(invocation({ runId: "run-7", claude: { name: "CLAUDE_CODE_OAUTH_TOKEN", value: CLAUDE_TOKEN } }));
+
+    expect(Object.keys(mcpConfigOf(runs)!.mcpServers)).toEqual(["brain"]);
+  });
+});

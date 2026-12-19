@@ -74,6 +74,12 @@ export interface SandcastleAgentRunnerOptions {
    * mount read-only. Removed once the Run is over. Default: the OS temp folder.
    */
   readonly skillsDir?: string;
+  /**
+   * Whether its sandboxes reach Runs' MCP connections through the gateway
+   * (ADR-0023): only when the factory wired the gateway to the Foreman. The
+   * Foreman gives Runs no connection otherwise.
+   */
+  readonly reachesMcpConnections?: boolean;
 }
 
 /** Why a Run isn't started without a Claude credential: what to do, naming the card and the env variable. */
@@ -156,6 +162,7 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #evidenceFolder: ((runId: string) => Promise<string>) | undefined;
   readonly #claudeCredential: (() => ClaudeCredential | undefined) | undefined;
   readonly #skillsDir: string;
+  readonly reachesMcpConnections: boolean;
   readonly #runs = new Map<string, Run>();
   /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
   readonly #sessions = new Map<string, SessionTotals>();
@@ -174,6 +181,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#claudeCredential = options.claudeCredential;
     this.#store = options.store;
     this.#skillsDir = options.skillsDir ?? join(tmpdir(), "software-factory-run-skills");
+    this.reachesMcpConnections = options.reachesMcpConnections === true;
     this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
   }
 
@@ -510,6 +518,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         // A Verifier's Companion repos come up again for each of its turns.
         ...(run.request.companions !== undefined && { companions: run.request.companions }),
         ...(run.request.readOnlyRepos !== undefined && { readOnlyRepos: run.request.readOnlyRepos }),
+        ...(run.request.mcpConnections !== undefined && run.request.mcpConnections.length > 0 && { mcpConnections: run.request.mcpConnections }),
         signal: controller.signal,
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });
@@ -721,6 +730,8 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
     if (run.state !== "Running") return;
+    // A call to one of its MCP connections is in its activity as the gateway reports it, shortened.
+    if (event.type === "toolCall" && isConnectionTool(event.name, run.request.mcpConnections)) return;
     this.#report(run, {
       type: "RunProgressed",
       runId: run.id,
@@ -788,4 +799,10 @@ function stillFailing(check: FinishCheck): string {
   const command = check.command === undefined ? "" : ` (\`${check.command}\`)`;
   const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n${check.output}`;
   return `Tests still failing after ${MAX_FINISH_CHECK_CONTINUATIONS} continuations: the repo's tests${command} ${how}.${output}`;
+}
+
+/** Whether a tool Claude Code called is one of the Run's MCP connections' (`mcp__<connection>__<tool>`), never the Brain's. */
+function isConnectionTool(name: string, connections: readonly string[] | undefined): boolean {
+  const server = /^mcp__([a-z0-9-]+)__/.exec(name)?.[1];
+  return server !== undefined && (connections ?? []).includes(server);
 }
