@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
+import { createMcpConnections, isMcpConnectionCommand, type McpConnectionView } from "./mcp-connections.ts";
 import type {
   AbandonOrder,
   Answer,
@@ -372,6 +373,13 @@ export interface Foreman {
    */
   connections(): readonly ConnectionView[];
   /**
+   * The owner's MCP connections for Factory Runs (ADR-0023), in the order
+   * they were added: each one's URL, sign-in method, agent roles, Target
+   * Repos and tools with their switches and review state, never a
+   * credential. Checkpointed; changed only by the UI's MCP connection commands.
+   */
+  mcpConnections(): readonly McpConnectionView[];
+  /**
    * Records a connection's state as the server's connectors found it, and
    * tells the Surfaces why (ConnectionChanged). Only the server calls it:
    * it is no command, so no Surface can set a connection's state. With
@@ -621,6 +629,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       deletedOrders: orderDeletion.snapshot(),
       sandboxImages: sandboxImages.snapshot(),
       orderBlocked: orderBlocked.snapshot(),
+      factoryMcpConnections: mcpConnections.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -633,6 +642,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
+  /** The owner's MCP connections for Factory Runs (ADR-0023): checkpointed; their tokens only in the Keychain. */
+  const mcpConnections = createMcpConnections({
+    transport: ports.mcpTransport,
+    secrets: ports.connectionSecrets,
+    now,
+    serially: (task) => serially(task),
+    emit: (event) => emit(event),
+  });
   /** The Brain as the Foreman writes it: a closed Dossier never changes, and the Skill Library is the owner's alone. */
   const brain = guardForemanWrites(ports.brainStore);
   const brainChanges = createBrainChanges({
@@ -2149,6 +2166,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orderDeletion.restore(checkpoint.deletedOrders);
     sandboxImages.restore(checkpoint.sandboxImages);
     orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
+    await mcpConnections.restore(checkpoint.factoryMcpConnections);
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 
@@ -2976,6 +2994,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!hasRecovered && isApproval(command)) return recovered.then(() => execute(command));
     // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
     // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
+    // An MCP connection's URL is looked up and its tools listed outside the queue: a slow server holds up nothing else.
+    if (isMcpConnectionCommand(command)) return recovered.then(() => mcpConnections.execute(command)) as Promise<CommandResult<C>>;
     if (isClaudeAccountResume(command)) {
       return checkClaudeAccount().then((checked) => serially(() => resumeClaudeAccount(command, checked))) as Promise<CommandResult<C>>;
     }
@@ -3076,6 +3096,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
     connections() {
       return connections.all();
+    },
+    mcpConnections() {
+      return mcpConnections.all();
     },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));

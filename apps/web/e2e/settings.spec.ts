@@ -3,7 +3,7 @@ import { expectAccessibleInBothThemes } from "./axe";
 
 // The two Settings pages: Factory settings and General settings (Slack and
 // Appearance). The Assistant moved to qbot, so nothing of its settings is
-// left. Every end-to-end test shares one Foreman, so the save here changes
+// left; MCP connections came back on Factory settings, for Runs (spec #277). Every end-to-end test shares one Foreman, so the save here changes
 // nothing: the form sends only what changed.
 
 /** The page's top-level parts: its sections and connection cards, by name. */
@@ -23,6 +23,7 @@ const PAGES = [
       "Supervisor",
       "Lessons",
       "Claude for the factory",
+      "MCP connections",
       "Sandboxes",
       "Diff check",
       "Factory skills",
@@ -32,7 +33,7 @@ const PAGES = [
 ];
 
 /** The Assistant's cards and sections, which no Settings page holds any more. */
-const ASSISTANT_PARTS = ["The Assistant's model", "GitHub for the Assistant", "Telegram", "MCP connections", "Assistant skills", "Memory", "Morning digest"];
+const ASSISTANT_PARTS = ["The Assistant's model", "GitHub for the Assistant", "Telegram", "Assistant skills", "Memory", "Morning digest"];
 
 const EVERY_PART = [...PAGES.flatMap((settings) => settings.holds), ...ASSISTANT_PARTS];
 

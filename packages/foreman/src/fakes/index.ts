@@ -67,6 +67,7 @@ import type {
   SandboxImageBuild,
   SandboxImages,
 } from "../ports/index.ts";
+import { FakeMcpServers } from "./fake-mcp.ts";
 import { ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_BUILD_TIMEOUT_MS } from "../ports/sandbox-images.ts";
 import { duration } from "../retries.ts";
 import { findSkillFolder, splitAtFolder } from "../skill-library.ts";
@@ -2178,6 +2179,8 @@ export interface FakePorts extends ForemanPorts {
   readonly skillSource: FakeSkillSource;
   readonly claudeAccountCheck: FakeClaudeAccountCheck;
   readonly sandboxImages: FakeSandboxImages;
+  readonly connectionSecrets: InMemoryConnectionSecrets;
+  readonly mcpTransport: FakeMcpServers;
 }
 
 /**
@@ -2452,5 +2455,11 @@ export function createFakePorts(
     skillSource: new FakeSkillSource(),
     claudeAccountCheck: new FakeClaudeAccountCheck(),
     sandboxImages: new FakeSandboxImages(),
+    connectionSecrets: new InMemoryConnectionSecrets(),
+    // Every name resolves to nothing unless a test says otherwise: no test reaches a real MCP server.
+    mcpTransport: new FakeMcpServers(),
   };
 }
+
+export { FAKE_MCP_ADDRESS, FAKE_MCP_PROTOCOL_VERSION, FAKE_MCP_TOOLS, FakeMcpServer, FakeMcpServers } from "./fake-mcp.ts";
+export type { FakeMcpAnswer, FakeMcpCall, FakeMcpCallResult, FakeMcpRequest, FakeMcpSeen } from "./fake-mcp.ts";

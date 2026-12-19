@@ -12,6 +12,7 @@ import { SandboxNetwork } from "../sandbox-network";
 import { SettingsForm } from "../settings-form";
 import { SettingsSection } from "../settings-section";
 import { FactorySkills } from "../skills/skill-library";
+import { McpConnections } from "../mcp-connections";
 
 // How agents run is what the server settled at its start (README "Agents"), and the sandbox network is the running server's env file's choice (FACTORY_SANDBOX_EGRESS), not the build's;
 // each Target Repo's Diff check settings are read from its Run Recipe, and the Factory skills from the Brain, when the page loads.
@@ -20,8 +21,8 @@ export const dynamic = "force-dynamic";
 /**
  * Factory settings: the factory's own. Agents and Claude for the factory
  * (how its agents run, and on what), Restart (when idle), the Limits, Models, Coding Hours,
- * Supervisor and Lessons, Sandboxes, Diff check, and the Factory skills with
- * the Built-in skills.
+ * Supervisor and Lessons, Sandboxes, Diff check, the MCP connections, and the
+ * Factory skills with the Built-in skills.
  */
 export default async function FactorySettingsPage() {
   const agentMode = agentModeView();
@@ -35,6 +36,18 @@ export default async function FactorySettingsPage() {
         <AgentsSection {...agentMode} />
         <SecretsNote />
         <Connections on="factory" />
+        <SettingsSection
+          id="mcp-connections"
+          title="MCP connections"
+          description={
+            <>
+              Remote MCP servers your Runs may use, reached only through the sandbox gateway, which holds their credentials. Each connection reaches only the agent roles and Target Repos
+              you tick, both empty at first. Each tool is Off (reaches nothing), Ask (you approve each call in the Inbox) or On (runs as the agent works), per agent role, and starts Off.
+            </>
+          }
+        >
+          <McpConnections />
+        </SettingsSection>
         <RestartWhenIdle underService={agentMode.underService} />
         <SettingsForm />
         <SettingsSection

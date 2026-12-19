@@ -96,5 +96,17 @@ export function connectionSecretsContract(
           await expect(secrets.read(name as Parameters<ConnectionSecrets["read"]>[0]), name).rejects.toThrow(/not a connection secret/);
         }
       }));
+
+    it("keeps an MCP connection's header token under the connection's own name, and refuses a name no connection could have", { timeout }, () =>
+      withSubject(async (secrets) => {
+        type Name = Parameters<ConnectionSecrets["read"]>[0];
+        await secrets.write("factory-mcp-team-tasks-header-token", "kept");
+        expect(await secrets.read("factory-mcp-team-tasks-header-token")).toBe("kept");
+        await secrets.delete("factory-mcp-team-tasks-header-token");
+        expect(await secrets.read("factory-mcp-team-tasks-header-token")).toBeUndefined();
+        for (const name of ["factory-mcp-Notes-header-token", "factory-mcp--header-token", "factory-mcp-a-very-long-notes-name-header-token", "factory-mcp-notes-password"]) {
+          await expect(secrets.read(name as Name), name).rejects.toThrow(/not a connection secret/);
+        }
+      }));
   });
 }

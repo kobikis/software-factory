@@ -62,6 +62,8 @@ import { realAgents } from "./factory-agents";
 import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
 import { carriedAgentSettings } from "./agent-mode";
 import { drainExitFromEnv } from "./agent-mode-changes";
+import { getConnectionSecrets } from "./connection-secrets";
+import { mcpTransportFromEnv } from "./mcp-connections";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -362,6 +364,10 @@ export function getForeman(): Foreman {
       claudeAccountCheck: factoryClaudeAccountCheckFromEnv(process.env, connectionEnv),
       // The sandbox image each Run starts in: built by the factory with real agents (ADR-0018), the fake's otherwise.
       sandboxImages: getSandboxImages(),
+      // MCP connections' header tokens: the Keychain, or memory (FACTORY_CONNECTION_SECRETS, as every connection's).
+      connectionSecrets: getConnectionSecrets(),
+      // How the MCP client reaches MCP servers: HTTPS, or the test-only fakes (FACTORY_FAKE_MCP=1).
+      mcpTransport: mcpTransportFromEnv(process.env),
     },
     // The owner's time: the host's time zone, which TZ sets.
     // The owner's latest agent mode, saved in either agents' checkpoint (README "Agents").

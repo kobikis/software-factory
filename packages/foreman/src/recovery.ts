@@ -1,3 +1,4 @@
+import type { McpConnectionsState } from "./mcp-connections.ts";
 import type { BudgetState } from "./budget.ts";
 import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
 import type { MergeGateState } from "./merge-gate.ts";
@@ -56,6 +57,12 @@ export interface Checkpoint {
   readonly sandboxImages?: SandboxImagesState;
   /** The open items whose OrderBlocked notice went out. Missing from checkpoints saved before the Foreman sent them. */
   readonly orderBlocked?: OrderBlockedState;
+  /**
+   * The owner's MCP connections for Factory Runs (ADR-0023). Missing from
+   * checkpoints saved before them; named apart from the Assistant's old
+   * `mcpConnections`, which recovery never reads.
+   */
+  readonly factoryMcpConnections?: McpConnectionsState;
 }
 
 /**

@@ -310,3 +310,20 @@ export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText,
 export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
 export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";
+export {
+  isMcpConnectionCommand,
+  MCP_CONNECTION_NAME_LIMIT,
+  MCP_HEADER_NAME_LIMIT,
+  mcpConnectionNameProblem,
+  mcpModelToolName,
+  mcpToolNameProblem,
+  mcpUrlProblem,
+} from "./mcp-connections.ts";
+export type { McpConnectionAccess, McpConnectionStatus, McpConnectionView, McpConnectionsState, McpToolDriftKind, McpToolView } from "./mcp-connections.ts";
+export type * from "./mcp-protocol.ts";
+export { callMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
+export { httpsMcpTransport } from "./adapters/mcp-transport.ts";
+export { isMcpConnectionName } from "./mcp-connection-name.ts";
+export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
+export { isMcpAgentRole, MCP_AGENT_ROLES, type McpAgentRole } from "./mcp-agent-roles.ts";
+export { MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName } from "./ports/connection-secrets.ts";
