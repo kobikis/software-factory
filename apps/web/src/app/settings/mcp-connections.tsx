@@ -68,7 +68,7 @@ function summary(connection: McpConnectionView): string {
 export function McpConnections() {
   const { mcpConnections, orders, status } = useForemanOrders();
   if (status !== "Live" && mcpConnections.length === 0) {
-    return <Skeleton aria-busy="true" aria-label="Loading MCP connections" className="h-24 rounded-xl" />;
+    return <Skeleton aria-hidden className="h-24 rounded-xl" />;
   }
   const knownRepos = [...new Set(orders.flatMap((order) => order.targetRepos))].sort();
   return (
