@@ -1,6 +1,6 @@
 # Security
 
-The factory holds tokens for Claude, GitHub, Slack, Telegram and Google, and runs AI agents that read untrusted text (issues, mail, web pages). Security reports are very welcome.
+The factory holds tokens for Claude, GitHub, Slack and Google sign-in, and runs AI agents that read untrusted text (issues, pull requests, web pages). Its personal Assistant moved to kobikis/qbot, with its own security policy. Security reports are very welcome.
 
 ## Reporting a vulnerability
 
@@ -12,13 +12,12 @@ You'll get an answer as soon as I can manage; this is a personal project maintai
 
 Anything that breaks one of the factory's promises, for example:
 
-- a token or secret reaching a log, an event, the checkpoint, a page, a URL, a sandbox, or the Assistant's process;
+- a token or secret reaching a log, an event, the checkpoint, a page, a URL or a sandbox;
 - an agent in a sandbox reaching the network beyond the sandbox gateway's allow-list, or the owner's machine;
 - anything reaching the default branch without the owner's approval at the merge Gate;
-- the Assistant sending, posting or acting without the owner's approval, including through a prompt injection in mail, documents, web pages or GitHub text;
-- someone other than the owner driving the factory from the web page, Slack or Telegram.
+- someone other than the owner driving the factory from the web page or Slack.
 
-The design behind these is in [docs/adr/](docs/adr/) (especially 0004, 0007, 0012 and 0015) and the "Is it safe?" section of the README.
+The design behind these is in [docs/adr/](docs/adr/) (especially 0004, 0007 and 0012) and the "Is it safe?" section of the README.
 
 ## Supported versions
 

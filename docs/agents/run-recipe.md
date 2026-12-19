@@ -14,7 +14,7 @@ export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=Factory 
 npm ci
 npm run allowed-install-scripts
 export SF_STATE="$(mktemp -d)"
-export FACTORY_BRAIN_PATH="$SF_STATE/brain" FACTORY_DATA_DIR="$SF_STATE/state" ASSISTANT_DATA_DIR="$SF_STATE/assistant"
+export FACTORY_BRAIN_PATH="$SF_STATE/brain" FACTORY_DATA_DIR="$SF_STATE/state"
 export FACTORY_CONNECTION_SECRETS=memory FACTORY_FAKE_SLACK=1
 export FACTORY_FAKE_DOCKER=unreachable FACTORY_FAKE_CLAUDE_CHECK=1 FACTORY_CODING_HOURS=off
 npm run build --workspace @software-factory/web
@@ -30,12 +30,6 @@ before starting.
 
 None. The UI starts empty; start Orders from the UI (press N, any request, a repo such as `you/demo`)
 and the pretend agents move them along.
-
-The Assistant runs on canned answers here; it looks things up only on cue (the list is in
-`docs/reference.md`, "By default the Assistant is canned"). To check a note lookup, create a note on
-`/assistant?tab=notes`, ask the Assistant `recall notes: <a word from it>`, and see the note's title,
-text (with its links as links) and attachment names in the answer; its "What it looked up" link shows the lookup in Activity as
-`Note recall “<words>”: N results`.
 
 ## Health check
 

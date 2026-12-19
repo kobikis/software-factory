@@ -3,10 +3,9 @@ import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows, openInboxItem } from "./inbox";
 
-// The Inbox lists every item it holds in one list. Its All / Factory /
-// Assistant filter left with the Assistant (spec #275), so there is no
-// choice to make: a factory item and a stranger on Slack show together, and
-// the header counts the whole Inbox. Other tests share the server's Inbox, so
+// The Inbox lists every item it holds in one list, with no filter: a
+// factory item and a stranger on Slack show together, and the header counts
+// the whole Inbox. Other tests share the server's Inbox, so
 // this one finds its own items by text.
 
 test("the Inbox lists every item together, with no filter to choose", async ({ page }) => {

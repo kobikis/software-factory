@@ -1,5 +1,7 @@
 # The Assistant reaches MCP connections through its gateway, each tool Off, Ask or On
 
+Status: Superseded (2026-12-19): the Assistant moved to kobikis/qbot.
+
 Amends ADR-0004 and extends ADR-0015. The owner can link any remote MCP server to the Assistant as an MCP connection, from Assistant settings (UI only: no env file or config file, since choosing tools needs the server's live tool list). Factory Runs never get one; their only MCP server stays the Brain's, and the Assistant never reaches that.
 
 **Through the gateway, remote only.** Each MCP connection is a route on the Assistant gateway (`/mcp/<name>`), which holds its credential (none, a pasted header token, or an OAuth refresh token from a consent flow the factory brokers, as for Google) and forwards only to that connection's URL: HTTPS to public addresses only, checked after DNS and with no redirects, the same rules as the `/web` route, so a connection can never point at the factory's `/api/mcp`, the gateway, the Mac or the LAN. The Assistant sees only the gateway's address and key, and in container mode keeps its one way out. The gateway's `/anthropic` route refuses `mcp_servers` in a request body, so Anthropic's own MCP connector can't be used to get round this. MCP tools are offered on the Claude runtime only; on a local model they would break ADR-0013's promise that what it reads stays on the machine.

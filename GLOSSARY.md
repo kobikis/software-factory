@@ -1,6 +1,6 @@
 # Software Factory
 
-A personal system that turns a request into merged code. A request gets grilled into a spec and split into tickets, and agents work the tickets. It also runs a personal assistant. Both are reachable from Slack and from the factory UI.
+A personal system that turns a request into merged code. A request gets grilled into a spec and split into tickets, and agents work the tickets. It is reachable from Slack and from the factory UI. Its personal assistant moved to kobikis/qbot.
 
 ## Work
 
@@ -9,7 +9,7 @@ One request to change one or more Target Repos, followed from intake through gri
 _Avoid_: Build, job, project, request
 
 **Order status**:
-An open Order at a glance, as its page shows it under the phase stepper and the Assistant's `order_status` reads it: Now (the Runs at work), Waiting on you (the Order's open Inbox items and an unanswered grilling round) and Next (the Tickets still to start, each with what it waits for, and a Ticket whose conflict pass is due). Read-only; not the Order's phase, which is one step of it.
+An open Order at a glance, as its page shows it under the phase stepper: Now (the Runs at work), Waiting on you (the Order's open Inbox items and an unanswered grilling round) and Next (the Tickets still to start, each with what it waits for, and a Ticket whose conflict pass is due). Read-only; not the Order's phase, which is one step of it.
 _Avoid_: Dashboard, progress, Order summary
 
 **Ticket**:
@@ -89,7 +89,7 @@ The fenced block an Implementer ends its pass with, giving each of its Ticket's 
 _Avoid_: Proof list, test matrix, traceability matrix
 
 **Sandbox gateway**:
-The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012). Not the Assistant gateway, which holds the Assistant's own credentials, apart (ADR-0004).
+The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012).
 _Avoid_: Credential gateway, proxy, egress proxy
 
 **Base image**:
@@ -153,57 +153,9 @@ The one entry an Order adds to a Target Repo's changelog, describing that repo's
 A read-only agent that runs an Order's Holdout Scenarios against its result, with all of the Order's Target Repos running together.
 _Avoid_: Tester, judge
 
-**Assistant**:
-The personal-assistant agent that handles Assistant Tasks. It sits in a separate trust zone from the factory.
-_Avoid_: Bot, Claude, personal agent
-
-**Assistant Task**:
-A request to the Assistant that changes no code, such as research, summarising, or scheduling.
-_Avoid_: Order, chore, errand
-
-**Schedule**:
-An Assistant Task the owner set to run once or on a repeating rule. Each run is an ordinary Assistant Task. Only the owner makes one; one asked for in chat waits for approval in the Inbox.
-_Avoid_: Cron job, reminder, routine
-
-**To-do**:
-Something the owner has to do, on the owner's to-do list, which the factory keeps. The owner adds one with `todo …` on any Surface or on the Assistant page's To-dos tab; the Assistant adds the action items it finds by writing `<todo>` lines in an answer, which the factory reads strictly and counts in a factory line. Only the owner marks one Done, snoozes it or deletes it. Open ones are in the morning digest.
-_Avoid_: Task (an Assistant Task is a request to the Assistant), action item, reminder
-
-**Assistant gateway**:
-The Assistant's own process, beside it, that holds the Assistant's credentials (for GitHub, its MCP connections and Claude) and forwards only the reads, model calls and public web pages the Assistant is allowed, so the Assistant's process, which reads untrusted content, never holds a token (ADR-0004). It stays on the Mac when the Assistant runs in its container, as the container's only way out. Its one write is a GitHub comment or issue the owner approved, which the factory hands it, never the Assistant (ADR-0015). Not the Sandbox gateway, which serves agent sandboxes.
-_Avoid_: Credential gateway, proxy
-
-**Assistant activity**:
-What the Assistant looked up: one entry per lookup (when, what for, which tool, the query, how many results), never what it read; kept 30 days in its own trust zone. The UI calls it "What the Assistant read", on the Assistant page's Activity tab; Slack's `assistant activity` shows the latest entries.
-_Avoid_: Access log (the file that holds it), lookups, audit log
-
-**Assistant memory**:
-What the Assistant remembers of its past Tasks and digests, in its own trust zone, and recalls in later Tasks. The owner can review it, forget entries and pause it; the factory keeps none of it. Not the Brain.
-_Avoid_: Brain, history, context
-
-**MCP connection**:
-A remote MCP server the owner links to the Assistant from Assistant settings; a kind of Connection. Each of its tools is Off, Ask or On, and starts at Ask: an On tool the Assistant may call as it works; a call to an Ask tool is a proposal the owner approves in the Inbox before it is made, and the Assistant never makes it itself; an Off tool reaches nothing. A tool counts as the owner saw it when they last set it, and one the server has since changed, or added, isn't used until the owner reviews it. Unless the owner says the connection may receive what the Assistant has read, its On tools close for the rest of a Task once that Task has read anything private. The Assistant reaches Google's Gmail, Calendar and Drive only through MCP connections to Google's own servers, never a Google connection of its own. Only the Assistant has MCP connections; factory Runs never do. Not the Brain's MCP server, which only factory agents reach.
-_Avoid_: Plugin, integration, tool server, connector (the Assistant's built-in GitHub readers), MCP server
-
-**Assistant fact**:
-A short fact or standing instruction the owner writes ("my manager is Dana", "answer in Hebrew"), sent with every Assistant Task at the end of its system prompt, after the factory's rules. At most 50, 300 characters each, in the owner's order. Only the owner adds one; the Assistant may propose one under an answer, kept only if the owner taps Remember. It isn't a private read: it is the owner's instruction, and it can end up in web searches and MCP calls, so secrets belong in an Assistant note instead. Forget everything forgets them.
-_Avoid_: Memory, preference, profile
-
-**Assistant note**:
-Something the owner saves for the Assistant to recall in any later Task: a title, text with links, and any Attachments. It counts as the owner's own words, though a page fetched from one of its links is still external. It lives in the Assistant's trust zone, apart from Assistant memory. Only the owner adds one.
-_Avoid_: Memory, knowledge base, document
-
-**Assistant list**:
-An Assistant note with a name and items instead of text (spec #273): groceries, packing, phone numbers; to-dos stay the place for dated actions. An item is plain text the owner ticks and unticks, or a `key: value` entry (a key once per list, whatever its case; the value exactly as typed). At most 50 lists, 200 items each. The owner makes and changes them; the Assistant reads them as notes and may only add to them, and a value it would change waits for the owner's Yes. An item the Assistant added may come from untrusted content, so a Task that recalls it reads external content.
-_Avoid_: Checklist, to-do list (that's the To-dos), table
-
-**Attachment**:
-An image, audio or video file that the owner adds to an Assistant note or to a message to the Assistant. The Assistant sees an image itself. Of audio or video it sees only the file's name and the owner's caption. An Attachment on a message lasts only for that Task: afterwards the Assistant remembers its name and nothing else.
-_Avoid_: Upload, media, file
-
 **Conversation**:
-The Assistant Tasks that follow on from each other: a Slack thread, a Telegram exchange (replies, or messages within 30 minutes of the last answer, until `/new`), or one web chat. Each Task of one gets the earlier turns (the owner's words and the Assistant's answers, capped) as context, and a message written while one of its Tasks is at work is queued until it is answered. A scheduled run is a conversation of its own.
-_Avoid_: Thread (Slack's), session, chat history
+An Order's exchange with the owner, which the Foreman keeps: the PM's grilling rounds of numbered questions with recommended answers, the owner's answers from either Surface, and the factory's notices about the Order. The Order's page shows it, and so does its Slack thread.
+_Avoid_: Thread (Slack's), chat history
 
 **Cost**:
 The tokens a Run consumed, together with their API-equivalent dollar estimate. On the factory's Anthropic API key it is close to what the Run is billed.
@@ -224,16 +176,12 @@ A folder of instructions (a `SKILL.md`, with any reference files and scripts) th
 _Avoid_: Plugin, tool, prompt, recipe
 
 **Skill Library**:
-The Skills the owner has approved, each at a fixed version and enabled or not, in two libraries that share nothing: **Factory skills** and **Assistant skills**. A Skill is in exactly one of them and stays there; the same Skill can be added to both, and each copy then has its own version, switch and updates. A name is unique within its library. A disabled Skill keeps its version (and a Factory skill who it is for), and reaches nothing until it is enabled again. Only the owner adds, updates, disables or removes one; no agent writes to it.
+The Skills the owner has approved for the factory, each at a fixed version and enabled or not: the **Factory skills**, listed with the Built-in skills. A name is unique in it. A disabled Skill keeps its version and who it is for, and reaches nothing until it is enabled again. Only the owner adds, updates, disables or removes one; no agent writes to it.
 _Avoid_: Skill store, marketplace, catalog
 
 **Factory skills**:
 The library of Skills for factory Runs. Each is turned on for factory agents by audience (everyone, PM, Implementers, Reviewers, Verifier, a Role or a Lens), and reaches only the Runs it is aimed at. The Built-in skills are listed here, and no Factory skill may take a Built-in skill's name.
 _Avoid_: Agent skills, Run skills
-
-**Assistant skills**:
-The library of Skills for the Assistant. They have no audience: the Enable switch alone decides whether Assistant Tasks get one. A Skill that runs code can't be one, because the Assistant has no shell.
-_Avoid_: Assistant plugins
 
 **Built-in skills**:
 The Skills that ship with the factory (Matt Pocock's pack), shown among the Factory skills but never removed and changed only with the sandbox image. Its process skills (grill-with-docs, to-spec, to-tickets, tdd, code-review, retro, setup-matt-pocock-skills), which the Foreman starts Runs with, are always enabled; disabling one of its Role-pack skills (codebase-design, domain-modeling, prototype, diagnosing-bugs) takes it out of the Implementers' Role packs only, since process skills still call on them.
@@ -242,7 +190,7 @@ _Avoid_: Default skills, core skills, system skills
 ## Interaction
 
 **Surface**:
-A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed), Forget, Forget everything, Pause memory, Clear log, editing and deleting an Assistant note, and Telegram pairing. Telegram is an Assistant-only Surface: it reaches the Assistant and never decides an Order's items or Gates; it only sends a notice, with a link to the item, when a Question, a cap hold or a Failed Ticket has stopped an Order for a minute (ADR-0005).
+A place where the human talks to the factory (Slack or the factory UI). Every action in Slack is available in the UI; a few stay UI-only: editing Settings, the Brain browser and search, and aiming a lesson (editing its audience and areas before approving it; Slack approves it as proposed) (ADR-0005).
 _Avoid_: Channel, client, frontend
 
 **Coding Hours**:
@@ -258,13 +206,13 @@ Whether the factory runs pretend agents (canned, free, nothing leaves the Mac) o
 _Avoid_: Runner mode, demo mode
 
 **Drain**:
-Restart when idle: the factory starts no new Run or Assistant Task, waits for the work in flight (Runs, Assistant Tasks, local tests, image builds and approved Assistant actions), then exits for launchd to start it again. Asked for from the web UI or `npm run restart:drain` on the Mac; cancelled the same ways until it restarts.
+Restart when idle: the factory starts no new Run, waits for the work in flight (Runs, local tests and image builds), then exits for launchd to start it again. Asked for from the web UI or `npm run restart:drain` on the Mac; cancelled the same ways until it restarts.
 _Avoid_: Graceful shutdown, maintenance mode, Restart now (which doesn't wait)
 
 **Inbox**:
-Everything currently waiting on the human: open Gates, agent questions, and Assistant actions awaiting approval.
+Everything currently waiting on the human: open Gates, agent questions, holds and other decisions only the owner makes.
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from a connection card on the Settings pages (Claude for the factory on Factory settings, Slack and Telegram on General settings, the Assistant's on Assistant settings): Claude for the factory (its Anthropic API key), Slack, Telegram, GitHub for the Assistant, the Assistant's model, or an MCP connection (the only way the Assistant reaches Google). Each is connected, not connected, needs attention, or set in the env file, which wins. An MCP connection is never set in the env file; instead it can be off, when the owner turned it off and it reaches nothing. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from a connection card on the Settings pages: Claude for the factory (its Anthropic API key) on Factory settings, and Slack on General settings. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)

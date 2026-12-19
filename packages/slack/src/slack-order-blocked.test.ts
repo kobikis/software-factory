@@ -4,8 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack } from "./fakes.ts";
 
 // An Inbox item that stops an Order on the owner, still open a minute later,
-// reaches them as one notice in their DM with the bot (spec #183; Slack
-// only since the factory dropped Telegram, spec #275).
+// reaches them as one notice in their DM with the bot (spec #183).
 
 const UI_URL = "https://factory.tail1234.ts.net/";
 const TARGET_REPO = "kobikis/example-app";

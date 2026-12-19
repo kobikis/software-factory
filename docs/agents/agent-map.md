@@ -12,7 +12,7 @@ full reference (its "Development" section lists every package).
 - `packages/foreman/`: the Foreman, its ports and an in-memory fake for each. Most domain logic is here.
 - `packages/*/`: one adapter per port (`agent-runner-sandcastle`, `tracker-github`, `tracker-file`,
   `repo-git`, `brain-git`, `brain-mcp`, `secret-store-keychain`, `slack`,
-  `supervisor-agent-sdk`), the Assistant (`assistant`) and the macOS service (`service`).
+  `supervisor-agent-sdk`) and the macOS service (`service`). The Assistant moved to kobikis/qbot.
 - Unit tests: `*.test.ts` beside the code (`packages/*/src`, `apps/*/src`, `scripts/`), run by Vitest.
 - End-to-end tests: `apps/web/e2e/*.spec.ts`, run by Playwright (`playwright.config.ts`), against a
   built UI on port 3100 wired to fakes.
@@ -45,4 +45,4 @@ Tests make commits in temp git repos: git needs `user.name`, `user.email` and `i
 - Accepted ADRs in `docs/adr/`: record a new decision as a new ADR that supersedes the old one.
 - The owner's env file (`~/.config/software-factory/env`), Keychain and `FACTORY_BRAIN_PATH`: tests and
   dev runs use temp folders and in-memory secrets, never these.
-- Never add a test that calls real Claude, GitHub, Slack, Telegram, Google or Docker: use the fakes.
+- Never add a test that calls real Claude, GitHub, Slack, Google or Docker: use the fakes.
