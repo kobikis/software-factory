@@ -4,8 +4,7 @@ import type { ConversationMessage, OrderView } from "./orders.ts";
 
 /**
  * What the Foreman gives each of its modules (budget, pauses, the spec Gate,
- * the merge Gate, Verifying, the Retro, Onboarding, reviews, the Assistant's
- * approvals): the one way to read the clock, read and keep an Order, queue a step, tell the
+ * the merge Gate, Verifying, the Retro, Onboarding, reviews): the one way to read the clock, read and keep an Order, queue a step, tell the
  * Surfaces, speak in a conversation and use the Inbox. Each module's deps
  * extend it with what only that module needs.
  */

@@ -46,17 +46,23 @@ describe("where each connection's values come from", () => {
   });
 
   it("reads nothing of the Assistant's connections, which moved to qbot, and leaves their Keychain entries alone", async () => {
-    // The Owner's Keychain still holds them until they delete them by hand (spec #275).
-    const secrets = new InMemoryConnectionSecrets({
-      "assistant-runtime": "agent-sdk",
-      "assistant-claude-token": made("sk", "ant", "oat01", "keychain"),
-      "github-assistant-token": made("made", "up", "github"),
-      "github-assistant-notifications-token": made("made", "up", "notifications"),
-      "telegram-bot": made("made", "up", "telegram"),
-      "telegram-owner-user-id": "4242",
-    });
+    // The Owner's Keychain still holds them until they delete them by hand (spec #275). The factory's
+    // own store can't name them any more, so this Keychain holds any name, as the real one does.
+    const keychain = new Map<string, string>([
+      ["assistant-runtime", "agent-sdk"],
+      ["assistant-claude-token", made("sk", "ant", "oat01", "keychain")],
+      ["github-assistant-token", made("made", "up", "github")],
+      ["github-assistant-notifications-token", made("made", "up", "notifications")],
+      ["telegram-bot", made("made", "up", "telegram")],
+      ["telegram-owner-user-id", "4242"],
+    ]);
+    const leftovers = new Map(keychain);
     const read: string[] = [];
-    const watched = { read: async (name: Parameters<typeof secrets.read>[0]) => (read.push(name), secrets.read(name)), write: secrets.write.bind(secrets), delete: secrets.delete.bind(secrets) };
+    const watched = {
+      read: async (name: string) => (read.push(name), keychain.get(name)),
+      write: async (name: string, value: string) => void keychain.set(name, value),
+      delete: async (name: string) => void keychain.delete(name),
+    };
     const env = { PATH: "/usr/bin", ASSISTANT_RUNTIME: "agent-sdk" };
 
     const resolved = await resolveConnections(env, watched);
@@ -65,8 +71,9 @@ describe("where each connection's values come from", () => {
     expect(read.filter((name) => /^(assistant|github-assistant|telegram|mcp|google-assistant)-/.test(name))).toEqual([]);
     // The env file's own values pass through untouched; nothing from the Keychain is added for the Assistant.
     expect(effectiveEnv(env, resolved)).toEqual({ PATH: "/usr/bin", ASSISTANT_RUNTIME: "agent-sdk", SLACK_OWNER_USER_ID: undefined });
-    expect(await secrets.read("telegram-bot")).toBeDefined();
+    expect(keychain).toEqual(leftovers);
   });
+
 
   it("lets the env file win over the Keychain, for the whole connection", async () => {
     const secrets = new InMemoryConnectionSecrets({ "slack-bot": "xoxb-keychain-bot", "slack-app": "xapp-keychain-app", "slack-channel": "CKEYCHAIN" });

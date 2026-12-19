@@ -108,7 +108,7 @@ const STATES = [
   { name: "factory-claude", state: "connected", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:00:00.000Z", keyWorks: true } },
 ];
 
-/** What a factory from before the Assistant moved to qbot still lists among its connections, until the Foreman drops them. */
+/** Connections only a factory from before the Assistant moved to qbot listed: the page draws no card for them. */
 const ASSISTANT_LEFTOVERS = [
   { name: "assistant-model", state: "not-connected", details: { runtime: "canned" } },
   { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } },

@@ -8,7 +8,6 @@ import {
   InMemoryEventLog,
   InMemoryStateStore,
   ScriptedAgentRunner,
-  ScriptedAssistant,
   withFakeWorld,
   type FakePorts,
 } from "./fakes/index.ts";
@@ -43,7 +42,6 @@ async function restart(ports: FakePorts, options: ForemanOptions = {}, keep: { e
   const restarted: FakePorts = {
     ...ports,
     clock: new FakeClock(ports.clock.now()),
-    assistant: new ScriptedAssistant(),
     eventLog: keep.eventLog === true ? ports.eventLog : new InMemoryEventLog(),
   };
   const foreman = createForeman(restarted, options);
@@ -105,7 +103,7 @@ describe("restarting the factory mid-Building", () => {
     let stopped!: () => void;
     ports.agentRunner.leftoverSandboxes = () => new Promise<void>((resolve) => (stopped = resolve));
 
-    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() }, { maxConcurrentRuns: 2 });
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() }, { maxConcurrentRuns: 2 });
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(ports.agentRunner.leftoverStops).toBe(1);
@@ -421,18 +419,6 @@ describe("what the owner set and spent, across a restart", () => {
     expect(restarted.foreman.costs()).toEqual(costs);
   });
 
-  it("fails an Assistant Task that was working, since the Assistant restarted too", async () => {
-    const ports = createFakePorts();
-    const foreman = createForeman(ports);
-    const started = await foreman.execute({ type: "StartAssistantTask", text: "What's on my calendar?", from: "ui" });
-    if (!started.ok) throw new Error(started.error);
-
-    const restarted = await restart(ports);
-
-    expect(restarted.foreman.assistantTasks()).toEqual([
-      expect.objectContaining({ id: started.taskId, status: "Failed", failure: expect.stringContaining("restarted") }),
-    ]);
-  });
 });
 
 describe("the tracker as the control plane", () => {

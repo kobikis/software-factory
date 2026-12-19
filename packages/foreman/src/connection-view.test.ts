@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ANTHROPIC_LEGAL_URL, assistantCredentialNotice, factoryClaudeNotice, connectionDetailRows, connectionSummary, slackReinstallHint } from "./connection-view.ts";
+import { ANTHROPIC_LEGAL_URL, factoryClaudeNotice, connectionDetailRows, connectionSummary, slackReinstallHint } from "./connection-view.ts";
 
 describe("connection views", () => {
   it("sums a connection up in one line: its state in words, then what matters most", () => {
@@ -8,16 +8,6 @@ describe("connection views", () => {
     );
     expect(connectionSummary({ name: "slack", state: "from-env", details: { channel: "C123" }, envVariables: ["SLACK_BOT_TOKEN"] })).toBe(
       "Slack: Set in the env file, posting in C123",
-    );
-    expect(connectionSummary({ name: "github-assistant", state: "not-connected", details: {} })).toBe("GitHub for the Assistant: Not connected");
-    expect(
-      connectionSummary({ name: "github-assistant", state: "needs-attention", details: { login: "owner", repoCount: 2 }, problem: "GitHub refused the token." }),
-    ).toBe("GitHub for the Assistant: Needs attention as @owner, reaching 2 repos. GitHub refused the token.");
-    expect(connectionSummary({ name: "assistant-model", state: "connected", details: { runtime: "ollama", localModel: "qwen3:8b" } })).toBe(
-      "The Assistant's model: Connected, a local model on Ollama (qwen3:8b)",
-    );
-    expect(connectionSummary({ name: "assistant-model", state: "from-env", details: { runtime: "canned" } })).toBe(
-      "The Assistant's model: Set in the env file, canned answers (no model)",
     );
   });
 
@@ -58,76 +48,10 @@ describe("connection views", () => {
     expect(connectionSummary(fromCard)).not.toContain("U0OWNER");
   });
 
-  it("names Telegram's bot and paired owner on the card, and the bot in the one-line summary", () => {
-    const paired = { name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242" } } as const;
-    expect(connectionDetailRows(paired)).toEqual([
-      { label: "Bot", value: "@acme_factory_bot" },
-      { label: "Owner", value: "Telegram user 4242" },
-    ]);
-    expect(connectionDetailRows({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot", fake: true } })).toEqual([
-      { label: "Bot", value: "@acme_factory_bot (the fake Telegram the end-to-end tests use)" },
-      { label: "Owner", value: "Not paired yet" },
-    ]);
-    expect(connectionSummary(paired)).toBe("Telegram: Connected as @acme_factory_bot, paired with its owner");
-    expect(connectionSummary({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot" } })).toBe(
-      "Telegram: Connected as @acme_factory_bot, not paired yet",
-    );
-    expect(connectionSummary(paired)).not.toContain("4242");
-    expect(connectionSummary({ name: "telegram", state: "not-connected", details: {} })).toBe("Telegram: Not connected");
-  });
 
-  it("shows the Claude model and Task budget the Assistant runs with, on the card and in the one-line summary, only on Claude", () => {
-    const claude = {
-      name: "assistant-model",
-      state: "connected",
-      details: { runtime: "agent-sdk", credentials: "claude-token", model: "claude-opus-5-5", taskBudgetUsd: 2.5 },
-    } as const;
 
-    expect(connectionDetailRows(claude).slice(0, 3)).toEqual([
-      { label: "Runtime", value: "Claude on the Agent SDK" },
-      { label: "Model", value: "Opus 5.5 · up to $2.50 a Task" },
-      { label: "Credentials", value: "Its own Claude subscription token (personal use only)" },
-    ]);
-    expect(connectionSummary(claude)).toBe("The Assistant's model: Connected, Claude on the Agent SDK (Opus 5.5 · up to $2.50 a Task)");
-    const canned = { ...claude, details: { ...claude.details, runtime: "canned" } } as const;
-    expect(connectionDetailRows(canned).map((row) => row.label)).not.toContain("Model");
-    expect(connectionSummary(canned)).toBe("The Assistant's model: Connected, canned answers (no model)");
-  });
 
-  it("says where the Assistant runs: its Docker container, or a process on this Mac", () => {
-    const card = (isolation: "docker" | "process") => ({ name: "assistant-model", state: "connected", details: { runtime: "canned", isolation } }) as const;
 
-    expect(connectionDetailRows(card("docker")).slice(0, 2)).toEqual([
-      { label: "Runtime", value: "Canned answers (no model)" },
-      { label: "Runs in", value: "Its Docker container: it reaches nothing but its gateway on this Mac" },
-    ]);
-    expect(connectionDetailRows(card("process"))[1]).toEqual({ label: "Runs in", value: "A process on this Mac" });
-  });
-
-  it("names the Assistant's Console API key, with its own check row", () => {
-    expect(
-      connectionDetailRows(
-        { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "api-key", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } },
-        { timeZone: "UTC" },
-      ),
-    ).toEqual([
-      { label: "Runtime", value: "Claude on the Agent SDK" },
-      { label: "Credentials", value: "Its own Anthropic API key" },
-      { label: "API key check", value: "Worked on 4 Dec at 09:30" },
-    ]);
-  });
-
-  it("says, on a subscription token only, that it is for personal use and an API key is the recommended method", () => {
-    const onToken = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } } as const;
-
-    expect(assistantCredentialNotice(onToken)).toBe(
-      "The Assistant runs on your own Claude subscription token: personal use only, under Anthropic's terms. An Anthropic API key is the recommended method.",
-    );
-    expect(assistantCredentialNotice({ ...onToken, details: { runtime: "agent-sdk", credentials: "api-key" } })).toBeUndefined();
-    expect(assistantCredentialNotice({ ...onToken, details: { runtime: "ollama", credentials: "claude-token" } })).toBeUndefined();
-    expect(assistantCredentialNotice({ name: "slack", state: "connected", details: {} })).toBeUndefined();
-    expect(ANTHROPIC_LEGAL_URL).toBe("https://code.claude.com/docs/en/legal-and-compliance");
-  });
 
   it("names the factory's Claude credential and its last key check, on the card and in the one-line summary, never the key", () => {
     const saved = { name: "factory-claude", state: "connected", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:30:00.000Z", keyWorks: true } } as const;
@@ -153,59 +77,10 @@ describe("connection views", () => {
     );
     expect(factoryClaudeNotice({ name: "factory-claude", state: "from-env", details: { credential: "api-key" }, envVariables: ["ANTHROPIC_API_KEY"] })).toBeUndefined();
     expect(factoryClaudeNotice({ name: "factory-claude", state: "connected", details: { credential: "api-key" } })).toBeUndefined();
+    expect(ANTHROPIC_LEGAL_URL).toBe("https://code.claude.com/docs/en/legal-and-compliance");
   });
 
   it("lists a connection's details as label and value rows", () => {
-    expect(connectionDetailRows({ name: "assistant-model", state: "connected", details: { runtime: "agent-sdk" } })).toEqual([
-      { label: "Runtime", value: "Claude on the Agent SDK" },
-      { label: "Credentials", value: "None of its own: real Tasks fail" },
-    ]);
-    expect(connectionDetailRows({ name: "assistant-model", state: "not-connected", details: { runtime: "canned" } })).toEqual([
-      { label: "Runtime", value: "Canned answers (no model)" },
-      { label: "Credentials", value: "None (canned answers need none)" },
-    ]);
-    expect(
-      connectionDetailRows(
-        {
-          name: "assistant-model",
-          state: "connected",
-          details: { runtime: "canned", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: false },
-        },
-        { timeZone: "UTC" },
-      ),
-    ).toEqual([
-      { label: "Runtime", value: "Canned answers (no model)" },
-      { label: "Credentials", value: "Its own Claude subscription token (personal use only)" },
-      { label: "Token check", value: "Refused on 4 Dec at 09:30" },
-    ]);
-    expect(
-      connectionDetailRows(
-        { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } },
-        { timeZone: "UTC" },
-      ).at(-1),
-    ).toEqual({ label: "Token check", value: "Not checked yet" });
-    expect(
-      connectionDetailRows(
-        { name: "assistant-model", state: "connected", details: { credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } },
-        { timeZone: "Asia/Jerusalem" },
-      ).at(-1),
-    ).toEqual({ label: "Token check", value: "Worked on 4 Dec at 11:30" });
-    expect(
-      connectionDetailRows({
-        name: "assistant-model",
-        state: "connected",
-        details: { runtime: "ollama", localModel: "llama3.2", localAddress: "http://127.0.0.1:11434", credentials: "claude-token" },
-      }),
-    ).toEqual([
-      { label: "Runtime", value: "Local model on Ollama: what it reads goes to no model provider" },
-      { label: "Model", value: "llama3.2 · up to 10 turns or 5 minutes a Task, free" },
-      { label: "Address", value: "http://127.0.0.1:11434" },
-      { label: "Credentials", value: "None (a local model needs none)" },
-    ]);
-    expect(connectionDetailRows({ name: "assistant-model", state: "needs-attention", details: { runtime: "ollama" } })).toEqual([
-      { label: "Runtime", value: "Local model on Ollama: what it reads goes to no model provider" },
-      { label: "Credentials", value: "None (a local model needs none)" },
-    ]);
     expect(connectionDetailRows({ name: "slack", state: "from-env", details: { fake: true, channel: "CFACTORY" } })).toEqual([
       { label: "Workspace", value: "The fake Slack the end-to-end tests use" },
       { label: "Channel", value: "CFACTORY" },

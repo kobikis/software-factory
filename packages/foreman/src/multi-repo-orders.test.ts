@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanOptions } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, ScriptedAssistant } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker } from "./fakes/index.ts";
 
 const API = "kobikis/turncall-builder-api";
 const WEB = "kobikis/turncall-builder-web";
@@ -186,7 +186,7 @@ describe("Onboarding a multi-repo Order's repos", () => {
     if (!started.ok) throw new Error(started.error);
 
     ports.agentRunner.restart();
-    const again = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog(), trackerFor });
+    const again = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog(), trackerFor });
     await again.ready();
 
     expect(again.orders()[0]).toMatchObject({ phase: "Onboarding", onboardingRepo: WEB });

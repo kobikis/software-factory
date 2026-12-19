@@ -146,28 +146,6 @@ describe("each repo's merge Gate where the Order is summed up", () => {
   });
 });
 
-describe("the Assistant's order_status for a multi-repo Order", () => {
-  it("reports every repo's merge Gate state", async () => {
-    const { ports, buildAll, passVerifying } = await multiRepoOrder();
-    await buildAll();
-    await passVerifying();
-
-    const answer = ports.assistant.askOrderStatus();
-    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.targetRepo === API)!;
-    expect(answer).toContain(
-      ["Merge Gates:", `- ${API}: Open. Waits for your approval in the Inbox. PR #${pr.number} (${pr.url})`, `- ${WEB}: Waiting. Waits for ${API}'s merge and its Checks.`].join("\n"),
-    );
-  });
-
-  it("says nothing of merge Gates for a one-repo Order", async () => {
-    const ports = createFakePorts();
-    const foreman = createForeman(ports);
-    await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
-
-    expect(ports.assistant.askOrderStatus()).not.toContain("Merge Gate");
-  });
-});
-
 describe("a multi-repo Order's phone notices", () => {
   it("name the repo of the failed Ticket, as the conversation and the Orders list do", async () => {
     const { ports, foreman, order } = await multiRepoOrder();

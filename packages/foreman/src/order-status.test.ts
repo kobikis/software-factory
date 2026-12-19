@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, MAX_ATTEMPTS, orderStatus, orderStatusAnswer, orderStatusText, type ForemanOptions } from "./index.ts";
+import { createForeman, MAX_ATTEMPTS, newRunsStatus, orderStatus, type ForemanOptions } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 
 const MINUTE = 60_000;
@@ -146,64 +146,13 @@ describe("an Order's status at a glance", () => {
   });
 });
 
-describe("the status as text, for the Assistant", () => {
-  it("names the latest open Order when no id is given, with Now, Waiting on you and Next", async () => {
-    const { ports, foreman, order, t1, t2 } = await building(CHAINED);
-    await ports.clock.advance(5 * MINUTE);
-
-    expect(orderStatusAnswer(foreman.orders(), foreman.inbox(), ports.clock.now())).toBe(
-      [
-        `Order ${order().id.slice(0, 8)} "Add a dark mode toggle" on kobikis/example-app: Building.`,
-        `Page: /orders/${order().id}`,
-        "",
-        "Now:",
-        `- Ticket #${t1} · frontend, attempt 1: working for 5m`,
-        "",
-        "Waiting on you:",
-        "- Nothing.",
-        "",
-        "Next:",
-        `- #${t2} Persist the choice: Waits for #${t1} (working)`,
-      ].join("\n"),
-    );
-  });
-
-  it("finds an Order by the start of its id, and says so when none matches", async () => {
-    const { ports, foreman, order } = await building(CHAINED);
-    const byPrefix = orderStatusAnswer(foreman.orders(), foreman.inbox(), ports.clock.now(), order().id.slice(0, 8));
-
-    expect(byPrefix).toContain(`Order ${order().id.slice(0, 8)} "Add a dark mode toggle"`);
-    expect(orderStatusAnswer(foreman.orders(), foreman.inbox(), ports.clock.now(), "ffffffff")).toBe("No Order has the id ffffffff.");
-    expect(orderStatusAnswer([], [], ports.clock.now())).toBe("There are no Orders.");
-  });
-});
-
-describe("the Assistant's order_status", () => {
-  it("gets the same status as the Order page, and asking changes nothing: no event, no checkpoint write, no Inbox change", async () => {
-    const { ports, foreman, order, status } = await building(CHAINED);
-    await ports.agentRunner.ask("run-4", [{ question: "Which tokens?" }]);
-    await ports.clock.advance(4 * MINUTE);
-    const events = (await ports.eventLog.read()).length;
-    const checkpoint = JSON.stringify(await ports.stateStore.load());
-    const inbox = JSON.stringify(foreman.inbox());
-    const orders = JSON.stringify(foreman.orders());
-
-    const latest = ports.assistant.askOrderStatus();
-    const byId = ports.assistant.askOrderStatus(order().id.slice(0, 8));
-
-    expect(latest).toBe(orderStatusText(order(), status()));
-    expect(byId).toBe(latest);
-    expect(latest).toMatch(/Waiting on you:\n- Question: .+ \(waiting 4m; Order paused until you answer; \/inbox\?item=/);
-    expect((await ports.eventLog.read()).length).toBe(events);
-    expect(JSON.stringify(await ports.stateStore.load())).toBe(checkpoint);
-    expect(JSON.stringify(foreman.inbox())).toBe(inbox);
-    expect(JSON.stringify(foreman.orders())).toBe(orders);
-  });
-
+describe("an Order's status while the factory drains", () => {
   it("says a Ready Ticket is held while the factory drains for a restart", async () => {
-    const { ports, foreman, t2 } = await building(SIDE_BY_SIDE, { settings: { maxConcurrentRuns: 1 }, exitForRestart: () => {} });
+    const { ports, foreman, order, t2 } = await building(SIDE_BY_SIDE, { settings: { maxConcurrentRuns: 1 }, exitForRestart: () => {} });
     await foreman.execute({ type: "Drain", from: "ui" });
+    const now = ports.clock.now();
+    const newRuns = newRunsStatus({ settings: foreman.settings(), orders: foreman.orders(), costs: foreman.costs(), now, drain: foreman.drain() });
 
-    expect(ports.assistant.askOrderStatus()).toContain(`- #${t2} Persist the choice: Draining: restarts when idle`);
+    expect(orderStatus(order(), foreman.inbox(), now, newRuns).next).toEqual([expect.objectContaining({ ticketId: t2, blockedOn: "Draining: restarts when idle" })]);
   });
 });

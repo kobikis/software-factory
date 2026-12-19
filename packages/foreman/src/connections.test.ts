@@ -17,15 +17,12 @@ async function factory() {
 }
 
 describe("Connections", () => {
-  it("starts with Claude for the factory, Slack, Telegram, GitHub for the Assistant and the Assistant's model, none connected", async () => {
+  it("starts with Claude for the factory and Slack, none connected: the Assistant's connections moved with it to kobikis/qbot", async () => {
     const { foreman } = await factory();
 
     expect(foreman.connections()).toEqual([
       { name: "factory-claude", state: "not-connected", details: {} },
       { name: "slack", state: "not-connected", details: {} },
-      { name: "telegram", state: "not-connected", details: {} },
-      { name: "github-assistant", state: "not-connected", details: {} },
-      { name: "assistant-model", state: "not-connected", details: {} },
     ]);
   });
 
@@ -54,7 +51,7 @@ describe("Connections", () => {
 
   it("records every change the owner makes, even when the card looks the same, saying why", async () => {
     const { foreman, events } = await factory();
-    const state = { name: "assistant-model", state: "connected", details: { runtime: "agent-sdk", credentials: "claude-token" } } as const;
+    const state = { name: "factory-claude", state: "connected", details: { credential: "api-key" } } as const;
 
     await foreman.setConnectionState(state, "start");
     // A new token saved over the old one: the card reads the same, but the change is history.
@@ -79,7 +76,7 @@ describe("Connections", () => {
 
   it("records what the factory finds by itself only when it changes the card", async () => {
     const { foreman, events } = await factory();
-    const refused = { name: "github-assistant", state: "needs-attention", problem: "GitHub refused the Assistant's token." } as const;
+    const refused = { name: "slack", state: "needs-attention", problem: "Slack refused the bot token." } as const;
 
     await foreman.setConnectionState(refused, "refused", { onlyIfChanged: true });
     await foreman.setConnectionState(refused, "refused", { onlyIfChanged: true });
@@ -100,16 +97,16 @@ describe("Connections", () => {
   it("drops the details, problem and env variables the new state doesn't carry", async () => {
     const { foreman } = await factory();
     await foreman.setConnectionState({
-      name: "github-assistant",
+      name: "slack",
       state: "needs-attention",
-      details: { login: "owner" },
-      problem: "GitHub refused the stored token.",
+      details: { workspace: "Acme" },
+      problem: "Slack refused the stored token.",
     }, "changed");
 
-    await foreman.setConnectionState({ name: "github-assistant", state: "not-connected" }, "changed");
+    await foreman.setConnectionState({ name: "slack", state: "not-connected" }, "changed");
 
-    expect(named(foreman, "github-assistant")).toEqual({
-      name: "github-assistant",
+    expect(named(foreman, "slack")).toEqual({
+      name: "slack",
       state: "not-connected",
       details: {},
       changedAt: "2026-12-04T10:00:00.000Z",
@@ -123,7 +120,7 @@ describe("Connections", () => {
       foreman.setConnectionState({ name: "github", state: "connected" } as never, "changed"),
       foreman.setConnectionState({ name: "slack", state: "on" } as never, "changed"),
       foreman.setConnectionState({ name: "slack", state: "connected", details: { token: "abc" } } as never, "changed"),
-      foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { runtime: "gpt" } } as never, "changed"),
+      foreman.setConnectionState({ name: "telegram", state: "connected" } as never, "changed"),
       foreman.setConnectionState({ name: "slack", state: "connected", envVariables: ["SLACK_BOT_TOKEN"] }, "changed"),
     ]);
 
@@ -132,7 +129,7 @@ describe("Connections", () => {
       expect.stringMatching(/no connection called "github"/),
       expect.stringMatching(/connected, not-connected, needs-attention or from-env/),
       expect.stringMatching(/Slack has no detail called "token"/),
-      expect.stringMatching(/runtime is canned, agent-sdk or ollama\./),
+      expect.stringMatching(/no connection called "telegram"; they are factory-claude, slack\./),
       expect.stringMatching(/Only a connection set in the env file names env variables/),
     ]);
     expect(events).toEqual([]);
@@ -165,34 +162,7 @@ describe("Connections", () => {
     expect(events).toEqual([]);
   });
 
-  it("keeps Telegram's bot and paired owner, by name and id only", async () => {
-    const { foreman } = await factory();
 
-    const kept = await foreman.setConnectionState({ name: "telegram", state: "connected", details: { bot: "acme_factory_bot", owner: "4242", fake: true } }, "connected");
-    const wrongOwner = await foreman.setConnectionState({ name: "telegram", state: "connected", details: { owner: "@someone" } }, "changed");
-    const wrongBot = await foreman.setConnectionState({ name: "telegram", state: "connected", details: { bot: "has spaces" } }, "changed");
-
-    expect(kept).toEqual({ ok: true });
-    expect(wrongOwner).toEqual({ ok: false, error: "Telegram's owner is a Telegram user id." });
-    expect(wrongBot).toEqual({ ok: false, error: "Telegram's bot is a Telegram bot username." });
-    expect(named(foreman, "telegram")).toMatchObject({ name: "telegram", details: { bot: "acme_factory_bot", owner: "4242", fake: true } });
-  });
-
-  it("keeps when the Assistant's Claude token was last checked, and whether it worked; a check is a time", async () => {
-    const { foreman } = await factory();
-    const details = { runtime: "agent-sdk", credentials: "claude-token", tokenCheckedAt: "2026-12-04T09:30:00.000Z", tokenWorks: true } as const;
-
-    const accepted = await foreman.setConnectionState({ name: "assistant-model", state: "connected", details }, "changed");
-    const refused = await foreman.setConnectionState({
-      name: "assistant-model",
-      state: "connected",
-      details: { ...details, tokenCheckedAt: "yesterday" },
-    }, "changed");
-
-    expect(accepted).toEqual({ ok: true });
-    expect(named(foreman, "assistant-model")).toMatchObject({ details });
-    expect(refused).toEqual({ ok: false, error: "The Assistant's model's tokenCheckedAt is an ISO-8601 time." });
-  });
 
   it("keeps which Claude credential the factory runs on and its last key check, never the key", async () => {
     const { foreman, events } = await factory();
@@ -215,41 +185,7 @@ describe("Connections", () => {
     expect(named(foreman, "factory-claude")).toMatchObject({ state: "from-env", details: { credential: "subscription-token" } });
   });
 
-  it("keeps the Assistant's model and Task budget, and which of them the env file sets; only listed models and budgets in range", async () => {
-    const { foreman } = await factory();
-    const details = { runtime: "agent-sdk", model: "claude-opus-5-5", taskBudgetUsd: 2.5, settingsFromEnv: ["ASSISTANT_MODEL"], isolation: "docker" } as const;
-    const report = (more: object) => foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { ...details, ...more } } as never, "changed");
 
-    const accepted = await report({});
-    const refused = await Promise.all([report({ model: "gpt-5" }), report({ taskBudgetUsd: 50 }), report({ taskBudgetUsd: "1" }), report({ settingsFromEnv: ["PATH"] }), report({ isolation: "vm" })]);
-
-    expect(accepted).toEqual({ ok: true });
-    expect(named(foreman, "assistant-model")).toMatchObject({ details });
-    expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
-      "The Assistant's model's model is claude-sonnet-5-5, claude-opus-5-5 or claude-haiku-5-5.",
-      "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
-      "The Assistant's model's taskBudgetUsd is from 0.05 to 20 dollars.",
-      "The Assistant's model's settingsFromEnv must list ASSISTANT_MODEL or ASSISTANT_TASK_BUDGET_USD or ASSISTANT_ISOLATION.",
-      "The Assistant's model's isolation is docker or process.",
-    ]);
-  });
-
-  it("keeps the Assistant's local model and its address; only a model that runs here, on this machine's loopback", async () => {
-    const { foreman } = await factory();
-    const details = { runtime: "ollama", localModel: "llama3.2:3b", localAddress: "http://127.0.0.1:11434" } as const;
-    const report = (more: object) => foreman.setConnectionState({ name: "assistant-model", state: "connected", details: { ...details, ...more } } as never, "changed");
-
-    const accepted = await report({});
-    const refused = await Promise.all([report({ localAddress: "http://ollama.example.com:11434" }), report({ localModel: "gpt-oss:120b-cloud" }), report({ localModel: "a b" })]);
-
-    expect(accepted).toEqual({ ok: true });
-    expect(named(foreman, "assistant-model")).toMatchObject({ details });
-    expect(refused.map((result) => (result.ok ? "" : result.error))).toEqual([
-      "The Assistant's model's localAddress is http on this machine's loopback.",
-      "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
-      "The Assistant's model's localModel is a model that runs on this machine, as Ollama lists it.",
-    ]);
-  });
 
   it("keeps connection state out of the checkpoint: the server works it out again at each start", async () => {
     const { foreman, ports } = await factory();

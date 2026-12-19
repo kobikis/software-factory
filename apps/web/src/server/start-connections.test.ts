@@ -1,5 +1,5 @@
 import { createForeman, type ConnectionView, type ForemanEvent } from "@software-factory/foreman";
-import { createFakePorts, InMemoryConnectionSecrets, InMemoryStateStore } from "@software-factory/foreman/fakes";
+import { createFakePorts, InMemoryStateStore } from "@software-factory/foreman/fakes";
 import { describe, expect, it } from "vitest";
 import type { Env } from "./connection-changes";
 import { createFactoryClaudeConnection } from "./factory-claude";
@@ -26,16 +26,19 @@ const ASSISTANT_LEFTOVERS = {
 
 /**
  * A factory starting as the server does: the env file, the connection
- * secrets as the Keychain kept them, and the connection env handed on.
+ * secrets as the Keychain kept them, and the connection env handed on. The
+ * Keychain holds any name, as the real one does, so the Assistant's old
+ * entries can sit in it though the factory can no longer name them.
  */
-async function startWith(saved: ConstructorParameters<typeof InMemoryConnectionSecrets>[0]) {
-  const secrets = new InMemoryConnectionSecrets(saved);
+async function startWith(saved: Readonly<Record<string, string>>) {
+  const keychain = new Map(Object.entries(saved));
   const read: string[] = [];
   const deleted: string[] = [];
+  const secrets = { read: async (name: string) => keychain.get(name) };
   const watched = {
-    read: async (name: Parameters<typeof secrets.read>[0]) => (read.push(name), secrets.read(name)),
-    write: secrets.write.bind(secrets),
-    delete: async (name: Parameters<typeof secrets.delete>[0]) => (deleted.push(name), secrets.delete(name)),
+    read: async (name: string) => (read.push(name), keychain.get(name)),
+    write: async (name: string, value: string) => void keychain.set(name, value),
+    delete: async (name: string) => void (deleted.push(name), keychain.delete(name)),
   };
   const env: Env = { PATH: process.env.PATH ?? "" };
   let connectionEnv: Env = env;
@@ -94,7 +97,7 @@ describe("a factory starting with values saved from its cards", () => {
 
     expect(read.filter((name) => name in ASSISTANT_LEFTOVERS)).toEqual([]);
     expect(deleted).toEqual([]);
-    for (const [name, value] of Object.entries(ASSISTANT_LEFTOVERS)) expect(await secrets.read(name as keyof typeof ASSISTANT_LEFTOVERS)).toBe(value);
+    for (const [name, value] of Object.entries(ASSISTANT_LEFTOVERS)) expect(await secrets.read(name)).toBe(value);
     expect(JSON.stringify(connectionEnv())).not.toContain("PLANTED");
     expect(events.map((event) => event.type).filter((type) => type.startsWith("Assistant"))).toEqual([]);
   });

@@ -6,7 +6,6 @@ import { Eyebrow } from "@/components/eyebrow";
 
 const SOURCES: readonly { readonly source: CostSource; readonly label: string }[] = [
   { source: "factory", label: "Factory" },
-  { source: "assistant", label: "Assistant" },
 ];
 
 const PERIODS = [
@@ -15,7 +14,7 @@ const PERIODS = [
   { period: "allTime", label: "All time" },
 ] as const;
 
-/** The factory's and the Assistant's Cost today, this month and all time, and whether new Runs are paused. */
+/** The factory's Cost today, this month and all time, and whether new Runs are paused. */
 export function CostTotals({ report }: { report: CostReport | undefined }) {
   if (!report) return null;
   return (

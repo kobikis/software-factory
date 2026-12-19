@@ -1,6 +1,5 @@
 import type { ForemanContext } from "./context.ts";
 import { capBasis, ticketsCap, ticketsCapText, type CapEstimate } from "./cap-estimate.ts";
-import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { CommandResult, SetOrderCap, UpdateSettings } from "./commands.ts";
 import { CostLedger, costSince, monthOf, NO_COST, type CostReport, type SpendEntry } from "./costs.ts";
 import type {
@@ -288,7 +287,6 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       await checkCeiling();
     },
 
-    /** An Assistant Task reported its Cost so far: what it added counts toward the Assistant's totals. */
     /**
      * The Supervisor's assessment of one of the Order's Runs cost `added`,
      * already kept on the Run (`order` has it): it counts toward the Order's
@@ -298,12 +296,6 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       ledger.record(host.clock(), "factory", added);
       await host.emit({ type: "CostUpdated", at: at(), report: report(), order, runId });
       await checkOrderCap(order.id);
-      await checkCeiling();
-    },
-
-    async onAssistantCost(task: AssistantTaskView & { readonly cost: Cost }, before: Cost | undefined): Promise<void> {
-      ledger.record(host.clock(), "assistant", costSince(before ?? NO_COST, task.cost));
-      await host.emit({ type: "CostUpdated", at: at(), report: report(), assistantTask: task });
       await checkCeiling();
     },
 

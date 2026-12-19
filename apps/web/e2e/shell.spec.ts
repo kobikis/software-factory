@@ -139,13 +139,12 @@ test("the Cost card shows the month's Cost against the ceiling, the Runs working
   // The e2e server has Coding Hours off and no plan limit.
   await expect(card.getByTestId("new-runs-status")).toHaveText("Runs may start");
 
-  // The month's Cost is the factory's plus the Assistant's, as the board's totals show them.
+  // The month's Cost is the factory's, as the board's totals show it.
   const totals = page.getByRole("table", { name: "Cost totals" });
   await expect.poll(async () => {
     const dollars = async (testId: string) => Number(((await page.getByTestId(testId).first().textContent()) ?? "").replace("$", ""));
     const factory = Number((await totals.getByTestId("cost-month-factory").textContent())!.replace("$", ""));
-    const assistant = Number((await totals.getByTestId("cost-month-assistant").textContent())!.replace("$", ""));
-    return Math.abs((await dollars("month-cost")) - (factory + assistant)) < 0.011;
+    return Math.abs((await dollars("month-cost")) - factory) < 0.011;
   }).toBe(true);
 });
 

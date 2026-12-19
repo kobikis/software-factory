@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog } from "./fakes/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 
 const REPO = "kobikis/example-app";
@@ -139,7 +139,7 @@ describe("the Order's changelog entry", () => {
     await build();
 
     ports.agentRunner.restart();
-    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
     await foreman.ready();
 
     const roles = ports.agentRunner.runs.map((run) => run.request.role);
@@ -153,7 +153,7 @@ describe("the Order's changelog entry", () => {
     const { ports, build } = await building();
     await build();
 
-    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
     await foreman.ready();
 
     expect(ports.agentRunner.runs.map((run) => run.request.role).filter((role) => role === "changelog" || role === "verifier")).toEqual(["changelog"]);

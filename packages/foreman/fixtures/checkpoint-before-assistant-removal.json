@@ -1,0 +1,483 @@
+{
+  "checkpoint": {
+    "version": 1,
+    "orders": [
+      {
+        "id": "e9114cc4-d14d-4e77-a182-bbbb82bef6a1",
+        "request": "Add a dark mode toggle",
+        "targetRepo": "kobikis/example-app",
+        "targetRepos": [
+          "kobikis/example-app"
+        ],
+        "phase": "SpecGate",
+        "createdAt": "2026-12-18T09:00:00.000Z",
+        "startedFrom": "ui",
+        "conversation": [
+          {
+            "id": "1",
+            "at": "2026-12-18T09:00:00.000Z",
+            "author": "PM",
+            "text": "",
+            "round": {
+              "number": 1,
+              "questions": [
+                {
+                  "number": 1,
+                  "question": "Who is this for?",
+                  "recommendedAnswer": "Everyone."
+                }
+              ]
+            }
+          },
+          {
+            "id": "2",
+            "at": "2026-12-18T09:00:00.000Z",
+            "author": "Owner",
+            "text": "1 yes",
+            "from": "ui"
+          },
+          {
+            "id": "3",
+            "at": "2026-12-18T09:00:00.000Z",
+            "author": "PM",
+            "text": "That's everything I need."
+          }
+        ],
+        "awaitingAnswer": false,
+        "runs": [
+          {
+            "id": "run-1",
+            "role": "pm",
+            "status": "Finished",
+            "startedAt": "2026-12-18T09:00:00.000Z",
+            "image": "software-factory-sandbox:fake0base0"
+          },
+          {
+            "id": "run-2",
+            "role": "pm",
+            "status": "Finished",
+            "startedAt": "2026-12-18T09:00:00.000Z",
+            "image": "software-factory-sandbox:fake0base0"
+          }
+        ],
+        "tickets": [],
+        "cost": {
+          "total": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 0,
+            "estimatedUsd": 0
+          },
+          "byRole": []
+        },
+        "costCapUsd": 20,
+        "spec": {
+          "ticketId": "1",
+          "url": "memory://issues/1",
+          "title": "Dark mode toggle",
+          "body": "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme."
+        }
+      },
+      {
+        "id": "187cd1d7-4293-4c58-a996-53ed250b2e55",
+        "request": "Export invoices as CSV",
+        "targetRepo": "kobikis/example-app",
+        "targetRepos": [
+          "kobikis/example-app"
+        ],
+        "phase": "Grilling",
+        "createdAt": "2026-12-18T09:00:00.000Z",
+        "startedFrom": "assistant",
+        "conversation": [],
+        "awaitingAnswer": false,
+        "runs": [
+          {
+            "id": "run-3",
+            "role": "pm",
+            "status": "Running",
+            "startedAt": "2026-12-18T09:00:00.000Z",
+            "image": "software-factory-sandbox:fake0base0"
+          }
+        ],
+        "tickets": [],
+        "cost": {
+          "total": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 0,
+            "estimatedUsd": 0
+          },
+          "byRole": []
+        },
+        "costCapUsd": 20
+      }
+    ],
+    "inbox": [
+      {
+        "id": "f3436fa6-9d27-492d-b82f-c16c72a5bea7",
+        "openedAt": "2026-12-18T09:00:00.000Z",
+        "kind": "SpecGate",
+        "orderId": "e9114cc4-d14d-4e77-a182-bbbb82bef6a1",
+        "title": "Approve the spec: Dark mode toggle",
+        "spec": {
+          "ticketId": "1",
+          "url": "memory://issues/1",
+          "title": "Dark mode toggle",
+          "body": "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme."
+        },
+        "estimate": {
+          "targetRepo": "kobikis/example-app",
+          "orders": 0,
+          "defaultCapUsd": 20
+        }
+      },
+      {
+        "id": "4b7fc371-4a7e-4962-a42e-7007007847f3",
+        "openedAt": "2026-12-18T09:00:00.000Z",
+        "kind": "Schedule",
+        "title": "Approve a schedule: every Monday at 08:00",
+        "scheduleId": "86040814-1604-41d8-880a-b6d8a31f6d43",
+        "text": "summarise my week",
+        "rule": {
+          "kind": "weekly",
+          "days": [
+            "mon"
+          ],
+          "time": "08:00"
+        },
+        "timeZone": "Europe/London",
+        "from": "slack"
+      },
+      {
+        "id": "115ee193-a53b-48e4-ae05-b940f59d7bf7",
+        "openedAt": "2026-12-18T09:00:00.000Z",
+        "kind": "Watch",
+        "title": "Approve a watch: mail from:dana subject:invoice",
+        "watchId": "54917c6d-08bc-4ca9-b154-2262a89b51be",
+        "name": "mail from:dana subject:invoice",
+        "source": {
+          "kind": "mail",
+          "query": "from:dana subject:invoice"
+        },
+        "then": {
+          "kind": "tell"
+        },
+        "from": "slack"
+      },
+      {
+        "id": "item-assistant-action",
+        "openedAt": "2026-12-18T09:05:00.000Z",
+        "title": "Send an email to dana@example.com",
+        "kind": "AssistantAction",
+        "taskId": "b88153ce-6511-4fa4-882c-a62994eb7d4f",
+        "actionId": "a1",
+        "action": {
+          "kind": "send",
+          "target": "dana@example.com",
+          "summary": "Reply about the invoice",
+          "body": "Hi Dana, the invoice is paid."
+        }
+      },
+      {
+        "id": "item-order-suggestion",
+        "openedAt": "2026-12-18T09:06:00.000Z",
+        "title": "Start an Order: Fix the login timeout",
+        "kind": "OrderSuggestion",
+        "taskId": "b88153ce-6511-4fa4-882c-a62994eb7d4f",
+        "suggestionId": "s1",
+        "suggestion": {
+          "request": "Fix the login timeout",
+          "targetRepo": "kobikis/example-app",
+          "reason": "An email from a user said logins time out."
+        }
+      },
+      {
+        "id": "item-assistant-skill",
+        "openedAt": "2026-12-18T09:07:00.000Z",
+        "title": "Add the Assistant skill weekly-mail",
+        "kind": "AssistantSkill",
+        "taskId": "b88153ce-6511-4fa4-882c-a62994eb7d4f",
+        "name": "weekly-mail",
+        "description": "Summarise the week's mail.",
+        "skill": "---\nname: weekly-mail\ndescription: Summarise the week's mail.\n---\n\nRead the week's mail and summarise it.\n",
+        "scheduleId": "86040814-1604-41d8-880a-b6d8a31f6d43"
+      },
+      {
+        "id": "item-unknown-telegram",
+        "openedAt": "2026-12-18T09:08:00.000Z",
+        "title": "Someone else tried the factory's Telegram bot",
+        "kind": "UnknownSender",
+        "channel": "telegram",
+        "senderId": "777000",
+        "senderLabel": "Telegram user 777000"
+      }
+    ],
+    "pmSteps": [
+      [
+        "run-1",
+        "grilling"
+      ],
+      [
+        "run-2",
+        "spec"
+      ],
+      [
+        "run-3",
+        "grilling"
+      ]
+    ],
+    "budget": {
+      "ownerSettings": {
+        "morningDigest": false,
+        "runBudgetUsd": 7
+      },
+      "ownerSettingsAt": {
+        "morningDigest": "2026-12-18T09:00:00.000Z",
+        "runBudgetUsd": "2026-12-18T09:00:00.000Z"
+      },
+      "spend": [
+        {
+          "day": "2026-12-18",
+          "source": "factory",
+          "cost": {
+            "inputTokens": 1000,
+            "outputTokens": 200,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 0,
+            "estimatedUsd": 1.25
+          }
+        },
+        {
+          "day": "2026-12-18",
+          "source": "assistant",
+          "cost": {
+            "inputTokens": 1000,
+            "outputTokens": 200,
+            "cacheCreationInputTokens": 0,
+            "cacheReadInputTokens": 0,
+            "estimatedUsd": 0.4
+          }
+        }
+      ]
+    },
+    "pauses": {},
+    "reviews": {
+      "reviews": [],
+      "findings": [],
+      "passes": [],
+      "reviewing": [],
+      "verdictRetries": [],
+      "askingAgain": []
+    },
+    "mergeGate": {
+      "startedChecking": []
+    },
+    "retro": {
+      "runs": []
+    },
+    "onboarding": {
+      "runs": [],
+      "pullRequests": []
+    },
+    "assistant": {
+      "tasks": [
+        {
+          "id": "b88153ce-6511-4fa4-882c-a62994eb7d4f",
+          "text": "What's on my calendar today?",
+          "from": "ui",
+          "conversationId": "b88153ce-6511-4fa4-882c-a62994eb7d4f",
+          "status": "Working",
+          "startedAt": "2026-12-18T09:00:00.000Z"
+        }
+      ],
+      "proposed": []
+    },
+    "assistantNotices": [
+      {
+        "id": "d6fea2d5-6ea1-455f-8a47-cfc01263168e",
+        "kind": "Notice",
+        "text": "The factory restarted.",
+        "at": "2026-12-18T09:00:00.000Z"
+      }
+    ],
+    "schedules": {
+      "schedules": [
+        {
+          "id": "8e2f635c-d763-42e0-ad77-f6d07bf8f703",
+          "number": 1,
+          "text": "summarise my mail",
+          "rule": {
+            "kind": "daily",
+            "time": "08:00"
+          },
+          "timeZone": "Europe/London",
+          "from": "ui",
+          "createdAt": "2026-12-18T09:00:00.000Z",
+          "status": "Active",
+          "nextRunAt": "2026-12-19T08:00:00.000Z"
+        },
+        {
+          "id": "86040814-1604-41d8-880a-b6d8a31f6d43",
+          "number": 2,
+          "text": "summarise my week",
+          "rule": {
+            "kind": "weekly",
+            "days": [
+              "mon"
+            ],
+            "time": "08:00"
+          },
+          "timeZone": "Europe/London",
+          "from": "slack",
+          "createdAt": "2026-12-18T09:00:00.000Z",
+          "status": "Waiting"
+        }
+      ],
+      "nextNumber": 3
+    },
+    "todos": {
+      "todos": [
+        {
+          "id": "82a859d1-cb4f-4241-b18d-b89235e30bb9",
+          "number": 1,
+          "text": "renew passport",
+          "source": "owner",
+          "from": "ui",
+          "status": "Open",
+          "createdAt": "2026-12-18T09:00:00.000Z"
+        }
+      ],
+      "nextNumber": 2
+    },
+    "watches": {
+      "watches": [
+        {
+          "id": "54917c6d-08bc-4ca9-b154-2262a89b51be",
+          "number": 1,
+          "name": "mail from:dana subject:invoice",
+          "source": {
+            "kind": "mail",
+            "query": "from:dana subject:invoice"
+          },
+          "then": {
+            "kind": "tell"
+          },
+          "from": "slack",
+          "status": "Waiting",
+          "createdAt": "2026-12-18T09:00:00.000Z"
+        }
+      ],
+      "seen": {},
+      "nextNumber": 2
+    },
+    "passSummaries": [],
+    "deletedOrders": [],
+    "mcpConnections": {
+      "connections": [
+        {
+          "name": "notes",
+          "url": "https://mcp.example.com/notes",
+          "signIn": "none",
+          "enabled": true,
+          "tools": [
+            {
+              "name": "search",
+              "switch": "on"
+            }
+          ],
+          "listed": {
+            "at": "2026-12-18T08:00:00.000Z",
+            "tools": [
+              {
+                "name": "search",
+                "description": "Search notes",
+                "inputSchema": {
+                  "type": "object"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "sandboxImages": {
+      "overrides": [],
+      "base": {
+        "current": "software-factory-sandbox:fake0base0"
+      },
+      "repos": []
+    },
+    "orderBlocked": [],
+    "savedAt": "2026-12-18T09:00:00.000Z"
+  },
+  "fakeWorld": {
+    "tracker": {
+      "tickets": [
+        {
+          "id": "1",
+          "title": "Dark mode toggle",
+          "body": "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.",
+          "labels": [
+            "ready-for-agent"
+          ],
+          "blockedBy": [],
+          "state": "open",
+          "url": "memory://issues/1"
+        }
+      ],
+      "comments": [],
+      "pullRequests": []
+    },
+    "repo": {
+      "shas": 0,
+      "repos": []
+    },
+    "repoHost": {
+      "files": [],
+      "contents": [],
+      "unmergeable": [],
+      "behind": [],
+      "updateRefusals": [],
+      "updatedHeads": [],
+      "branchUpdates": [],
+      "checks": [],
+      "ci": [],
+      "pullRequests": [],
+      "missing": [],
+      "noCreating": [],
+      "createdRepos": []
+    },
+    "brain": {
+      "pages": [
+        [
+          "index.md",
+          "# Brain\n\nWhat the factory knows across Orders. Each fact lives in exactly one place; everything else links to it.\n\n- [Decisions](decisions/index.md): cross-repo decisions, one page each.\n- [Target Repos](repos/index.md): one page per Target Repo, linking to its own glossary and ADRs.\n- [Dossiers](dossiers/index.md): the record of each Order, starting with its grilling transcript.\n- [Preferences](preferences.md): how the owner likes to work.\n- [Lessons](lessons/index.md): what Orders taught the factory, one page each.\n"
+        ],
+        [
+          "decisions/index.md",
+          "# Decisions\n\nDecisions that span Target Repos, one page each (`NNNN-short-title.md`). A decision about one codebase belongs in that repo's `docs/adr/`, not here.\nA decision is never edited once accepted; a correction is a new decision that points back to the old one.\n"
+        ],
+        [
+          "repos/index.md",
+          "# Target Repos\n\nOne page per Target Repo (`owner/name.md`), listing its Dossiers and linking to the repo's own `GLOSSARY.md` and `docs/adr/`.\n"
+        ],
+        [
+          "dossiers/index.md",
+          "# Dossiers\n\nOne page per Order (`YYYY-MM-DD-request-id.md`). The Foreman writes it when the spec Gate is approved,\nstarting with the verbatim grilling transcript and a link to the spec. A closed Dossier never changes.\n"
+        ],
+        [
+          "lessons/index.md",
+          "# Lessons\n\nWhat Orders taught the factory, one page each (`YYYY-MM-DD-short-title.md`). New lessons wait in the Inbox for the owner's approval.\n"
+        ],
+        [
+          "preferences.md",
+          "# Preferences\n\nHow the owner likes to work. Changes wait in the Inbox for the owner's approval.\n"
+        ]
+      ],
+      "files": [],
+      "executable": []
+    }
+  }
+}

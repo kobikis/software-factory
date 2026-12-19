@@ -1,37 +1,7 @@
 import type {
   AgentRunner,
-  AssistantMcpConnection,
-  AssistantMcpRefreshTokenRenewal,
-  AssistantMcpSignInRefused,
-  AssistantMcpToolsResult,
-  HostResolver,
   ClaudeAccountCheck,
   ClaudeAccountCheckResult,
-  AssistantHeartbeatReport,
-  AssistantWatched,
-  AssistantHeartbeatRequest,
-  AssistantActionDecision,
-  AssistantActionOutcome,
-  AssistantGitHubWriteRequest,
-  AssistantMcpCallRequest,
-  AssistantAccessEntry,
-  AssistantGitHubState,
-  AssistantOrderSuggestion,
-  AssistantOutboundAction,
-  AssistantMailQuery,
-  AssistantMemoryChange,
-  AssistantMemoryChangeOutcome,
-  AssistantMemoryEntry,
-  AssistantMemoryPage,
-  AssistantMemoryQuery,
-  AssistantNoteAnswer,
-  AssistantNoteRequest,
-  AssistantFact,
-  AssistantFactRequest,
-  AssistantFactsAnswer,
-  AssistantPort,
-  AssistantReport,
-  AssistantTaskRequest,
   BrainChange,
   BrainProposal,
   BrainStore,
@@ -106,8 +76,6 @@ import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
 import { PullRequestBehindError } from "../ports/repo-host.ts";
-import type { AssistantAnswer, AssistantFailure, AssistantMcpToolDrift, AssistantNote, McpToolDefinition } from "../ports/assistant.ts";
-import { mcpToolDrift } from "../mcp-connections.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
@@ -115,7 +83,6 @@ import { isLocalRepo } from "../target-repos.ts";
 import { crossRepoTicket } from "../ticket-ids.ts";
 import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
-import { FakeOAuthHttp } from "./fake-oauth-server.ts";
 import {
   assertBrainChange,
   assertBrainFilePath,
@@ -2204,365 +2171,13 @@ export interface FakePorts extends ForemanPorts {
   readonly eventLog: InMemoryEventLog;
   readonly repoHost: InMemoryRepoHost;
   readonly localRepos: InMemoryLocalRepos;
-  readonly assistant: ScriptedAssistant;
   readonly secretStore: InMemorySecretStore;
   readonly stateStore: InMemoryStateStore;
   readonly evidenceStore: InMemoryEvidenceStore;
   readonly supervisor: ScriptedSupervisor;
   readonly skillSource: FakeSkillSource;
-  readonly hostResolver: FakeHostResolver;
-  readonly connectionSecrets: InMemoryConnectionSecrets;
-  readonly oauthHttp: FakeOAuthHttp;
   readonly claudeAccountCheck: FakeClaudeAccountCheck;
   readonly sandboxImages: FakeSandboxImages;
-}
-
-/** A listing as a test scripts it: the tools, and the gateway's drift report only to override the one worked out. */
-export type ScriptedMcpListing =
-  | { readonly ok: true; readonly tools: readonly McpToolDefinition[]; readonly drift?: AssistantMcpToolDrift }
-  | Extract<AssistantMcpToolsResult, { ok: false }>;
-
-/**
- * The Assistant as a script: each Task waits until the test answers it,
- * fails it or reports its Cost, and each heartbeat until the test reports
- * what it found.
- */
-export class ScriptedAssistant implements AssistantPort {
-  readonly tasks: AssistantTaskRequest[] = [];
-  readonly heartbeats: AssistantHeartbeatRequest[] = [];
-  readonly #reporters = new Map<string, (report: AssistantReport) => Promise<void>>();
-  readonly #heartbeatReporters = new Map<string, (report: AssistantHeartbeatReport) => Promise<void>>();
-
-  async heartbeat(request: AssistantHeartbeatRequest, onReport: (report: AssistantHeartbeatReport) => Promise<void>): Promise<void> {
-    this.heartbeats.push(request);
-    this.#heartbeatReporters.set(request.heartbeatId, onReport);
-  }
-  /** Reports what the latest heartbeat (or the given one) found. */
-  reportHeartbeat(found: { digest?: string; urgent?: readonly string[]; watched?: readonly AssistantWatched[] }, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
-    return this.#reportHeartbeat({
-      type: "HeartbeatReported",
-      heartbeatId: heartbeatId ?? "",
-      ...(found.digest !== undefined && { digest: found.digest }),
-      urgent: found.urgent ?? [],
-      ...(found.watched !== undefined && { watched: found.watched }),
-    });
-  }
-  failHeartbeat(reason: string, heartbeatId = this.heartbeats.at(-1)?.heartbeatId): Promise<void> {
-    return this.#reportHeartbeat({ type: "HeartbeatFailed", heartbeatId: heartbeatId ?? "", reason });
-  }
-  #reportHeartbeat(report: AssistantHeartbeatReport): Promise<void> {
-    const onReport = this.#heartbeatReporters.get(report.heartbeatId);
-    if (!onReport) throw new Error(`No Assistant heartbeat ${report.heartbeatId}`);
-    this.#heartbeatReporters.delete(report.heartbeatId);
-    return onReport(report);
-  }
-
-  async startTask(request: AssistantTaskRequest, onReport: (report: AssistantReport) => Promise<void>): Promise<void> {
-    this.tasks.push(request);
-    this.#reporters.set(request.taskId, onReport);
-  }
-  /** Answers the Task; `also` adds what an answer may carry beside it, as the Assistant would say it. */
-  answer(taskId: string, result: string, also: Partial<Omit<AssistantAnswer, "type" | "taskId" | "result">> = {}): Promise<void> {
-    return this.#report({ type: "Answered", taskId, result, ...also });
-  }
-  fail(taskId: string, reason: string, also: Partial<Omit<AssistantFailure, "type" | "taskId" | "reason">> = {}): Promise<void> {
-    return this.#report({ type: "Failed", taskId, reason, ...also });
-  }
-  reportCost(taskId: string, cost: Cost): Promise<void> {
-    return this.#report({ type: "CostReported", taskId, cost });
-  }
-
-  /** The owner's decisions on proposed actions, in the order the Assistant got them. */
-  readonly decisions: AssistantActionDecision[] = [];
-  readonly #settlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
-
-  /** The Assistant would take an action; it waits for the owner. */
-  proposeAction(taskId: string, actionId: string, action: AssistantOutboundAction): Promise<void> {
-    return this.#report({ type: "ActionProposed", taskId, actionId, action });
-  }
-  /** The Assistant suggests an Order. */
-  suggestOrder(taskId: string, suggestionId: string, suggestion: AssistantOrderSuggestion): Promise<void> {
-    return this.#report({ type: "OrderSuggested", taskId, suggestionId, suggestion });
-  }
-  /** Any report, as it would arrive from the Assistant's process: unchecked. */
-  report(report: AssistantReport): Promise<void> {
-    return this.#report(report);
-  }
-  /** A rejected action settles at once; an approved one waits until the test says what came of it. */
-  async decideAction(decision: AssistantActionDecision): Promise<AssistantActionOutcome> {
-    this.decisions.push(decision);
-    if (!decision.approved) return { performed: false, detail: "Rejected by the owner." };
-    return new Promise((resolve) => this.#settlers.set(decision.actionId, resolve));
-  }
-  /** The approved GitHub writes handed to the gateway, in order. */
-  readonly githubWrites: AssistantGitHubWriteRequest[] = [];
-  readonly #githubSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
-  /** An approved GitHub write waits until the test says what the gateway made of it. */
-  async writeGitHub(request: AssistantGitHubWriteRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
-    this.githubWrites.push(request);
-    return new Promise((resolve) => this.#githubSettlers.set(request.writeId, resolve));
-  }
-  /** The approved MCP calls handed to the gateway, in order. */
-  readonly mcpCalls: AssistantMcpCallRequest[] = [];
-  readonly #mcpCallSettlers = new Map<string, (outcome: AssistantActionOutcome) => void>();
-  /** An approved MCP call waits until the test says what the gateway made of it. */
-  async callMcpTool(request: AssistantMcpCallRequest, _onLate?: (outcome: AssistantActionOutcome) => void): Promise<AssistantActionOutcome> {
-    this.mcpCalls.push(request);
-    return new Promise((resolve) => this.#mcpCallSettlers.set(request.callId, resolve));
-  }
-  /** Says what the gateway made of an approved MCP call. */
-  async settleMcpCall(callId: string, outcome: AssistantActionOutcome): Promise<void> {
-    const settle = this.#mcpCallSettlers.get(callId);
-    if (!settle) throw new Error(`No approved MCP call ${callId}`);
-    this.#mcpCallSettlers.delete(callId);
-    settle(outcome);
-  }
-  /** Says what the gateway made of an approved GitHub write. */
-  async settleGitHubWrite(writeId: string, outcome: AssistantActionOutcome): Promise<void> {
-    const settle = this.#githubSettlers.get(writeId);
-    if (!settle) throw new Error(`No approved GitHub write ${writeId}`);
-    this.#githubSettlers.delete(writeId);
-    settle(outcome);
-  }
-
-  /** Says what came of carrying out an approved action. */
-  async settleAction(actionId: string, outcome: AssistantActionOutcome): Promise<void> {
-    const settle = this.#settlers.get(actionId);
-    if (!settle) throw new Error(`No approved action ${actionId}`);
-    this.#settlers.delete(actionId);
-    settle(outcome);
-  }
-
-  #orderStatus: ((orderId: string | undefined) => string) | undefined;
-  onOrderStatusAsked(answer: (orderId: string | undefined) => string): void {
-    this.#orderStatus = answer;
-  }
-  /** A Task's model calls `order_status`: what the factory answers, as text. */
-  askOrderStatus(orderId?: string): string {
-    if (this.#orderStatus === undefined) throw new Error("Nothing answers order_status.");
-    return this.#orderStatus(orderId);
-  }
-
-  #sayGitHub: ((state: AssistantGitHubState) => void) | undefined;
-  #github = new Promise<AssistantGitHubState>((resolve) => (this.#sayGitHub = resolve));
-  readonly #githubListeners: ((state: AssistantGitHubState) => void)[] = [];
-  /** Whether the Assistant reads the owner's GitHub and its notifications: it says once the test reports it. */
-  github(): Promise<AssistantGitHubState> {
-    return this.#github;
-  }
-  onGitHubChanged(listener: (state: AssistantGitHubState) => void): void {
-    this.#githubListeners.push(listener);
-  }
-  /** The Assistant says whether it reads the owner's GitHub and its notifications. */
-  reportGitHub(state: AssistantGitHubState): void {
-    this.#sayGitHub!(state);
-  }
-  /** The running Assistant says its GitHub state changed (GitHub refused a token, say). */
-  changeGitHub(state: AssistantGitHubState): void {
-    this.#github = Promise.resolve(state);
-    for (const listener of this.#githubListeners) listener(state);
-  }
-  /** The Assistant restarted and says `state` when asked again; it tells no listener by itself. */
-  restartWithGitHub(state: AssistantGitHubState): void {
-    this.#github = Promise.resolve(state);
-  }
-
-  #accessEntries: AssistantAccessEntry[] = [];
-  #accessFailure: Error | undefined;
-  /** The Assistant looked something up: an entry for its access log. */
-  recordAccess(entry: AssistantAccessEntry): void {
-    this.#accessEntries.push(entry);
-  }
-  /** The Assistant can't read or clear its access log from now on (its process stopped, say). */
-  failAccessLog(error: Error): void {
-    this.#accessFailure = error;
-  }
-  /** Its access log, newest first: the latest recorded first among equal times. */
-  async accessLog(): Promise<readonly AssistantAccessEntry[]> {
-    if (this.#accessFailure) throw this.#accessFailure;
-    return this.#accessEntries.toReversed().sort((a, b) => b.at.localeCompare(a.at));
-  }
-  async clearAccessLog(): Promise<number> {
-    if (this.#accessFailure) throw this.#accessFailure;
-    const removed = this.#accessEntries.length;
-    this.#accessEntries = [];
-    return removed;
-  }
-
-  /** How many unread messages `countUnreadMail` finds, whatever the query. */
-  unreadMail = 0;
-  /** Set to make `countUnreadMail` fail with this reason. */
-  mailCountFailure: string | undefined;
-  /** What the factory asked the Assistant to count, oldest first. */
-  readonly mailCounts: AssistantMailQuery[] = [];
-  async countUnreadMail(query: AssistantMailQuery): Promise<number> {
-    this.mailCounts.push(query);
-    if (this.mailCountFailure !== undefined) throw new Error(this.mailCountFailure);
-    return this.unreadMail;
-  }
-
-  /** What the Assistant remembers, in the order it remembered it: tests put entries here. */
-  memory: AssistantMemoryEntry[] = [];
-  /** Whether the owner paused new memories. */
-  memoryPaused = false;
-  /** Set to make memory requests fail with this reason. */
-  memoryFailure: string | undefined;
-  /** What the factory asked to see of the memory, oldest first. */
-  readonly memoryQueries: AssistantMemoryQuery[] = [];
-  async listMemory(query: AssistantMemoryQuery): Promise<AssistantMemoryPage> {
-    this.memoryQueries.push(query);
-    if (this.memoryFailure !== undefined) throw new Error(this.memoryFailure);
-    const words = (query.search ?? "").toLowerCase().split(/\s+/).filter((word) => word !== "");
-    const matching = this.memory
-      .filter((entry) => words.every((word) => `${entry.request ?? ""} ${entry.content}`.toLowerCase().includes(word)))
-      .toSorted((a, b) => b.at.localeCompare(a.at));
-    return { entries: matching.slice(0, query.limit), total: matching.length, paused: this.memoryPaused };
-  }
-  async changeMemory(change: AssistantMemoryChange): Promise<AssistantMemoryChangeOutcome> {
-    if (this.memoryFailure !== undefined) throw new Error(this.memoryFailure);
-    const before = this.memory.length;
-    if ("forget" in change) this.memory = this.memory.filter((entry) => entry.id !== change.forget);
-    if ("forgetEverything" in change) this.memory = [];
-    if ("paused" in change) this.memoryPaused = change.paused;
-    return { forgotten: before - this.memory.length, paused: this.memoryPaused };
-  }
-
-  /**
-   * The owner's lists, as the zone would keep them (spec #273): the fake keeps
-   * no other notes, and refuses every other note action. A test may put lists here.
-   */
-  noteList: AssistantNote[] = [];
-  /** Set to make note actions fail with this reason. */
-  notesFailure: string | undefined;
-  #noteIds = 0;
-  /** The note actions the factory asked for, oldest first. */
-  readonly noteRequests: AssistantNoteRequest[] = [];
-  async notes<R extends AssistantNoteRequest>(request: R): Promise<AssistantNoteAnswer<R>> {
-    this.noteRequests.push(request);
-    if (this.notesFailure !== undefined) throw new Error(this.notesFailure);
-    const answer = (value: object) => value as AssistantNoteAnswer<R>;
-    const find = (noteId: string) => this.noteList.find((note) => note.id === noteId) ?? (() => { throw new Error(`There is no note ${noteId}.`); })();
-    switch (request.type) {
-      case "ListLists":
-        return answer({ notes: [...this.noteList], total: this.noteList.length });
-      case "GetNote":
-        return answer({ note: find(request.noteId) });
-      case "DeleteNote": {
-        const before = this.noteList.length;
-        this.noteList = this.noteList.filter((note) => note.id !== request.noteId);
-        return answer({ deleted: this.noteList.length < before });
-      }
-      case "SaveList": {
-        const name = request.title.trim().toLowerCase();
-        const named = this.noteList.find((note) => note.id !== request.noteId && note.title.toLowerCase() === name);
-        if (named !== undefined) throw new Error(`There's a list named ${named.title} already.`);
-        const at = new Date(0).toISOString();
-        if (request.noteId === undefined) {
-          const list: AssistantNote = { id: `list-${++this.#noteIds}`, title: request.title.trim(), body: "", createdAt: at, updatedAt: at, attachments: [], items: request.items };
-          this.noteList.push(list);
-          return answer({ note: list });
-        }
-        const list = { ...find(request.noteId), title: request.title.trim(), items: request.items };
-        this.noteList = this.noteList.map((note) => (note.id === list.id ? list : note));
-        return answer({ note: list });
-      }
-      default:
-        throw new Error("The fake Assistant keeps no notes but lists.");
-    }
-  }
-
-  /** The owner's facts, in order, as the zone would keep them. */
-  factList: AssistantFact[] = [];
-  /** Set to make fact actions fail with this reason. */
-  factsFailure: string | undefined;
-  #factIds = 0;
-  /** The fact actions the factory asked for, oldest first. */
-  readonly factRequests: AssistantFactRequest[] = [];
-  async facts(request: AssistantFactRequest): Promise<AssistantFactsAnswer> {
-    this.factRequests.push(request);
-    if (this.factsFailure !== undefined) throw new Error(this.factsFailure);
-    const at = "factId" in request ? this.factList.findIndex((fact) => fact.id === request.factId) : -1;
-    if ("factId" in request && at === -1) throw new Error("There's no such fact (it may be forgotten already).");
-    let factId: string | undefined;
-    if (request.type === "AddFact") {
-      factId = `fact-${++this.#factIds}`;
-      this.factList.push({ id: factId, text: request.text.replace(/\s+/g, " ").trim() });
-    } else if (request.type === "UpdateFact") {
-      factId = request.factId;
-      this.factList[at] = { id: factId, text: request.text };
-    } else if (request.type === "MoveFact") {
-      factId = request.factId;
-      const [fact] = this.factList.splice(at, 1);
-      this.factList.splice(Math.min(request.to, this.factList.length), 0, fact!);
-    } else if (request.type === "DeleteFact") {
-      factId = request.factId;
-      this.factList.splice(at, 1);
-    }
-    return { facts: [...this.factList], ...(factId !== undefined && { factId }) };
-  }
-
-  /** Every MCP connection set the factory handed the gateway, oldest first. */
-  readonly mcpSets: (readonly AssistantMcpConnection[])[] = [];
-  setMcpConnections(connections: readonly AssistantMcpConnection[]): void {
-    this.mcpSets.push(connections);
-  }
-  /** The MCP connection set the gateway holds now: the last one sent. */
-  get mcpConnections(): readonly AssistantMcpConnection[] {
-    return this.mcpSets.at(-1) ?? [];
-  }
-  /** The connections whose tools the factory asked the gateway to list, in order. */
-  readonly mcpListings: string[] = [];
-  /**
-   * What the server lists, or why the gateway can't say, by connection: a
-   * test sets it (a function to wait or vary). Unset names hold no
-   * connection. The gateway's report of what drifted is worked out against
-   * the set it holds, as the real gateway does.
-   */
-  mcpTools: Record<string, ScriptedMcpListing | (() => Promise<ScriptedMcpListing>)> = {};
-  readonly #renewalListeners: ((renewal: AssistantMcpRefreshTokenRenewal) => void)[] = [];
-  onMcpRefreshTokenRenewed(listener: (renewal: AssistantMcpRefreshTokenRenewal) => void): void {
-    this.#renewalListeners.push(listener);
-  }
-  /** The gateway was handed a new refresh token for an OAuth connection, in place of `replaces`. */
-  renewMcpRefreshToken(renewal: AssistantMcpRefreshTokenRenewal): void {
-    for (const listener of this.#renewalListeners) listener(renewal);
-  }
-  readonly #signInRefusedListeners: ((refused: AssistantMcpSignInRefused) => void)[] = [];
-  onMcpSignInRefused(listener: (refused: AssistantMcpSignInRefused) => void): void {
-    this.#signInRefusedListeners.push(listener);
-  }
-  /** A call to one of the connection's tools found its credential refused, or its sign-in expired. */
-  refuseMcpSignIn(refused: AssistantMcpSignInRefused): void {
-    for (const listener of this.#signInRefusedListeners) listener(refused);
-  }
-  async listMcpTools(name: string): Promise<AssistantMcpToolsResult> {
-    this.mcpListings.push(name);
-    const answer = this.mcpTools[name];
-    if (answer === undefined) return { ok: false, refusal: "no-connection", reason: `The Assistant gateway holds no MCP connection named ${name}.` };
-    const listing = typeof answer === "function" ? await answer() : answer;
-    if (!listing.ok) return listing;
-    const held = this.mcpConnections.find((connection) => connection.name === name)?.tools ?? [];
-    return { ok: true, tools: listing.tools, drift: listing.drift ?? mcpToolDrift(held, listing.tools) };
-  }
-
-  #report(report: AssistantReport): Promise<void> {
-    const onReport = this.#reporters.get(report.taskId);
-    if (!onReport) throw new Error(`No Assistant Task ${report.taskId}`);
-    return onReport(report);
-  }
-}
-
-/** DNS as a table: a name not in it doesn't resolve. */
-export class FakeHostResolver implements HostResolver {
-  readonly names: Record<string, string[]> = {};
-  /** Every name asked, in order. */
-  readonly asked: string[] = [];
-  async resolve(hostname: string): Promise<readonly string[]> {
-    this.asked.push(hostname);
-    const addresses = this.names[hostname];
-    if (addresses === undefined || addresses.length === 0) throw new Error(`getaddrinfo ENOTFOUND ${hostname}`);
-    return addresses;
-  }
 }
 
 /**
@@ -2812,7 +2427,6 @@ export function createFakePorts(
     now?: Date;
     agentRunner?: ScriptedAgentRunner;
     repo?: InMemoryRepo;
-    assistant?: ScriptedAssistant;
     evidenceStore?: InMemoryEvidenceStore;
     supervisor?: ScriptedSupervisor;
     /** FACTORY_LOCAL_REPOS_ROOT for the fake folders; unset refuses every path. */
@@ -2831,15 +2445,11 @@ export function createFakePorts(
     eventLog: new InMemoryEventLog(),
     repoHost: new InMemoryRepoHost({ repo, localRepos }),
     localRepos,
-    assistant: options.assistant ?? new ScriptedAssistant(),
     secretStore: new InMemorySecretStore(),
     evidenceStore: options.evidenceStore ?? new InMemoryEvidenceStore(),
     stateStore: new InMemoryStateStore(),
     supervisor: options.supervisor ?? new ScriptedSupervisor(),
     skillSource: new FakeSkillSource(),
-    hostResolver: new FakeHostResolver(),
-    connectionSecrets: new InMemoryConnectionSecrets(),
-    oauthHttp: new FakeOAuthHttp(),
     claudeAccountCheck: new FakeClaudeAccountCheck(),
     sandboxImages: new FakeSandboxImages(),
   };

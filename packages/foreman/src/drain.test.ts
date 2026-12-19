@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, drainText, newRunsStatus, orderPhaseSteps, type ForemanEvent, type ForemanOptions } from "./index.ts";
 import { RESTARTED_REASON } from "./recovery.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
-// Drain, then restart (spec #175 change 9): the owner's Drain stops new Runs
-// and Assistant Tasks; once nothing is at work the factory exits for launchd
+// Drain, then restart (spec #175 change 9): the owner's Drain stops new
+// Runs; once nothing is at work the factory exits for launchd
 // to start it again, and the next factory carries on from its checkpoint.
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
@@ -38,7 +38,7 @@ async function factory(options: ForemanOptions = {}) {
 /** The same factory started again on its checkpoint, tracker and repo, as launchd starts it after the exit. */
 async function restarted(ports: FakePorts) {
   ports.agentRunner.restart();
-  const next: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+  const next: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
   const foreman = createForeman(next, { exitForRestart: () => {} });
   await foreman.ready();
   return { foreman, ports: next };
@@ -63,7 +63,7 @@ describe("a drain when nothing is at work", () => {
 
     const result = await foreman.execute({ type: "Drain", from: "ui" });
 
-    expect(result).toMatchObject({ ok: true, drain: { runs: 0, assistantTasks: 0, restarting: true } });
+    expect(result).toMatchObject({ ok: true, drain: { runs: 0, restarting: true } });
     expect(exits).toEqual([1]);
   });
 });
@@ -74,7 +74,7 @@ describe("draining while Runs are at work", () => {
     expect(ports.agentRunner.runs.map((run) => run.runId)).toEqual(["run-1", "run-2", "run-3", "run-4", "run-5"]);
 
     const drained = await foreman.execute({ type: "Drain", from: "ui" });
-    expect(drained).toMatchObject({ ok: true, drain: { runs: 2, assistantTasks: 0 } });
+    expect(drained).toMatchObject({ ok: true, drain: { runs: 2 } });
     expect(foreman.drain()).toMatchObject({ runs: 2 });
 
     // run-4 lands its Ticket: its Reviewers and Ticket 3 would start now, but wait.
@@ -108,66 +108,6 @@ describe("draining while Runs are at work", () => {
     const reviewed = new Set(ports.agentRunner.runs.filter(({ request }) => request.readOnly === true).map(({ request }) => request.ticketId));
     const built = order.tickets.filter((ticket) => ticket.title !== "Ticket 3").map((ticket) => ticket.id);
     expect([...reviewed].sort()).toEqual(built.sort());
-  });
-});
-
-describe("draining while the Assistant is at work", () => {
-  it("refuses new Tasks, and exits once the Task at work is answered", async () => {
-    const { foreman, ports, exits } = await factory();
-    const asked = await foreman.execute({ type: "StartAssistantTask", text: "Summarise my mail", from: "ui" });
-    if (!asked.ok) throw new Error(asked.error);
-
-    expect(await foreman.execute({ type: "Drain", from: "ui" })).toMatchObject({ ok: true, drain: { runs: 0, assistantTasks: 1 } });
-    expect(await foreman.execute({ type: "StartAssistantTask", text: "And my calendar", from: "slack" })).toEqual({
-      ok: false,
-      error: "The factory is restarting once the work in flight finishes. Ask again when it is back.",
-    });
-    expect(ports.assistant.tasks).toHaveLength(1);
-    expect(exits).toEqual([]);
-
-    await ports.assistant.answer(asked.taskId, "Three new mails.");
-    expect(foreman.assistantTasks()[0]).toMatchObject({ status: "Done", result: "Three new mails." });
-    expect(exits).toEqual([1]);
-  });
-
-  it("waits for an approved GitHub write still being posted, and exits once the gateway answered", async () => {
-    const { foreman, ports, exits } = await factory();
-    const asked = await foreman.execute({ type: "StartAssistantTask", text: "reply on widgets#12", from: "ui" });
-    if (!asked.ok) throw new Error(asked.error);
-    const github = { op: "comment" as const, repo: "octo-org/widgets", number: 12, body: "Fixed in #14." };
-    await ports.assistant.proposeAction(asked.taskId, "a1", { kind: "create", target: "octo-org/widgets#12", summary: "Reply on the crash issue", body: github.body, github });
-    await ports.assistant.answer(asked.taskId, "Proposed a reply.");
-    const itemId = foreman.inbox().find((item) => item.kind === "AssistantAction")!.id;
-    await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });
-    await vi.waitFor(() => expect(ports.assistant.githubWrites).toHaveLength(1));
-
-    const drained = await foreman.execute({ type: "Drain", from: "ui" });
-    expect(drained).toMatchObject({ ok: true, drain: { runs: 0, assistantTasks: 0, assistantActions: 1 } });
-    expect(exits).toEqual([]);
-
-    await ports.assistant.settleGitHubWrite(itemId, { performed: true, detail: "Posted.", url: "https://github.com/octo-org/widgets/issues/12#issuecomment-1" });
-
-    await vi.waitFor(() => expect(exits).toEqual([1]));
-    expect(foreman.drain()).toMatchObject({ assistantActions: 0, restarting: true });
-  });
-
-  it("holds a scheduled run that falls due until the drain is cancelled", async () => {
-    const { foreman, ports, exits } = await factory();
-    const asked = await foreman.execute({ type: "StartAssistantTask", text: "Summarise my mail", from: "ui" });
-    if (!asked.ok) throw new Error(asked.error);
-    const created = await foreman.execute({ type: "CreateSchedule", text: "What's on my calendar?", rule: { kind: "daily", time: "11:00" }, from: "ui" });
-    if (!created.ok) throw new Error(created.error);
-    await foreman.execute({ type: "Drain", from: "ui" });
-
-    await ports.clock.advance(60 * 60_000);
-    expect(ports.assistant.tasks).toHaveLength(1);
-    expect(foreman.schedules()[0]).toMatchObject({ nextRunAt: "2026-12-12T11:00:00.000Z" });
-
-    await foreman.execute({ type: "CancelDrain", from: "ui" });
-    await ports.clock.advance(0);
-    expect(ports.assistant.tasks.map((task) => task.text)).toEqual(["Summarise my mail", "What's on my calendar?"]);
-    expect(foreman.schedules()[0]).toMatchObject({ nextRunAt: "2026-12-13T11:00:00.000Z" });
-    expect(exits).toEqual([]);
   });
 });
 
@@ -205,28 +145,24 @@ describe("cancelling a drain", () => {
     expect(foreman.drain()).toMatchObject({ restarting: true });
     expect(await foreman.execute({ type: "CancelDrain", from: "ui" })).toEqual({ ok: false, error: "The factory is already restarting." });
     expect(events.filter((event) => event.type === "DrainChanged").map((event) => event.drain)).toEqual([
-      { since: "2026-12-12T10:00:00.000Z", runs: 1, assistantTasks: 0, localTests: 0, imageBuilds: 0, assistantActions: 0 },
-      { since: "2026-12-12T10:00:00.000Z", runs: 0, assistantTasks: 0, localTests: 0, imageBuilds: 0, assistantActions: 0, restarting: true },
+      { since: "2026-12-12T10:00:00.000Z", runs: 1, localTests: 0, imageBuilds: 0 },
+      { since: "2026-12-12T10:00:00.000Z", runs: 0, localTests: 0, imageBuilds: 0, restarting: true },
     ]);
   });
 
   it("lifts the drain and work starts again", async () => {
     const { foreman, ports, exits, events } = await factory();
-    const asked = await foreman.execute({ type: "StartAssistantTask", text: "Summarise my mail", from: "ui" });
-    if (!asked.ok) throw new Error(asked.error);
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
     if (!started.ok) throw new Error(started.error);
     await foreman.execute({ type: "Drain", from: "ui" });
-    await ports.agentRunner.finish("run-1");
-    expect(ports.agentRunner.runs).toHaveLength(1);
+    expect(foreman.drain()).toMatchObject({ runs: 1 });
 
     expect(await foreman.execute({ type: "CancelDrain", from: "ui" })).toEqual({ ok: true });
 
     expect(foreman.drain()).toBeUndefined();
     expect(events.filter((event) => event.type === "DrainChanged").at(-1)).toEqual({ type: "DrainChanged", at: "2026-12-12T10:00:00.000Z" });
+    await ports.agentRunner.finish("run-1");
     expect(ports.agentRunner.runs).toHaveLength(2);
-    expect(await foreman.execute({ type: "StartAssistantTask", text: "And my calendar", from: "ui" })).toMatchObject({ ok: true });
-    await ports.assistant.answer(asked.taskId, "Done.");
     expect(exits).toEqual([]);
   });
 });
@@ -259,7 +195,7 @@ describe("who may drain", () => {
   it("takes a drain only from the web UI or the Mac's own npm run restart:drain", async () => {
     const { foreman, exits } = await factory();
     expect(await foreman.execute({ type: "Drain", from: "slack" })).toEqual({ ok: false, error: "Only the web UI or npm run restart:drain on the Mac can restart the factory." });
-    expect(await foreman.execute({ type: "Drain", from: "telegram" })).toMatchObject({ ok: false });
+    expect(await foreman.execute({ type: "Drain", from: "telegram" as never })).toMatchObject({ ok: false });
     expect(exits).toEqual([]);
 
     expect(await foreman.execute({ type: "Drain", from: "cli" })).toMatchObject({ ok: true, drain: { restarting: true } });
@@ -270,11 +206,11 @@ describe("who may drain", () => {
 describe("what a drain says it waits for", () => {
   it("names the work in flight, or that it restarts", () => {
     const since = "2026-12-12T10:00:00.000Z";
-    const idle = { since, runs: 0, assistantTasks: 0, localTests: 0, imageBuilds: 0, assistantActions: 0 };
-    expect(drainText({ ...idle, runs: 2, assistantTasks: 1 })).toBe("Waiting for 2 Runs and 1 Assistant Task to finish, then the factory restarts.");
+    const idle = { since, runs: 0, localTests: 0, imageBuilds: 0 };
+    expect(drainText({ ...idle, runs: 2 })).toBe("Waiting for 2 Runs to finish, then the factory restarts.");
     expect(drainText({ ...idle, runs: 1, localTests: 1 })).toBe("Waiting for 1 Run and a local tests run to finish, then the factory restarts.");
-    expect(drainText({ ...idle, imageBuilds: 1, assistantActions: 2 })).toBe(
-      "Waiting for 1 sandbox image build and 2 approved Assistant actions to finish, then the factory restarts.",
+    expect(drainText({ ...idle, runs: 1, localTests: 2, imageBuilds: 1 })).toBe(
+      "Waiting for 1 Run, 2 local tests runs and 1 sandbox image build to finish, then the factory restarts.",
     );
     expect(drainText({ ...idle, restarting: true })).toBe(
       "Restarting: nothing is at work. The factory is back in about 10 seconds.",

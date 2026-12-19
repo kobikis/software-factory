@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
 const SECOND = 1000;
 const TICKETS = [{ key: "T1", title: "Pin pipecat", body: "1. Pin pipecat 1.18.", roles: ["backend"], blockedBy: [] }];
@@ -36,7 +36,7 @@ function collectBlocked(foreman: ReturnType<typeof createForeman>) {
 /** The factory starts again on the same checkpoint, with a clock of its own: the old process's timers never fire. */
 async function restart(ports: FakePorts, options: ForemanOptions = {}) {
   ports.agentRunner.restart();
-  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
   const foreman = createForeman(restarted, { reconcileEveryMs: 0, ...options });
   const blocked = collectBlocked(foreman);
   await foreman.ready();

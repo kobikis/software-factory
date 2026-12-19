@@ -7,11 +7,7 @@ import {
   mergeGateChangeSize,
   checksSummary,
   holdoutSummary,
-  INBOX_FILTERS,
-  INBOX_SIDES,
-  inboxFilterShows,
   inboxItemSubject,
-  isInboxFilter,
   newestFirst,
   resolutionSummary,
 } from "./inbox-view.ts";
@@ -48,17 +44,11 @@ describe("what an Inbox item is about", () => {
     expect(inboxItemSubject({ ...account, orderIds: ["o3"] } as InboxItem, held)).toBe("No open Orders");
   });
 
-  it("names the factory, the Assistant or the paused Orders for items without an Order", () => {
+  it("names the factory, a stranger or the paused Orders for items without an Order", () => {
     expect(inboxItemSubject({ ...item({ id: "x" }), orderIds: ["o1", "o2"] } as InboxItem, orders)).toBe("2 Orders paused");
     expect(inboxItemSubject({ id: "x", kind: "MonthlyCeiling", title: "t", openedAt: "", month: "2026-12", costUsd: 1, ceilingUsd: 1 }, orders)).toBe(
       "Every Order",
     );
-    expect(
-      inboxItemSubject(
-        { id: "x", kind: "AssistantAction", title: "t", openedAt: "", taskId: "t1", actionId: "a1", action: { kind: "send", target: "a", summary: "s", body: "" } },
-        orders,
-      ),
-    ).toBe("The Assistant");
     expect(
       inboxItemSubject({ id: "x", kind: "UnknownSender", title: "t", openedAt: "", channel: "slack", senderId: "U1", senderLabel: "Slack user U1" }, orders),
     ).toBe("Slack user U1 on Slack");
@@ -190,11 +180,8 @@ describe("what a rejection asks the owner", () => {
       "VerifierFailed",
       "PlanLimit",
       "ClaudeAccount",
-      "AssistantAction",
-      "OrderSuggestion",
       "CreateRepo",
       "DeliveryRefused",
-      "Schedule",
     ] as const) {
       expect(rejectionComment(kind)).toBe("none");
     }
@@ -255,37 +242,3 @@ describe("a sandbox image item's choices", () => {
   });
 });
 
-describe("the Inbox filter (All / Factory / Assistant)", () => {
-  const of = (kind: InboxItem["kind"]) => ({ ...item({ id: kind }), kind }) as InboxItem;
-
-  it("shows every item under All", () => {
-    for (const kind of ["MergeGate", "AssistantAction", "UnknownSender"] as const) expect(inboxFilterShows("all", of(kind))).toBe(true);
-  });
-
-  it("shows factory items under Factory only", () => {
-    for (const kind of ["MergeGate", "BrainChange", "CreateRepo", "PlanLimit", "MonthlyCeiling"] as const) {
-      expect(inboxFilterShows("factory", of(kind))).toBe(true);
-      expect(inboxFilterShows("assistant", of(kind))).toBe(false);
-    }
-  });
-
-  it("shows the Assistant's items under Assistant only", () => {
-    for (const kind of ["AssistantAction", "OrderSuggestion", "Schedule"] as const) {
-      expect(inboxFilterShows("assistant", of(kind))).toBe(true);
-      expect(inboxFilterShows("factory", of(kind))).toBe(false);
-    }
-  });
-
-  it("shows a shared item, a stranger on Slack or Telegram, under both", () => {
-    expect(INBOX_SIDES.UnknownSender).toBe("shared");
-    expect(inboxFilterShows("factory", of("UnknownSender"))).toBe(true);
-    expect(inboxFilterShows("assistant", of("UnknownSender"))).toBe(true);
-  });
-
-  it("knows its three choices, and nothing else", () => {
-    expect(INBOX_FILTERS).toEqual(["all", "factory", "assistant"]);
-    expect(isInboxFilter("factory")).toBe(true);
-    expect(isInboxFilter("shared")).toBe(false);
-    expect(isInboxFilter(null)).toBe(false);
-  });
-});

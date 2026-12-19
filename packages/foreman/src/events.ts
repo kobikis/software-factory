@@ -1,19 +1,11 @@
-import type { AssistantNotice } from "./assistant-heartbeat.ts";
-import type { AssistantTaskView } from "./assistant-tasks.ts";
 import type { ConnectionChangeReason, ConnectionView } from "./connections.ts";
 import type { CostReport } from "./costs.ts";
 import type { DrainView } from "./drain.ts";
 import type { OrderBlockedNotice } from "./order-blocked.ts";
 import type { Settings } from "./settings.ts";
+import type { SkillVersion } from "./skill-library.ts";
 import type { InboxItem } from "./inbox.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
-import type { AssistantGitHubState } from "./ports/assistant.ts";
-import type { ScheduleChangeKind, ScheduleEditable, ScheduleView } from "./schedules.ts";
-import type { WatchChangeKind, WatchView } from "./watches.ts";
-import type { McpConnectionView } from "./mcp-connections.ts";
-import type { AssistantMcpToolDrift, McpToolSwitch } from "./ports/assistant.ts";
-import type { SkillVersion } from "./skill-library.ts";
-import type { TodoChangeKind, TodoView } from "./todos.ts";
 
 /**
  * The Foreman's single event stream. Surfaces render these; they never derive
@@ -42,80 +34,47 @@ export type ForemanEvent =
   | OrderReleased
   | TargetRepoAdded
   | SettingsChanged
-  | AssistantTaskQueued
-  | AssistantTaskStarted
-  | AssistantTaskProgressed
-  | AssistantTaskFinished
-  | AssistantTaskFailed
-  | AssistantApprovalChanged
-  | AssistantRememberDecided
-  | AssistantSkillOfferChanged
-  | AssistantNoticePosted
   | ConnectionChanged
-  | AssistantGitHubReported
-  | ScheduleCreated
-  | ScheduleChanged
-  | ScheduleRan
-  | ScheduleSkipped
-  | ScheduleTracked
-  | TodoChanged
-  | WatchCreated
-  | WatchChanged
-  | AssistantMemoryChanged
-  | AssistantActivityCleared
-  | McpConnectionChanged
-  | McpConnectionRemoved
   | SandboxImageChanged
   | DrainChanged
   | OrderBlocked;
 
 /**
- * What changed an MCP connection: the owner added, edited, turned on or off, switched or reviewed a tool, or changed
- * whether it may receive what the Assistant has read (`reads-switched`), or the gateway listed its tools, or an OAuth
- * sign-in finished or failed.
+ * Every event type the Foreman emits now. The event log may hold rows of
+ * types an earlier factory had, such as the Assistant's before it moved to
+ * kobikis/qbot (spec #275): what reads the log passes those by.
  */
-export type McpConnectionChange =
-  | "added"
-  | "edited"
-  | "turned-on"
-  | "turned-off"
-  | "checked"
-  | "tool-switched"
-  | "tool-reviewed"
-  | "reads-switched"
-  | "signed-in"
-  | "sign-in-failed";
+const EVENT_TYPES: { readonly [Type in ForemanEvent["type"]]: true } = {
+  OrderCreated: true,
+  SlackThreadLinked: true,
+  OrderPhaseChanged: true,
+  OrderDeleted: true,
+  RunStarted: true,
+  RunFinished: true,
+  RunFailed: true,
+  RunProgressed: true,
+  SupervisorAssessed: true,
+  SupervisorIntervened: true,
+  MessagePosted: true,
+  InboxItemOpened: true,
+  InboxItemUpdated: true,
+  InboxItemResolved: true,
+  TicketStateChanged: true,
+  CostUpdated: true,
+  OrderCapChanged: true,
+  OrderHeld: true,
+  OrderReleased: true,
+  TargetRepoAdded: true,
+  SettingsChanged: true,
+  ConnectionChanged: true,
+  SandboxImageChanged: true,
+  DrainChanged: true,
+  OrderBlocked: true,
+};
 
-/**
- * An MCP connection changed (ADR-0017). `connection` is its view then: its
- * name, URL, switches and tools as listed, never a secret.
- */
-export interface McpConnectionChanged {
-  readonly type: "McpConnectionChanged";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly change: McpConnectionChange;
-  readonly connection: McpConnectionView;
-  /** Who changed it; none when the factory's heartbeat had the gateway list the tools. */
-  readonly from?: Surface;
-  /** For `tool-switched` and `tool-reviewed`: which tool, and its switch now. */
-  readonly tool?: string;
-  readonly switch?: McpToolSwitch;
-  /** For `checked` that listed the tools: what the gateway reported changed, new and gone since the pins. */
-  readonly drift?: AssistantMcpToolDrift;
-  /** For `edited` with a new name: the name it had. */
-  readonly previousName?: string;
-  readonly order?: undefined;
-}
-
-/** The owner removed an MCP connection, with its switches and pins. */
-export interface McpConnectionRemoved {
-  readonly type: "McpConnectionRemoved";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly name: string;
-  readonly from: Surface;
-  readonly order?: undefined;
+/** Whether `type` is an event type the Foreman emits now, rather than one only an earlier factory did. */
+export function isForemanEventType(type: unknown): type is ForemanEvent["type"] {
+  return typeof type === "string" && Object.hasOwn(EVENT_TYPES, type);
 }
 
 /**
@@ -160,119 +119,6 @@ export interface DrainChanged {
 }
 
 /**
- * The owner forgot something the Assistant remembered, forgot everything, or
- * paused or resumed new memories. It names the entry and counts what was
- * forgotten, but holds nothing of what the memory said.
- */
-export interface AssistantMemoryChanged {
-  readonly type: "AssistantMemoryChanged";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly change: AssistantMemoryChangeKind;
-  /** The memory entry forgotten, for Forgot. */
-  readonly entryId?: string;
-  readonly forgotten: number;
-  readonly from: Surface;
-  readonly order?: undefined;
-}
-
-export type AssistantMemoryChangeKind = "Forgot" | "ForgotEverything" | "Paused" | "Resumed";
-
-/** The owner cleared what the Assistant read: its access log, `removed` entries. Nothing the entries held is in the event. */
-export interface AssistantActivityCleared {
-  readonly type: "AssistantActivityCleared";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly from: Surface;
-  readonly removed: number;
-  readonly order?: undefined;
-}
-
-interface ScheduleEvent {
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly schedule: ScheduleView;
-  readonly order?: undefined;
-}
-
-/** The owner scheduled an Assistant Task: active at once from the Schedules form, else waiting for approval in the Inbox. */
-export interface ScheduleCreated extends ScheduleEvent {
-  readonly type: "ScheduleCreated";
-}
-
-/**
- * The owner approved, rejected, paused, resumed, deleted or edited a
- * schedule, or switched it to a Skill. A rejected or deleted one is gone.
- */
-export interface ScheduleChanged extends ScheduleEvent {
-  readonly type: "ScheduleChanged";
-  readonly change: ScheduleChangeKind;
-  /** An edit's old values (#269); `schedule` holds the new ones. */
-  readonly before?: ScheduleEditable;
-}
-
-/** A schedule's run started its Assistant Task, `taskId`. `late` when the run was missed while the factory was off. */
-export interface ScheduleRan extends ScheduleEvent {
-  readonly type: "ScheduleRan";
-  readonly taskId: string;
-  readonly late: boolean;
-}
-
-/**
- * A schedule's tracked values changed (spec #261): a run's answer added a
- * point to the series `names`, or the owner deleted one. `schedule` carries
- * them all as they stand.
- */
-export interface ScheduleTracked extends ScheduleEvent {
-  readonly type: "ScheduleTracked";
-  readonly change: "recorded" | "deleted";
-  readonly names: readonly string[];
-}
-
-/**
- * A to-do was added (by the owner, or from an Assistant answer), marked
- * done, snoozed or deleted. `todo` is its view then; a deleted one is gone.
- */
-export interface TodoChanged {
-  readonly type: "TodoChanged";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly change: TodoChangeKind;
-  readonly todo: TodoView;
-  /** Who changed it; none when an Assistant answer added it. */
-  readonly from?: Surface;
-  readonly order?: undefined;
-}
-
-interface WatchEvent {
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly watch: WatchView;
-  readonly order?: undefined;
-}
-
-/** The owner asked for a watch in chat (spec #262): it waits for their approval in the Inbox. */
-export interface WatchCreated extends WatchEvent {
-  readonly type: "WatchCreated";
-}
-
-/**
- * The owner approved, rejected, paused, resumed or deleted a watch (a
- * rejected or deleted one is gone), or a check changed it: it recorded
- * what's there, fired, failed, or paused itself.
- */
-export interface WatchChanged extends WatchEvent {
-  readonly type: "WatchChanged";
-  readonly change: WatchChangeKind;
-}
-
-/** A schedule's skip check found nothing, so the run was skipped at no Cost: `reason` says what it looked for. */
-export interface ScheduleSkipped extends ScheduleEvent {
-  readonly type: "ScheduleSkipped";
-  readonly reason: string;
-}
-
-/**
  * A connection's state was recorded: the owner changed it, the factory
  * started, or the service refused it (`reason`, a fixed word). `connection`
  * is its view then, which never holds a secret.
@@ -286,92 +132,9 @@ export interface ConnectionChanged {
   readonly order?: undefined;
 }
 
-/** The Assistant said whether it reads the owner's GitHub and its notifications: GitHub refused a token, say. */
-export interface AssistantGitHubReported {
-  readonly type: "AssistantGitHubReported";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly github: AssistantGitHubState;
-  readonly order?: undefined;
-}
-
-/** The Assistant tells the owner something unasked: the morning digest, or urgent news from a heartbeat. */
-export interface AssistantNoticePosted {
-  readonly type: "AssistantNoticePosted";
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly notice: AssistantNotice;
-  readonly order?: undefined;
-}
-
-/**
- * Something the Assistant proposed changed state: it opened in the Inbox, the
- * owner decided on it, or an approved action was carried out or failed.
- * `itemId` names it among `task.approvals`.
- */
-export interface AssistantApprovalChanged extends AssistantTaskEvent {
-  readonly type: "AssistantApprovalChanged";
-  readonly itemId: string;
-}
-
-/**
- * The owner decided on a fact the Assistant proposed under an answer:
- * `proposalId` names it among `task.rememberProposals`.
- */
-export interface AssistantRememberDecided extends AssistantTaskEvent {
-  readonly type: "AssistantRememberDecided";
-  readonly proposalId: string;
-}
-
-/**
- * A Task's Skill offer (spec #266, #264) appeared after its answer (Switch
- * the schedule to the Skill?, once the Skill is added) or was decided; or a
- * factory line was added under a drafting Task's answer. `task.skillOffer` holds it.
- */
-export interface AssistantSkillOfferChanged extends AssistantTaskEvent {
-  readonly type: "AssistantSkillOfferChanged";
-}
-
-interface AssistantTaskEvent {
-  /** ISO-8601 timestamp from the Foreman's clock. */
-  readonly at: string;
-  readonly task: AssistantTaskView;
-  readonly order?: undefined;
-}
-
-/** The owner wrote to a conversation whose Task is still at work: this one waits for that answer (`task.status` is Queued). */
-export interface AssistantTaskQueued extends AssistantTaskEvent {
-  readonly type: "AssistantTaskQueued";
-}
-
-/** The owner gave the Assistant a Task, and it is working on it. */
-export interface AssistantTaskStarted extends AssistantTaskEvent {
-  readonly type: "AssistantTaskStarted";
-}
-
-/**
- * The Task did something new as it works: `task.steps` ends with its latest
- * step, or `task.checklist` changed. At most one every few seconds per Task
- * (assistant-task-progress.ts); the Task keeps every step in between.
- */
-export interface AssistantTaskProgressed extends AssistantTaskEvent {
-  readonly type: "AssistantTaskProgressed";
-}
-
-/** The Assistant answered: `task.result`. */
-export interface AssistantTaskFinished extends AssistantTaskEvent {
-  readonly type: "AssistantTaskFinished";
-}
-
-/** The Assistant couldn't do the Task: `task.failure` says why. */
-export interface AssistantTaskFailed extends AssistantTaskEvent {
-  readonly type: "AssistantTaskFailed";
-}
-
 /**
  * Spend changed, or whether new Runs may start did. When a Run reported its
- * Cost, `order` and `runId` say which; when an Assistant Task did,
- * `assistantTask` does. `report` is always the factory's totals.
+ * Cost, `order` and `runId` say which. `report` is always the factory's totals.
  */
 export interface CostUpdated {
   readonly type: "CostUpdated";
@@ -380,7 +143,6 @@ export interface CostUpdated {
   readonly report: CostReport;
   readonly order?: OrderView;
   readonly runId?: string;
-  readonly assistantTask?: AssistantTaskView;
 }
 
 /** The Order has a new cap, `order.costCapUsd`. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./index.ts";
-import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant } from "./fakes/index.ts";
+import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/demo-factory";
 const PASS = "No findings.\n\n<verdict>pass</verdict>";
@@ -71,7 +71,7 @@ describe("a Ticket whose repo's .sandcastle/Dockerfile can't be read after a res
       return read(targetRepo, path);
     };
     const clock = new FakeClock(ports.clock.now());
-    const restarted = createForeman({ ...ports, clock, eventLog: new InMemoryEventLog(), assistant: new ScriptedAssistant() });
+    const restarted = createForeman({ ...ports, clock, eventLog: new InMemoryEventLog() });
     await restarted.ready();
     const now = () => restarted.orders().find((candidate) => candidate.id === order().id)!;
 

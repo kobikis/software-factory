@@ -7,7 +7,7 @@ import type { ForemanEvent } from "../events.ts";
  */
 export interface EventLog {
   append(event: ForemanEvent): Promise<void>;
-  /** Every row, oldest first. */
+  /** Every row, oldest first, but those of event types the Foreman no longer has (an earlier factory's). */
   read(): Promise<readonly EventRecord[]>;
 }
 

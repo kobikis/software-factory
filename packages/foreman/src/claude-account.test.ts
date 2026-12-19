@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, inboxItemSubject, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
-import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -421,7 +421,7 @@ describe("a Claude account hold across a restart", () => {
   /** Kills the factory and starts it again on the same checkpoint; the runner's working Runs die with it. */
   async function restart(ports: FakePorts) {
     ports.agentRunner.restart();
-    return factory({}, { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+    return factory({}, { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
   }
 
   it("keeps the hold and its item, still held, until the owner resumes", async () => {
@@ -451,7 +451,7 @@ describe("a Claude account hold across a restart", () => {
     await ports.agentRunner.refuse("run-4", CREDIT);
     const itemId = accountItems()[0]!.id;
     ports.agentRunner.restart();
-    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() });
+    const foreman = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
 
     // Not waiting for it to be ready: the Inbox isn't restored yet.
     const result = await foreman.execute({ type: "ResolveInboxItem", itemId, decision: "approve", from: "ui" });

@@ -5,7 +5,6 @@ import {
   createFakePorts,
   FakeClock,
   InMemoryEventLog,
-  ScriptedAssistant,
   type FakePorts,
 } from "./fakes/index.ts";
 import { boundObservation, observationBytes, SUPERVISOR_INSTRUCTIONS, type Observation } from "./supervisor.ts";
@@ -431,7 +430,7 @@ describe("the Supervisor across a restart", () => {
     await ports.clock.advance(EVERY);
     expect(ports.agentRunner.steers).toHaveLength(1);
 
-    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
     const foreman = createForeman(restarted);
     await foreman.ready();
     const run = () => foreman.orders().find((order) => order.id === orderId)!.runs.find((candidate) => candidate.id === "run-4")!;

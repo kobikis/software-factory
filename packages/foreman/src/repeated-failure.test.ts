@@ -161,7 +161,7 @@ describe("a Ticket whose attempts fail the same way twice in a row", () => {
     await ports.agentRunner.fail(ticket().runId!, "The sandbox ran out of disk.");
     const itemId = failedTicketItems()[0]!.id;
 
-    expect(await foreman.execute({ type: "ResolveConflict", itemId, from: "telegram" })).toMatchObject({ ok: false });
+    expect(await foreman.execute({ type: "ResolveConflict", itemId, from: "telegram" as never })).toMatchObject({ ok: false });
     expect(await foreman.execute({ type: "ResolveConflict", itemId, from: "fax" as never })).toEqual({ ok: false, error: "A decision must say which Surface it came from." });
     expect(failedTicketItems()).toHaveLength(1);
   });

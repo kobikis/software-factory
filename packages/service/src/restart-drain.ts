@@ -8,8 +8,8 @@ import { selectBindAddress, type NetworkInterfaces } from "./bind-address.ts";
  * It sends the Foreman's Drain command (or CancelDrain with `--cancel`) to
  * the factory's local API, where the service listens (FACTORY_BIND,
  * FACTORY_PORT), logged in as the owner with the session cookie the browser
- * gets from FACTORY_OWNER_TOKEN. The factory then starts no new Run or
- * Assistant Task, and exits once none is at work; launchd starts it again.
+ * gets from FACTORY_OWNER_TOKEN. The factory then starts no new Run, and
+ * exits once none is at work; launchd starts it again.
  */
 
 export type DrainRequestResult = { readonly ok: true; readonly message: string } | { readonly ok: false; readonly error: string };

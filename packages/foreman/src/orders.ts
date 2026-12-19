@@ -36,11 +36,15 @@ export const ORDER_PHASES = [
 
 export type OrderPhase = (typeof ORDER_PHASES)[number];
 
-/** Where an Order was started: on a Surface, or from an Assistant suggestion the owner approved. */
+/**
+ * Where an Order was started: on a Surface, or, for an Order saved before the
+ * Assistant moved to kobikis/qbot (spec #275), from an Assistant suggestion
+ * the owner approved.
+ */
 export type OrderOrigin = Surface | "assistant";
 
-/** What a Surface (or the Assistant, where an Order came from) is called: "UI", "Slack", "Telegram", "Assistant". */
-export const ORIGIN_NAMES: Readonly<Record<OrderOrigin, string>> = { ui: "UI", slack: "Slack", telegram: "Telegram", assistant: "Assistant" };
+/** What a Surface (or the Assistant, where an older Order came from) is called: "UI", "Slack", "Assistant". */
+export const ORIGIN_NAMES: Readonly<Record<OrderOrigin, string>> = { ui: "UI", slack: "Slack", assistant: "Assistant" };
 
 /** A Surface as a place something happened in: "Slack", "the UI". */
 export function surfacePlace(surface: Surface): string {
@@ -74,8 +78,9 @@ export interface OrderView {
   /** ISO-8601 timestamp from the Foreman's clock. */
   readonly createdAt: string;
   /**
-   * Where the Order was started: in the UI, in a Slack thread, or from an
-   * Assistant suggestion the owner approved. Orders saved before it was kept have none.
+   * Where the Order was started: in the UI, in a Slack thread, or (before the
+   * Assistant moved to kobikis/qbot) from an Assistant suggestion the owner
+   * approved. Orders saved before it was kept have none.
    */
   readonly startedFrom?: OrderOrigin;
   /** The Order's own Slack thread, once it has one. */
@@ -403,11 +408,8 @@ export interface SpecView {
   readonly body: string;
 }
 
-/**
- * A place where the owner talks to the factory. Telegram reaches the
- * Assistant only (ADR-0005): its Tasks and proposals, never Orders or Gates.
- */
-export type Surface = "slack" | "ui" | "telegram";
+/** A place where the owner talks to the factory (ADR-0005). */
+export type Surface = "slack" | "ui";
 
 /** One message in an Order's conversation, as every Surface shows it. */
 export interface ConversationMessage {

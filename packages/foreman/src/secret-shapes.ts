@@ -1,8 +1,6 @@
 /**
  * A Telegram bot token's shape anywhere in a text, for scans that keep tokens
- * out of what Surfaces show. Kept here, not with the Telegram bot's rules
- * (telegram-bot.ts), so the finish-check hook's bundle, which needs the
- * shapes for its Diff check, carries nothing of the bot.
+ * out of what Surfaces show and out of committed code (the Diff check).
  */
 export const TELEGRAM_TOKEN_PATTERN = /\b\d{5,20}:[A-Za-z0-9_-]{30,80}/;
 

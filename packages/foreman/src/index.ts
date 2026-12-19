@@ -1,165 +1,11 @@
 export { createForeman, DEFAULT_MAX_CONCURRENT_RUNS, DEFAULT_RECONCILE_EVERY_MS } from "./foreman.ts";
 export { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 export type { Foreman, ForemanOptions, SurfaceForeman, Unsubscribe } from "./foreman.ts";
-export type * from "./assistant-tasks.ts";
-export type * from "./assistant-conversations.ts";
-export { ASSISTANT_QUEUED, CONVERSATION_CHARS, CONVERSATION_TURNS, conversationOf, conversationSummaries, PAUSED_CONVERSATION_MS, TELEGRAM_CONVERSATION_MS } from "./assistant-conversations.ts";
-export { assistantTaskFactoryLines, withFactoryLine } from "./assistant-factory-lines.ts";
-export {
-  ASSISTANT_LOOKUP_CAP,
-  ASSISTANT_STEP_LIMIT,
-  assistantChecklistCount,
-  assistantTaskStatusLine,
-  assistantTaskStepsSummary,
-  STOPPED_LOOKING_LINE,
-  taskDurationText,
-} from "./assistant-task-progress.ts";
-export {
-  FACT_MAX_LENGTH,
-  FACTS_MAX,
-  FACTS_PRIVACY_NOTE,
-  LIST_CHANGE_BUTTONS,
-  REMEMBER_BUTTONS,
-  rememberButtons,
-  REMEMBER_PROPOSALS_MAX,
-  rememberProposalLine,
-  takeRememberProposals,
-  type RememberProposalView,
-} from "./assistant-facts.ts";
-export {
-  asksForSkill,
-  checkSkillDraft,
-  parseSaveAsSkill,
-  SAVE_AS_SKILL,
-  skillAddedLine,
-  skillDraftedLine,
-  skillDraftPrompt,
-  skillDraftRefusedLine,
-  SKILL_DRAFT_LEAD,
-  SKILL_DRAFT_LIMITS,
-  SKILL_OFFER_BUTTONS,
-  skillOfferLine,
-  SKILL_SUGGESTION_RUNS,
-  takeSkillDraft,
-  useSkillText,
-} from "./skill-drafts.ts";
-export type * from "./skill-drafts.ts";
-export { factCommandReply, parseFactCommand, type AskFacts, type FactCommand } from "./chat-facts.ts";
-export { CHAT_NOTE_TITLE_MAX_LENGTH, parseChatNote } from "./chat-notes.ts";
-export {
-  addToList,
-  isEntry,
-  isList,
-  isPlainItem,
-  LIST_ITEM_MAX_LENGTH,
-  LIST_ITEMS_MAX,
-  LIST_KEY_MAX_LENGTH,
-  LIST_NAME_MAX_LENGTH,
-  listItemsOf,
-  LISTS_MAX,
-  listNameProblem,
-  parseListCommand,
-  type ListAddition,
-  type ListCommand,
-  type ListItemInput,
-  type ListValueChange,
-} from "./lists.ts";
-export {
-  createAssistantLists,
-  LIST_DELETE_BUTTONS,
-  LIST_LINES_PER_ANSWER,
-  listCommandReply,
-  listCounts,
-  listDeleted,
-  listInOrder,
-  listItemLine,
-  listKept,
-  listLines,
-  parseListLines,
-  type AssistantList,
-  type AssistantLists,
-  type ListChange,
-  type ListReply,
-  type ListValueProposal,
-} from "./assistant-lists.ts";
-export { ATTACHMENT_NAME_MAX_LENGTH, attachmentNameProblem, audioOnlyReply, CANT_LISTEN_REPLY, CHAT_ATTACHMENTS_MAX_COUNT, chatAttachmentName, chatAttachmentsProblem, checkChatAttachments, type ChatAttachment } from "./chat-attachments.ts";
-export {
-  ASSISTANT_LOOKUP_LABELS,
-  ASSISTANT_LOOKUP_TOOLS,
-  SLACK_ACTIVITY_COUNT,
-  assistantActivityFilter,
-  assistantActivityFilters,
-  assistantActivityGroups,
-  assistantActivityLine,
-  assistantActivityTitle,
-  latestAssistantActivity,
-} from "./assistant-activity.ts";
-export type { AssistantActivityGroup } from "./assistant-activity.ts";
-export { defaultAssistantHeartbeat } from "./assistant-heartbeat.ts";
-export type { AssistantHeartbeatSchedule, AssistantNotice } from "./assistant-heartbeat.ts";
-export type * from "./assistant-approvals.ts";
-export { isSettledApproval, RESTARTED_WHILE_WRITING, SETTLED_APPROVAL_WORDS } from "./assistant-approvals.ts";
-export { checkGitHubWrite, githubActionOf, GITHUB_TITLE_LIMIT, GITHUB_WRITE_TEXT_LIMIT, githubWriteSummary, githubWriteTarget, isGitHubLink, isGitHubRepo } from "./github-actions.ts";
-export { checkMcpCall, MCP_ARGUMENTS_LIMIT, mcpActionOf, mcpArgumentsText } from "./mcp-actions.ts";
-export { ASSISTANT_MEMORY_PAGE_LIMIT, ASSISTANT_MEMORY_PAGE_SIZE } from "./assistant-memory.ts";
-export { MEMORY_EXTERNAL_LABEL, memoryEntrySource, memoryEntryTitle, memoryPageSummary } from "./memory-view.ts";
-export type * from "./schedules.ts";
-export {
-  checkScheduleRule,
-  describeScheduleRule,
-  describeSkipCheck,
-  nextScheduledRun,
-  parseScheduleWords,
-  SCHEDULE_RULE_KINDS,
-  scheduleWords,
-} from "./schedule-rules.ts";
-export type * from "./schedule-rules.ts";
-export type * from "./todos.ts";
-export { MAX_OPEN_TODOS } from "./todos.ts";
-export { isShownOpen, localDate, normalisedTodoText, todoDueText, todosInOrder } from "./todo-view.ts";
-export { isTodoList, parseTodoLines, TODO_TEXT_LIMIT, TODOS_PER_ANSWER, todoWords } from "./todo-lines.ts";
-export { scheduleLastResult, scheduleNextRun, scheduleTime, scheduleWhen } from "./schedule-view.ts";
-export { TRACKED_LIMITS, trackedLine, trackedValueText } from "./tracked-values.ts";
-export type * from "./tracked-values.ts";
-export type * from "./watches.ts";
-export { MAX_WATCHES, WATCH_FAILURES_TO_PAUSE, WATCH_FIRINGS_PER_DAY } from "./watches.ts";
-export type * from "./watch-rules.ts";
-export { describeWatchSource, describeWatchThen, GITHUB_WATCH_REASONS, parseWatchWords, WATCH_FORMS, WATCH_LIMITS, watchChatCommand } from "./watch-rules.ts";
-export { WATCHES_LIST_END, watchChangedText, watchesHeading, watchesText, watchStatusText } from "./watch-view.ts";
 export type * from "./commands.ts";
-export { ASSISTANT_RUNTIMES, CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
-export {
-  ASSISTANT_MODEL_IDS,
-  ASSISTANT_MODELS,
-  ASSISTANT_ISOLATION_LABELS,
-  ASSISTANT_ISOLATIONS,
-  ASSISTANT_SETTING_VARIABLES,
-  DEFAULT_ASSISTANT_ISOLATION,
-  assistantIsolationProblem,
-  isAssistantIsolation,
-  DEFAULT_ASSISTANT_MODEL,
-  TASK_BUDGET_USD,
-  assistantModelLabel,
-  assistantModelProblem,
-  assistantModelWords,
-  isAssistantModelId,
-  parseTaskBudget,
-} from "./assistant-models.ts";
-export type { AssistantIsolationChoice, AssistantModelId, AssistantSettingVariable } from "./assistant-models.ts";
-export {
-  DEFAULT_OLLAMA_URL,
-  LOCAL_TASK_LIMITS,
-  LOOPBACK_HOSTS,
-  isCloudModel,
-  localTaskLimitWords,
-  ollamaAddressProblem,
-  ollamaBase,
-  ollamaModelProblem,
-} from "./local-model.ts";
+export { CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export type * from "./connections.ts";
 export {
   ANTHROPIC_LEGAL_URL,
-  assistantCredentialNotice,
   CLAUDE_CONSOLE_KEYS_URL,
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
@@ -171,18 +17,6 @@ export {
   slackReinstallHint,
 } from "./connection-view.ts";
 export type { ConnectionDetailRow } from "./connection-view.ts";
-export {
-  GITHUB_ASSISTANT_PERMISSIONS,
-  GITHUB_CHECKED_PERMISSIONS,
-  GITHUB_NOTIFICATIONS_TOKEN_PAGE,
-  GITHUB_PERMISSION_WORDS,
-  GITHUB_PERMISSIONS_NOTE,
-  GITHUB_TOKEN_GUIDE,
-  GITHUB_TOKEN_PAGE,
-  githubNotificationsTokenMessage,
-  githubTokenMessage,
-} from "./github-connection.ts";
-export type { GitHubCheckedPermission, GitHubNotificationsTokenProblem, GitHubTokenProblem } from "./github-connection.ts";
 export {
   SLACK_APP_MANIFEST,
   SLACK_BOT_SCOPES,
@@ -204,39 +38,12 @@ export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, 
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
 export type * from "./events.ts";
-export {
-  canonicalJson,
-  MCP_CONNECTION_NAME_LIMIT,
-  mcpConnectionNameProblem,
-  mcpHeaderNameProblem,
-  mcpModelToolName,
-  mcpToolDrift,
-  mcpToolNameProblem,
-  mcpUrlProblem,
-  MODEL_TOOL_NAME_LIMIT,
-} from "./mcp-connections.ts";
-export { isMcpConnectionName } from "./mcp-connection-name.ts";
-export { clientProof } from "./mcp-oauth.ts";
-export type {
-  McpConnectionStatus,
-  McpConnectionView,
-  McpConnectionsState,
-  McpOAuthView,
-  McpSignInFinish,
-  McpSignInOutcome,
-  McpSignInStart,
-  McpToolDriftKind,
-  McpToolView,
-} from "./mcp-connections.ts";
-export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 export type * from "./inbox.ts";
 export { lineDiff, type DiffLine } from "./line-diff.ts";
 export {
   choiceText,
   createRepoText,
   claudeAccountText,
-  githubActionText,
-  mcpActionText,
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
@@ -361,12 +168,7 @@ export {
   assertConnectionSecretValue,
   CONNECTION_SECRET_NAMES,
   connectionSecretValueProblem,
-  forgetRetiredConnectionSecrets,
-  retiredGoogleGrantNotice,
   isConnectionSecretName,
-  MCP_CONNECTION_SECRET_KINDS,
-  mcpConnectionSecretName,
-  RETIRED_CONNECTION_SECRET_NAMES,
 } from "./ports/connection-secrets.ts";
 export {
   assertBrainChange,
@@ -410,7 +212,7 @@ export {
   type DiffCheckSettingsView,
 } from "./diff-check-settings.ts";
 export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
-export { CREDENTIAL_SHAPES, TELEGRAM_TOKEN_PATTERN } from "./secret-shapes.ts";
+export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
   FINISH_CHECK_BASE_BRANCH_VAR,
@@ -483,7 +285,7 @@ export type { ObservationLimits, SupervisorOptions } from "./supervisor.ts";
 export { CHANGES_VERDICT, DEFAULT_MAX_REVIEW_ROUNDS, PASS_VERDICT, parseReview } from "./reviews.ts";
 export { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRunCount } from "./factory-summary.ts";
 export type { MonthCost, NewRunsStatus, NewRunsToggle, TargetRepoSummary } from "./factory-summary.ts";
-export { DRAIN_TASK_REFUSAL, DRAIN_UNAVAILABLE, DRAIN_WAIT, drainText } from "./drain.ts";
+export { DRAIN_UNAVAILABLE, DRAIN_WAIT, drainText } from "./drain.ts";
 export type { DrainView } from "./drain.ts";
 export {
   brainChangeDestination,
@@ -491,11 +293,6 @@ export {
   changeSizeText,
   checksSummary,
   holdoutSummary,
-  INBOX_FILTER_LABELS,
-  INBOX_FILTERS,
-  INBOX_SIDES,
-  inboxFilterShows,
-  isInboxFilter,
   mergeGateChangeSize,
   inboxItemSubject,
   isAimedLesson,
@@ -505,42 +302,15 @@ export {
   resolutionSummary,
   verifyingRoundSummary,
 } from "./inbox-view.ts";
-export type { InboxFilter, InboxSide } from "./inbox-view.ts";
 export type { ChangeSize, GlanceSummary, ResolutionSummary } from "./inbox-view.ts";
 export { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, ORDER_PHASE_LABELS, orderAge, summarizeOrder, ticketProgress } from "./order-summary.ts";
 export type { BoardColumn, OrderGroup, OrderSummary } from "./order-summary.ts";
 export * from "./order-page.ts";
 export * from "./order-status.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
-export { isTelegramDecidable, TELEGRAM_ASSISTANT_ONLY } from "./telegram-scope.ts";
 export { ORDER_BLOCKED_DELAY_MS, orderBlockedNotice } from "./order-blocked.ts";
 export type { OrderBlockedNotice } from "./order-blocked.ts";
-export {
-  isTelegramBotToken,
-  isTelegramUserId,
-  isTelegramUsername,
-  TELEGRAM_BOT_GUIDE_URL,
-  TELEGRAM_BOTFATHER_URL,
-  TELEGRAM_PAIRING_MINUTES,
-  TELEGRAM_PRIVACY_NOTE,
-  telegramPairCommand,
-} from "./telegram-bot.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";
-export {
-  assistantRunsOnLocalModel,
-  MCP_CONNECTION_STATUS_LABELS,
-  MCP_LOCAL_MODEL_NOTE,
-  MCP_SIGN_IN_LABELS,
-  MCP_SIGN_IN_OUTCOME_MESSAGES,
-  MCP_TOOL_DRIFT_LABELS,
-  MCP_TOOL_SWITCH_LABELS,
-  mcpOAuthText,
-  mcpSameOperatorNote,
-  mcpSkippedText,
-  mcpTokenHeaderText,
-  mcpToolInputs,
-  type McpToolInput,
-} from "./mcp-connection-words.ts";
 export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, orderCapEstimate, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
 export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";

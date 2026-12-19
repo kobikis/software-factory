@@ -27,8 +27,8 @@ export interface OrderCost {
   readonly orderWide?: Cost;
 }
 
-/** Where spend comes from: the factory's Runs, or the Assistant's Tasks. */
-export type CostSource = "factory" | "assistant";
+/** Where spend comes from: the factory's Runs. (The Assistant's Tasks spent too, before it moved to kobikis/qbot.) */
+export type CostSource = "factory";
 
 /** What one source spent on one day (UTC). */
 export interface SpendEntry {
@@ -150,12 +150,15 @@ export class CostLedger {
     return [...merged.values()];
   }
 
-  /** Starts over from the spend kept before a restart. */
+  /**
+   * Starts over from the spend kept before a restart. The Assistant's, kept
+   * before it moved to kobikis/qbot (spec #275), is qbot's now: it is left out.
+   */
   load(entries: readonly SpendEntry[]): void {
-    this.#entries = entries.map((entry) => ({ ...entry }));
+    this.#entries = entries.filter((entry) => entry.source === "factory").map((entry) => ({ ...entry }));
   }
 
-  /** What the factory and the Assistant spent together in the month of `now`. */
+  /** What the factory spent in the month of `now`. */
   monthUsd(now: Date): number {
     const month = monthOf(now);
     return this.#entries.filter((entry) => entry.day.startsWith(month)).reduce((sum, entry) => sum + entry.cost.estimatedUsd, 0);
@@ -173,7 +176,7 @@ export class CostLedger {
   }
 
   #split(inPeriod: (day: string) => boolean): CostSplit {
-    const split = { factory: NO_COST, assistant: NO_COST };
+    const split = { factory: NO_COST };
     for (const entry of this.#entries) {
       if (inPeriod(entry.day)) split[entry.source] = addCost(split[entry.source], entry.cost);
     }

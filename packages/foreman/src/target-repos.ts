@@ -34,7 +34,7 @@ export type TargetRepoChoice =
 
 /**
  * The one place a typed Target Repo becomes the repo an Order works on, so
- * every Surface (the UI, Slack, an approved Assistant suggestion) gets the
+ * every Surface (the UI, Slack) gets the
  * same checks and errors. `owner/name` is taken as it is. A folder path is
  * resolved through LocalRepos: one whose `origin` is on GitHub becomes that
  * `owner/name`; one without is the Local repo `local/<path under the root>`.

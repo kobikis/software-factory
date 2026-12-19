@@ -5,8 +5,8 @@ import { monthCost, newRunsStatus, newRunsToggle, targetRepoSummaries, workingRu
 const NO_COST = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 0 };
 const usdCost = (estimatedUsd: number) => ({ ...NO_COST, estimatedUsd });
 
-function costs(monthFactoryUsd: number, monthAssistantUsd = 0, newRunsPaused = false): CostReport {
-  const split = { factory: usdCost(monthFactoryUsd), assistant: usdCost(monthAssistantUsd) };
+function costs(monthFactoryUsd: number, newRunsPaused = false): CostReport {
+  const split = { factory: usdCost(monthFactoryUsd) };
   return { today: split, month: split, allTime: split, newRunsPaused };
 }
 
@@ -41,8 +41,8 @@ const FRIDAY_NOON_UTC = new Date("2026-12-04T12:00:00Z");
 const FRIDAY_NIGHT_UTC = new Date("2026-12-04T21:00:00Z");
 
 describe("the month's Cost against the monthly ceiling", () => {
-  it("adds the factory's and the Assistant's Cost this month, as the ceiling does, and names the month in UTC", () => {
-    expect(monthCost(costs(10, 4.2), settings({ monthlyCeilingUsd: 100 }), FRIDAY_NOON_UTC)).toEqual({
+  it("is the factory's Cost this month against the ceiling, and names the month in UTC", () => {
+    expect(monthCost(costs(14.2), settings({ monthlyCeilingUsd: 100 }), FRIDAY_NOON_UTC)).toEqual({
       month: "December",
       costUsd: 14.2,
       ceilingUsd: 100,
@@ -107,7 +107,7 @@ describe("whether new Runs may start", () => {
     const status = newRunsStatus({
       settings: settings({ newRunsPaused: true, codingHours: defaultCodingHours("UTC") }),
       orders: [held],
-      costs: costs(400, 0, true),
+      costs: costs(400, true),
       now: FRIDAY_NOON_UTC,
     });
     expect(status).toEqual({ state: "Paused", text: "Paused until you resume" });
@@ -115,7 +115,7 @@ describe("whether new Runs may start", () => {
 
   it("says new Runs are paused at the monthly ceiling, before a plan limit or Coding Hours", () => {
     const held = order({ hold: { reason: "PlanLimit", since: "2026-12-04T11:00:00.000Z", until: "2026-12-04T15:45:00.000Z" } });
-    const status = newRunsStatus({ settings: settings(), orders: [held], costs: costs(400, 0, true), now: FRIDAY_NOON_UTC });
+    const status = newRunsStatus({ settings: settings(), orders: [held], costs: costs(400, true), now: FRIDAY_NOON_UTC });
     expect(status).toEqual({ state: "Ceiling", text: "Paused at the monthly ceiling" });
   });
 });

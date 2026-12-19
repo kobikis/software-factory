@@ -72,9 +72,9 @@ describe("Cost rollup", () => {
       runId: "run-4",
       order: { cost: { total: usd(1.75) } },
       report: {
-        today: { factory: usd(1.75), assistant: NONE },
-        month: { factory: usd(1.75), assistant: NONE },
-        allTime: { factory: usd(1.75), assistant: NONE },
+        today: { factory: usd(1.75) },
+        month: { factory: usd(1.75) },
+        allTime: { factory: usd(1.75) },
         newRunsPaused: false,
       },
     });
@@ -443,7 +443,6 @@ describe("Settings", () => {
       },
       promoteAfter: 3,
       agentMode: "pretend",
-      morningDigest: true,
     });
   });
 

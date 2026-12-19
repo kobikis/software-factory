@@ -356,17 +356,12 @@ function inboxHeadline(item: InboxItem): string {
     case "MergeGate":
     case "PlanLimit":
     case "ClaudeAccount":
-    case "AssistantAction":
-    case "OrderSuggestion":
-    case "AssistantSkill":
     case "CreateRepo":
     case "DeliveryRefused":
     case "PostMergeChecks":
     case "SandboxGatewayDown":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
-    case "Schedule":
-    case "Watch":
     case "UnknownSender":
       return `*Inbox:* ${escapeMrkdwn(item.title)}`;
   }
@@ -451,13 +446,6 @@ function inboxDetail(item: InboxItem): string {
     }
     case "MergeGate":
       return truncate(mergeGateDetail(item), SECTION_LIMIT);
-    // Raised by the Assistant before it moved to qbot (spec #275): decided as any other item.
-    case "AssistantAction":
-    case "OrderSuggestion":
-    case "AssistantSkill":
-    case "Schedule":
-    case "Watch":
-      return "_The Assistant raised this before it moved to qbot._";
     case "CreateRepo":
       return mrkdwnOf(createRepoText(item.targetRepo));
     case "UnknownSender":

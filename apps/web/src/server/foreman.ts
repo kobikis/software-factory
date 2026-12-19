@@ -86,9 +86,8 @@ import { join } from "node:path";
 // origin) always keeps its spec and Tickets as Markdown files in FACTORY_DATA_DIR;
 // with real agents its clone, files and docs come from the folder's committed default branch.
 // The Settings start from the env file; the owner edits them on the Settings screen.
-// The Assistant moved to kobikis/qbot (spec #275): this server starts no Assistant process and no heartbeat.
-// The Foreman's Assistant and MCP ports (the Assistant, MCP's DNS, OAuth and Keychain secrets) are left on their
-// in-memory fakes, which reach nothing.
+// The Assistant moved to kobikis/qbot (spec #275): this server starts no Assistant process and no heartbeat,
+// and the Foreman has no Assistant, MCP, OAuth or connection-secrets port.
 const holder = globalThis as typeof globalThis & {
   __softwareFactoryForeman?: Foreman;
   __softwareFactoryBrain?: BrainStore;

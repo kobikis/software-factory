@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createForeman, type Foreman, type Tracker } from "@software-factory/foreman";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "@software-factory/foreman/fakes";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "@software-factory/foreman/fakes";
 import { FileTracker } from "./index.ts";
 
 // The Foreman on a Local repo's Tickets, as the UI server wires it: each
@@ -70,7 +70,7 @@ describe("the Foreman on a Local repo's Ticket files", () => {
   it("keeps the Tickets through a restart: recovery reads them back, and the Frontier goes on", async () => {
     const { ports, orderId } = await building();
     ports.agentRunner.restart();
-    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
     const again = createForeman({ ...restarted, trackerFor: fileTrackers(restarted) });
     await again.ready();
 

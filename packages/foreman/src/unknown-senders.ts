@@ -3,14 +3,14 @@ import type { InboxItem, InboxResolution, NewInboxItem, UnknownSenderItem } from
 
 /**
  * The chat channels a Surface takes requests from, where only the owner may
- * ask the Assistant or change the factory.
+ * change the factory.
  */
-export const SENDER_CHANNELS = ["slack", "telegram"] as const;
+export const SENDER_CHANNELS = ["slack"] as const;
 
 export type SenderChannel = (typeof SENDER_CHANNELS)[number];
 
 /** What each channel is called in words: "Slack". */
-export const SENDER_CHANNEL_TITLES: Readonly<Record<SenderChannel, string>> = { slack: "Slack", telegram: "Telegram" };
+export const SENDER_CHANNEL_TITLES: Readonly<Record<SenderChannel, string>> = { slack: "Slack" };
 
 /**
  * Someone other than the owner, as a Surface knows them: the channel, the
@@ -18,7 +18,7 @@ export const SENDER_CHANNEL_TITLES: Readonly<Record<SenderChannel, string>> = { 
  */
 export interface UnknownSender {
   readonly channel: SenderChannel;
-  /** The channel's id for the sender, e.g. a Slack user id, or a Telegram user or group chat id. */
+  /** The channel's id for the sender, e.g. a Slack user id. */
   readonly senderId: string;
   /** How Surfaces name the sender, e.g. "Slack user U0123". */
   readonly senderLabel: string;
@@ -55,8 +55,8 @@ export interface UnknownSendersDeps {
 }
 
 /**
- * Tells the owner when someone else tried to ask the Assistant or change the
- * factory from a chat channel (README "Slack"): an UnknownSender Inbox item,
+ * Tells the owner when someone else tried to change the factory from a chat
+ * channel (README "Slack"): an UnknownSender Inbox item,
  * at most one per sender per UTC day. The Surface has already refused them;
  * closing the item, either way, lets no one in.
  */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Tracker } from "@software-factory/foreman";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "@software-factory/foreman/fakes";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "@software-factory/foreman/fakes";
 import { FakeGitHub, type FakeGitHubOptions } from "./fake-github.ts";
 import { GitHubTracker } from "./index.ts";
 
@@ -89,7 +89,7 @@ describe("the Foreman on GitHub Issues", () => {
     // While the factory is down, the owner closes the Schema Ticket on GitHub by hand.
     await github.trackerFor("kobikis/app-one").closeTicket(schema.id);
     ports.agentRunner.restart();
-    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
     const again = createForeman({ ...restarted, trackerFor: github.trackerFor });
     await again.ready();
 
@@ -127,7 +127,7 @@ describe("the Foreman on GitHub Issues", () => {
         const again = createForeman({
           ...ports,
           clock: new FakeClock(ports.clock.now()),
-          assistant: new ScriptedAssistant(),
+         
           eventLog: new InMemoryEventLog(),
           trackerFor: github.trackerFor,
         });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, MAX_ATTEMPTS } from "./index.ts";
-import { createFakePorts, FakeClock, InMemoryEventLog, ScriptedAssistant, type FakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
 
 const TARGET_REPO = "kobikis/example-app";
 const MINUTE = 60_000;
@@ -128,7 +128,7 @@ async function restartWithADuplicateItem(ports: FakePorts) {
   const checkpoint = (await ports.stateStore.load()) as { inbox: { kind: string; id: string }[] };
   const item = checkpoint.inbox.find((candidate) => candidate.kind === "FailedTicket")!;
   await ports.stateStore.save({ ...checkpoint, inbox: [...checkpoint.inbox, { ...item, id: `${item.id}-again` }] });
-  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+  const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
   const foreman = createForeman(restarted);
   await foreman.ready();
   return foreman;
@@ -190,7 +190,7 @@ describe("Retry of a failed Ticket", () => {
     await first.execute({ type: "ResolveInboxItem", itemId: retried!.id, decision: "approve", from: "ui" });
     const checkpoint = (await ports.stateStore.load()) as { inbox: unknown[] };
     await ports.stateStore.save({ ...checkpoint, inbox: [...checkpoint.inbox, stale] });
-    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), assistant: new ScriptedAssistant(), eventLog: new InMemoryEventLog() };
+    const restarted: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
     const foreman = createForeman(restarted);
     await foreman.ready();
     const runs = ports.agentRunner.runs.length;
