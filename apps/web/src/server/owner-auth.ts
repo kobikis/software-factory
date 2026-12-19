@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { ownerSessionValue } from "@software-factory/foreman/owner-session";
+import { fakeMcpOn } from "./fake-mcp-flag";
 import { fakeSkillSourceOn } from "./fake-skill-source-flag";
 import { isLoopbackHost } from "./loopback";
 
@@ -31,6 +32,10 @@ export function ownerAuthPolicy(env: Readonly<Record<string, string | undefined>
   if (fakeSkillSourceOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
     // Its made-up Skills, scripts among them, could reach real Runs: it is for the end-to-end tests only.
     return { mode: "refuse", reason: "FACTORY_FAKE_SKILL_SOURCE is a test-only fake GitHub for Skills: never use it with real agents or beyond loopback." };
+  }
+  if (fakeMcpOn(env) && (env.FACTORY_AGENT_RUNNER === "sandcastle" || !isLoopbackHost(host))) {
+    // Its made-up servers would stand in for the owner's MCP connections: it is for the end-to-end tests only.
+    return { mode: "refuse", reason: "FACTORY_FAKE_MCP is a test-only fake for MCP servers: never use it with real agents or beyond loopback." };
   }
   const token = env.FACTORY_OWNER_TOKEN?.trim() ?? "";
   if (token !== "") {

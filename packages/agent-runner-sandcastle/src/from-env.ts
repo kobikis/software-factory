@@ -9,7 +9,8 @@ import { factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
-import { lockedSandboxNetwork, type LockedSandboxNetwork } from "./sandbox-network.ts";
+import type { GatewayMcp } from "./mcp-route.ts";
+import { lockedSandboxNetwork, openMcpGateway, type LockedSandboxNetwork, type OpenMcpGateway } from "./sandbox-network.ts";
 import { sandcastleSandbox } from "./sandcastle-sandbox.ts";
 import type { ClaudeCredential } from "./sandbox.ts";
 
@@ -188,6 +189,8 @@ export interface SandboxNetworkSettings {
   readonly brainMcpUpstream: string;
   /** What the gateway's relay runs on when locked: always RELAY_IMAGE, never a sandbox image. */
   readonly relayImage?: string;
+  /** When open, and given Runs' MCP connections: the gateway they still go through (ADR-0023). */
+  readonly mcpGateway?: OpenMcpGateway;
 }
 
 /**
@@ -197,7 +200,7 @@ export interface SandboxNetworkSettings {
  * agent gets them. Open, the agent gets the Claude credential as before, and a
  * warning is logged.
  */
-export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | undefined>>, user: AgentUser = hostAgentUser()): SandboxNetworkSettings {
+export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | undefined>>, user: AgentUser = hostAgentUser(), mcp?: GatewayMcp): SandboxNetworkSettings {
   const egress = sandboxEgressFromEnv(env);
   const config = sandcastleConfigFromEnv(env);
   const brainMcpUpstream = env.FACTORY_BRAIN_MCP_URL || `http://127.0.0.1:${env.FACTORY_PORT || "3000"}/api/mcp`;
@@ -205,7 +208,14 @@ export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | unde
     console.warn(
       "FACTORY_SANDBOX_EGRESS=open: agent sandboxes can reach any host and hold the factory's Claude credential. Remove it to lock them to the gateway (README \"Sandbox network\").",
     );
-    return { network: undefined, agentEnv: config.agentEnv ?? {}, brainMcpUrl: config.brainMcpUrl, brainMcpUpstream };
+    // Open, Runs' MCP connections still go through a gateway, which serves only them, and never with a credential in the sandbox.
+    return {
+      network: undefined,
+      agentEnv: config.agentEnv ?? {},
+      brainMcpUrl: config.brainMcpUrl,
+      brainMcpUpstream,
+      ...(mcp !== undefined && { mcpGateway: openMcpGateway({ mcp }) }),
+    };
   }
   const github = env.GH_TOKEN || env.GITHUB_TOKEN;
   const claude = claudeCredentialFromEnv(env);
@@ -218,6 +228,7 @@ export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | unde
       ...(github && { github }),
     },
     brainMcpUrl: brainMcpUpstream,
+    ...(mcp !== undefined && { mcp }),
     // The relay needs only Node: plain node:22-bookworm, never a sandbox image, so a new image never needs a restart.
     relayImage: RELAY_IMAGE,
     agentUser: user,
@@ -249,21 +260,25 @@ export function sandcastleAgentRunnerFromEnv(
   brainMcpToken?: string,
   localRepoClones?: LocalRepoClones,
   claudeCredential: () => ClaudeCredential | undefined = () => claudeCredentialFromEnv(env),
+  mcp?: GatewayMcp,
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   // Read only for the real runner, so a bad value stops it from starting but nothing else.
   const limits = sandboxLimitsFromEnv(env);
-  const { network, agentEnv, brainMcpUrl } = sandboxNetworkFromEnv(env);
+  const { network, agentEnv, brainMcpUrl, mcpGateway } = sandboxNetworkFromEnv(env, hostAgentUser(), mcp);
   return new SandcastleAgentRunner({
     models: config.models,
     claudeCredential,
     evidenceFolder: (runId) => evidence.folderFor(runId),
     skillsDir: config.skillsDir,
+    // Its Runs reach their MCP connections when the factory wired the gateway to the Foreman (ADR-0023).
+    reachesMcpConnections: mcp !== undefined,
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir, realHost, localRepoClones),
       ...(Object.keys(agentEnv).length > 0 && { agentEnv }),
       ...(network !== undefined && { network }),
+      ...(mcpGateway !== undefined && { mcpGateway }),
       brainMcpUrl,
       limits,
       ...(brainMcpToken !== undefined && { brainMcpToken }),

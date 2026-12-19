@@ -2,6 +2,21 @@ import { randomUUID } from "node:crypto";
 import { createBudget } from "./budget.ts";
 import { createConnections, type ConnectionChangeReason, type ConnectionReport, type ConnectionView } from "./connections.ts";
 import { createFinishChecks } from "./finish-checks.ts";
+import { createMcpAsks, isMcpAskItem } from "./mcp-asks.ts";
+import { createMcpConnections, isMcpConnectionCommand, type McpConnectionAccess, type McpConnectionView, type McpSignInFinish, type McpSignInStart } from "./mcp-connections.ts";
+import {
+  everyCallAsks,
+  MCP_CALLS_KEPT,
+  mcpAgentRoleOf,
+  mcpPromptSection,
+  mcpReposOf,
+  runMcpConnections,
+  shortMcpArgs,
+  type McpCallReport,
+  type McpRunGateway,
+  type McpServerRefused,
+  type McpRunSubject,
+} from "./mcp-run-access.ts";
 import type {
   AbandonOrder,
   Answer,
@@ -21,6 +36,8 @@ import type {
 } from "./commands.ts";
 import { createDrain, type DrainView } from "./drain.ts";
 import { createOrderBlockedNotices } from "./order-blocked.ts";
+import { createMcpTroubleNotices } from "./mcp-trouble-notices.ts";
+import type { McpRefusal, McpServerAccess } from "./mcp-protocol.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
@@ -372,6 +389,27 @@ export interface Foreman {
    */
   connections(): readonly ConnectionView[];
   /**
+   * The owner's MCP connections for Factory Runs (ADR-0023), in the order
+   * they were added: each one's URL, sign-in method, agent roles, Target
+   * Repos and tools with their switches and review state, never a
+   * credential. Checkpointed; changed only by the UI's MCP connection commands.
+   */
+  mcpConnections(): readonly McpConnectionView[];
+  /**
+   * Starts an OAuth MCP connection's Connect (ADR-0023): reads where to sign
+   * in, registers the factory as a client where the server offers that, and
+   * keeps an attempt (state, PKCE verifier) in memory. Not a command: only
+   * the web's start route calls it, and sends the owner's browser to `url`
+   * with the attempt's id in a cookie.
+   */
+  startMcpSignIn(input: { readonly name: string; readonly redirectUri: string }): Promise<McpSignInStart>;
+  /**
+   * The OAuth callback (ADR-0023): checks its own attempt (unknown, reused or
+   * expired ones are refused), trades the code for a refresh token kept only
+   * in the Keychain, and lists the tools. Only the web's callback route calls it.
+   */
+  finishMcpSignIn(input: { readonly attemptId: string | undefined; readonly query: URLSearchParams }): Promise<McpSignInFinish>;
+  /**
    * Records a connection's state as the server's connectors found it, and
    * tells the Surfaces why (ConnectionChanged). Only the server calls it:
    * it is no command, so no Surface can set a connection's state. With
@@ -396,6 +434,13 @@ export interface Foreman {
    */
   readonly skills: SkillLibrary;
   /**
+   * What the sandbox gateway's `/mcp/<name>` route asks of the Foreman
+   * (ADR-0023): a working Run's access to one of its MCP connections, with
+   * the server's credential for the gateway's client, and each call to
+   * report. Only the server wires it to the gateway; no Surface gets it.
+   */
+  readonly mcpGateway: McpRunGateway;
+  /**
    * Resolves once the Foreman has recovered from its last checkpoint after a
    * (re)start (ADR-0009). Commands sent before then wait for it.
    */
@@ -407,7 +452,7 @@ export interface Foreman {
  * list-only, since only the owner changes it, on Factory settings. The types
  * keep a Surface from adding, removing or switching a Skill.
  */
-export type SurfaceForeman = Omit<Foreman, "skills"> & { readonly skills: Pick<SkillLibrary, "list"> };
+export type SurfaceForeman = Omit<Foreman, "skills" | "mcpGateway"> & { readonly skills: Pick<SkillLibrary, "list"> };
 
 export interface ForemanOptions {
   /** How often the reconcile loop runs on its own, besides after events. Defaults to a minute; 0 turns it off. */
@@ -495,6 +540,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orderOf: (orderId) => orders.get(orderId),
     serially: (task) => serially(task),
     emit: (event) => emit(event),
+  });
+
+  /** A connection in trouble mid-Run is told in the Order's conversation once per connection. */
+  const mcpTroubleNotices = createMcpTroubleNotices({
+    post: async (order, text) => void (await post(order, { author: "Factory", text })),
   });
 
   /** Restart when idle: no new Run starts, and the factory exits once nothing is at work. */
@@ -621,6 +671,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       deletedOrders: orderDeletion.snapshot(),
       sandboxImages: sandboxImages.snapshot(),
       orderBlocked: orderBlocked.snapshot(),
+      factoryMcpConnections: mcpConnections.snapshot(),
+      mcpTroubleNotices: mcpTroubleNotices.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -633,6 +685,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   const now = () => ports.clock.now().toISOString();
+  /** The owner's MCP connections for Factory Runs (ADR-0023): checkpointed; their tokens only in the Keychain. */
+  const mcpConnections = createMcpConnections({
+    transport: ports.mcpTransport,
+    secrets: ports.connectionSecrets,
+    now,
+    serially: (task) => serially(task),
+    emit: (event) => emit(event),
+  });
   /** The Brain as the Foreman writes it: a closed Dossier never changes, and the Skill Library is the owner's alone. */
   const brain = guardForemanWrites(ports.brainStore);
   const brainChanges = createBrainChanges({
@@ -677,8 +737,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const readOnlyRepos = otherTargetRepos(order, order.targetRepo);
     const started =
       readOnlyRepos.length === 0
-        ? await startPhaseRun(order, PM_ROLE, prompt)
-        : await launchRun(order, { role: PM_ROLE, prompt: `${prompt}\n\n${readOnlyReposNote(order, order.targetRepo, readOnlyRepos)}`, readOnlyRepos }, {}, "pm");
+        ? await launchRun(order, { role: PM_ROLE, prompt }, {}, "pm", step)
+        : await launchRun(order, { role: PM_ROLE, prompt: `${prompt}\n\n${readOnlyReposNote(order, order.targetRepo, readOnlyRepos)}`, readOnlyRepos }, {}, "pm", step);
     if (started) pmSteps.set(started.runs.at(-1)!.id, step);
     return started;
   }
@@ -700,6 +760,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     request: Omit<RunRequest, "orderId" | "model" | "budgetUsd" | "image">,
     view: Partial<RunView>,
     modelRole: ModelRole,
+    pmStep?: PmStep,
   ): Promise<OrderView | undefined> {
     let runId: string;
     // Every Run reads the Brain lessons aimed at it, and no others.
@@ -714,16 +775,20 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // Chosen just before it starts; a Run that is working keeps the image it started in.
     const image = await sandboxImages.imageForRun(targetRepo);
     if (image === undefined) return withoutImage(order, targetRepo, request.role, view);
+    // The MCP connections it may use as it starts (ADR-0023): named in its prompt and its --mcp-config; the gateway asks again on every call.
+    const mcp = mcpAccessOf(order, { role: request.role, ...(request.ticketId !== undefined && { ticketId: request.ticketId }), ...pick(view) }, pmStep);
+    const mcpSection = mcpPromptSection(mcp);
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
           ...request,
-          prompt: withLessons(request.prompt, lessons),
+          prompt: withLessons(mcpSection === undefined ? request.prompt : `${request.prompt}\n\n${mcpSection}`, lessons),
           orderId: order.id,
           targetRepo,
           image,
           ...budget.runLimits(modelRole),
           ...(delivered.length > 0 && { skills: delivered }),
+          ...(mcp.length > 0 && { mcpConnections: mcp.map((connection) => connection.name) }),
         },
         (event) => serially(() => onRunEvent(event)),
       ));
@@ -747,6 +812,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           startedAt: now(),
           image,
           ...(versions.length > 0 && { skills: versions }),
+          ...(mcp.length > 0 && { mcpConnections: runMcpConnections(mcp) }),
           // A Run started for one of the Order's repos without a Ticket (Onboarding) has its Cost counted under that repo.
           // Not a Verifier's: it works in one repo but checks the whole Order (#212).
           ...(request.ticketId === undefined && request.targetRepo !== undefined && request.role !== VERIFIER_ROLE && { targetRepo: request.targetRepo }),
@@ -754,6 +820,121 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         },
       ],
     });
+  }
+
+  /**
+   * The one place a Run's MCP access is worked out (ADR-0023): the
+   * connections that tick its agent role and serve its Ticket's repo (a PM
+   * or Onboarding Run: one of its Order's Target Repos), with their tools not
+   * Off; the grilling PM's all Ask. A runner whose agents reach no
+   * connection (pretend, canned) gets none, and so do the Verifier, the
+   * Retro and the Changelog Runs.
+   */
+  function mcpAccessOf(order: OrderView, run: McpRunSubject, pmStep: PmStep | undefined): McpConnectionAccess[] {
+    if (ports.agentRunner.reachesMcpConnections !== true) return [];
+    const role = mcpAgentRoleOf(run);
+    if (role === undefined) return [];
+    const access = mcpConnections.access(role, mcpReposOf(order, run));
+    return role === "pm" && pmStep === "grilling" ? everyCallAsks(access) : access;
+  }
+
+  /** The working Run, and its Order, the gateway asks about; none for a Run that isn't working. */
+  function workingRun(runId: string): { order: OrderView; run: RunView } | undefined {
+    const orderId = runOrders.get(runId);
+    const order = orderId === undefined ? undefined : orders.get(orderId);
+    const run = order?.runs.find((candidate) => candidate.id === runId);
+    return order !== undefined && run?.status === "Running" ? { order, run } : undefined;
+  }
+
+  /** The sandbox gateway's questions about Runs' MCP connections, and its reports of their calls. */
+  const mcpGateway: McpRunGateway = {
+    connection(runId, name) {
+      const working = workingRun(runId);
+      if (working === undefined) return undefined;
+      const access = mcpAccessOf(working.order, working.run, pmSteps.get(runId)).find((connection) => connection.name === name);
+      const url = access === undefined ? undefined : mcpConnections.server(name)?.url;
+      if (access === undefined || url === undefined) return undefined;
+      return {
+        tools: access.tools,
+        url,
+        useServer: (run) => runUseServer(runId, name, run),
+      };
+    },
+    report(call) {
+      return serially(() => mcpCallReported(call));
+    },
+    ask(call) {
+      return serially(() => mcpAsks.ask(call));
+    },
+  };
+
+  /**
+   * The connection's server, signed in, for a call or listing of the Run's:
+   * the module puts any trouble on the card; the Run's Order hears of it
+   * once. The Run carries on. Outside the queue (it enters it itself).
+   */
+  async function runUseServer<T extends { readonly ok: boolean }>(
+    runId: string,
+    name: string,
+    run: (server: McpServerAccess) => Promise<T | McpServerRefused>,
+  ): Promise<T | McpServerRefused> {
+    const result = await mcpConnections.useServer(name, run);
+    const refused = result as { readonly ok: boolean; readonly refusal?: McpRefusal };
+    if (!refused.ok && refused.refusal !== undefined) await serially(() => mcpTroubled(runId, name, refused.refusal!));
+    return result;
+  }
+
+  /** A working Run found its connection `name` in trouble: its Order is told, once per connection. */
+  async function mcpTroubled(runId: string, name: string, refusal: McpRefusal): Promise<void> {
+    const working = workingRun(runId);
+    if (working !== undefined) await mcpTroubleNotices.troubled(working.order, name, refusal);
+  }
+
+  /** Ask calls (ADR-0023): Ask items, the Runs waiting on them, and the owner's decisions. */
+  const mcpAsks = createMcpAsks({
+    ...context,
+    ports,
+    runOf: (runId) => {
+      const order = orders.get(runOrders.get(runId) ?? "");
+      const run = order?.runs.find((candidate) => candidate.id === runId);
+      return order === undefined || run === undefined ? undefined : { order, run };
+    },
+    access: (order, run) => mcpAccessOf(order, run, pmSteps.get(run.id)),
+    serverUrl: (name) => mcpConnections.server(name)?.url,
+    useServer: (runId, name, run) => runUseServer(runId, name, run),
+    recordCall: (runId, call) => recordMcpCall({ ...call, runId }),
+    failRun: (runId, reason) => failRun(runId, reason),
+    reconcile: () => reconcile(),
+  });
+
+  /**
+   * A Run's MCP call, as the gateway reported it: in its activity, and kept
+   * on its view, whatever the Run's status. The runner leaves MCP calls out
+   * of the activity it reports, so this is the only record of a call, and
+   * one that reached the server may finish after its Run stopped working
+   * (a parallel Ask call held it). Only a working Run's stall timer restarts.
+   */
+  async function mcpCallReported(call: McpCallReport): Promise<void> {
+    if (workingRun(call.runId) !== undefined) watchdog.touch(call.runId);
+    await recordMcpCall(call);
+  }
+
+  /** A Run's MCP call in its activity, and kept on its view, whatever the Run's status (an Ask call's decision comes while it waits). */
+  async function recordMcpCall(call: McpCallReport): Promise<void> {
+    const order = orders.get(runOrders.get(call.runId) ?? "");
+    const run = order?.runs.find((candidate) => candidate.id === call.runId);
+    if (order === undefined || run === undefined) return;
+    const at = now();
+    const outcome = {
+      connection: call.connection,
+      tool: call.tool,
+      args: shortMcpArgs(call.args),
+      outcome: call.outcome,
+      ...(call.reason !== undefined && { reason: call.reason }),
+    };
+    const calls = [...(run.mcpCalls ?? []), { ...outcome, at }].slice(-MCP_CALLS_KEPT);
+    const progressed = save(withRun(order, run.id, { ...withActivity(run, { kind: "mcpCall", ...outcome }, at), mcpCalls: calls }));
+    await emit({ type: "RunProgressed", at, order: progressed, runId: run.id });
   }
 
   /** The library Skills a Run of these audiences gets, with their files, or why the Skill Library couldn't be read. Never throws. */
@@ -1667,10 +1848,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await reconcile();
   }
 
+  /** Whether nothing in the Order can move until the owner answers a Question or decides on an MCP call (an Ask item). */
+  function waitsOnlyOnTheOwner(order: OrderView): boolean {
+    return waitsOnlyOnQuestions(order, (ticketId) => mcpAsks.waitsOnAsk(order, ticketId));
+  }
+
   /** An Order paused on Questions builds again once its Tickets no longer wait only on them, e.g. when one's attempt failed and withdrew them. */
   async function resumeUnlessWaitingOnQuestions(orderId: string): Promise<void> {
     const current = orders.get(orderId)!;
-    if (current.phase !== "Paused" || waitsOnlyOnQuestions(current)) return;
+    if (current.phase !== "Paused" || waitsOnlyOnTheOwner(current)) return;
     const building = save({ ...current, phase: "Building" });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
   }
@@ -1738,7 +1924,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const current = orders.get(orderId)!;
     save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
     const asked = [...inbox.values()].filter(
-      (item) => (item.kind === "Question" || item.kind === "CredentialRequest") && working.includes(item.runId),
+      (item) => (item.kind === "Question" || item.kind === "CredentialRequest" || item.kind === "McpAsk") && working.includes(item.runId),
     );
     for (const item of asked) await closeInboxItem(item, { outcome: "Withdrawn", comment: REVIEW_ENDED_REASON });
     if (asked.some((item) => item.kind === "Question")) await untagNeedsInfo(orders.get(orderId)!, ticketId);
@@ -2019,12 +2205,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         // Without an Integration Branch no Ticket of the Order can start.
         if (published && !(await dispatch(orders.get(id)!, ticket, published))) break;
       }
-      if (waitsOnlyOnQuestions(orders.get(id)!)) {
+      if (waitsOnlyOnTheOwner(orders.get(id)!)) {
         const paused = save({ ...orders.get(id)!, phase: "Paused" });
         await emit({ type: "OrderPhaseChanged", at: now(), order: paused });
         await post(paused, {
           author: "Factory",
-          text: "Paused: every remaining Ticket waits on your answer to a Question in the Inbox.",
+          text: [...inbox.values()].some((item) => isMcpAskItem(item) && item.orderId === id)
+            ? "Paused: every remaining Ticket waits on you in the Inbox, to answer a Question or decide on an MCP call."
+            : "Paused: every remaining Ticket waits on your answer to a Question in the Inbox.",
         });
       }
     }
@@ -2149,6 +2337,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orderDeletion.restore(checkpoint.deletedOrders);
     sandboxImages.restore(checkpoint.sandboxImages);
     orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
+    await mcpConnections.restore(checkpoint.factoryMcpConnections);
+    mcpTroubleNotices.restore(checkpoint.mcpTroubleNotices, new Set(orders.keys()));
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 
@@ -2226,7 +2416,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       );
       await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
       for (const item of [...inbox.values()]) {
-        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest") && item.runId === run.id) {
+        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest" || item.kind === "McpAsk") && item.runId === run.id) {
           await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
           if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
         }
@@ -2733,6 +2923,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       const { error } = await onboarding.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
     },
+    McpAsk: async (item, command, comment) => {
+      // Approve never comes this way: `execute` makes the approved call outside the queue (mcpAsks.approve).
+      if (command.decision === "approve") return { ok: false, error: "Press Approve again." };
+      return mcpAsks.reject(item, command.from, comment);
+    },
     CredentialRequest: async (item, command, comment) => {
       const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
       return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
@@ -2928,6 +3123,14 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     return typeof command === "object" && command !== null && (command as Partial<ResolveInboxItem>).type === "ResolveInboxItem" && (command as Partial<ResolveInboxItem>).decision === "approve";
   }
 
+  /** True for the owner's Approve on an open Ask item, from a Surface. */
+  function isMcpAskApproval(command: unknown): command is ResolveInboxItem {
+    if (typeof command !== "object" || command === null) return false;
+    const { type, decision, itemId, from } = command as Partial<ResolveInboxItem>;
+    if (type !== "ResolveInboxItem" || decision !== "approve" || !isSurface(from) || typeof itemId !== "string") return false;
+    return inbox.get(itemId)?.kind === "McpAsk";
+  }
+
   /** True for the owner's Resume on an open Claude account item, which a Surface may send it. */
   function isClaudeAccountResume(command: unknown): command is ResolveInboxItem {
     if (typeof command !== "object" || command === null) return false;
@@ -2976,6 +3179,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (!hasRecovered && isApproval(command)) return recovered.then(() => execute(command));
     // Resume on a Claude account item asks Claude about the factory's credential first, outside the queue:
     // a slow answer holds up nothing else, and the item is looked at afresh once it is in.
+    // An MCP connection's URL is looked up and its tools listed outside the queue: a slow server holds up nothing else.
+    // After a change to the connections, an Ask item they no longer allow is withdrawn.
+    if (isMcpConnectionCommand(command)) {
+      return recovered.then(async () => {
+        const result = await mcpConnections.execute(command);
+        if (result.ok) await serially(() => mcpAsks.withdrawStale());
+        return result;
+      }) as Promise<CommandResult<C>>;
+    }
+    // Approve on an Ask item makes the call outside the queue: a slow server holds up nothing else.
+    if (isMcpAskApproval(command)) return mcpAsks.approve(command.itemId, command.from) as Promise<CommandResult<C>>;
     if (isClaudeAccountResume(command)) {
       return checkClaudeAccount().then((checked) => serially(() => resumeClaudeAccount(command, checked))) as Promise<CommandResult<C>>;
     }
@@ -3077,6 +3291,15 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     connections() {
       return connections.all();
     },
+    mcpConnections() {
+      return mcpConnections.all();
+    },
+    startMcpSignIn(input) {
+      return recovered.then(() => mcpConnections.startSignIn(input));
+    },
+    finishMcpSignIn(input) {
+      return recovered.then(() => mcpConnections.finishSignIn(input));
+    },
     setConnectionState(report, reason, options) {
       return serially(() => connections.set(report, reason, options));
     },
@@ -3084,8 +3307,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return serially(() => unknownSenders.report(sender));
     },
     skills,
+    mcpGateway,
     ready() {
       return recovered;
     },
+  };
+}
+
+/** A Run's view fields that say which agent role it uses MCP connections as. */
+function pick(view: Partial<RunView>): Partial<McpRunSubject> {
+  return {
+    ...(view.ticketId !== undefined && { ticketId: view.ticketId }),
+    ...(view.reviewer !== undefined && { reviewer: view.reviewer }),
+    ...(view.lens !== undefined && { lens: view.lens }),
   };
 }

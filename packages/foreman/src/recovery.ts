@@ -1,3 +1,4 @@
+import type { McpConnectionsState } from "./mcp-connections.ts";
 import type { BudgetState } from "./budget.ts";
 import { INBOX_KIND_LABELS, type InboxItem } from "./inbox.ts";
 import type { MergeGateState } from "./merge-gate.ts";
@@ -10,6 +11,7 @@ import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
 import type { OrderBlockedState } from "./order-blocked.ts";
+import type { McpTroubleNoticesState } from "./mcp-trouble-notices.ts";
 import { TICKET_ROLES } from "./tickets.ts";
 import { SENDER_CHANNELS } from "./unknown-senders.ts";
 
@@ -56,6 +58,14 @@ export interface Checkpoint {
   readonly sandboxImages?: SandboxImagesState;
   /** The open items whose OrderBlocked notice went out. Missing from checkpoints saved before the Foreman sent them. */
   readonly orderBlocked?: OrderBlockedState;
+  /**
+   * The owner's MCP connections for Factory Runs (ADR-0023). Missing from
+   * checkpoints saved before them; named apart from the Assistant's old
+   * `mcpConnections`, which recovery never reads.
+   */
+  readonly factoryMcpConnections?: McpConnectionsState;
+  /** Which Orders were told of which MCP connections' trouble mid-Run. Missing from checkpoints saved before those notices. */
+  readonly mcpTroubleNotices?: McpTroubleNoticesState;
 }
 
 /**

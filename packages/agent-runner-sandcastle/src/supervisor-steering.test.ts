@@ -68,6 +68,30 @@ describe("the Supervisor's interruptions", () => {
     expect((await sandbox.next()).invocation).toMatchObject({ prompt: "Use the brand palette.", resumeSession: "session-8" });
   });
 
+  it("holds for an MCP Ask call: the Run waits even if the agent's turn ends saying it's done, and the owner's decision resumes the same session", async () => {
+    const { sandbox, runner, onEvent, events } = harness();
+    const { runId } = await runner.startRun({ ...TICKET_REQUEST, mcpConnections: ["notes"] }, onEvent);
+    const first = await sandbox.next();
+    first.stream(line.init("session-9"));
+
+    await runner.holdRun(runId);
+    first.stream(line.result({ text: "Done.\n<promise>COMPLETE</promise>", sessionId: "session-9" })).exit();
+    await settle();
+    expect(events.filter((event) => event.type !== "RunCostUpdated")).toEqual([]);
+
+    await runner.resumeRun(runId, "The owner approved your call to create_note on the MCP connection notes.");
+    expect((await sandbox.next()).invocation).toMatchObject({ resumeSession: "session-9" });
+  });
+
+  it("tells a Run with MCP connections that a call waiting for the owner's approval ends its turn; others hear nothing of it", async () => {
+    const { sandbox, runner, onEvent } = harness();
+    await runner.startRun({ ...TICKET_REQUEST, mcpConnections: ["notes"] }, onEvent);
+    await runner.startRun(TICKET_REQUEST, onEvent);
+
+    expect((await sandbox.next()).invocation.appendSystemPrompt).toContain("An MCP call that waits for the owner's approval ends your turn");
+    expect((await sandbox.next()).invocation.appendSystemPrompt).not.toContain("MCP call");
+  });
+
   it("fails the Run if the interrupted turn's session wasn't captured", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(TICKET_REQUEST, onEvent);

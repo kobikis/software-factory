@@ -113,6 +113,23 @@ const SAMPLES: Readonly<
     shows: ["Production tier", "STRIPE_KEY", "Why: To run the migration."],
     controls: ["Approve", "Deny…"],
   },
+  McpAsk: {
+    item: {
+      ...base,
+      id: "i30",
+      kind: "McpAsk",
+      title: "Approve create_note on notes for the BACKEND Implementer on Ticket #12: Dark mode toggle",
+      runId: "r9",
+      ticketId: "12",
+      role: "backend",
+      connection: "notes",
+      url: "https://mcp.notes.example/mcp",
+      tool: "create_note",
+      args: { title: "Weekly plan", body: "<img src=x onerror=alert(1)>" },
+    },
+    shows: ["Nothing is sent unless you approve", "Connection", "notes", "Server", "mcp.notes.example", "Tool", "create_note", "Arguments", "&quot;title&quot;: &quot;Weekly plan&quot;", "&lt;img src=x onerror"],
+    controls: ["Approve", "Reject…"],
+  },
   PlanLimit: {
     item: { id: "i12", openedAt: base.openedAt, kind: "PlanLimit", title: "Claude's plan limit was reached", resetsAt: "2026-12-04T15:45:00.000Z", resetKnown: false, message: "You've hit your limit", orderIds: ["o1"] },
     shows: ["You've hit your limit", "a guess"],

@@ -91,6 +91,12 @@ export interface ClaudeCredential {
 export interface SandboxInvocation {
   /** The Run the turn is for, which its sandbox container is marked with. */
   readonly runId?: string;
+  /**
+   * The Run's MCP connections, by name (ADR-0023): Claude Code gets one HTTP
+   * MCP server for each at the sandbox gateway's `/mcp/<name>`, with the
+   * turn's key, which names the Run. None: only the Brain's.
+   */
+  readonly mcpConnections?: readonly string[];
   /** The Target Repo, as `owner/name`, whose clone the sandbox works in. */
   readonly targetRepo: string;
   /** The Docker image the sandbox runs: the one the Run started in, every turn (ADR-0018). */

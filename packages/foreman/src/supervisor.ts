@@ -201,6 +201,7 @@ function activityLine(entry: RunActivityEntry, verifier: boolean): string {
   const time = entry.at.slice(11, 19);
   if (entry.kind === "toolCall") return verifier ? `${time} tool ${entry.name}` : `${time} tool ${entry.name} ${entry.args}`.trimEnd();
   if (entry.kind === "finishCheck") return `${time} finish check ${entry.check.outcome}`;
+  if (entry.kind === "mcpCall") return verifier ? `${time} mcp ${entry.connection}` : `${time} mcp ${entry.connection} ${entry.tool} ${entry.args} (${entry.outcome})`;
   return `${time} said ${entry.text}`;
 }
 

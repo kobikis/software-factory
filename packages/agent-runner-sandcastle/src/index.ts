@@ -22,9 +22,11 @@ export {
 } from "./from-env.ts";
 export type { ClaudeCredential, CloneHost, LocalRepoClones, SandboxEgress, SandboxNetworkSettings, SandcastleConfig } from "./from-env.ts";
 export { DEFAULT_EGRESS_ALLOW, startSandboxGateway } from "./sandbox-gateway.ts";
-export type { SandboxGateway, SandboxGatewayOptions, GatewayCredentials, GatewayLogEntry } from "./sandbox-gateway.ts";
-export { GATEWAY_URL, lockedSandboxNetwork, SANDBOX_NETWORK } from "./sandbox-network.ts";
-export type { LockedSandboxNetwork, LockedSandboxNetworkOptions } from "./sandbox-network.ts";
+export type { SandboxGateway, SandboxGatewayOptions, GatewayCredentials, GatewayLogEntry, TurnKey } from "./sandbox-gateway.ts";
+export { GATEWAY_URL, lockedSandboxNetwork, openMcpGateway, SANDBOX_NETWORK } from "./sandbox-network.ts";
+export type { LockedSandboxNetwork, LockedSandboxNetworkOptions, OpenMcpGateway } from "./sandbox-network.ts";
+export { answerMcpMessage, CREDENTIAL_REMOVED, MCP_GATEWAY_TIMEOUT_MS, MCP_RESULT_LIMIT } from "./mcp-route.ts";
+export type { GatewayMcp, McpRouteAnswer } from "./mcp-route.ts";
 export { CompanionDown, SandboxGatewayDown } from "./sandbox.ts";
 export { baseDockerfile, buildEnv, DockerSandboxImages, dockerSandboxImagesFromEnv } from "./sandbox-images.ts";
 export type { DockerSandboxImagesOptions } from "./sandbox-images.ts";

@@ -1,7 +1,7 @@
 import type { OrderCost } from "./costs.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
 import type { FailureSignature } from "./failure-signatures.ts";
-import type { Cost, FinishCheck, PassedTree, RunActivity } from "./ports/agent-runner.ts";
+import type { Cost, FinishCheck, McpCallOutcome, PassedTree, RunActivity } from "./ports/agent-runner.ts";
 import type { EvidenceFile } from "./ports/evidence-store.ts";
 import type { EvidenceMap } from "./evidence-map.ts";
 import type { CommitSummary } from "./ports/repo.ts";
@@ -539,7 +539,28 @@ export interface RunView {
    * it loaded no library Skill.
    */
   readonly skillsUsed?: readonly SkillVersion[];
+  /**
+   * The MCP connections the Run had when it started (ADR-0023), each with
+   * the tools it could call and each tool's switch for it (Ask or On). None:
+   * it had no connection. Changes later apply from its next call; this
+   * records what it started with.
+   */
+  readonly mcpConnections?: readonly RunMcpConnection[];
+  /** The Run's MCP calls, oldest first, as the sandbox gateway reported them; only the latest `MCP_CALLS_KEPT`. */
+  readonly mcpCalls?: readonly RunMcpCall[];
 }
+
+/** One MCP connection a Run had: its name, and the tools it could call with each one's switch for the Run. */
+export interface RunMcpConnection {
+  readonly name: string;
+  readonly tools: readonly { readonly name: string; readonly switch: "ask" | "on" }[];
+}
+
+/** One MCP call of a Run, and when the gateway reported it. */
+export type RunMcpCall = McpCallOutcome & {
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+};
 
 /**
  * The Supervisor's record of one Run: its latest assessment and every

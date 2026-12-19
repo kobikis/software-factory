@@ -7,7 +7,7 @@ import { orderInboxItems } from "./inbox-view.ts";
 import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { CHANGELOG_ROLE, ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
-import type { Cost, FinishCheck } from "./ports/agent-runner.ts";
+import type { Cost, FinishCheck, McpCallOutcome } from "./ports/agent-runner.ts";
 import { orderRepoGates, waitsForText } from "./repo-gates.ts";
 import { clockTime } from "./text.ts";
 import { ticketName } from "./ticket-ids.ts";
@@ -202,6 +202,13 @@ export function ticketAttempts(order: Pick<OrderView, "runs">, ticketId: string)
   };
 }
 
+/** An MCP call as a Run's log and Run page show it: the tool, its shortened arguments, and what came of it unless it was answered. */
+export function mcpCallText(call: Pick<McpCallOutcome, "tool" | "args" | "outcome" | "reason">): string {
+  const ending =
+    call.outcome === "called" ? (call.reason === undefined ? "" : ` (${call.reason})`) : ` (${call.outcome}${call.reason === undefined ? "" : `: ${call.reason}`})`;
+  return `${call.tool} ${call.args}${ending}`;
+}
+
 /**
  * One line of a Run's log. `kind` is a short label (a tool's name, "Says",
  * "Check", "Supervisor", …); `tone` how to colour it, never the only cue.
@@ -236,6 +243,8 @@ export function runLog(run: RunView): RunLogEntry[] {
           return { at: entry.at, kind: entry.name, text: entry.args, tone: "tool" };
         case "finishCheck":
           return { at: entry.at, kind: "Check", text: finishCheckText(entry.check), tone: FINISH_CHECK_TONES[entry.check.outcome] };
+        case "mcpCall":
+          return { at: entry.at, kind: `MCP ${entry.connection}`, text: mcpCallText(entry), tone: entry.outcome === "called" ? "tool" : "warning" };
       }
     }),
     ...(run.supervision?.interventions ?? []).map(

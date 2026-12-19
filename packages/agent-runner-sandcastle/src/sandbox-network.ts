@@ -2,7 +2,8 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
 import { errorText } from "@software-factory/foreman";
-import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayCredentials, type TurnClaudeCredential } from "./sandbox-gateway.ts";
+import type { GatewayMcp } from "./mcp-route.ts";
+import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayCredentials, type TurnKey } from "./sandbox-gateway.ts";
 import type { AgentUser } from "./sandbox-hardening.ts";
 import { SandboxGatewayDown, type ClaudeCredential } from "./sandbox.ts";
 
@@ -54,6 +55,8 @@ export interface LockedSandboxNetworkOptions {
   readonly credentials: GatewayCredentials;
   /** The factory's own Brain MCP server, which sandboxes reach through the gateway. */
   readonly brainMcpUrl?: string;
+  /** Runs' MCP connections (ADR-0023), which sandboxes reach at the gateway's `/mcp/<name>`. Without it, none. */
+  readonly mcp?: GatewayMcp;
   /** An image with Node for the relay: the sandbox image. */
   readonly relayImage: string;
   /** The uid:gid the relay runs as, never root. */
@@ -80,6 +83,8 @@ export interface LockedSandboxNetwork {
   readonly agentEnv: Readonly<Record<string, string>>;
   /** The Brain's MCP server as sandboxes reach it. */
   readonly brainMcpUrl: string;
+  /** A Run's MCP connection as sandboxes reach it: the gateway's `/mcp/<name>`. */
+  mcpUrl(name: string): string;
   /** Names a Run's secrets may not set, since they would undo the routing. */
   readonly reservedNames: ReadonlySet<string>;
   /** Resolves once the gateway listens and the network and relay are there; rejects with `SandboxGatewayDown` otherwise. */
@@ -91,8 +96,10 @@ export interface LockedSandboxNetwork {
    * tool) for which the gateway adds `claude`, the credential its Run started
    * with, so a key saved or deleted later reaches only the Runs that start
    * after. `release` when the turn is over: the key is refused from then on.
+   * With `runId`, the key also reaches that Run's MCP connections (its
+   * `FACTORY_GATEWAY_TOKEN` is the key).
    */
-  admit(claude: ClaudeCredential): AdmittedTurn;
+  admit(claude: ClaudeCredential, runId?: string): AdmittedTurn;
 }
 
 /** A turn the gateway takes requests from. */
@@ -146,7 +153,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
   });
   const agentEnv = agentEnvFor(key, Boolean(options.credentials.anthropicApiKey));
   /** Each admitted turn's key, with the Claude credential its Run started with: the gateway reads it live. */
-  const turnKeys = new Map<string, TurnClaudeCredential>();
+  const turnKeys = new Map<string, TurnKey>();
   const reservedNames = new Set([
     ...Object.keys(env),
     ...Object.keys(agentEnv),
@@ -235,12 +242,13 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
     env,
     agentEnv,
     brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
+    mcpUrl: (name) => `${GATEWAY_URL}/mcp/${name}`,
     reservedNames,
     holdsCredential: (value) => credentials.includes(value) || [...turnKeys.values()].some((turn) => turn.anthropicApiKey === value || turn.claudeOAuthToken === value),
-    admit(claude) {
+    admit(claude, runId) {
       const turnKey = `sf-gateway-turn-${randomBytes(32).toString("hex")}`;
       const apiKey = claude.name === "ANTHROPIC_API_KEY";
-      turnKeys.set(turnKey, apiKey ? { anthropicApiKey: claude.value } : { claudeOAuthToken: claude.value });
+      turnKeys.set(turnKey, { ...(apiKey ? { anthropicApiKey: claude.value } : { claudeOAuthToken: claude.value }), ...(runId !== undefined && { runId }) });
       return { agentEnv: agentEnvFor(turnKey, apiKey), release: () => void turnKeys.delete(turnKey) };
     },
     ready() {
@@ -262,6 +270,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
           key,
           turnKeys,
           ...(options.brainMcpUrl !== undefined && { brainMcpUrl: options.brainMcpUrl }),
+          ...(options.mcp !== undefined && { mcp: options.mcp }),
         });
         relayStarted = false;
       }
@@ -280,4 +289,52 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
       );
     }
   }
+}
+
+/**
+ * With FACTORY_SANDBOX_EGRESS=open, sandboxes have no gateway for the
+ * network, but their MCP connections still go through one (ADR-0023): a
+ * sandbox gateway with no egress allowlist and no credentials of the
+ * factory's, which serves only `/mcp/<name>`, on this Mac's loopback, where
+ * Docker Desktop's host.docker.internal reaches it. Each turn of a Run with
+ * connections gets a key of its own, refused once the turn is over. No MCP
+ * credential is ever in the sandbox.
+ */
+export interface OpenMcpGateway {
+  /** Starts the gateway if it isn't listening; rejects when it can't. */
+  ready(): Promise<void>;
+  /** One turn's key for the Run's connections; `release` when the turn is over. */
+  admit(runId: string): { readonly key: string; release(): void };
+  /** A connection as sandboxes reach it. Only once `ready`. */
+  mcpUrl(name: string): string;
+}
+
+export function openMcpGateway(options: { readonly mcp: GatewayMcp; readonly startGateway?: (options: SandboxGatewayOptions) => Promise<SandboxGateway> }): OpenMcpGateway {
+  const startGateway = options.startGateway ?? startSandboxGateway;
+  const turnKeys = new Map<string, TurnKey>();
+  let gateway: SandboxGateway | undefined;
+  let starting: Promise<SandboxGateway> | undefined;
+  return {
+    async ready() {
+      if (gateway?.listening() === true) return;
+      starting ??= startGateway({
+        allow: [],
+        credentials: {},
+        // The shared key is no one's: the MCP route takes only a turn's key.
+        key: `sf-gateway-${randomBytes(32).toString("hex")}`,
+        turnKeys,
+        mcp: options.mcp,
+      }).finally(() => (starting = undefined));
+      gateway = await starting;
+    },
+    admit(runId) {
+      const key = `sf-gateway-turn-${randomBytes(32).toString("hex")}`;
+      turnKeys.set(key, { runId });
+      return { key, release: () => void turnKeys.delete(key) };
+    },
+    mcpUrl(name) {
+      if (gateway === undefined) throw new Error("The MCP gateway for open sandboxes isn't started.");
+      return `http://host.docker.internal:${gateway.port}/mcp/${name}`;
+    },
+  };
 }

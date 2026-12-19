@@ -1,6 +1,6 @@
 "use client";
 
-import type { ConnectionView, CostReport, DrainView, ForemanEvent, InboxItem, OrderView, SandboxImageChanged, Settings } from "@software-factory/foreman";
+import type { ConnectionView, CostReport, DrainView, ForemanEvent, InboxItem, McpConnectionView, OrderView, SandboxImageChanged, Settings } from "@software-factory/foreman";
 import { withRecentlyResolved } from "@software-factory/foreman/client";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { reconnectDelayMs, statusAfterDrop, type ConnectionStatus } from "@/lib/live-connection";
@@ -17,6 +17,8 @@ interface Snapshot {
   readonly costs: CostReport;
   readonly settings: Settings;
   readonly connections: ConnectionView[];
+  /** Missing from an older server. */
+  readonly mcpConnections?: McpConnectionView[];
   /** Missing unless the factory drains (restart when idle). */
   readonly drain?: DrainView;
 }
@@ -33,6 +35,8 @@ export interface ForemanState {
   readonly settings: Settings | undefined;
   /** Each connection (Claude for the factory, Slack) and its state; empty until the first snapshot. */
   readonly connections: readonly ConnectionView[];
+  /** The owner's MCP connections for Factory Runs, in the order they were added; empty until the first snapshot. */
+  readonly mcpConnections: readonly McpConnectionView[];
   /** The latest change to a Target Repo's sandbox image (or the base image's), if since this page loaded: its page reads it again. */
   readonly sandboxImageChanged?: SandboxImageChanged;
   /** The restart the owner asked for when idle, while it waits for the work in flight; undefined when none. */
@@ -48,6 +52,7 @@ const INITIAL: ForemanState = {
   costs: undefined,
   settings: undefined,
   connections: [],
+  mcpConnections: [],
   status: "Connecting…",
 };
 
@@ -144,6 +149,13 @@ function apply(current: ForemanState, event: ForemanEvent): Partial<ForemanState
   if (event.type === "ConnectionChanged") {
     change.connections = current.connections.map((connection) => (connection.name === event.connection.name ? event.connection : connection));
   }
+  if (event.type === "FactoryMcpConnectionChanged") {
+    // A renamed connection keeps its place under its new name.
+    const was = event.previousName ?? event.connection.name;
+    const at = current.mcpConnections.findIndex((connection) => connection.name === was);
+    change.mcpConnections = at === -1 ? [...current.mcpConnections, event.connection] : current.mcpConnections.with(at, event.connection);
+  }
+  if (event.type === "FactoryMcpConnectionRemoved") change.mcpConnections = current.mcpConnections.filter((connection) => connection.name !== event.name);
   if (event.type === "SandboxImageChanged") change.sandboxImageChanged = event;
   if (event.type === "DrainChanged") change.drain = event.drain;
   return change;

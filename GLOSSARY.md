@@ -214,5 +214,9 @@ Everything currently waiting on the human: open Gates, agent questions, holds an
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from a connection card on the Settings pages: Claude for the factory (its Anthropic API key) on Factory settings, and Slack on General settings. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from a connection card on the Settings pages: Claude for the factory (its Anthropic API key) and MCP connections on Factory settings, and Slack on General settings. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)
+
+**MCP connection**:
+A remote MCP server the owner links to the factory from Factory settings; a kind of Connection. It lists the agent roles that may use it (PM, Onboarding, each Implementer, Reviewer and Lens, by the name its Runs carry) and the Target Repos it serves, both empty at first. Each tool is Off, Ask or On per agent role and starts Off: an On tool a Run calls as it works; an Ask call waits for the owner's approval in the Inbox, then the factory makes it and resumes the Run; an Off tool reaches nothing. A tool counts as the owner last reviewed it, and one the server changes or adds isn't used until reviewed. Runs reach it only through the sandbox gateway, which holds its credential. The Verifier never gets one, and the grilling PM's every call works as Ask, since both hold Holdout Scenarios. Not the Brain's MCP server, which every Run gets.
+_Avoid_: Plugin, integration, tool server, connector, MCP server

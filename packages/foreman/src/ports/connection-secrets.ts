@@ -1,10 +1,13 @@
+import { isMcpConnectionName, MCP_CONNECTION_NAME_PATTERN } from "../mcp-connection-name.ts";
+
 /**
  * The connection secrets the factory knows by name: the factory's own
  * Anthropic API key (its coding agents and Supervisor), and Slack's two
  * tokens, factory channel and owner. A name is lowercase words joined by
- * dashes; later connections add theirs here. The Assistant's (Telegram,
- * GitHub for the Assistant, its model, MCP connections) moved with it to
- * kobikis/qbot (spec #275): the factory neither reads nor deletes them.
+ * dashes; later connections add theirs here. MCP connections each have
+ * their own names (`mcpConnectionSecretName`). The Assistant's (Telegram,
+ * GitHub for the Assistant, its model, its MCP connections' `mcp-…`) moved
+ * with it to kobikis/qbot (spec #275): the factory neither reads nor deletes them.
  */
 export const CONNECTION_SECRET_NAMES = [
   // The factory's own Anthropic API key, from the Claude for the factory card: only the sandbox gateway and the Supervisor get it.
@@ -16,7 +19,35 @@ export const CONNECTION_SECRET_NAMES = [
   "slack-owner-user-id",
 ] as const;
 
-export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number];
+/**
+ * What an MCP connection for Factory Runs (ADR-0023) keeps in the Keychain,
+ * each under its own name, `factory-mcp-<connection>-<kind>`: a header token,
+ * or OAuth's refresh token (`oauth-refresh`) and its client (`oauth-client`:
+ * one line of JSON, the client's id and secret and where it signs in). The `factory-`
+ * prefix keeps them apart from the Assistant's old `mcp-<connection>-…`
+ * entries, which qbot may still hold. Connection names are lowercase letters,
+ * digits and single hyphens, and no kind ends another, so each secret name
+ * belongs to one connection.
+ */
+export const MCP_CONNECTION_SECRET_KINDS = ["header-token", "oauth-refresh", "oauth-client"] as const;
+export type McpConnectionSecretKind = (typeof MCP_CONNECTION_SECRET_KINDS)[number];
+export type McpConnectionSecretName = `factory-mcp-${string}-${McpConnectionSecretKind}`;
+
+export type ConnectionSecretName = (typeof CONNECTION_SECRET_NAMES)[number] | McpConnectionSecretName;
+
+const MCP_SECRET_NAME = new RegExp(`^factory-mcp-(${MCP_CONNECTION_NAME_PATTERN})-(${MCP_CONNECTION_SECRET_KINDS.join("|")})$`);
+
+/** The name an MCP connection's secret of `kind` is kept under, e.g. `factory-mcp-notes-header-token`. */
+export function mcpConnectionSecretName(connection: string, kind: McpConnectionSecretKind): McpConnectionSecretName {
+  const name = `factory-mcp-${connection}-${kind}` as const;
+  assertConnectionSecretName(name);
+  return name;
+}
+
+function isMcpConnectionSecretName(name: string): boolean {
+  const match = MCP_SECRET_NAME.exec(name);
+  return match !== null && isMcpConnectionName(match[1]);
+}
 
 /**
  * Where the owner's connections keep their secrets once connected from the UI
@@ -58,5 +89,5 @@ export function assertConnectionSecretValue(value: unknown): asserts value is st
 
 /** Whether `name` is a connection secret the factory knows. */
 export function isConnectionSecretName(name: unknown): name is ConnectionSecretName {
-  return typeof name === "string" && (CONNECTION_SECRET_NAMES as readonly string[]).includes(name);
+  return typeof name === "string" && ((CONNECTION_SECRET_NAMES as readonly string[]).includes(name) || isMcpConnectionSecretName(name));
 }

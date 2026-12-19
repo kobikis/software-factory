@@ -3,6 +3,7 @@ import type { LessonArea, LessonAudience } from "./lesson-tags.ts";
 import type { SlackThread, Surface } from "./orders.ts";
 import type { DrainView } from "./drain.ts";
 import type { SettingsChange } from "./settings.ts";
+import type { McpSignIn, McpToolDefinition, McpToolSwitch } from "./mcp-protocol.ts";
 
 /**
  * Commands are the only way a Surface asks the Foreman to do something.
@@ -20,8 +21,121 @@ export type ForemanCommand =
   | SetOrderCap
   | UpdateSettings
   | RebuildSandboxImage
+  | McpConnectionCommand
   | Drain
   | CancelDrain;
+
+/**
+ * The owner's MCP connection commands (ADR-0023). Only the UI's Factory
+ * settings sends them: the Foreman refuses them from Slack, and no env or
+ * config file holds a connection.
+ */
+export type McpConnectionCommand =
+  | AddMcpConnection
+  | EditMcpConnection
+  | RemoveMcpConnection
+  | CheckMcpConnection
+  | SetMcpToolSwitch
+  | ReviewMcpTool
+  | SetMcpConnectionRoles
+  | SetMcpConnectionRepos;
+
+/** The owner adds an MCP connection: its name, its HTTPS URL and how the factory signs in. Its tools are listed at once, each Off. */
+export interface AddMcpConnection {
+  readonly type: "AddMcpConnection";
+  readonly name: string;
+  readonly url: string;
+  readonly signIn: McpSignIn;
+  /** For `header-token`: the header the token goes in, as the owner named it; none (or empty) for `Authorization: Bearer …`. */
+  readonly header?: string;
+  /** For `header-token`: the token, which the Foreman keeps only in the Keychain and hands only to its MCP client. */
+  readonly token?: string;
+  /** For `oauth`, a server that registers no clients itself: the client ID the owner registered with it, kept in the Keychain. */
+  readonly clientId?: string;
+  /** For `oauth`: the client's secret, if it has one, kept only in the Keychain. */
+  readonly clientSecret?: string;
+  readonly from: Surface;
+}
+
+/**
+ * The owner renames an MCP connection (each tool waits for review again),
+ * points it at a new URL (a new server: its tools are listed afresh, all
+ * Off and waiting for review, and a header token is asked for again),
+ * changes how it signs in, or replaces its token or header. An empty
+ * `header` goes back to `Authorization: Bearer …`. For an OAuth connection,
+ * a pasted client ID (and secret) replaces its client, and the owner
+ * connects again with it.
+ */
+export interface EditMcpConnection {
+  readonly type: "EditMcpConnection";
+  readonly name: string;
+  readonly newName?: string;
+  readonly url?: string;
+  readonly signIn?: McpSignIn;
+  readonly header?: string;
+  readonly token?: string;
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+  readonly from: Surface;
+}
+
+/** The owner removes an MCP connection, with its switches and pins; its token is deleted from the Keychain. */
+export interface RemoveMcpConnection {
+  readonly type: "RemoveMcpConnection";
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/** The card's Check: the factory lists the connection's tools again. */
+export interface CheckMcpConnection {
+  readonly type: "CheckMcpConnection";
+  readonly name: string;
+  readonly from: Surface;
+}
+
+/**
+ * The owner sets one tool's Off / Ask / On switch: for every agent role, or
+ * with `role`, for that one only. Ask and On only for a tool whose pin holds.
+ */
+export interface SetMcpToolSwitch {
+  readonly type: "SetMcpToolSwitch";
+  readonly name: string;
+  readonly tool: string;
+  readonly switch: McpToolSwitch;
+  /** An agent role (`MCP_AGENT_ROLES`); none sets the switch for every role. */
+  readonly role?: string;
+  readonly from: Surface;
+}
+
+/**
+ * Mark reviewed: the owner accepts a tool the server changed or added,
+ * pinning `definition`, the tool as the card showed it, only if the server
+ * still lists it so; or forgets a reviewed tool the server no longer lists.
+ */
+export interface ReviewMcpTool {
+  readonly type: "ReviewMcpTool";
+  readonly name: string;
+  readonly tool: string;
+  /** The tool as the card showed it; none for a tool the server no longer lists. */
+  readonly definition?: McpToolDefinition;
+  readonly from: Surface;
+}
+
+/** The agent roles ticked for a connection, all of them (`MCP_AGENT_ROLES`); never the Verifier. */
+export interface SetMcpConnectionRoles {
+  readonly type: "SetMcpConnectionRoles";
+  readonly name: string;
+  readonly roles: readonly string[];
+  readonly from: Surface;
+}
+
+/** The Target Repos a connection serves, all of them. */
+export interface SetMcpConnectionRepos {
+  readonly type: "SetMcpConnectionRepos";
+  readonly name: string;
+  readonly targetRepos: readonly string[];
+  readonly from: Surface;
+}
 
 /**
  * The owner asks for a Target Repo's sandbox image to be built again now, from
@@ -203,5 +317,7 @@ export type CommandResult<C extends ForemanCommand = ForemanCommand> =
         ? { readonly ok: true; readonly orderId?: string }
       : C extends ResolveConflict
         ? { readonly ok: true; readonly orderId: string }
+      : C extends McpConnectionCommand
+        ? { readonly ok: true; readonly name: string }
         : { readonly ok: true; readonly orderId: string })
   | CommandRefusal;

@@ -23,6 +23,14 @@ const COMMAND_WORDS: Readonly<Record<ForemanCommand["type"], { readonly done: st
   RebuildSandboxImage: { done: "Rebuilding the sandbox image", doing: "rebuild the sandbox image" },
   Drain: { done: "The factory restarts when idle", doing: "restart the factory" },
   CancelDrain: { done: "Restart cancelled", doing: "cancel the restart" },
+  AddMcpConnection: { done: "MCP connection added", doing: "add the MCP connection" },
+  EditMcpConnection: { done: "MCP connection saved", doing: "save the MCP connection" },
+  RemoveMcpConnection: { done: "MCP connection removed", doing: "remove the MCP connection" },
+  CheckMcpConnection: { done: "Tools listed again", doing: "check the MCP connection" },
+  SetMcpToolSwitch: { done: "Tool switch set", doing: "set the tool's switch" },
+  ReviewMcpTool: { done: "Tool reviewed", doing: "review the tool" },
+  SetMcpConnectionRoles: { done: "Agent roles saved", doing: "save the agent roles" },
+  SetMcpConnectionRepos: { done: "Target Repos saved", doing: "save the Target Repos" },
 };
 
 /** The toast for a command the UI posted, once the Foreman answered. */

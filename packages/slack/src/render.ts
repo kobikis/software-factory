@@ -21,6 +21,7 @@ import {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  mcpAskText,
   decisionLabels,
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
@@ -352,6 +353,7 @@ function inboxHeadline(item: InboxItem): string {
     case "OrderCap":
     case "MonthlyCeiling":
     case "CredentialRequest":
+    case "McpAsk":
     case "FailedTicket":
     case "MergeGate":
     case "PlanLimit":
@@ -438,6 +440,14 @@ function inboxDetail(item: InboxItem): string {
       const names = item.secrets.map((name) => `\`${escapeMrkdwn(name)}\``).join(", ");
       const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
       return truncate(`${lead}\n\n*Why:* ${escapeMrkdwn(item.reason)}`, SECTION_LIMIT);
+    }
+    case "McpAsk": {
+      // The arguments whole, never cut: an Ask call's are at most MCP_ASK_ARGUMENTS_LIMIT characters of JSON.
+      const { lead, fields } = mcpAskText(item);
+      const head = [escapeMrkdwn(lead), "", ...fields.map(({ label, value }) => `*${label}:* \`${escapeMrkdwn(value)}\``)].join("\n");
+      const args = `\`\`\`${escapeMrkdwn(JSON.stringify(item.args))}\`\`\``;
+      const whole = `${head}\n*Arguments:*\n${args}`;
+      return whole.length <= SECTION_LIMIT ? whole : `${head}\n_The arguments are too long to show here whole: see them in the web Inbox before you decide._`;
     }
     case "FailedTicket": {
       const lines = item.attempts.map(({ attempt, reason }) => `*Attempt ${attempt}:* ${escapeMrkdwn(reason)}`);

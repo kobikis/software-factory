@@ -2,6 +2,22 @@ import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
 import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
 
+/** One MCP call as a Run's activity and its view keep it: never a token or the result. */
+export interface McpCallOutcome {
+  readonly connection: string;
+  readonly tool: string;
+  /** Its arguments as JSON, shortened. */
+  readonly args: string;
+  /**
+   * `called`: the server answered; `asked`: a call to an Ask tool, put to the
+   * owner in the Inbox; `refused`: the gateway (or the owner) didn't let it be
+   * made; `failed`: the server couldn't be reached or failed.
+   */
+  readonly outcome: "called" | "asked" | "refused" | "failed";
+  /** Why it was refused or failed, in words; for an approved call, that the owner approved it. */
+  readonly reason?: string;
+}
+
 /**
  * Starts Runs: one agent working one Ticket (or one Order phase) in its own
  * isolated workspace. A Run reports back through `onEvent`, which resolves
@@ -80,6 +96,13 @@ export interface AgentRunner {
    * check runs this way.
    */
   runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void>;
+  /**
+   * Whether its Runs reach MCP connections (ADR-0023): the real runner's
+   * agents do, through the sandbox gateway. Pretend and canned runners leave
+   * it unset, so their Runs get no connection and a demo never calls a real
+   * server.
+   */
+  readonly reachesMcpConnections?: boolean;
 }
 
 /** One run of a Target Repo's tests outside any agent's Run. */
@@ -241,6 +264,13 @@ export interface RunRequest {
    * the copy when the turn ends. None: the Run sees only its Target Repo.
    */
   readonly readOnlyRepos?: readonly ReadOnlyRepo[];
+  /**
+   * The MCP connections the Run may use (ADR-0023), by name: the runner gives
+   * Claude Code one HTTP MCP server for each, at the sandbox gateway's
+   * `/mcp/<name>` with the turn's key. Which tools it may call is decided by
+   * the gateway on every request, asking the Foreman. None: no connection.
+   */
+  readonly mcpConnections?: readonly string[];
 }
 
 /** A repo a Run reads but never changes, mounted read-only in its sandbox at `readOnlyRepoPath(repo)`. */
@@ -327,6 +357,13 @@ export type RunActivity =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "toolCall"; readonly name: string; readonly args: string }
   | { readonly kind: "finishCheck"; readonly check: FinishCheck }
+  /**
+   * A call to one of its MCP connections' tools, as the sandbox gateway
+   * reported it to the Foreman (`McpRunGateway.report`): the connection, the
+   * tool, its arguments shortened, and what came of it. Never a token or the
+   * result.
+   */
+  | ({ readonly kind: "mcpCall" } & McpCallOutcome)
   /**
    * It loaded one of its Skills from the Skill Library (the `library`
    * plugin) with the Skill tool, by its name there. The Foreman adds it, with

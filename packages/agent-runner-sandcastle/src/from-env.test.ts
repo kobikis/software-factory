@@ -3,6 +3,7 @@ import {
   claudeCredentialFromEnv,
   claudeCredentialNotice,
   DEFAULT_EGRESS_ALLOW,
+  GATEWAY_URL,
   localClones,
   sandboxEgressFromEnv,
   sandboxLimitsFromEnv,
@@ -237,6 +238,30 @@ describe("sandboxNetworkFromEnv", () => {
     expect(network).toBeUndefined();
     expect(agentEnv).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED" });
     expect(brainMcpUrl).toBe("http://host.docker.internal:3100/api/mcp");
+  });
+});
+
+describe("Runs' MCP connections from the env (ADR-0023)", () => {
+  const ENV = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-PLANTED", GH_TOKEN: "ghp_PLANTED", FACTORY_PORT: "3100" };
+  const mcp = { runs: () => undefined, transport: { resolve: async () => [], request: async () => Promise.reject(new Error("no network in tests")) } };
+
+  it("locked: they go through the network's gateway; open: through a gateway of their own; never without the factory wiring the Foreman to them", () => {
+    const locked = sandboxNetworkFromEnv(ENV, { uid: 501, gid: 20 }, mcp);
+    const open = sandboxNetworkFromEnv({ ...ENV, FACTORY_SANDBOX_EGRESS: "open" }, { uid: 501, gid: 20 }, mcp);
+    const without = sandboxNetworkFromEnv({ ...ENV, FACTORY_SANDBOX_EGRESS: "open" }, { uid: 501, gid: 20 });
+
+    expect(locked.network!.mcpUrl("notes")).toBe(`${GATEWAY_URL}/mcp/notes`);
+    expect(locked.mcpGateway).toBeUndefined();
+    expect(open.network).toBeUndefined();
+    expect(open.mcpGateway).toBeDefined();
+    expect(without.mcpGateway).toBeUndefined();
+    // FACTORY_SANDBOX_EGRESS_ALLOW is the owner's: no connection adds a host to it.
+    expect(sandboxEgressFromEnv(ENV)).toEqual({ mode: "locked", allow: DEFAULT_EGRESS_ALLOW });
+  });
+
+  it("the real runner says its Runs reach connections only when given them", () => {
+    expect(sandcastleAgentRunnerFromEnv(ENV).reachesMcpConnections).toBe(false);
+    expect(sandcastleAgentRunnerFromEnv(ENV, undefined, undefined, undefined, undefined, undefined, mcp).reachesMcpConnections).toBe(true);
   });
 });
 

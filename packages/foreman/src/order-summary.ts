@@ -233,6 +233,8 @@ function waitingOn(item: InboxItem, order: OrderView): string {
       return `Verifying · the Verifier failed round ${item.round}`;
     case "CredentialRequest":
       return `Real credentials requested · ${item.secrets.join(", ")}`;
+    case "McpAsk":
+      return `${item.ticketId !== undefined ? `Ticket ${ticketName(order, item.ticketId)}` : item.role === "pm" ? "PM" : "Onboarding"} · MCP call to ${item.tool} waiting on your approval`;
     case "CreateRepo":
       return `New repo · ${item.targetRepo} doesn't exist yet`;
     case "DeliveryRefused":

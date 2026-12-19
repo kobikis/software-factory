@@ -2,9 +2,11 @@ import type { AgentRunner } from "./agent-runner.ts";
 import type { BrainStore } from "./brain-store.ts";
 import type { ClaudeAccountCheck } from "./claude-account-check.ts";
 import type { Clock } from "./clock.ts";
+import type { ConnectionSecrets } from "./connection-secrets.ts";
 import type { EventLog } from "./event-log.ts";
 import type { EvidenceStore } from "./evidence-store.ts";
 import type { LocalRepos } from "./local-repos.ts";
+import type { McpTransport } from "./mcp-transport.ts";
 import type { RepoDocs } from "./repo-docs.ts";
 import type { Repo } from "./repo.ts";
 import type { RepoHost } from "./repo-host.ts";
@@ -22,6 +24,7 @@ export type * from "./clock.ts";
 export type * from "./event-log.ts";
 export type * from "./evidence-store.ts";
 export type * from "./local-repos.ts";
+export type * from "./mcp-transport.ts";
 export type * from "./repo-docs.ts";
 export type * from "./repo.ts";
 export type * from "./repo-host.ts";
@@ -69,4 +72,11 @@ export interface ForemanPorts {
    * image now, each Target Repo's own once the factory builds them.
    */
   readonly sandboxImages: SandboxImages;
+  /**
+   * Where the owner's connections keep their secrets (the Keychain in
+   * production): MCP connections' header tokens (ADR-0023).
+   */
+  readonly connectionSecrets: ConnectionSecrets;
+  /** How the MCP client reaches MCP servers: DNS for a connection's URL, and HTTPS to the address checked (ADR-0023). */
+  readonly mcpTransport: McpTransport;
 }

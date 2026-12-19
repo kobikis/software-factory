@@ -47,6 +47,7 @@ export {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  mcpAskText,
   decisionLabels,
   offersConflictResolution,
   RESOLVE_CONFLICT_LABEL,
@@ -310,3 +311,47 @@ export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText,
 export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
 export type { FailureKind, FailureSignature, RepeatedFailure } from "./failure-signatures.ts";
+export {
+  isMcpConnectionCommand,
+  MCP_CONNECTION_NAME_LIMIT,
+  MCP_HEADER_NAME_LIMIT,
+  mcpConnectionNameProblem,
+  mcpModelToolName,
+  mcpToolNameProblem,
+  mcpUrlProblem,
+} from "./mcp-connections.ts";
+export type {
+  McpConnectionAccess,
+  McpConnectionStatus,
+  McpConnectionView,
+  McpConnectionsState,
+  McpOAuthView,
+  McpSignInFinish,
+  McpSignInOutcome,
+  McpSignInStart,
+  McpToolDriftKind,
+  McpToolView,
+} from "./mcp-connections.ts";
+export type * from "./mcp-protocol.ts";
+export { sameMcpDefinition } from "./mcp-protocol.ts";
+export { callMcpTool, callPinnedMcpTool, listMcpTools, MCP_PROTOCOL_VERSION } from "./mcp-client.ts";
+export {
+  CREDENTIAL_REMOVED,
+  MCP_APPROVED_CALL_TIMEOUT_MS,
+  MCP_ARGS_SHOWN,
+  MCP_ASK_ARGUMENTS_LIMIT,
+  MCP_CALLS_KEPT,
+  MCP_RESULT_LIMIT,
+  mcpAgentRoleOf,
+  mcpAskArgumentsProblem,
+  mcpResultParts,
+  mcpTroubleText,
+  shortMcpArgs,
+  withoutCredentials,
+} from "./mcp-run-access.ts";
+export type { McpAskAnswer, McpAskCall, McpCallReport, McpRunGateway, McpServerRefused, RunMcpServer } from "./mcp-run-access.ts";
+export { httpsMcpTransport } from "./adapters/mcp-transport.ts";
+export { isMcpConnectionName } from "./mcp-connection-name.ts";
+export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
+export { isMcpAgentRole, MCP_AGENT_ROLES, type McpAgentRole } from "./mcp-agent-roles.ts";
+export { MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName } from "./ports/connection-secrets.ts";

@@ -26,8 +26,8 @@ import type {
  * pauses, Claude's account refusing the work, the merge Gate, a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel,
- * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, and a sandbox image
- * that failed to build.
+ * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, a sandbox image
+ * that failed to build, and a Run's call to an MCP connection's Ask tool.
  */
 export type InboxItem =
   | SpecGateItem
@@ -42,6 +42,7 @@ export type InboxItem =
   | VerifierFailedItem
   | RunFailedItem
   | CredentialRequestItem
+  | McpAskItem
   | PlanLimitItem
   | ClaudeAccountItem
   | MergeGateItem
@@ -69,6 +70,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   VerifierFailed: "Verifier failed",
   RunFailed: "Run failed",
   CredentialRequest: "Real credentials",
+  McpAsk: "MCP call",
   PlanLimit: "Plan limit",
   ClaudeAccount: "Claude account",
   MergeGate: "Merge Gate",
@@ -241,7 +243,9 @@ export function runActivityLine(entry: RunActivityEntry): string {
       ? `Said: ${entry.text}`
       : entry.kind === "toolCall"
         ? `${entry.name} ${entry.args}`.trimEnd()
-        : `Finish check ${entry.check.outcome}${entry.check.command === undefined ? "" : `: ${entry.check.command}`}`;
+        : entry.kind === "mcpCall"
+          ? `MCP ${entry.connection} ${entry.tool} ${entry.args} (${entry.outcome})`
+          : `Finish check ${entry.check.outcome}${entry.check.command === undefined ? "" : `: ${entry.check.command}`}`;
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= ACTIVITY_TEXT_LIMIT ? line : `${line.slice(0, ACTIVITY_TEXT_LIMIT - 1)}…`;
 }
@@ -340,6 +344,33 @@ export interface CredentialRequestItem extends InboxItemBase {
   readonly secrets: readonly string[];
   /** Why the Run needs them, in the agent's words. */
   readonly reason: string;
+}
+
+/**
+ * A Run called an Ask tool on one of the owner's MCP connections (ADR-0023):
+ * the call waits for the owner, its agent's turn over. Approve has the
+ * factory make exactly this call, once, through the gateway's MCP client, and
+ * resumes the same session with the result; Reject resumes it with the
+ * owner's note. Every call is an item of its own: an approval never stands
+ * for later ones. An item the owner's settings no longer allow (the
+ * connection, the tool or the Run's agent role) is withdrawn.
+ */
+export interface McpAskItem extends InboxItemBase {
+  readonly kind: "McpAsk";
+  readonly orderId: string;
+  /** The waiting Run that a decision resumes. */
+  readonly runId: string;
+  /** The Ticket the Run works on, when it works on one. */
+  readonly ticketId?: string;
+  /** The Run's agent role, as the access function counts it: `pm`, `backend`, `backend review`, a Lens's name, … */
+  readonly role: string;
+  /** The connection's name. */
+  readonly connection: string;
+  /** The server's URL as it was when the call came: one pointed elsewhere since is withdrawn. Never a credential. */
+  readonly url: string;
+  readonly tool: string;
+  /** The arguments exactly as the agent sent them, never cut: a call whose arguments are too long is refused instead. */
+  readonly args: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -696,6 +727,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   VerifierFailed: { approve: "Retry", reject: "Stop" },
   RunFailed: { approve: "Retry", reject: "Abandon" },
   CredentialRequest: { approve: "Approve", reject: "Deny" },
+  McpAsk: { approve: "Approve", reject: "Reject" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
   MergeGate: { approve: "Merge", reject: "Reject" },
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
@@ -732,6 +764,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   VerifierFailed: "choose",
   RunFailed: "choose",
   CredentialRequest: "choose",
+  McpAsk: "choose",
   PlanLimit: "choose",
   ClaudeAccount: "choose",
   MergeGate: "mergeGate",
@@ -759,6 +792,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   VerifierFailed: "Retry starts the round again; Stop abandons the Order.",
   RunFailed: "Retry starts the step again once the Order may start Runs; Abandon abandons the Order.",
   CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
+  McpAsk: "Approve has the factory make exactly this call, once, and resumes the Run with the result; Reject resumes it with your note, the call not made.",
   PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
   ClaudeAccount: "Resume lifts the hold once you have fixed the account, and every cut-off step starts again; Stop abandons the held Orders.",
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
@@ -802,6 +836,33 @@ export function unknownSenderText(item: Pick<UnknownSenderItem, "channel" | "sen
     { code: item.senderId },
     `) tried to change the factory from ${SENDER_CHANNEL_TITLES[item.channel]}. Only you can. They got a neutral reply, nothing ran, and nothing about you was shown. You hear about each sender at most once a day.`,
   ];
+}
+
+/**
+ * An Ask item's call as every Surface shows it above its buttons: the lead,
+ * then the connection, its server and the tool, then the arguments as
+ * pretty-printed JSON, whole.
+ */
+export function mcpAskText(item: Pick<McpAskItem, "connection" | "url" | "tool" | "args">): {
+  readonly lead: string;
+  readonly fields: readonly { readonly label: string; readonly value: string }[];
+  readonly args: string;
+} {
+  let host: string;
+  try {
+    host = new URL(item.url).host;
+  } catch {
+    host = item.url;
+  }
+  return {
+    lead: `The Run would call a tool on your MCP connection ${item.connection}. Nothing is sent unless you approve; then the factory makes exactly this call, once, and the Run carries on with the result.`,
+    fields: [
+      { label: "Connection", value: item.connection },
+      { label: "Server", value: host },
+      { label: "Tool", value: item.tool },
+    ],
+    args: JSON.stringify(item.args, null, 2),
+  };
 }
 
 /** Where a Delivered branch is, leading up to the command that merges it. */
@@ -911,7 +972,7 @@ export function rejectionNeedsComment(kind: InboxItemKind): boolean {
  */
 export function rejectionComment(kind: DecisionItemKind): "required" | "optional" | "none" {
   if (rejectionNeedsComment(kind)) return "required";
-  return kind === "FailedTicket" || kind === "CredentialRequest" ? "optional" : "none";
+  return kind === "FailedTicket" || kind === "CredentialRequest" || kind === "McpAsk" ? "optional" : "none";
 }
 
 /** What a Surface asks for when the owner rejects an item that takes a comment: what should change, or the optional note. */
@@ -947,6 +1008,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
   RunFailed: { Approved: "Retried", Rejected: "Abandoned" },
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
+  McpAsk: { Approved: "Approved", Rejected: "Rejected" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
   ClaudeAccount: { Approved: "Resumed", Rejected: "Stopped" },

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
-import { conflictMergeCommand, factorySandboxes, sandcastleSandbox } from "./index.ts";
+import { conflictMergeCommand, factorySandboxes, sandcastleSandbox, type LockedSandboxNetwork } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Sandcastle's `run()`, recorded instead of starting Docker. */
@@ -554,5 +554,89 @@ describe("sandcastleSandbox's containers, which the factory marks as its own", (
     await sandbox.stopLeftovers!();
 
     expect(stopped).toBe(1);
+  });
+});
+
+describe("a Run's MCP connections with FACTORY_SANDBOX_EGRESS=open (ADR-0023)", () => {
+  /** The gateway open sandboxes reach their connections through: a key per turn, for its Run, released when the turn ends. */
+  function openGateway(fails = false) {
+    const keys = new Map<string, string>();
+    let made = 0;
+    return {
+      keys,
+      gateway: {
+        async ready() {
+          if (fails) throw new Error("listen EADDRINUSE");
+        },
+        admit(runId: string) {
+          const key = `sf-gateway-turn-open-${++made}`;
+          keys.set(key, runId);
+          return { key, release: () => void keys.delete(key) };
+        },
+        mcpUrl: (name: string) => `http://host.docker.internal:41999/mcp/${name}`,
+      },
+    };
+  }
+  const mcpServersOf = (calls: RunOptions[]) => {
+    const command = calls[0]!.agent.buildPrintCommand({ prompt: "x", dangerouslySkipPermissions: true }).command;
+    const quoted = /'--mcp-config' '([^']*)'/.exec(command)?.[1];
+    return quoted === undefined ? undefined : (JSON.parse(quoted) as { mcpServers: Record<string, unknown> }).mcpServers;
+  };
+
+  it("still reaches them only through the gateway, with a turn's key, never a credential, released when the turn ends", async () => {
+    const { run, calls } = fakeRun();
+    const { gateway, keys } = openGateway();
+    let heldDuringTurn: string[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run: async (options) => ((heldDuringTurn = [...keys.values()]), run(options)),
+      brainMcpUrl: "http://host.docker.internal:3000/api/mcp",
+      brainMcpToken: "mcp-token",
+      mcpGateway: gateway,
+    });
+
+    await sandbox.invoke(invocation({ runId: "run-3", mcpConnections: ["notes"] }));
+
+    expect(heldDuringTurn).toEqual(["run-3"]);
+    expect(keys.size).toBe(0);
+    expect(mcpServersOf(calls)).toEqual({
+      brain: { type: "http", url: "http://host.docker.internal:3000/api/mcp", headers: { Authorization: "Bearer mcp-token" } },
+      notes: { type: "http", url: "http://host.docker.internal:41999/mcp/notes", headers: { Authorization: "Bearer sf-gateway-turn-open-1" } },
+    });
+  });
+
+  it("runs the turn without its connections when that gateway can't start, rather than failing the Run", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, brainMcpUrl: "http://b/api/mcp", mcpGateway: openGateway(true).gateway });
+
+    await sandbox.invoke(invocation({ runId: "run-3", mcpConnections: ["notes"] }));
+
+    expect(Object.keys(mcpServersOf(calls)!)).toEqual(["brain"]);
+  });
+});
+
+describe("a Run's MCP connections on the locked network (ADR-0023)", () => {
+  it("releases the turn's key even when setting up the turn's connections fails", async () => {
+    const { run } = fakeRun();
+    let released = 0;
+    const network: LockedSandboxNetwork = {
+      name: "sf-sandbox",
+      env: {},
+      agentEnv: {},
+      brainMcpUrl: "http://sf-gateway:8080/brain-mcp",
+      mcpUrl: () => {
+        throw new Error("the gateway has no MCP route");
+      },
+      reservedNames: new Set(),
+      ready: async () => {},
+      holdsCredential: () => false,
+      admit: () => ({ agentEnv: { FACTORY_GATEWAY_TOKEN: "sf-gateway-turn-locked-1" }, release: () => void released++ }),
+    };
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, network });
+
+    await expect(
+      sandbox.invoke(invocation({ runId: "run-3", mcpConnections: ["notes"], claude: { name: "ANTHROPIC_API_KEY", value: ["sk-", "PLANTED-TURN-CLAUDE"].join("") } })),
+    ).rejects.toThrow("the gateway has no MCP route");
+    expect(released).toBe(1);
   });
 });

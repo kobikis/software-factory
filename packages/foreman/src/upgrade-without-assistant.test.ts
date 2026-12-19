@@ -102,6 +102,16 @@ describe("a factory upgraded from one with the Assistant", () => {
     expect(Object.keys(fakeWorld)).toEqual(Object.keys(old.fakeWorld));
   });
 
+  it("has no MCP connection: the Assistant's old ones are never read as the factory's (spec #277)", async () => {
+    const old = await fixture();
+    expect(old.checkpoint).toHaveProperty("mcpConnections");
+
+    const { foreman, saved } = await upgradedFactory();
+
+    expect(foreman.mcpConnections()).toEqual([]);
+    expect((await saved()).checkpoint).toMatchObject({ factoryMcpConnections: { connections: [] } });
+  });
+
   it("still passes the spec Gate that waited across the upgrade", async () => {
     const { foreman } = await upgradedFactory();
     const gate = foreman.inbox().find((item) => item.kind === "SpecGate")!;

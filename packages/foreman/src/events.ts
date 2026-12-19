@@ -5,6 +5,7 @@ import type { OrderBlockedNotice } from "./order-blocked.ts";
 import type { Settings } from "./settings.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { InboxItem } from "./inbox.ts";
+import type { McpConnectionView } from "./mcp-connections.ts";
 import type { ConversationMessage, OrderView, Surface, SupervisorAssessment, SupervisorIntervention } from "./orders.ts";
 
 /**
@@ -35,6 +36,8 @@ export type ForemanEvent =
   | TargetRepoAdded
   | SettingsChanged
   | ConnectionChanged
+  | FactoryMcpConnectionChanged
+  | FactoryMcpConnectionRemoved
   | SandboxImageChanged
   | DrainChanged
   | OrderBlocked;
@@ -67,6 +70,8 @@ const EVENT_TYPES: { readonly [Type in ForemanEvent["type"]]: true } = {
   TargetRepoAdded: true,
   SettingsChanged: true,
   ConnectionChanged: true,
+  FactoryMcpConnectionChanged: true,
+  FactoryMcpConnectionRemoved: true,
   SandboxImageChanged: true,
   DrainChanged: true,
   OrderBlocked: true,
@@ -129,6 +134,52 @@ export interface ConnectionChanged {
   readonly at: string;
   readonly reason: ConnectionChangeReason;
   readonly connection: ConnectionView;
+  readonly order?: undefined;
+}
+
+/**
+ * What changed an MCP connection (ADR-0023): the owner added or edited it,
+ * switched or reviewed a tool, ticked its agent roles or Target Repos, signed
+ * in with OAuth (or a Connect failed), or the factory listed its tools.
+ */
+export type McpConnectionChange = "added" | "edited" | "checked" | "tool-switched" | "tool-reviewed" | "roles-ticked" | "repos-ticked" | "signed-in" | "sign-in-failed";
+
+/** How a listing differs from the pins, by tool name: changed since reviewed, not reviewed yet, and reviewed but no longer listed. */
+export interface McpToolDrift {
+  readonly changed: readonly string[];
+  readonly new: readonly string[];
+  readonly gone: readonly string[];
+}
+
+/**
+ * An MCP connection for Factory Runs changed (ADR-0023). `connection` is its
+ * view then: never a credential. Named apart from the Assistant's old
+ * `McpConnectionChanged`, whose rows an older event log may still hold.
+ */
+export interface FactoryMcpConnectionChanged {
+  readonly type: "FactoryMcpConnectionChanged";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly change: McpConnectionChange;
+  readonly connection: McpConnectionView;
+  /** Who changed it; none when the factory listed the tools on its own. */
+  readonly from?: Surface;
+  /** For `tool-switched` and `tool-reviewed`: which tool. */
+  readonly tool?: string;
+  /** For `checked` that listed the tools: what changed, is new or went since the pins. */
+  readonly drift?: McpToolDrift;
+  /** For `edited` with a new name: the name it had. */
+  readonly previousName?: string;
+  readonly order?: undefined;
+}
+
+/** The owner removed an MCP connection, with its switches and pins, and its token from the Keychain. */
+export interface FactoryMcpConnectionRemoved {
+  readonly type: "FactoryMcpConnectionRemoved";
+  /** ISO-8601 timestamp from the Foreman's clock. */
+  readonly at: string;
+  readonly name: string;
+  readonly from: Surface;
   readonly order?: undefined;
 }
 
