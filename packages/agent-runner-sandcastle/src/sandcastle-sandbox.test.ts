@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
-import { conflictMergeCommand, factorySandboxes, sandcastleSandbox } from "./index.ts";
+import { conflictMergeCommand, factorySandboxes, sandcastleSandbox, type LockedSandboxNetwork } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
 /** Sandcastle's `run()`, recorded instead of starting Docker. */
@@ -612,5 +612,31 @@ describe("a Run's MCP connections with FACTORY_SANDBOX_EGRESS=open (ADR-0023)", 
     await sandbox.invoke(invocation({ runId: "run-3", mcpConnections: ["notes"] }));
 
     expect(Object.keys(mcpServersOf(calls)!)).toEqual(["brain"]);
+  });
+});
+
+describe("a Run's MCP connections on the locked network (ADR-0023)", () => {
+  it("releases the turn's key even when setting up the turn's connections fails", async () => {
+    const { run } = fakeRun();
+    let released = 0;
+    const network: LockedSandboxNetwork = {
+      name: "sf-sandbox",
+      env: {},
+      agentEnv: {},
+      brainMcpUrl: "http://sf-gateway:8080/brain-mcp",
+      mcpUrl: () => {
+        throw new Error("the gateway has no MCP route");
+      },
+      reservedNames: new Set(),
+      ready: async () => {},
+      holdsCredential: () => false,
+      admit: () => ({ agentEnv: { FACTORY_GATEWAY_TOKEN: "sf-gateway-turn-locked-1" }, release: () => void released++ }),
+    };
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, network });
+
+    await expect(
+      sandbox.invoke(invocation({ runId: "run-3", mcpConnections: ["notes"], claude: { name: "ANTHROPIC_API_KEY", value: ["sk-", "PLANTED-TURN-CLAUDE"].join("") } })),
+    ).rejects.toThrow("the gateway has no MCP route");
+    expect(released).toBe(1);
   });
 });

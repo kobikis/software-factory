@@ -372,10 +372,12 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       // turn's own, released when the turn ends; open, the agent gets it in place of the env file's.
       const claude = invocation.claude;
       const admitted = claude !== undefined ? options.network?.admit(claude, invocation.runId) : undefined;
-      // Its MCP connections go through the gateway, with this turn's key, which names the Run (ADR-0023).
-      const mcp = await mcpTurn(invocation, admitted?.agentEnv.FACTORY_GATEWAY_TOKEN);
+      let mcp: Awaited<ReturnType<typeof mcpTurn>>;
       let secretsFolder: string | undefined;
       try {
+        // Its MCP connections go through the gateway, with this turn's key, which names the Run (ADR-0023).
+        // Inside the try: the turn's key is released however setting them up ends.
+        mcp = await mcpTurn(invocation, admitted?.agentEnv.FACTORY_GATEWAY_TOKEN);
         // The Run's secrets go to this agent process only (ADR-0007); the factory's own settings win on a clash, and
         // when locked, the gateway's placeholders win over both (ADR-0012).
         const own = options.network === undefined && claude !== undefined ? { ...withoutClaude(options.agentEnv), [claude.name]: claude.value } : options.agentEnv;
