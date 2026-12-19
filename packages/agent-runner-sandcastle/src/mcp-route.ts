@@ -160,7 +160,7 @@ async function call(
     return toolError(id, `${trouble} The call wasn't made or didn't finish; the owner has been told. Carry on without this connection.`, host);
   }
   await report("called");
-  return scrubbed(rpcResult(id, { content: mcpResultParts(result.content), isError: result.isError }, host), tokens);
+  return scrubbed(rpcResult(id, { content: mcpResultParts(result.content, tokens), isError: result.isError }, host), tokens);
 }
 
 /** What the agent hears of a call to an Ask tool: it waits for the owner, and the turn is over. */

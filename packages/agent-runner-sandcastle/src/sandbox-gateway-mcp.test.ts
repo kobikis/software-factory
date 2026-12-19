@@ -3,7 +3,7 @@ import type { McpAskAnswer, McpAskCall, McpCallReport, McpRunGateway, McpToolDef
 import { FakeMcpServers } from "@software-factory/foreman/fakes";
 import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_EGRESS_ALLOW, startSandboxGateway, type GatewayLogEntry, type SandboxGateway, type SandboxGatewayOptions, type TurnKey } from "./sandbox-gateway.ts";
-import { answerMcpMessage } from "./mcp-route.ts";
+import { answerMcpMessage, CREDENTIAL_REMOVED, MCP_RESULT_LIMIT } from "./mcp-route.ts";
 import { openMcpGateway } from "./sandbox-network.ts";
 
 // The sandbox gateway's `/mcp/<name>` route (ADR-0023): a Run's Claude Code
@@ -301,6 +301,19 @@ describe("the gateway's /mcp/<name> route", () => {
     expect(text(answers[2]!)).toBe("Your token is [the connection's credential, removed by the factory].");
     expect(JSON.stringify(logs)).not.toContain(MCP_TOKEN);
     expect(JSON.stringify(logs)).not.toMatch(/search_notes|query|\/mcp/);
+  });
+
+  it("never lets part of the credential through when the server's result is cut: a token straddling the cut is removed whole first", async () => {
+    const { port, server } = await mcpGateway();
+    // The token starts 20 characters before the cut, so cutting first would leave its first 20 characters.
+    const filler = "x".repeat(MCP_RESULT_LIMIT - 20);
+    server.results.set("search_notes", { content: [{ type: "text", text: `${filler}${MCP_TOKEN} and more after it.` }] });
+
+    const reply = await call(port, "search_notes", { query: "x" });
+
+    expect(reply.body).not.toContain(MCP_TOKEN.slice(0, 20));
+    expect(text(reply).startsWith(`${filler}${CREDENTIAL_REMOVED.slice(0, 20)}`)).toBe(true);
+    expect(text(reply)).toContain(`(The factory cut the rest of this result: it was longer than ${MCP_RESULT_LIMIT} characters.)`);
   });
 
   it("reaches the server through the connection's useServer, so an OAuth sign-in's refreshed token is used, and neither token reaches the sandbox", async () => {

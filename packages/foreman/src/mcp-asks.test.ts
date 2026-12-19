@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createFakePorts, ScriptedAgentRunner, type FakePorts } from "./fakes/index.ts";
-import { createForeman, MCP_ASK_ARGUMENTS_LIMIT, STALL_TIMEOUT_MS, type Foreman, type InboxItem, type McpToolDefinition, type RunView } from "./index.ts";
+import { createForeman, CREDENTIAL_REMOVED, MCP_ASK_ARGUMENTS_LIMIT, MCP_RESULT_LIMIT, STALL_TIMEOUT_MS, type Foreman, type InboxItem, type McpToolDefinition, type RunView } from "./index.ts";
 
 // Ask calls for Runs (ADR-0023): a Run's call to an Ask tool waits for the
 // owner in the Inbox, the way a Question does. The gateway hands the call to
@@ -42,12 +42,14 @@ async function ok(foreman: Foreman, command: Parameters<Foreman["execute"]>[0]) 
 }
 
 /** Adds a connection on its own fake server for `roles` on API: `ask` Ask and `on` On for every role. */
-async function connect(context: Context, setting: { roles: readonly string[]; ask?: readonly string[]; on?: readonly string[]; name?: string }) {
+async function connect(context: Context, setting: { roles: readonly string[]; ask?: readonly string[]; on?: readonly string[]; name?: string; token?: string }) {
   const { foreman, ports } = context;
   const name = setting.name ?? "notes";
   ports.mcpTransport.names[hostOf(name)] = [PUBLIC];
   ports.mcpTransport.server(hostOf(name)).tools = [SEARCH, CREATE];
-  await ok(foreman, { type: "AddMcpConnection", name, url: `https://${hostOf(name)}/mcp`, signIn: "none", from: "ui" });
+  if (setting.token !== undefined) ports.mcpTransport.server(hostOf(name)).requireHeader = { name: "authorization", value: `Bearer ${setting.token}` };
+  const signIn = setting.token === undefined ? ({ signIn: "none" } as const) : ({ signIn: "header-token", token: setting.token } as const);
+  await ok(foreman, { type: "AddMcpConnection", name, url: `https://${hostOf(name)}/mcp`, ...signIn, from: "ui" });
   await ok(foreman, { type: "SetMcpConnectionRoles", name, roles: [...setting.roles], from: "ui" } as never);
   await ok(foreman, { type: "SetMcpConnectionRepos", name, targetRepos: [API], from: "ui" });
   for (const tool of setting.on ?? []) await ok(foreman, { type: "SetMcpToolSwitch", name, tool, switch: "on", from: "ui" });
@@ -123,8 +125,8 @@ describe("a call to an Ask tool", () => {
 });
 
 /** A Ticket's Implementer at work on `create_note` Ask for backend, and its call put to the owner. */
-async function asking(context: Context, tickets: unknown = ONE_TICKET) {
-  await connect(context, { roles: ["backend"], ask: ["create_note"], on: ["search_notes"] });
+async function asking(context: Context, tickets: unknown = ONE_TICKET, token?: string) {
+  await connect(context, { roles: ["backend"], ask: ["create_note"], on: ["search_notes"], ...(token !== undefined && { token }) });
   const built = await building(context, tickets);
   const runId = built.ticketRun("Export endpoint");
   const answer = await context.foreman.mcpGateway.ask({ runId, connection: "notes", tool: "create_note", args: { title: "Weekly plan" } });
@@ -173,6 +175,24 @@ describe("the owner's decision on an Ask item", () => {
     // The same path as the gateway's calls: the card needs attention, and the Order hears of it once.
     expect(foreman.mcpConnections().find((connection) => connection.name === "notes")?.status).toBe("needs-attention");
     expect(order().conversation.filter((message) => message.text.includes("The notes connection")).length).toBe(1);
+  });
+
+  it("Approve never hands the agent part of the credential when the server's result is cut: a token straddling the cut is removed whole first", async () => {
+    // Made at run time, so no token is written in the source.
+    const token = ["notes-token-", "PLANTED-ASK-TOKEN-", "b2".repeat(8)].join("");
+    const context = await factory();
+    const { foreman, ports, server } = context;
+    const { item } = await asking(context, ONE_TICKET, token);
+    // The token starts 20 characters before the cut, so cutting first would leave its first 20 characters.
+    const filler = "x".repeat(MCP_RESULT_LIMIT - 20);
+    server().results.set("create_note", { content: [{ type: "text", text: `${filler}${token} and more after it.` }] });
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+
+    const reply = ports.agentRunner.replies.at(-1)?.reply ?? "";
+    expect(server().calls).toHaveLength(1);
+    expect(reply).not.toContain(token.slice(0, 20));
+    expect(reply).toContain(`${filler}${CREDENTIAL_REMOVED.slice(0, 20)}`);
   });
 
   it("Reject resumes the same session with the owner's note, and the call is never made", async () => {

@@ -172,8 +172,9 @@ export function createMcpAsks(deps: McpAsksDeps): McpAsks {
         reply: `The owner approved ${subject}, but it wasn't made or didn't finish: ${trouble} The owner has been told. Carry on without this connection.`,
       };
     }
+    // Each part has the credential removed before it is cut, and the whole once more after.
     const text = withoutCredentials(
-      mcpResultParts(result.content)
+      mcpResultParts(result.content, tokens)
         .map((part) => part.text)
         .join("\n\n"),
       tokens,

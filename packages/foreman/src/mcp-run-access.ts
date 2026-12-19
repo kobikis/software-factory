@@ -98,12 +98,20 @@ export function mcpAskArgumentsProblem(tool: string, args: unknown): string | un
   return undefined;
 }
 
-/** A tool result's content as an agent gets it: its text, and words for anything passed on by its type only, cut to `MCP_RESULT_LIMIT`. */
-export function mcpResultParts(content: readonly { readonly type: string; readonly text?: string | undefined }[]): { type: "text"; text: string }[] {
+/**
+ * A tool result's content as an agent gets it: its text, and words for
+ * anything passed on by its type only, cut to `MCP_RESULT_LIMIT`. Each of
+ * `tokens` (the credentials used) is removed from a part before it is cut,
+ * so a token straddling the cut never leaves a piece of itself behind.
+ */
+export function mcpResultParts(
+  content: readonly { readonly type: string; readonly text?: string | undefined }[],
+  tokens: ReadonlySet<string> = new Set(),
+): { type: "text"; text: string }[] {
   let left = MCP_RESULT_LIMIT;
   const parts: { type: "text"; text: string }[] = [];
   for (const part of content) {
-    const text = part.type === "text" && part.text !== undefined ? part.text : `(The server sent ${part.type} content, which the factory doesn't pass on.)`;
+    const text = part.type === "text" && part.text !== undefined ? withoutCredentials(part.text, tokens) : `(The server sent ${part.type} content, which the factory doesn't pass on.)`;
     if (left <= 0) break;
     parts.push({ type: "text", text: text.length <= left ? text : `${text.slice(0, left)}\n\n(The factory cut the rest of this result: it was longer than ${MCP_RESULT_LIMIT} characters.)` });
     left -= text.length;
