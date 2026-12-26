@@ -51,9 +51,10 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 - `packages/brain-git`: the real Brain store (ADR-0003), a git repo of markdown on this machine. A new Brain starts with an index, `decisions/`, `repos/` (one page per Target Repo), `dossiers/` (one page per Order) and `preferences.md`. Every change is one commit by the Foreman; it never pushes. The Brain contract (`@software-factory/foreman/testing`) runs against it in a real git repo in a temp folder, and against the in-memory fake.
 - `packages/repo-git`: the real Repo port. Plain git on the host clone of the Target Repo (the same clone the agent runner uses). Merges are computed with `git merge-tree` and recorded with `commit-tree` and `update-ref`, so nothing checked out is touched and parallel Runs are safe. It never pushes, and it refuses the default branch. The Repo contract (`@software-factory/foreman/testing`) runs against it with real git in temp dirs, and against the in-memory fake.
 - `packages/tracker-github`: the real Tracker, on GitHub Issues through the `gh` CLI. Native issue dependencies for blocking, with a `Blocked by: #n` body line as the fallback; a blocker in another repo is `owner/name#n` in both (see "Multi-repo Orders"). The Tracker contract (`@software-factory/foreman/testing`) runs against it with a fake GitHub by default. It also holds `GitHubRepoHost`, the repo host: it pushes a Run's branch from the factory's clone of a Target Repo with host git, and opens, merges and closes its pull request with `gh`. `GitHubRepoDocs` reads a Target Repo's `GLOSSARY.md` and `docs/adr/*.md` through `gh api` for search; the UI server uses it with the real agent runner, and a `GitHubTracker` per Target Repo as the Foreman's tracker. A Foreman test drives Orders on two Target Repos through it on fake GitHubs.
-- `packages/brain-mcp`: the Brain as a read-only MCP server for agents (`search_brain` and `read_brain_page`), served by the UI at `POST /api/mcp` (stateless Streamable HTTP, one JSON reply per request). Holdout Scenarios (`holdout/`) are never found or read through it.
+- `packages/brain-mcp`: the Brain as a read-only MCP server for agents (`search_brain` and `read_brain_page`), served by the UI at `POST /api/mcp` (stateless Streamable HTTP, one JSON reply per request). Holdout Scenarios (`holdout/`) and the Benchmark's pages (`benchmark/`) are never found or read through it, whatever letter case an agent asks for them in.
 - `packages/secret-store-keychain`: the real secret store, reading Run Recipe secrets from the macOS Keychain with the `security` CLI (see "Secrets per Run" below). The SecretStore contract runs against it with a fake `security` by default.
 - `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
+- `packages/benchmark`: the Benchmark's command line (`npm run benchmark`): its tasks, the copies of a repo its sides work in, and their scoring (see "Benchmark" below). The live factory never uses it.
 - `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's page (`/orders/<id>`, see "The Order page") shows its spec, conversation, Tickets, Runs, Cost and Holdout evidence. The merge Gate in the Inbox shows the same evidence. `GET /api/evidence/<runId>/<path>` serves a Verifier Run's files, sandboxed by its Content-Security-Policy so a captured HTML page can't run scripts in the UI's origin. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject, Continue and Stop for a cap pause, Try again and Stop for a Verifying escalation, Retry and Stop for a Verifier that failed every attempt, Retry and Abandon for a failed PM or Onboarding Run (see "A failed PM or Onboarding Run"), an answer box for an agent's Question or for the to-spec PM Run's seam check (questions in the grilling rounds stay in the conversation), Retry and Take over for a Ticket that failed every attempt, Resume now and Keep waiting at a plan limit, with its reset time, or Resume and Stop for a Claude account hold. Each Order shows its Cost by Role and per Run, live, and the board shows the Cost totals. Factory settings (`/settings/factory`) edits the caps, the Run limit, the model per Role and Coding Hours (see "Cost, caps and Settings"); General settings (`/settings`) holds Slack and the appearance (see "The sidebar"). The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers, lessons and preferences, read-only; an Order's page links to its Dossier once it has one. It holds no business logic. By default its agents are canned fakes: the PM asks two grilling rounds and ends with three canned Holdout Scenarios, writes a canned spec and cuts four canned Tickets (rated low risk, two of them touching api or data, so they get a security or privacy Lens), and each Ticket Run reports one activity, commits one change to an in-memory repo and finishes after a second (its canned Reviewers and Lenses pass it half a second later; "Main screen" also changes a dependency manifest, which adds a security Lens), except that the Implementer of "Saved settings" first asks a Question. The canned Verifier boots, keeps a boot log and a script and a screenshot per scenario, and passes every scenario a second after Verifying starts. `FACTORY_AGENT_RUNNER=sandcastle`, or Real agents on Factory settings → Agents, switches to the real agent runner (see "Agents"). The Settings start from env (see "Cost, caps and Settings").
 
 ```sh
@@ -988,6 +989,84 @@ The default tests check the gateway against fake upstreams and the flags, env an
 SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox:<hash> ANTHROPIC_API_KEY=… \
   npx vitest run packages/agent-runner-sandcastle/src/sandbox-network.contract.test.ts
 ```
+
+### Benchmark
+
+A Benchmark gives the same tasks to the factory and to one plain coding agent, and scores both with hidden tests (see `GLOSSARY.md`). So far it has one command, which checks the tasks for free:
+
+```sh
+npm run benchmark -- check                 # every task in the Brain
+npm run benchmark -- check greet-by-name   # only the ones named
+```
+
+**`check`** shows whether a task's tests can decide a result. For each task it makes two fresh copies of the repo, one at the starting commit and one at the real change, adds the task's files to both, and runs four things in sandboxes, with no agent and no Claude credential:
+
+| | Starting commit | Real change |
+| --- | --- | --- |
+| Hidden tests | must fail | must pass |
+| The Run Recipe's Test command | must pass | must pass |
+
+It prints each task as it is done:
+
+- `ready`: all four went as they must. It shows the end of what the hidden tests printed on the starting commit. Read it: tests that couldn't load, or ran out of time, fail too.
+- `refused`: something in the task is wrong, with every reason found and the end of the output that shows it. Besides the table above, that is a page with a missing or malformed field, a commit that isn't in the repo, a real change that doesn't build on the starting commit, a missing Onboarding file, a Run Recipe without a Test, Boot or Health check section or with Companion repos (a Benchmark can't start them), or a `.sandcastle/Dockerfile` that isn't in the short form.
+- `not checked`: Docker, a sandbox, an image build or the network failed. That says nothing about the task: fix it and check again.
+
+It exits 0 when every task is ready, 1 when one isn't, and 2 for a command line it doesn't understand.
+
+It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_ENV_FILE`, default `~/.config/software-factory/env`), and it can run while the factory does. A repo on GitHub is cloned with `gh`, once. A Local repo (`local/<path>`) is read from its folder under `FACTORY_LOCAL_REPOS_ROOT`. Nothing is written to either. Its state is in `FACTORY_BENCHMARK_DIR` (default `~/.local/share/software-factory/benchmark`), and one Benchmark command at a time may use that folder.
+
+**Writing a Benchmark task.** A task is one page in the Brain, `benchmark/tasks/<name>.md`, with a name in lower-case letters, digits and dashes. Commit it: the Brain lists only committed pages, so `check` without names passes over the others. A made-up one:
+
+`````md
+# Greet visitors by name
+
+- Target Repo: `acme/example-app`
+- Starting commit: `1111111111111111111111111111111111111111`
+- Real change: `2222222222222222222222222222222222222222`
+
+## Request
+
+Greet a visitor by the name in the `name` query parameter, and with "Hello" when there is none.
+
+## Hidden tests
+
+### Command
+
+```sh
+npm ci && npx vitest run hidden/greeting.test.ts
+```
+
+Time limit: 5 minutes
+
+### `hidden/greeting.test.ts`
+
+```ts
+// The whole test file.
+```
+
+## Added files
+
+### `docs/agents/run-recipe.md`
+
+````md
+## Boot
+…
+````
+`````
+
+- **The commits** are full 40-character SHAs. The starting commit is the one before the change, and the real change must build on it.
+- **Request** is what every side is asked, word for word. If it has headings of its own, put all of it in a fenced block.
+- **Hidden tests** are the command that runs them, in one fenced block with an optional time limit (10 minutes by default, 15 at most), then each test file: a `###` heading with its path and one fenced block with its text. They must check what shows from outside (a response, a message, a screen) and never name an internal function, since each side may build it differently. The command starts in a fresh checkout, so it installs what it needs, unless the image has it.
+- **Added files** go on top of the starting commit for every side: whatever it lacks of the Onboarding files (`docs/agents/issue-tracker.md`, `docs/agents/agent-map.md`, `docs/agents/run-recipe.md`) and, if the repo needs more than the Base image, `.sandcastle/Dockerfile`. A file that is there already is replaced. Leave out anything written after the real change that gives it away.
+- **Fences.** A file with fences of its own, such as a Run Recipe, needs a longer fence around it. Files are text and end in a newline; a new file isn't executable, so run a script with `sh`.
+- **One image.** Every test and side runs in the image made from the starting commit with the added files. A dependency only the real change needs must be in that image, or installed by the commands.
+
+**Hidden from agents.** Nothing in the Brain's `benchmark/` folder is found, listed or read through the Brain's MCP server or search, as with Holdout Scenarios (ADR-0006). You read it at `/brain/benchmark/tasks`; the Brain browser's menu and search don't show it. Name no task on any other Brain page.
+
+**The copy a side gets** (`taskCopies` in `packages/benchmark/src/task-copy.ts`) is a new git repo into which only the starting commit is fetched by its SHA, plus one commit with the added files, presented as the Local repo `local/<task>`, with no GitHub remote. Before anyone may use it, the code goes through its git objects and stops if they hold any commit outside the starting commit's history. The real change is only ever in a copy of its own, for `check`, which is deleted afterwards.
+
+**Scoring** (`scoreBranch` in `packages/benchmark/src/scoring.ts`) is code alone, and `check` uses the same as every side will. The hidden tests are written over whatever the branch has at their paths, on a branch of their own, and run; the Test command, taken from the task's Run Recipe and not from the side's, runs on the branch as the side left it. It counts as a whole, pass or fail. A run that couldn't happen is `not run`, never a failure.
 
 ### Connections
 

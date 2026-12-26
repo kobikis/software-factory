@@ -20,7 +20,8 @@
     "allowed-install-scripts": "node scripts/allowed-install-scripts.ts",
     "service:install": "packages/service/bin/install.sh",
     "service:uninstall": "packages/service/bin/uninstall.sh",
-    "restart:drain": "node packages/service/src/cli.ts restart-drain"
+    "restart:drain": "node packages/service/src/cli.ts restart-drain",
+    "benchmark": "node packages/benchmark/src/cli.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
