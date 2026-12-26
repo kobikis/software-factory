@@ -9,6 +9,10 @@ export interface OrderLeashOptions {
   readonly runner: OrderRunner;
   readonly supervisor: SupervisorModel;
   readonly clock: Clock;
+  /** What each Run may cost. */
+  readonly runBudgetUsd: number;
+  /** Told the most the Order may have cost so far, before anything starts that raises it (`SideRequest.spent`). */
+  readonly spent: (mostUsd: number) => void;
 }
 
 /**
@@ -24,10 +28,8 @@ export interface OrderLeash {
   readonly failures: ReadonlyMap<string, RunFailure>;
   /** Every model that worked, as Claude Code reported them, and the Supervisor's as asked for. */
   readonly modelsUsed: ReadonlySet<string>;
-  /** Runs cut off before they reported all they spent. */
-  readonly unreported: ReadonlySet<string>;
-  /** How often the Supervisor cut a turn short. What such a turn spent may be missing from the Order's Cost. */
-  readonly interruptions: number;
+  /** How many turns were cut short before Claude Code gave their Cost: each may have spent up to its Run's budget. */
+  readonly unreported: number;
   /** Why the latest Run couldn't even be asked of the runner, if one couldn't. */
   readonly startProblem: string | undefined;
   /** Whether something is still to come without anyone doing anything: a timer (a retry, a backoff) or an assessment. */
@@ -39,34 +41,47 @@ export interface OrderLeash {
 }
 
 /** `changed` is called whenever a Run reported something, a timer's work was done or an assessment ended. */
-export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, changed: () => void): OrderLeash {
+export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: OrderLeashOptions, changed: () => void): OrderLeash {
   let over = false;
   const runs = new Set<string>();
   /** Runs whose turn at work hasn't reported its Cost yet. */
   const working = new Set<string>();
   const failures = new Map<string, RunFailure>();
   const modelsUsed = new Set<string>();
-  const unreported = new Set<string>();
+  /** What each Run said it cost, over its turns so far, and what the Supervisor did. */
+  const costs = new Map<string, number>();
+  let supervisorUsd = 0;
+  /** Runs being asked of the runner, which may be at work before it answers. */
+  let starting = 0;
+  let unreported = 0;
   const timers = new Set<{ cancel(): void }>();
   const assessments = new Set<Promise<unknown>>();
-  let interruptions = 0;
   let startProblem: string | undefined;
+
+  /** A Run at work, or one that never said, counts for its whole budget: if this process dies now, no one will know better. */
+  function tellSpent(): void {
+    const reported = [...costs.values()].reduce((sum, usd) => sum + usd, supervisorUsd);
+    spent(reported + (starting + working.size + unreported) * runBudgetUsd);
+  }
 
   function heard(event: RunEvent): void {
     runs.add(event.runId);
     if (event.type === "RunCostUpdated") {
+      costs.set(event.runId, event.cost.estimatedUsd);
       working.delete(event.runId);
       for (const model of event.models ?? []) modelsUsed.add(model);
     } else if (event.type === "RunFailed") {
       const { type: _type, runId, ...failure } = event;
       failures.set(runId, failure);
       working.delete(runId);
-      if (failure.costUnknown === true) unreported.add(runId);
+      if (failure.costUnknown === true) unreported += 1;
     } else if (event.type === "RunAsked" || event.type === "RunFinished" || event.type === "RunRequestedCredentials") working.delete(event.runId);
+    tellSpent();
   }
 
   async function stop(runId: string): Promise<void> {
-    if (working.delete(runId)) unreported.add(runId);
+    if (working.delete(runId)) unreported += 1;
+    tellSpent();
     await runner.stopRun(runId);
   }
 
@@ -74,10 +89,12 @@ export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, cha
   async function turn(runId: string, start: () => Promise<void>): Promise<void> {
     if (over) return;
     working.add(runId);
+    tellSpent();
     try {
       await start();
     } catch (error) {
       working.delete(runId);
+      tellSpent();
       throw error;
     }
     if (over) await stop(runId);
@@ -89,6 +106,8 @@ export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, cha
       if (over) return { runId: randomUUID() };
       let handle;
       let spoke = false;
+      starting += 1;
+      tellSpent();
       try {
         handle = await runner.startRun(request, async (event) => {
           heard(event);
@@ -98,12 +117,16 @@ export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, cha
         });
       } catch (error) {
         startProblem = errorText(error);
+        starting -= 1;
+        tellSpent();
         throw error;
       }
+      starting -= 1;
       const { runId } = handle;
       runs.add(runId);
       // A Run that failed at once has said so already.
       if (!spoke) working.add(runId);
+      tellSpent();
       if (over) await stop(runId);
       return handle;
     },
@@ -112,13 +135,16 @@ export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, cha
     stopRun: stop,
     async steerRun(runId, guidance) {
       if (over) return;
-      interruptions += 1;
       await runner.steerRun(runId, guidance);
+      // The turn it cut short said nothing of its Cost, and the Run is at work on another.
+      if (working.has(runId)) unreported += 1;
+      tellSpent();
     },
     async holdRun(runId) {
       if (over) return;
-      interruptions += 1;
       await runner.holdRun(runId);
+      if (working.delete(runId)) unreported += 1;
+      tellSpent();
     },
     workInProgress: async (runId) => (over ? {} : runner.workInProgress(runId)),
     // Its state store starts empty, so no Run is ever handed back to it.
@@ -136,10 +162,15 @@ export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, cha
           modelsUsed.add(request.model);
           const assessment = supervisor.assess(request);
           assessments.add(assessment);
-          return assessment.finally(() => {
+          try {
+            const reply = await assessment;
+            supervisorUsd += reply.cost?.estimatedUsd ?? 0;
+            tellSpent();
+            return reply;
+          } finally {
             assessments.delete(assessment);
             changed();
-          });
+          }
         },
       },
       clock: {
@@ -167,9 +198,8 @@ export function orderLeash({ runner, supervisor, clock }: OrderLeashOptions, cha
     },
     failures,
     modelsUsed,
-    unreported,
-    get interruptions() {
-      return interruptions;
+    get unreported() {
+      return unreported;
     },
     get startProblem() {
       return startProblem;

@@ -14,6 +14,14 @@ export interface SideRequest {
   readonly image: string;
   /** The most the run may cost, in Claude Code's estimated dollars. */
   readonly capUsd: number;
+  /**
+   * Call it each time this changes: the most the run may have cost so far,
+   * which is its reported Cost plus the whole budget of every agent at work,
+   * since a turn that is cut off reports nothing. It is on disk when the call
+   * returns. If the command dies, the run counts for this or its cap,
+   * whichever is more.
+   */
+  readonly spent: (mostUsd: number) => void;
 }
 
 /**

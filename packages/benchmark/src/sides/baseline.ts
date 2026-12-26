@@ -16,7 +16,7 @@ export function baseline({ runner, model }: BaselineOptions): Side {
   return {
     name: "baseline",
     models: { session: model },
-    async run({ task, copy, image, capUsd }): Promise<SideOutcome> {
+    async run({ task, copy, image, capUsd, spent }): Promise<SideOutcome> {
       const request: RunRequest = {
         role: "baseline",
         prompt: task.request,
@@ -34,6 +34,7 @@ export function baseline({ runner, model }: BaselineOptions): Side {
         const started = runner.startRun(request, async (event) => {
           if (event.type === "RunCostUpdated") {
             costUsd = event.cost.estimatedUsd;
+            spent(costUsd);
             modelsUsed = event.models ?? modelsUsed;
           } else if (event.type === "RunFinished" || event.type === "RunFailed") {
             resolve({ runId: event.runId, ended: event });
@@ -48,7 +49,8 @@ export function baseline({ runner, model }: BaselineOptions): Side {
         ending: endingOf(ended, costUsd !== undefined || costUnknown),
         ...(left && { branch }),
         costUsd: costUsd ?? 0,
-        costKnown: !costUnknown,
+        // Without a Cost it is free only when Claude Code never got to work.
+        costKnown: costUsd !== undefined || (ended.type === "RunFailed" && !costUnknown && ended.budgetReached !== true),
         modelsUsed,
       };
     },

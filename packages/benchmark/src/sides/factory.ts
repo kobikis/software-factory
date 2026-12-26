@@ -68,7 +68,7 @@ export function factory(options: FactoryOptions): Side {
   };
 }
 
-async function runOrder(name: SideName, options: FactoryOptions, { task, copy, image, capUsd }: SideRequest): Promise<SideOutcome> {
+async function runOrder(name: SideName, options: FactoryOptions, { task, copy, image, capUsd, spent }: SideRequest): Promise<SideOutcome> {
   const clock = options.clock ?? systemClock;
   // Emptied first, so nothing of an earlier Order is in its Brain, tracker or state. Kept after, to look into.
   const folder = join(options.dataDir, "orders", `${task.id}-${name}`);
@@ -77,12 +77,13 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
   const brainStore = new GitBrainStore({ path: join(folder, "brain") });
 
   const news = newsOf();
-  const leash = orderLeash({ runner: options.runner, supervisor: options.supervisor, clock }, news.tell);
+  const runBudgetUsd = Math.min(options.settings.runBudgetUsd, capUsd);
+  const leash = orderLeash({ runner: options.runner, supervisor: options.supervisor, clock, runBudgetUsd, spent }, news.tell);
   const foreman = createForeman(orderPorts(options, leash, brainStore, folder), {
     settings: {
       models: options.settings.models,
       ...(options.settings.supervisor !== undefined && { supervisor: options.settings.supervisor }),
-      runBudgetUsd: Math.min(options.settings.runBudgetUsd, capUsd),
+      runBudgetUsd,
       orderCapUsd: capUsd,
       // Its spend starts at nothing and is only this Order's: the cap is what stops it.
       monthlyCeilingUsd: Number.MAX_SAFE_INTEGER,
@@ -137,17 +138,16 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
 
   const order = foreman.orders().find((candidate) => candidate.id === orderId);
   const branch = order?.integrationBranch;
-  const { unreported, interruptions } = leash;
+  const { unreported } = leash;
   return {
     ending,
     ...(branch !== undefined && (await hasCommit(copy.clone, `refs/heads/${branch}`)) && { branch }),
     costUsd: order?.cost.total.estimatedUsd ?? 0,
-    costKnown: stopped && unreported.size === 0,
+    costKnown: stopped && unreported === 0,
     modelsUsed: [...leash.modelsUsed].sort(),
     notes: [
       ...(order === undefined ? [] : costByWork(order)),
-      ...(unreported.size > 0 ? [`${counted(unreported.size, "Run was", "Runs were")} cut off before reporting all of its Cost: ${usd(order?.cost.total.estimatedUsd ?? 0)} is what was reported.`] : []),
-      ...(interruptions > 0 ? [`The Supervisor cut a turn short ${counted(interruptions, "time", "times")}: what such a turn spent may be missing from the Cost.`] : []),
+      ...(unreported > 0 ? [`${counted(unreported, "turn was", "turns were")} cut short, by the Supervisor or by a stop, before giving a Cost: ${usd(order?.cost.total.estimatedUsd ?? 0)} is what the others reported.`] : []),
       ...(proposals > 0 ? [`${counted(proposals, "Brain change was", "Brain changes were")} proposed and turned down.`] : []),
       ...(stopped ? [] : [`Its last agents hadn't stopped after ${durationText(maxStopMs)} and may have gone on spending. Look for their sandboxes with docker ps.`]),
     ],

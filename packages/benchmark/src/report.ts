@@ -1,5 +1,5 @@
-import { BRAIN_PATHS, usd } from "@software-factory/foreman";
-import { countedUsd, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
+import { BRAIN_PATHS, listed, usd } from "@software-factory/foreman";
+import { countedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
 import type { TestsOutcome } from "./scoring.ts";
 import { SIDE_TITLES } from "./sides/side.ts";
 
@@ -17,17 +17,19 @@ export function reportText(benchmark: BenchmarkRecord, runs: readonly RunRecord[
     `# Benchmark ${benchmark.id}`,
     ...(benchmark.pretend === true ? ["**Pretend agents worked on made-up tasks: none of this is a real result, and nothing was spent.**"] : []),
     ...(benchmark.stopped !== undefined ? [`**Stopped early:** ${oneLine(benchmark.stopped)}`] : []),
-    resultRows(runs),
+    ...changed(runs),
+    resultRows(standing(runs)),
     ...sideTotals(runs),
-    spent(runs),
+    spent(benchmark, runs),
     ...happened(runs),
     ...notStarted(benchmark, runs),
+    ...noScoreYet(runs),
     ranOn(runs),
     READING_IT,
   ].join("\n\n")}\n`;
 }
 
-/** One row per run. */
+/** One row per task and side: its latest start, the only one that can have a score. */
 function resultRows(runs: readonly RunRecord[]): string {
   const yesNo = (is: boolean | undefined) => (is === undefined ? "–" : is ? "yes" : "no");
   return table(
@@ -48,34 +50,33 @@ function resultRows(runs: readonly RunRecord[]): string {
   );
 }
 
-/** What the Benchmark decides by: tasks solved, then Cost, then time. Runs with no score say nothing about their side, so they are left out. */
+/** What the Benchmark decides by: tasks solved, then Cost, then time. The Cost is of every start; the rest is of each run's latest. */
 function sideTotals(runs: readonly RunRecord[]): string[] {
-  const scored = runs.filter((run) => verdictOf(run).solved !== undefined);
+  const latest = standing(runs);
   const sides = [...new Set(runs.map((run) => run.side))];
   const rows = sides.map((side) => {
-    const its = scored.filter((run) => run.side === side);
+    const its = latest.filter((run) => run.side === side);
     const verdicts = its.map(verdictOf);
-    const known = its.every((run) => run.ended?.costKnown === true);
     return [
       SIDE_TITLES[side],
-      `${verdicts.filter((verdict) => verdict.solved === true).length} of ${its.length}`,
+      `${verdicts.filter((verdict) => verdict.solved === true).length} of ${verdicts.filter((verdict) => verdict.solved !== undefined).length}`,
       String(verdicts.filter((verdict) => verdict.brokeTests === true).length),
-      `${known ? "" : "at most "}${usd(its.reduce((sum, run) => sum + countedUsd(run), 0))}`,
-      durationText(its.reduce((sum, run) => sum + run.ended!.ms, 0)),
+      spentText(runs.filter((run) => run.side === side)),
+      durationText(its.reduce((sum, run) => sum + (run.ended?.ms ?? 0), 0)),
     ];
   });
-  const uneven = [...new Set(runs.map((run) => run.task))].filter((task) => !sides.every((side) => scored.some((run) => run.task === task && run.side === side)));
+  const scored = new Set(latest.filter((run) => verdictOf(run).solved !== undefined).map(runKey));
+  const uneven = [...new Set(runs.map((run) => run.task))].filter((task) => !sides.every((side) => scored.has(runKey({ task, side }))));
   return [
     "## Totals for each side",
     table(["Side", "Solved", "Existing tests broken", "Cost", "Time"], rows),
-    ...(uneven.length === 0 || sides.length < 2 ? [] : [`**These don't compare as they are:** only runs with a score count, and not every side has one on ${uneven.join(", ")}.`]),
+    ...(uneven.length === 0 || sides.length < 2 ? [] : [`**These don't compare as they are:** not every side has a score on ${listed(uneven)}.`]),
   ];
 }
 
 /** A run's Cost, saying so when some of it is unknown. */
-export function costText({ ended, capUsd }: Pick<RunRecord, "ended" | "capUsd">): string {
-  if (ended?.costKnown === true) return usd(ended.costUsd);
-  return `unknown, up to ${usd(Math.max(capUsd, ended?.costUsd ?? 0))}`;
+export function costText(run: Pick<RunRecord, "capUsd" | "mostUsd" | "ended">): string {
+  return `${run.ended?.costKnown === true ? "" : "unknown, up to "}${usd(countedUsd(run))}`;
 }
 
 function stoppedText({ ended, capUsd }: RunRecord): string {
@@ -91,22 +92,63 @@ function stoppedText({ ended, capUsd }: RunRecord): string {
   }
 }
 
-function spent(runs: readonly RunRecord[]): string {
-  const known = runs.every((run) => run.ended?.costKnown === true);
-  return `Spent: ${known ? "" : "at most "}${usd(runs.reduce((sum, run) => sum + countedUsd(run), 0))} in Claude Code's estimate${known ? "" : ", counting a run whose Cost is unknown at its cap"}. It isn't in the factory's monthly total.`;
+/** What runs count for together: "at most" when the Cost of one of them is unknown. */
+export function spentText(runs: readonly RunRecord[]): string {
+  return `${runs.every((run) => run.ended?.costKnown === true) ? "" : "at most "}${usd(spentUsd(runs))}`;
 }
 
-/** The runs whose row needs a reason, and what else a side reported. */
+function spent({ stopUsd }: BenchmarkRecord, runs: readonly RunRecord[]): string {
+  const known = runs.every((run) => run.ended?.costKnown === true);
+  const over = spentUsd(runs) - stopUsd;
+  return [
+    `Spent: ${spentText(runs)} of its ${usd(stopUsd)} stop in Claude Code's estimate`,
+    ...(known ? [] : [", counting a run whose Cost is unknown at its cap or more"]),
+    ...(over > 0.005 ? [`. That is ${usd(over)} over, as a run can go over its cap`] : []),
+    ". It isn't in the factory's monthly total.",
+  ].join("");
+}
+
+/** What wasn't the same for every run, though the factory was meant to be. */
+function changed(runs: readonly RunRecord[]): string[] {
+  const differs = (values: readonly string[]) => new Set(values).size > 1;
+  const sides = [...new Set(runs.map((run) => run.side))].filter((side) => differs(runs.filter((run) => run.side === side).map(askedFor)));
+  const what = [
+    ...(differs(runs.map((run) => run.factoryCommit)) ? ["the factory's commit"] : []),
+    ...sides.map((side) => `the ${SIDE_TITLES[side]}'s models`),
+    ...(differs(runs.map((run) => usd(run.capUsd))) ? ["the cap"] : []),
+  ];
+  return what.length === 0 ? [] : [`**It changed between runs:** ${listed(what)}, so their results may not compare. See "What it ran on".`];
+}
+
+/** The models a run's side asked for, by who works on them. */
+const askedFor = (run: RunRecord) =>
+  Object.entries(run.models)
+    .map(([who, model]) => `${model} (${who})`)
+    .join(", ");
+
+/** The runs whose row needs a reason, what else a side reported, and what a run's earlier starts came to. */
 function happened(runs: readonly RunRecord[]): string[] {
-  const lines = runs.flatMap((run) => {
-    const said = [...whyText(run), ...(run.ended?.notes ?? [])];
+  const lines = standing(runs).flatMap((run) => {
+    const earlier = runs.filter((other) => runKey(other) === runKey(run) && other !== run);
+    const before = `It was started ${earlier.length + 1} times. What came before cost ${spentText(earlier)}: ${[...new Set(earlier.map(noScoreText))].join(", ")}.`;
+    const said = [...whyText(run), ...(run.ended?.notes ?? []), ...(earlier.length === 0 ? [] : [before])];
     return said.length === 0 ? [] : [`- ${run.task}, ${SIDE_TITLES[run.side]}: ${said.map(oneLine).join(" ")}`];
   });
   return lines.length === 0 ? [] : [`## What happened\n\n${lines.join("\n")}`];
 }
 
+/** Why a run without a score has none, in a few words. */
+export function noScoreText(run: RunRecord): string {
+  return stoppedText(run) || "its work couldn't be scored";
+}
+
 /** Why a run has no score, or ended before it was finished. */
-export function whyText({ side, ended }: Pick<RunRecord, "side" | "ended">): readonly string[] {
+export function whyText(run: RunRecord): readonly string[] {
+  const over = countedUsd(run) - run.capUsd;
+  return [...endText(run), ...(over > 0.005 ? [`It went ${run.ended?.costKnown === true ? "" : "up to "}${usd(over)} over its ${usd(run.capUsd)} cap.`] : [])];
+}
+
+function endText({ side, ended }: RunRecord): readonly string[] {
   if (ended === undefined) return ["The command was cut off while it was at work."];
   const { ending, score, scoreProblem } = ended;
   const why: string[] = [];
@@ -124,15 +166,27 @@ function notStarted({ planned }: BenchmarkRecord, runs: readonly RunRecord[]): s
   return missing.length === 0 ? [] : [`## Not started\n\n${missing.map(({ task, side }) => `- ${task}, ${SIDE_TITLES[side]}`).join("\n")}`];
 }
 
-/** The factory's commit and the models: every one there was, when runs differ. */
+/** The runs that a later command would start again. */
+function noScoreYet(runs: readonly RunRecord[]): string[] {
+  const again = standing(runs).filter((run) => verdictOf(run).solved === undefined);
+  if (again.length === 0) return [];
+  return [`## No score yet\n\nNaming their tasks in \`run\` again starts these again, from a fresh copy.\n\n${again.map((run) => `- ${run.task}, ${SIDE_TITLES[run.side]}: ${noScoreText(run)}`).join("\n")}`];
+}
+
+/** The factory's commit, the models and the cap: when runs differ, every one there was, with its runs. */
 function ranOn(runs: readonly RunRecord[]): string {
-  const each = (values: readonly string[]) => [...new Set(values)].join(", ");
+  const each = (its: readonly RunRecord[], value: (run: RunRecord) => string) => {
+    const values = [...new Set(its.map(value))];
+    if (values.length < 2) return values.join("");
+    const numbers = (which: string) => its.filter((run) => value(run) === which).map((run) => run.id.split("-")[0]);
+    return values.map((which) => `${which} (${numbers(which).length === 1 ? "run" : "runs"} ${numbers(which).join(", ")})`).join(", ");
+  };
   const sides = [...new Set(runs.map((run) => run.side))].map((side) => {
     const its = runs.filter((run) => run.side === side);
-    const used = each(its.flatMap((run) => run.ended?.modelsUsed ?? []));
-    return `- ${SIDE_TITLES[side]}: ${each(its.flatMap((run) => Object.entries(run.models).map(([who, model]) => `${model} (${who})`)))}${used === "" ? "" : `. Claude Code reported using ${used}`}`;
+    const used = [...new Set(its.flatMap((run) => run.ended?.modelsUsed ?? []))].join(", ");
+    return `- ${SIDE_TITLES[side]}: ${each(its, askedFor)}${used === "" ? "" : `. Claude Code reported using ${used}`}`;
   });
-  return [`## What it ran on`, [`- Factory commit: ${each(runs.map((run) => run.factoryCommit)) || "none ran"}`, ...sides].join("\n")].join("\n\n");
+  return ["## What it ran on", [`- Factory commit: ${each(runs, (run) => run.factoryCommit) || "none ran"}`, ...sides, ...(runs.length === 0 ? [] : [`- Cap for each run: ${each(runs, (run) => usd(run.capUsd))}`])].join("\n")].join("\n\n");
 }
 
 const READING_IT = [

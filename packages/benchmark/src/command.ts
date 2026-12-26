@@ -1,11 +1,11 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { BrainStore } from "@software-factory/foreman";
+import { usd, type BrainStore } from "@software-factory/foreman";
 import { checkTasks, type CheckTools, type TaskCheck } from "./check.ts";
 import type { CheckedTasks } from "./checked-tasks.ts";
 import { reportText, resultsFolder } from "./report.ts";
-import { verdictOf } from "./results.ts";
-import { DEFAULT_RUN_CAP_USD, planText, runBenchmark, type RunTools } from "./run.ts";
+import { latestBenchmarkFiles, runKey, standing, verdictOf, type BenchmarkFiles } from "./results.ts";
+import { DEFAULT_RUN_CAP_USD, DEFAULT_STOP_USD, noRoom, planText, publishResults, runBenchmark, runsToDo, type BenchmarkPlan, type RunTools } from "./run.ts";
 import type { Side } from "./sides/side.ts";
 import { readTask, taskIds, TASKS_FOLDER, type BenchmarkTask, type TaskRead } from "./task.ts";
 import type { Terminal } from "./terminal.ts";
@@ -18,11 +18,17 @@ const USAGE = [
   "                  both. Runs no agent and spends no tokens. Checks every task in the Brain's",
   `                  ${TASKS_FOLDER}/ unless some are named.`,
   "",
-  "  run [task…] [--side <side>]… [--pretend]",
+  "  run [task…] [--side <side>]… [--stop <dollars>] [--cap <dollars>] [--new] [--pretend]",
   "                  Has every side (baseline, factory) work on each task and scores the results. THIS",
   "                  SPENDS MONEY: it shows what it can spend, and starts only when you type yes in a",
   "                  terminal. Runs every task and side unless some are named; a task must have been",
   "                  found ready by check first.",
+  "                  It adds to the latest Benchmark: what that spent counts toward its stop, and runs",
+  "                  with a score aren't repeated. So the same command again carries on a stopped one.",
+  "                  --new starts another Benchmark, with a stop of its own. Leave it out to carry that on.",
+  `                  --stop is the most the whole Benchmark may spend, over all its commands (${usd(DEFAULT_STOP_USD)}).`,
+  `                  --cap is the most one run may cost, which is one task on one side (${usd(DEFAULT_RUN_CAP_USD)}).`,
+  "                  Both keep what an earlier command of the same Benchmark gave them.",
   "                  --pretend shows how it works for free, with made-up tasks and pretend agents.",
 ].join("\n");
 
@@ -68,14 +74,21 @@ export async function benchmarkCommand(args: readonly string[], io: CommandIo): 
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { help: { type: "boolean", short: "h" }, side: { type: "string", multiple: true }, pretend: { type: "boolean" } },
+      options: {
+        help: { type: "boolean", short: "h" },
+        side: { type: "string", multiple: true },
+        stop: { type: "string" },
+        cap: { type: "string" },
+        new: { type: "boolean" },
+        pretend: { type: "boolean" },
+      },
       allowPositionals: true,
       strict: true,
     });
   } catch (error) {
     return misused(error instanceof Error ? error.message : String(error));
   }
-  const { help, side: sides = [], pretend = false } = parsed.values;
+  const { help, side: sides = [], stop, cap, new: startNew = false, pretend = false } = parsed.values;
   if (help === true) {
     io.print(USAGE);
     return 0;
@@ -85,18 +98,29 @@ export async function benchmarkCommand(args: readonly string[], io: CommandIo): 
     case undefined:
       return misused("");
     case "check": {
-      if (sides.length > 0 || pretend) return misused("check takes only the names of tasks.");
+      if (Object.keys(parsed.values).length > 0) return misused("check takes only the names of tasks.");
       return closing(await io.open(), (benchmark) => check(benchmark, names, io.print));
     }
-    case "run":
+    case "run": {
+      const [stopUsd, capUsd] = [dollars(stop), dollars(cap)];
+      if (stopUsd === "not dollars") return misused("--stop takes an amount in dollars, such as 100 or 12.50.");
+      if (capUsd === "not dollars") return misused("--cap takes an amount in dollars, such as 15 or 7.50.");
       if (!io.terminal.isTTY) {
         io.print("Nothing was started: a Benchmark spends money, so it starts only when someone types yes in a terminal.");
         return 1;
       }
-      return closing(await io.openToRun({ pretend }), (benchmark) => run(benchmark, { names, sides }, io));
+      return closing(await io.openToRun({ pretend }), (benchmark) => run(benchmark, { names, sides, stopUsd, capUsd, startNew }, io));
+    }
     default:
       return misused(`There is no command called ${command}.`);
   }
+}
+
+/** An option's amount. Undefined when it wasn't given. */
+function dollars(typed: string | undefined): number | undefined | "not dollars" {
+  if (typed === undefined) return undefined;
+  const amount = /^\$?(\d{1,6}(\.\d{1,2})?)$/.exec(typed.trim())?.[1];
+  return Number(amount) > 0 ? Number(amount) : "not dollars";
 }
 
 async function closing<T extends Benchmark>(benchmark: T, use: (benchmark: T) => Promise<number>): Promise<number> {
@@ -151,8 +175,18 @@ async function check(benchmark: Benchmark, names: readonly string[], print: (tex
   return checked.every((result) => result.status === "ready") ? 0 : 1;
 }
 
+interface Chosen {
+  readonly names: readonly string[];
+  readonly sides: readonly string[];
+  /** Undefined: as the Benchmark has it, or the default for a new one. */
+  readonly stopUsd: number | undefined;
+  readonly capUsd: number | undefined;
+  /** Leave the latest Benchmark as it is, and start another. */
+  readonly startNew: boolean;
+}
+
 /** Everything that can refuse comes before the question, and everything that can spend after it. */
-async function run(benchmark: RunnableBenchmark, chosen: { readonly names: readonly string[]; readonly sides: readonly string[] }, { terminal, print }: CommandIo): Promise<number> {
+async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, print }: CommandIo): Promise<number> {
   const unknown = chosen.sides.filter((name) => !benchmark.sides.some((side) => side.name === name));
   if (unknown.length > 0) {
     print(`There is no side called ${unknown.join(" or ")}. There is: ${benchmark.sides.map((side) => side.name).join(", ")}.`);
@@ -171,11 +205,30 @@ async function run(benchmark: RunnableBenchmark, chosen: { readonly names: reado
     print(`Nothing was started.\n\n${refusals.map((refusal) => `  ${refusal}`).join("\n")}`);
     return 1;
   }
+  const earlier = chosen.startNew ? undefined : await latestBenchmarkFiles(benchmark.dataDir);
+  const plan: BenchmarkPlan = {
+    tasks,
+    sides: benchmark.sides.filter((side) => chosen.sides.length === 0 || chosen.sides.includes(side.name)),
+    stopUsd: chosen.stopUsd ?? earlier?.benchmark.stopUsd ?? DEFAULT_STOP_USD,
+    capUsd: chosen.capUsd ?? earlier?.benchmark.capUsd ?? DEFAULT_RUN_CAP_USD,
+    ...(earlier !== undefined && { earlier }),
+  };
+  if (earlier !== undefined && runsToDo(plan).length === 0) {
+    // The command that finished the last of them may have been killed before it could write its report.
+    const inBrain = await publishResults(benchmark, earlier, print);
+    showResults(benchmark, earlier, inBrain, print);
+    print(`Nothing was started: every one of these runs has its score already. To run them again, start a new Benchmark with --new.`);
+    return inBrain ? 0 : 1;
+  }
   if (!benchmark.claude.ok) {
     print(`Nothing was started. ${benchmark.claude.problem}`);
     return 1;
   }
-  const plan = { tasks, sides: benchmark.sides.filter((side) => chosen.sides.length === 0 || chosen.sides.includes(side.name)), capUsd: DEFAULT_RUN_CAP_USD };
+  const full = noRoom(plan, earlier?.runs ?? []);
+  if (full !== undefined) {
+    print(`Nothing was started: ${full}. Give it a higher --stop${earlier === undefined ? "" : ", start a new Benchmark with --new,"} or a lower --cap.`);
+    return 1;
+  }
   print(`${planText(plan, benchmark.claude.what, benchmark.pretend === true)}\n`);
   const answer = await terminal.ask("Type yes to start. Anything else spends nothing: ");
   if (answer.trim().toLowerCase() !== "yes") {
@@ -185,10 +238,17 @@ async function run(benchmark: RunnableBenchmark, chosen: { readonly names: reado
 
   benchmark.allowSpending();
   const { files, inBrain } = await runBenchmark(benchmark, plan, print);
-  const report = join(files.folder, "report.md");
+  showResults(benchmark, files, inBrain, print);
+  const scored = new Set(standing(files.runs).filter((record) => verdictOf(record).solved !== undefined).map(runKey));
+  if (files.benchmark.planned.every((planned) => scored.has(runKey(planned)))) return inBrain ? 0 : 1;
+  if (benchmark.pretend !== true) print(`Some runs have no score. The same command again${chosen.startNew ? ", without --new," : ""} carries on: it runs only those.`);
+  return 1;
+}
+
+function showResults(benchmark: RunnableBenchmark, files: BenchmarkFiles, inBrain: boolean, print: (text: string) => void): void {
   print(`\n${reportText(files.benchmark, files.runs)}`);
+  const report = join(files.folder, "report.md");
   print(benchmark.pretend === true ? `The report and every final diff: ${files.folder}` : `The report: ${report}${inBrain ? `, and in the Brain at ${resultsFolder(files.benchmark.id)}/report.md with every final diff` : ""}`);
-  return inBrain && files.runs.length === files.benchmark.planned.length && files.runs.every((record) => verdictOf(record).solved !== undefined) ? 0 : 1;
 }
 
 /** The task's page, or undefined when there is none by that name. */

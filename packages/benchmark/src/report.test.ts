@@ -19,7 +19,7 @@ function record(task: string, side: SideName, end: Partial<RunEnd> & { solved?: 
 
 /** The totals' rows, cell by cell, and what is said below them. */
 function totals(...runs: RunRecord[]) {
-  const section = reportText({ id: "b", planned: [] }, runs).split("## Totals for each side\n\n")[1]!.split("\n\nSpent")[0]!;
+  const section = reportText({ id: "b", planned: [], stopUsd: 100, capUsd: 15 }, runs).split("## Totals for each side\n\n")[1]!.split("\n\nSpent")[0]!;
   const [table, ...notes] = section.split("\n\n");
   return { rows: table!.split("\n").slice(2).map((line) => line.slice(2, -2).split(" | ").map((cell) => cell.trim())), notes };
 }
@@ -40,7 +40,7 @@ describe("the report's totals for each side", () => {
     expect(notes).toEqual([]);
   });
 
-  it("leaves out runs with no score, and says when the sides then weren't scored on the same tasks", () => {
+  it("says when the sides weren't scored on the same tasks", () => {
     const { rows, notes } = totals(
       record("one", "baseline"),
       record("one", "factory", { ending: { kind: "not run", reason: "No Docker" }, costUsd: 3 }),
@@ -50,9 +50,23 @@ describe("the report's totals for each side", () => {
 
     expect(rows).toEqual([
       ["Baseline", "2 of 2", "0", "$2.00", "2m 0s"],
-      ["Factory", "0 of 1", "0", "$1.00", "1m 0s"],
+      ["Factory", "0 of 1", "0", "$4.00", "2m 0s"],
     ]);
-    expect(notes).toEqual(["**These don't compare as they are:** only runs with a score count, and not every side has one on one."]);
+    expect(notes).toEqual(["**These don't compare as they are:** not every side has a score on one."]);
+  });
+
+  it("counts a run started again once, but all it cost", () => {
+    const { rows, notes } = totals(
+      record("one", "factory", { ending: { kind: "refused by Claude", reason: "No credit" }, costUsd: 4 }),
+      record("one", "factory", { costUsd: 6 }),
+      record("one", "baseline"),
+    );
+
+    expect(rows).toEqual([
+      ["Factory", "1 of 1", "0", "$10.00", "1m 0s"],
+      ["Baseline", "1 of 1", "0", "$1.00", "1m 0s"],
+    ]);
+    expect(notes).toEqual([]);
   });
 
   it("says a side's Cost is a limit when one of its runs' is unknown", () => {

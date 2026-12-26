@@ -89,10 +89,11 @@ async function setup(changes: Partial<FactoryOptions> = {}) {
     ...changes,
   });
   const copy = await copies.make(task, "starting commit");
-  const run = (capUsd = 15) => side.run({ task: { id: task.id, request: task.request }, copy, image: IMAGE, capUsd });
+  const spent: number[] = [];
+  const run = (capUsd = 15) => side.run({ task: { id: task.id, request: task.request }, copy, image: IMAGE, capUsd, spent: (mostUsd) => void spent.push(mostUsd) });
   const folder = join(dataDir, "orders", "one-factory");
   const saved = async () => (JSON.parse(await readFile(join(folder, "foreman.json"), "utf8")) as { orders: OrderView[] }).orders[0]!;
-  return { root, copy, side, agents, run, folder, saved };
+  return { copy, side, agents, run, spent, folder, saved };
 }
 
 const isRole = (role: string) => (request: RunRequest) => request.role === role;
@@ -102,7 +103,7 @@ const aWhile = () => new Promise((resolve) => setTimeout(resolve, 300));
 
 describe("an Order of the factory side", () => {
   it("works from grilling to its merge Gate with no one's help, and gives its Integration Branch to be scored", async () => {
-    const { copy, side, agents, run, saved } = await setup();
+    const { copy, side, agents, run, spent, saved } = await setup();
     const implementing = new Set<string>();
     let most = 0;
     agents.started = (runId, request) => {
@@ -136,8 +137,12 @@ describe("an Order of the factory side", () => {
     // The run's cap, not an estimate or the owner's default for an Order.
     expect([order.costCapUsd, order.capSetByOwner]).toEqual([15, true]);
     // Every kind of Run counts.
-    const spent = order.runs.reduce((sum, run) => sum + (run.cost?.estimatedUsd ?? 0), 0);
-    expect(outcome.costUsd).toBeCloseTo(spent, 6);
+    const total = order.runs.reduce((sum, run) => sum + (run.cost?.estimatedUsd ?? 0), 0);
+    expect(outcome.costUsd).toBeCloseTo(total, 6);
+    // While it worked, a Run at work counted for its whole budget.
+    expect(spent[0]).toBe(5);
+    expect(Math.max(...spent)).toBeGreaterThan(total + 5 - 0.2);
+    expect(spent.at(-1)).toBeCloseTo(total, 6);
     expect(outcome.notes).toEqual([expect.stringMatching(/^Its Cost: PM \$0\.10, Implementers \$1\.00, .*Reviewers \$.*Lenses \$.*Verifier \$0\.10\.$/)]);
     // What its canned PM recommended is what it was told.
     expect(order.conversation.filter((message) => message.author === "Owner").map((message) => message.text)).toEqual([
@@ -294,7 +299,7 @@ describe("an Order that ends before its merge Gate", () => {
       // The Run never said what it spent.
       costKnown: false,
       modelsUsed: [],
-      notes: ["1 Run was cut off before reporting all of its Cost: $0.00 is what was reported."],
+      notes: ["1 turn was cut short, by the Supervisor or by a stop, before giving a Cost: $0.00 is what the others reported."],
     });
   });
 
@@ -306,6 +311,21 @@ describe("an Order that ends before its merge Gate", () => {
 
     expect(outcome).toMatchObject({ ending: { kind: "stopped at its cap" }, costKnown: false });
     expect(outcome.notes).toContainEqual(expect.stringMatching(/hadn't stopped after .* may have gone on spending.*docker ps/));
+  });
+
+  it("doesn't know its Cost once the Supervisor cut a turn short, however well it ended", async () => {
+    const { agents, run, spent } = await setup({ settings: { ...DEFAULT_SETTINGS, models: MODELS, assessEveryMs: 20, supervisor: { graceMinutes: 0.0001 } } });
+    agents.takes = (request) => request.ticketId !== undefined;
+    const running = run(1);
+    await vi.waitFor(() => expect(agents.taken.steers).toHaveLength(1), 60_000);
+
+    void agents.taken.reportCost("taken-1", cannedCost(1));
+
+    const outcome = await running;
+    expect(outcome).toMatchObject({ ending: { kind: "stopped at its cap" }, costKnown: false });
+    expect(outcome.notes).toContainEqual(expect.stringMatching(/^1 turn was cut short, by the Supervisor/));
+    // What was reported, and the lost turn's budget: here the cap, which is under a Run's own.
+    expect(spent.at(-1)).toBeCloseTo(outcome.costUsd + 1, 6);
   });
 
   it("waits for the Supervisor's last assessment, and counts it", async () => {
