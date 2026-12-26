@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { settingsFromEnv } from "./settings-from-env";
+import { assessEveryMsFromEnv, settingsFromEnv } from "./settings-from-env.ts";
 
 describe("the Settings the factory starts with, from its env file", () => {
   it("leaves everything to the Foreman's defaults when nothing is set", () => {
@@ -63,6 +63,16 @@ describe("the Settings the factory starts with, from its env file", () => {
     });
     expect(settingsFromEnv({ FACTORY_SUPERVISOR: "sometimes" })).toEqual({});
     expect(error).toHaveBeenCalledTimes(1);
+    error.mockRestore();
+  });
+
+  it("reads how often the Supervisor looks at a Run, by default less often with real agents", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect([assessEveryMsFromEnv({}, true), assessEveryMsFromEnv({}, false)]).toEqual([180_000, 400]);
+    expect(["60", " 0 ", ""].map((every) => assessEveryMsFromEnv({ FACTORY_SUPERVISOR_EVERY_SECONDS: every }, true))).toEqual([60_000, 0, 180_000]);
+    expect(error).not.toHaveBeenCalled();
+    expect(["often", "-1"].map((every) => assessEveryMsFromEnv({ FACTORY_SUPERVISOR_EVERY_SECONDS: every }, false))).toEqual([400, 400]);
+    expect(error).toHaveBeenCalledTimes(2);
     error.mockRestore();
   });
 });

@@ -1,4 +1,9 @@
-import { WEEKDAYS, type CodingHours, type ModelRole, type SettingsChange, type Weekday } from "@software-factory/foreman";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { WEEKDAYS, type CodingHours, type Weekday } from "./coding-hours.ts";
+import type { ModelRole, SettingsChange } from "./settings.ts";
+
+// How the owner's env file sets the factory up, for the server and for the Benchmark, which must measure that factory.
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -48,6 +53,37 @@ export function settingsFromEnv(env: Env): SettingsChange {
   if (supervisor === "off" || supervisor === "on") settings.supervisor = { enabled: supervisor === "on" };
   else if (supervisor) console.error(`Ignoring FACTORY_SUPERVISOR=${env.FACTORY_SUPERVISOR}: it must be "on" or "off".`);
   return settings;
+}
+
+/**
+ * How often the Supervisor assesses a working Run, in milliseconds: every
+ * FACTORY_SUPERVISOR_EVERY_SECONDS (0 for never). By default every 3 minutes
+ * with real agents, and every 0.4 seconds with canned ones, whose Ticket Runs
+ * last a second.
+ */
+export function assessEveryMsFromEnv(env: Env, realAgents: boolean): number {
+  const raw = env.FACTORY_SUPERVISOR_EVERY_SECONDS?.trim();
+  const fallback = realAgents ? 180 : 0.4;
+  const seconds = raw ? Number(raw) : fallback;
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    console.error(`Ignoring FACTORY_SUPERVISOR_EVERY_SECONDS=${raw}: it must be a number of seconds, or 0 for never.`);
+    return fallback * 1000;
+  }
+  return seconds * 1000;
+}
+
+/**
+ * The factory's own data folder (FACTORY_DATA_DIR): the Foreman's checkpoint
+ * and the agent runner's waiting Runs. Never inside the Brain or a Target Repo
+ * (ADR-0009).
+ */
+export function factoryDataDirFromEnv(env: Env, home: string = homedir()): string {
+  return env.FACTORY_DATA_DIR?.trim() || join(home, ".local", "share", "software-factory", "state");
+}
+
+/** The Foreman's checkpoint in the data folder. Canned agents keep theirs apart, so a demo's Orders never turn up when the real agents start. */
+export function checkpointFile(realAgents: boolean): string {
+  return realAgents ? "foreman.json" : "canned-foreman.json";
 }
 
 const CODING_HOURS = /^([a-z,-]+)\s+(\d\d:\d\d)-(\d\d:\d\d)$/;

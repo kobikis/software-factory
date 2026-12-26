@@ -3,7 +3,7 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     // The agent mode first (the env file's, else the one saved in Settings, never real under next dev):
     // it sets FACTORY_AGENT_RUNNER, which the owner login and the Foreman read.
-    const [{ startAgentMode }, { factoryDataDirFromEnv }] = await Promise.all([import("./server/agent-mode"), import("./server/data-dir")]);
+    const [{ startAgentMode }, { factoryDataDirFromEnv }] = await Promise.all([import("./server/agent-mode"), import("@software-factory/foreman")]);
     await startAgentMode(process.env, factoryDataDirFromEnv(process.env));
     // Agents can reach this server from their sandboxes, so it never serves unguarded beyond loopback or with real agents.
     const { ownerAuthPolicy } = await import("./server/owner-auth");
