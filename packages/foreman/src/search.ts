@@ -45,7 +45,7 @@ export interface KnowledgeSearchDeps {
   readonly targetRepos: () => Iterable<string>;
   /** Milliseconds, from the Foreman's clock. */
   readonly now: () => number;
-  /** Brain pages search leaves out besides Holdout Scenarios, e.g. a deleted Order's Dossier. */
+  /** Brain pages search leaves out besides those hidden from agents, e.g. a deleted Order's Dossier. */
   readonly hidden?: (path: string) => boolean;
 }
 
@@ -83,7 +83,7 @@ export function createKnowledgeSearch(deps: KnowledgeSearchDeps): (query: string
 
     const hits: SearchHit[] = [];
     for (const path of await deps.brain.list("")) {
-      // Agents search through this, so Holdout Scenarios are never in it.
+      // Agents search through this, so Holdout Scenarios and the Benchmark's pages are never in it.
       if (isHiddenFromAgents(path) || deps.hidden?.(path) === true) continue;
       const hit = match(terms, (await deps.brain.read(path)) ?? "", path);
       if (hit) hits.push({ source: "brain", path, ...hit });

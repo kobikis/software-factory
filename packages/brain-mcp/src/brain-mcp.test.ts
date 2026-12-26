@@ -1,10 +1,27 @@
-import { createForeman } from "@software-factory/foreman";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GitBrainStore } from "@software-factory/brain-git";
+import { createForeman, type BrainStore } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { createBrainMcp } from "./index.ts";
 
-async function setup() {
-  const ports = createFakePorts();
+const roots: string[] = [];
+afterAll(async () => {
+  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+});
+
+/** A Brain in a real folder, where this machine's file system decides which spellings name the same page. */
+async function gitBrain(): Promise<BrainStore> {
+  const root = await mkdtemp(join(tmpdir(), "sf-brain-mcp-test-"));
+  roots.push(root);
+  return new GitBrainStore({ path: join(root, "brain") });
+}
+
+async function setup<B extends BrainStore>(brainStore?: B) {
+  const fakes = createFakePorts();
+  const ports = { ...fakes, brainStore: brainStore ?? fakes.brainStore };
   ports.repoDocs.set("kobikis/example-app", [{ path: "GLOSSARY.md", content: "# Glossary\n\n**Seat**: one paid user.\n" }]);
   await ports.brainStore.commit({
     message: "A decision",
@@ -89,14 +106,70 @@ describe("the Brain's MCP server: the search tool agents call", () => {
     expect(read.body.result).toMatchObject({ isError: true, content: [{ text: `There is no Brain page at ${path}.` }] });
   });
 
-  it("offers no way to write the Brain", async () => {
+  it("never lets an agent find or read a Benchmark's pages, not even by name", async () => {
     const { rpc, ports } = await setup();
-    const commits = ports.brainStore.commits.length;
+    const path = "benchmark/tasks/zebra-stripes.md";
+    await ports.brainStore.commit({ message: "A Benchmark task", pages: [{ path, content: "# Zebra stripes\n\nThe hidden tests look for quokkas.\n" }] });
+
+    for (const query of ["zebra", "quokkas", "benchmark", "zebra-stripes"]) {
+      const search = await rpc("tools/call", { name: "search_brain", arguments: { query } });
+      expect(search.body.result.content[0].text).toBe(`Nothing in the Brain or the Target Repos' glossaries and ADRs matches "${query}".`);
+    }
+    const read = await rpc("tools/call", { name: "read_brain_page", arguments: { path } });
+    expect(read.body.result).toEqual({ isError: true, content: [{ type: "text", text: `There is no Brain page at ${path}.` }] });
+  });
+
+  // The Mac's file system takes `Holdout/x.md` for `holdout/x.md`, and Unicode look-alikes for the letters they fold to.
+  it.each([
+    "holdout/repos/acme/app.md",
+    "Holdout/repos/acme/app.md",
+    "HOLDOUT/repos/acme/app.md",
+    "holdouT/Repos/acme/app.md",
+    "benchmark/tasks/add-greeting.md",
+    "Benchmark/tasks/add-greeting.md",
+    "BENCHMARK/TASKS/ADD-GREETING.md",
+    "benchmar\u212a/tasks/add-greeting.md",
+    "\uff42enchmark/tasks/add-greeting.md",
+    "hold\u200dout/repos/acme/app.md",
+    "./benchmark/tasks/add-greeting.md",
+    "decisions/../benchmark/tasks/add-greeting.md",
+    "benchmark//tasks/add-greeting.md",
+  ])("doesn't read a hidden page out of a real folder by the spelling %j", async (path) => {
+    const brain = await gitBrain();
+    const { rpc } = await setup(brain);
+    await brain.commit({
+      message: "Hidden pages",
+      pages: [
+        { path: "holdout/repos/acme/app.md", content: "# Hidden zebra\n" },
+        { path: "benchmark/tasks/add-greeting.md", content: "# Hidden zebra\n" },
+      ],
+    });
+
+    const read = await rpc("tools/call", { name: "read_brain_page", arguments: { path } });
+
+    expect(read.body.result.isError).toBe(true);
+    expect(JSON.stringify(read.body)).not.toContain("zebra");
+  });
+
+  it("doesn't find a hidden folder's pages when the folder was named with capitals", async () => {
+    const brain = await gitBrain();
+    const { rpc } = await setup(brain);
+    await brain.commit({ message: "Hidden pages", pages: [{ path: "Benchmark/tasks/add-greeting.md", content: "# Hidden zebra\n" }] });
+
+    const search = await rpc("tools/call", { name: "search_brain", arguments: { query: "zebra" } });
+
+    expect(search.body.result.content[0].text).toMatch(/^Nothing in the Brain/);
+  });
+
+  it("offers no way to write the Brain", async () => {
+    const brain = createFakePorts().brainStore;
+    const { rpc } = await setup(brain);
+    const commits = brain.commits.length;
 
     const call = await rpc("tools/call", { name: "write_brain_page", arguments: { path: "preferences.md", content: "x" } });
 
     expect(call.body.error).toMatchObject({ code: -32602 });
-    expect(ports.brainStore.commits.length).toBe(commits);
+    expect(brain.commits.length).toBe(commits);
   });
 
   it("speaks JSON-RPC: notifications get 202, unknown methods and bad JSON get errors, GET is refused", async () => {

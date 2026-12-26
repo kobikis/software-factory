@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { envFileValues, requestDrain } from "./restart-drain.ts";
+import { envFileValues } from "./env-file.ts";
+import { requestDrain } from "./restart-drain.ts";
 
 // `npm run restart:drain` sends Drain (or CancelDrain) to the factory's local API, logged in as the
 // owner the way the browser is: with the session cookie made from FACTORY_OWNER_TOKEN. These tests

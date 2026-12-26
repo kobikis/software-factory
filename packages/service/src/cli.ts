@@ -7,13 +7,12 @@
 //   node cli.ts restart-drain [--cancel]   (npm run restart:drain)
 //     Asks the running factory to restart when idle (or cancels that), over its local API, with the
 //     owner's env file (SF_ENV_FILE, default ~/.config/software-factory/env) read as run.sh reads it.
-import { existsSync, readFileSync } from "node:fs";
-import { homedir, networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { networkInterfaces } from "node:os";
 import { parseArgs } from "node:util";
 import { selectBindAddress } from "./bind-address.ts";
+import { envWithFile } from "./env-file.ts";
 import { renderLaunchAgent } from "./launch-agent.ts";
-import { envFileValues, requestDrain } from "./restart-drain.ts";
+import { requestDrain } from "./restart-drain.ts";
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -49,10 +48,7 @@ switch (command) {
   }
   case "restart-drain": {
     const { values } = parseArgs({ args: rest, options: { cancel: { type: "boolean" } }, strict: true });
-    const envFile = process.env.SF_ENV_FILE || join(homedir(), ".config/software-factory/env");
-    // As run.sh: the env file's values win over the shell's.
-    const env = { ...process.env, ...(existsSync(envFile) ? envFileValues(readFileSync(envFile, "utf8")) : {}) };
-    const result = await requestDrain(env, { cancel: values.cancel === true });
+    const result = await requestDrain(envWithFile(process.env), { cancel: values.cancel === true });
     if (!result.ok) {
       console.error(result.error);
       process.exit(1);

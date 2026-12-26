@@ -1,0 +1,19 @@
+{
+  "name": "@software-factory/benchmark",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@software-factory/agent-runner-sandcastle": "*",
+    "@software-factory/brain-git": "*",
+    "@software-factory/foreman": "*",
+    "@software-factory/repo-git": "*",
+    "@software-factory/service": "*"
+  }
+}
