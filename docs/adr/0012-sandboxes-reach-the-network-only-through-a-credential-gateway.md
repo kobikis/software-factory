@@ -9,3 +9,5 @@ Amends ADR-0007. A Run manipulated by something it read (an issue, a dependency,
 **Amendment (a key per turn).** Each agent turn now gets a gateway key of its own, for which the gateway adds the Claude credential its Run started with (the env file's, else the Claude for the factory card's), and refuses it once the turn ends; subscription tokens are no longer documented.
 
 **Amendment (only what Claude Code calls).** The `/anthropic` route forwards what Claude Code sends through `ANTHROPIC_BASE_URL` on a Run and nothing else: `POST /v1/messages`, `POST /v1/messages/count_tokens`, `GET /v1/models` and `GET /v1/models/<id>`. The server-tool rule holds for the whole request, and images and documents must be sent inline, not by URL, since Anthropic's servers would fetch them. Web search stays allowed, by the same rule. The cost: when a new Claude Code needs another path or a new way to give a tool, a Run's request for it is refused (a 403 with an `x-sf-gateway` reason) until `anthropic-requests.ts` allows it.
+
+**Amendment (a Benchmark's network, spec #289).** A Benchmark's sandboxes have a sealed network of their own: see ADR-0025.

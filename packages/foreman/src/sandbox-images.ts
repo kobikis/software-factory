@@ -9,13 +9,72 @@ import { duration } from "./retries.ts";
 import { warmStep } from "./run-recipe.ts";
 import { errorText } from "./text.ts";
 
+/** Where a repo's `.sandcastle/Dockerfile`, and its Run Recipe's Warm step and inputs, are read from: its default branch. */
+type RepoFiles = Pick<RepoHost, "readFile" | "listFiles">;
+
+/** Runs a read of `what` from the repo's default branch, saying which on failure. */
+async function reading<T>(targetRepo: string, what: string, read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw new Error(`Couldn't read ${what} from ${targetRepo}'s default branch: ${errorText(error)}`, { cause: error });
+  }
+}
+
+/**
+ * The repo's Run Recipe's Warm step on its default branch, with its inputs'
+ * files and their contents, and those contents by blob id, to pass as `known`
+ * next time so an unchanged input isn't read again. Undefined without a Warm
+ * step. Rejects when the recipe or an input can't be read, naming which.
+ */
+async function readWarm(
+  repoHost: RepoFiles,
+  targetRepo: string,
+  known: ReadonlyMap<string, string> = new Map(),
+): Promise<{ readonly warm: RepoImageWarm; readonly contents: Map<string, string> } | undefined> {
+  const recipe = await reading(targetRepo, ONBOARDING_FILES.runRecipe, () => repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe));
+  const step = recipe === undefined ? undefined : warmStep(recipe);
+  if (step === undefined) return undefined;
+  const files = step.inputs.length === 0 ? [] : await reading(targetRepo, "the Run Recipe's Warm inputs", () => repoHost.listFiles(targetRepo, step.inputs));
+  const contents = new Map<string, string>();
+  const inputs: { path: string; content: string }[] = [];
+  for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+    const content = known.get(file.blob) ?? (await reading(targetRepo, file.path, () => repoHost.readFile(targetRepo, file.path)));
+    if (content === undefined) throw new Error(`Couldn't read ${file.path} from ${targetRepo}'s default branch: it is listed but has no content`);
+    contents.set(file.blob, content);
+    inputs.push({ path: file.path, content });
+  }
+  return { warm: { script: step.script, inputs }, contents };
+}
+
+/**
+ * The repo's `.sandcastle/Dockerfile` on its default branch; undefined when
+ * it has none, so its Runs use the Base image.
+ */
+async function readRepoDockerfile(repoHost: RepoFiles, targetRepo: string): Promise<string | undefined> {
+  const dockerfile = await reading(targetRepo, SANDBOX_DOCKERFILE_PATH, () => repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH));
+  return dockerfile === undefined || dockerfile.trim() === "" ? undefined : dockerfile;
+}
+
+/**
+ * The Repo image a Foreman would have built for the repo as its default branch
+ * is now, for a test run without a Foreman. Undefined when its Runs use the
+ * Base image. Rejects when a file can't be read, naming which.
+ */
+export async function repoImageRequest(repoHost: RepoFiles, targetRepo: string, baseImage: string): Promise<RepoImageRequest | undefined> {
+  const dockerfile = await readRepoDockerfile(repoHost, targetRepo);
+  if (dockerfile === undefined) return undefined;
+  const read = await readWarm(repoHost, targetRepo);
+  return { targetRepo, dockerfile, baseImage, ...(read !== undefined && { warm: read.warm }) };
+}
+
 /** What the sandbox images need from the Foreman that hosts them. */
 export interface SandboxImagesHost extends Pick<ForemanContext, "serially" | "openInboxItem" | "closeInboxItem" | "inbox" | "emit" | "now"> {
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
   later(delayMs: number, task: () => Promise<void>): void;
   readonly images: SandboxImages;
-  /** Where each repo's `.sandcastle/Dockerfile`, and its Run Recipe's Warm step and inputs, are read from: its default branch (a Local repo's, the owner's folder's). */
-  readonly repoHost: Pick<RepoHost, "readFile" | "listFiles">;
+  /** Where each repo's files are read from: its default branch (a Local repo's, the owner's folder's). */
+  readonly repoHost: RepoFiles;
   /** FACTORY_SANDBOX_IMAGE: when set, every Run uses it and the factory builds nothing. */
   readonly override?: string;
   /** New Runs may start again: start the Runs that waited, and dispatch every Frontier. */
@@ -303,40 +362,12 @@ export function createSandboxImages(host: SandboxImagesHost) {
     return [dockerfileHash(request.dockerfile), request.baseImage, request.revision ?? "", ...warm].join(" ");
   }
 
-  /**
-   * The repo's Run Recipe's Warm step on its default branch, with its inputs'
-   * files and their contents (an input read again only when its blob changed),
-   * or undefined without one. Rejects when the recipe or an input can't be
-   * read, naming which.
-   */
+  /** The repo's Warm step (`readWarm`), with an input read again only when its blob changed. */
   async function warmOf(targetRepo: string): Promise<RepoImageWarm | undefined> {
-    const recipe = await reading(targetRepo, ONBOARDING_FILES.runRecipe, () => host.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe));
-    const step = recipe === undefined ? undefined : warmStep(recipe);
-    if (step === undefined) {
-      warmContents.delete(targetRepo);
-      return undefined;
-    }
-    const files = step.inputs.length === 0 ? [] : await reading(targetRepo, "the Run Recipe's Warm inputs", () => host.repoHost.listFiles(targetRepo, step.inputs));
-    const known = warmContents.get(targetRepo) ?? new Map<string, string>();
-    const kept = new Map<string, string>();
-    const inputs: { path: string; content: string }[] = [];
-    for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-      const content = known.get(file.blob) ?? (await reading(targetRepo, file.path, () => host.repoHost.readFile(targetRepo, file.path)));
-      if (content === undefined) throw new Error(`Couldn't read ${file.path} from ${targetRepo}'s default branch: it is listed but has no content`);
-      kept.set(file.blob, content);
-      inputs.push({ path: file.path, content });
-    }
-    warmContents.set(targetRepo, kept);
-    return { script: step.script, inputs };
-  }
-
-  /** Runs a read of `what` from the repo's default branch, saying which on failure. */
-  async function reading<T>(targetRepo: string, what: string, read: () => Promise<T>): Promise<T> {
-    try {
-      return await read();
-    } catch (error) {
-      throw new Error(`Couldn't read ${what} from ${targetRepo}'s default branch: ${errorText(error)}`, { cause: error });
-    }
+    const read = await readWarm(host.repoHost, targetRepo, warmContents.get(targetRepo));
+    if (read === undefined) warmContents.delete(targetRepo);
+    else warmContents.set(targetRepo, read.contents);
+    return read?.warm;
   }
 
   /** Builds the repo's image in the background, through the image builder's queue; its Runs wait meanwhile. */
@@ -406,9 +437,9 @@ export function createSandboxImages(host: SandboxImagesHost) {
     let dockerfile: string | undefined;
     let warm: RepoImageWarm | undefined;
     try {
-      dockerfile = await reading(targetRepo, SANDBOX_DOCKERFILE_PATH, () => host.repoHost.readFile(targetRepo, SANDBOX_DOCKERFILE_PATH));
+      dockerfile = await readRepoDockerfile(host.repoHost, targetRepo);
       // The Run Recipe's Warm step is built into the repo's own image, so only a repo with a Dockerfile has one.
-      if (dockerfile !== undefined && dockerfile.trim() !== "") warm = await warmOf(targetRepo);
+      if (dockerfile !== undefined) warm = await warmOf(targetRepo);
     } catch (error) {
       const reason = errorText(error);
       // The host blinked: the image the repo's last Run was given still stands, or the one the checkpoint remembers.
@@ -421,7 +452,7 @@ export function createSandboxImages(host: SandboxImagesHost) {
       } else unreadable(targetRepo, reason);
       return;
     }
-    if (dockerfile === undefined || dockerfile.trim() === "") {
+    if (dockerfile === undefined) {
       overrides.delete(targetRepo);
       repos.set(targetRepo, { state: "base" });
       return;

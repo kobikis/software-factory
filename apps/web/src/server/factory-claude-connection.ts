@@ -1,9 +1,8 @@
-import { FileStateStore } from "@software-factory/foreman";
+import { factoryDataDirFromEnv, FileStateStore } from "@software-factory/foreman";
 import { join } from "node:path";
 import { claudeCredentialCheckFromEnv } from "./claude-credential-check";
 import { setConnectionEnv } from "./connection-env";
 import { getConnectionSecrets } from "./connection-secrets";
-import { factoryDataDirFromEnv } from "./data-dir";
 import { createFactoryClaudeConnection, type FactoryClaudeConnection } from "./factory-claude";
 import { getForeman } from "./foreman";
 

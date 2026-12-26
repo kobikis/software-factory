@@ -1,4 +1,5 @@
-import type { SettingsChange } from "./settings.ts";
+import type { BudgetState } from "./budget.ts";
+import { withoutRetiredSettings, type SettingsChange } from "./settings.ts";
 
 /** When the owner last changed each Setting, by its top-level name (`agentMode`, `models`, …), as ISO times. */
 export type OwnerSettingsTimes = Readonly<Record<string, string>>;
@@ -12,6 +13,17 @@ export type OwnerSettingsTimes = Readonly<Record<string, string>>;
 export interface CarriedSettings {
   readonly change: SettingsChange;
   readonly at: OwnerSettingsTimes;
+}
+
+/** The Foreman's checkpoint in what a state file holds: with fakes in the world (canned agents, the fake tracker…) that is `{checkpoint, fakeWorld}` (`withFakeWorld`). */
+export function checkpointIn(saved: unknown): unknown {
+  return typeof saved === "object" && saved !== null && "checkpoint" in saved ? saved.checkpoint : saved;
+}
+
+/** What the owner changed on the Settings screen, from a checkpoint, as the Foreman takes it over at a restart: `applySettings` puts it over the Settings it starts with. */
+export function savedOwnerSettings(checkpoint: unknown): SettingsChange {
+  const { ownerSettings } = (checkpoint as { budget?: Partial<BudgetState> } | null | undefined)?.budget ?? {};
+  return withoutRetiredSettings(ownerSettings ?? {});
 }
 
 /**

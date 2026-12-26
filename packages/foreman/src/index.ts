@@ -31,9 +31,10 @@ export {
   slackNewAppUrl,
 } from "./slack-app.ts";
 export type * from "./costs.ts";
-export { AGENT_MODES, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
+export { AGENT_MODES, applySettings, DEFAULT_SETTINGS, MODEL_ROLES, sandboxImageProblem } from "./settings.ts";
+export { assessEveryMsFromEnv, checkpointFile, factoryDataDirFromEnv, settingsFromEnv } from "./settings-from-env.ts";
 export type * from "./settings.ts";
-export { latestOwnerSettings, type CarriedSettings, type OwnerSettingsTimes } from "./owner-settings.ts";
+export { checkpointIn, latestOwnerSettings, savedOwnerSettings, type CarriedSettings, type OwnerSettingsTimes } from "./owner-settings.ts";
 export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText, type AgentModeNotice, type AgentModeSummary, type AgentModeSource, type RunningAgentMode } from "./agent-mode-view.ts";
 export { defaultCodingHours, hostTimeZone, NO_CODING_HOURS, WEEKDAYS } from "./coding-hours.ts";
 export type * from "./coding-hours.ts";
@@ -182,9 +183,9 @@ export {
   isInBrainFolder,
 } from "./brain.ts";
 export { dossierPath, repoPagePath, targetRepoOfPage } from "./dossier.ts";
-export { SANDBOX_IMAGE_SUMMARIES } from "./sandbox-images.ts";
+export { repoImageRequest, SANDBOX_IMAGE_SUMMARIES } from "./sandbox-images.ts";
 export type { RepoImageState, SandboxImageView } from "./sandbox-images.ts";
-export { ONBOARDING_FILES, ONBOARDING_ROLE, SANDBOX_DOCKERFILE } from "./onboarding.ts";
+export { ONBOARDING_FILES, ONBOARDING_ROLE, REQUIRED_ONBOARDING_FILES, SANDBOX_DOCKERFILE } from "./onboarding.ts";
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { READ_ONLY_REPOS_DIR, readOnlyRepoPath } from "./read-only-repos.ts";

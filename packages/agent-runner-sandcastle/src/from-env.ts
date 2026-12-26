@@ -7,7 +7,7 @@ import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
-import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry } from "./sandbox-gateway.ts";
+import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry, type GatewayCredentials } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
 import type { GatewayMcp } from "./mcp-route.ts";
 import { lockedSandboxNetwork, openMcpGateway, type LockedSandboxNetwork, type OpenMcpGateway } from "./sandbox-network.ts";
@@ -100,6 +100,16 @@ export function claudeCredentialFromEnv(env: Readonly<Record<string, string | un
   if (apiKey) return { name: "ANTHROPIC_API_KEY", value: apiKey };
   const token = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
   return token ? { name: "CLAUDE_CODE_OAUTH_TOKEN", value: token } : undefined;
+}
+
+/** The env's Claude credentials as a sandbox gateway holds them. */
+export function anthropicCredentialsFromEnv(env: Readonly<Record<string, string | undefined>>): Pick<GatewayCredentials, "anthropicApiKey" | "claudeOAuthToken"> {
+  const claude = claudeCredentialFromEnv(env);
+  return {
+    ...(claude?.name === "ANTHROPIC_API_KEY" && { anthropicApiKey: claude.value }),
+    // Held too, though never sent while there is an API key, so a Run's secret holding it is still refused.
+    ...(env.CLAUDE_CODE_OAUTH_TOKEN?.trim() && { claudeOAuthToken: env.CLAUDE_CODE_OAUTH_TOKEN.trim() }),
+  };
 }
 
 /**
@@ -218,13 +228,10 @@ export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | unde
     };
   }
   const github = env.GH_TOKEN || env.GITHUB_TOKEN;
-  const claude = claudeCredentialFromEnv(env);
   const network = lockedSandboxNetwork({
     allow: egress.allow,
     credentials: {
-      ...(claude?.name === "ANTHROPIC_API_KEY" && { anthropicApiKey: claude.value }),
-      // Held too, though never sent while there is an API key, so a Run's secret holding it is still refused.
-      ...(env.CLAUDE_CODE_OAUTH_TOKEN?.trim() && { claudeOAuthToken: env.CLAUDE_CODE_OAUTH_TOKEN.trim() }),
+      ...anthropicCredentialsFromEnv(env),
       ...(github && { github }),
     },
     brainMcpUrl: brainMcpUpstream,

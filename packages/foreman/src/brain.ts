@@ -13,6 +13,8 @@ export const BRAIN_PATHS = {
   preferences: "preferences.md",
   /** Holdout Scenarios, which only the Verifier reads (ADR-0006). */
   holdout: "holdout",
+  /** The Benchmark's tasks, with their hidden tests, and its results. Only the owner reads it (ADR-0006). */
+  benchmark: "benchmark",
   lessons: "lessons",
   /**
    * The Skill Library: each Factory skill's files under
@@ -171,12 +173,13 @@ export function assertBrainChange(change: BrainChange): void {
 }
 
 /** The Brain's folders no agent may find or read. */
-const HIDDEN_FOLDERS: readonly string[] = [BRAIN_PATHS.holdout];
+const HIDDEN_FOLDERS: readonly string[] = [BRAIN_PATHS.holdout, BRAIN_PATHS.benchmark];
 
 /**
  * True for a Brain page no agent may find or read: Holdout Scenarios, which
- * only the Verifier sees, and only in its prompt (ADR-0006). The owner still
- * reads them in the Brain browser. On a Mac the file system finds the same page
+ * only the Verifier sees, and only in its prompt (ADR-0006), and the
+ * Benchmark's tasks and results, which no agent sees. The owner still reads
+ * them in the Brain browser. On a Mac the file system finds the same page
  * whatever its path's letter case or Unicode form, so neither counts here.
  */
 export function isHiddenFromAgents(path: string): boolean {

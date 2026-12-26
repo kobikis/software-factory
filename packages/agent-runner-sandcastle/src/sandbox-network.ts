@@ -7,16 +7,31 @@ import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, t
 import type { AgentUser } from "./sandbox-hardening.ts";
 import { SandboxGatewayDown, type ClaudeCredential } from "./sandbox.ts";
 
-/** The Docker network every locked sandbox joins: `--internal`, so it has no way out but the relay to the gateway. */
+/** What one factory's sandbox network is made of in Docker. Another factory on the same Docker needs a name of its own, since starting a relay removes the one of its name. */
+export interface SandboxNetworkNames {
+  /** The Docker network every locked sandbox joins: `--internal`, so it has no way out but the relay to the gateway. */
+  readonly network: string;
+  /** The relay's own network, its way to the host: only the relay is on it, so no other container shares its route to the gateway. */
+  readonly egress: string;
+  /** The relay container: on both networks, it passes TCP from sandboxes to the gateway on the host, and holds nothing secret. */
+  readonly relay: string;
+}
+
+/** The names made from a sandbox network's: `<name>`, `<name>-egress` and `<name>-gateway`. Throws for a name Docker couldn't take, or that could be another network's egress or relay. */
+export function sandboxNetworkNames(name: string): SandboxNetworkNames {
+  if (!/^[a-z0-9][a-z0-9-]{0,50}$/.test(name) || /-(egress|gateway)$/.test(name)) {
+    throw new Error(`${JSON.stringify(name)} can't be a sandbox network name: use lower-case letters, digits and dashes, not ending in -egress or -gateway`);
+  }
+  return { network: name, egress: `${name}-egress`, relay: `${name}-gateway` };
+}
+
+/** The live factory's sandbox network, and every factory's that isn't given a name. */
 export const SANDBOX_NETWORK = "sf-sandbox";
 
-/** The relay's own network, its way to the host: only the relay is on it, so no other container shares its route to the gateway. */
-export const GATEWAY_EGRESS_NETWORK = "sf-sandbox-egress";
+/** The live factory's egress network and relay container. */
+export const { egress: GATEWAY_EGRESS_NETWORK, relay: GATEWAY_RELAY } = sandboxNetworkNames(SANDBOX_NETWORK);
 
-/** The relay container: on both networks, it passes TCP from sandboxes to the gateway on the host, and holds nothing secret. */
-export const GATEWAY_RELAY = "sf-sandbox-gateway";
-
-/** The relay's name on the sandbox network. */
+/** The relay's name on its sandbox network, whatever that network is called. */
 export const GATEWAY_HOSTNAME = "sf-gateway";
 
 const RELAY_PORT = 8080;
@@ -49,6 +64,10 @@ export type DockerCli = (args: readonly string[]) => Promise<string>;
 const realDocker: DockerCli = async (args) => (await promisify(execFile)("docker", [...args])).stdout;
 
 export interface LockedSandboxNetworkOptions {
+  /** The name of its Docker network, and of its egress network and relay (`sandboxNetworkNames`). Default: SANDBOX_NETWORK, the live factory's. */
+  readonly name?: string;
+  /** A Benchmark's: its gateway is `sealed` (sandbox-gateway.ts), and its agents aren't offered Claude Code's web tools. */
+  readonly sealed?: boolean;
   /** The egress allowlist (FACTORY_SANDBOX_EGRESS_ALLOW). */
   readonly allow: readonly string[];
   /** The factory's credentials, which only the gateway holds. */
@@ -85,6 +104,8 @@ export interface LockedSandboxNetwork {
   readonly brainMcpUrl: string;
   /** A Run's MCP connection as sandboxes reach it: the gateway's `/mcp/<name>`. */
   mcpUrl(name: string): string;
+  /** Claude Code's tools no agent on this network is offered, for its gateway would refuse them. */
+  readonly deniedTools?: readonly string[];
   /** Names a Run's secrets may not set, since they would undo the routing. */
   readonly reservedNames: ReadonlySet<string>;
   /** Resolves once the gateway listens and the network and relay are there; rejects with `SandboxGatewayDown` otherwise. */
@@ -102,6 +123,16 @@ export interface LockedSandboxNetwork {
   admit(claude: ClaudeCredential, runId?: string): AdmittedTurn;
 }
 
+/** A locked network whose owner can take it down: a command that ends, as a Benchmark does, unlike the live factory. */
+export interface ClosableSandboxNetwork extends LockedSandboxNetwork {
+  /**
+   * Stops the gateway (which otherwise keeps the process alive) and removes
+   * the relay and networks this process started, once no sandbox needs them.
+   * Never rejects: what Docker won't remove, the next `ready` reuses.
+   */
+  close(): Promise<void>;
+}
+
 /** A turn the gateway takes requests from. */
 export interface AdmittedTurn {
   /** Env for the agent's process only (its secrets file): the turn's key as each tool's placeholder credential. */
@@ -109,7 +140,8 @@ export interface AdmittedTurn {
   release(): void;
 }
 
-export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): LockedSandboxNetwork {
+export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): ClosableSandboxNetwork {
+  const names = sandboxNetworkNames(options.name ?? SANDBOX_NETWORK);
   const key = options.key ?? `sf-gateway-${randomBytes(32).toString("hex")}`;
   const docker = options.docker ?? realDocker;
   const startGateway = options.startGateway ?? startSandboxGateway;
@@ -192,14 +224,14 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
   }
 
   async function startRelay(port: number): Promise<void> {
-    await docker(["rm", "-f", GATEWAY_RELAY]).catch(() => "");
+    await docker(["rm", "-f", names.relay]).catch(() => "");
     await docker([
       "run",
       "--detach",
       "--name",
-      GATEWAY_RELAY,
+      names.relay,
       "--network",
-      GATEWAY_EGRESS_NETWORK,
+      names.egress,
       "--add-host",
       "host.docker.internal:host-gateway",
       "--cap-drop",
@@ -225,20 +257,21 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
       RELAY_SCRIPT,
       String(port),
     ]);
-    await docker(["network", "connect", "--alias", GATEWAY_HOSTNAME, SANDBOX_NETWORK, GATEWAY_RELAY]);
+    await docker(["network", "connect", "--alias", GATEWAY_HOSTNAME, names.network, names.relay]);
     relayStarted = true;
   }
 
   async function relayRunning(): Promise<boolean> {
     try {
-      return (await docker(["inspect", "--format", "{{.State.Running}}", GATEWAY_RELAY])).trim() === "true";
+      return (await docker(["inspect", "--format", "{{.State.Running}}", names.relay])).trim() === "true";
     } catch {
       return false;
     }
   }
 
   return {
-    name: SANDBOX_NETWORK,
+    name: names.network,
+    ...(options.sealed === true && { deniedTools: ["WebSearch", "WebFetch"] }),
     env,
     agentEnv,
     brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
@@ -257,7 +290,22 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
       checking = check;
       return check;
     },
+    close() {
+      const closing = checking.catch(() => undefined).then(takeDown);
+      checking = closing;
+      return closing;
+    },
   };
+
+  async function takeDown(): Promise<void> {
+    await gateway?.close().catch(() => undefined);
+    gateway = undefined;
+    if (!networksMade) return;
+    await docker(["rm", "-f", names.relay]).catch(() => "");
+    await docker(["network", "rm", names.network, names.egress]).catch(() => "");
+    relayStarted = false;
+    networksMade = false;
+  }
 
   /** Starts whatever of the gateway, the networks and the relay isn't up; rejects with `SandboxGatewayDown` saying why when it can't. */
   async function makeReady(): Promise<void> {
@@ -266,6 +314,7 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
         gateway = undefined;
         gateway = await startGateway({
           allow: options.allow,
+          ...(options.sealed === true && { sealed: true }),
           credentials: options.credentials,
           key,
           turnKeys,
@@ -275,16 +324,16 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Lock
         relayStarted = false;
       }
       if (!networksMade) {
-        await ensureNetwork(SANDBOX_NETWORK, true);
-        await ensureNetwork(GATEWAY_EGRESS_NETWORK, false);
+        await ensureNetwork(names.network, true);
+        await ensureNetwork(names.egress, false);
         networksMade = true;
       }
       if (!relayStarted || !(await relayRunning())) await startRelay(gateway.port);
     } catch (error) {
       throw new SandboxGatewayDown(
         `The sandbox gateway isn't running, so the Run was not started: ${errorText(error)}. ` +
-          "Sandboxes reach the network only through it (README \"Sandbox network\"). Fix that, then retry; " +
-          "or set FACTORY_SANDBOX_EGRESS=open in the env file to run sandboxes without it, as before.",
+          "Sandboxes reach the network only through it (README \"Sandbox network\"). Fix that, then retry" +
+          (options.sealed === true ? "." : "; or set FACTORY_SANDBOX_EGRESS=open in the env file to run sandboxes without it, as before."),
         { cause: error },
       );
     }

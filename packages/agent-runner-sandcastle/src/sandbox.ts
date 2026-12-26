@@ -108,7 +108,7 @@ export interface SandboxInvocation {
   readonly model: string;
   /** Sent to Claude Code verbatim, so a leading slash command is expanded as a skill. */
   readonly prompt: string;
-  /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. */
+  /** Appended to Claude Code's system prompt: how to ask the owner and how to say it's done. Empty: nothing is. */
   readonly appendSystemPrompt: string;
   /**
    * Environment variables for this one agent process: the Run's secrets.
@@ -176,6 +176,14 @@ export interface SandboxInvocation {
    * `SandboxStartFailed`, before the agent starts.
    */
   readonly readOnlyRepos?: readonly ReadOnlyRepo[];
+  /**
+   * A plain session (`RunRequest.plainSession`): Claude Code starts with the
+   * image's skills plugin off and no MCP server. When its sandbox closes,
+   * however the session ended, `branch` is moved to where the agent left its
+   * worktree, with whatever it left uncommitted committed; if that fails,
+   * the invocation rejects with `WorkNotKept`.
+   */
+  readonly plain?: true;
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
@@ -228,6 +236,14 @@ export class SandboxGatewayDown extends Error {
  */
 export class SandboxStartFailed extends Error {
   override readonly name = "SandboxStartFailed";
+}
+
+/**
+ * What a plain session did couldn't be put on its branch when it ended, so
+ * the branch doesn't show its work. Never the agent's doing.
+ */
+export class WorkNotKept extends Error {
+  override readonly name = "WorkNotKept";
 }
 
 /**
