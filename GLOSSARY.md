@@ -48,6 +48,14 @@ _Avoid_: Test, acceptance test
 All Holdout Scenarios from merged Orders that need a given Target Repo. A scenario needing several repos is kept once and belongs to each of their suites, so a later Order changing any of them re-checks it, with the other repos running from their default branch. It is never stored in a Target Repo.
 _Avoid_: Regression suite, test suite
 
+**Benchmark**:
+The same tasks, each a past change to a Target Repo started from the commit before it, worked by every side (the Baseline, the factory, and the factory without Reviewers) and scored by hidden tests that no side sees. Started only by the Owner. Not a Holdout Suite, which judges an Order's result.
+_Avoid_: Eval, scorer, experiment
+
+**Baseline**:
+The side of a Benchmark that is one plain coding agent session given only the request, with none of the factory's steps or skills.
+_Avoid_: Control, vanilla run
+
 **Target Repo**:
 A codebase an Order changes. An Order has one or more, chosen by the Owner when it is placed; during grilling the PM may propose another, added only if the Owner agrees. Each is either a GitHub repo (`owner/name`), where work arrives as pull requests, or a Local repo, where it arrives as Delivered branches; one Order's Target Repos are all of one kind. Each is onboarded before the Order's grilling starts.
 _Avoid_: Project, workspace
@@ -63,6 +71,10 @@ _Avoid_: Local PR, pushed branch
 **Onboarding**:
 The one-time preparation that makes a repo a Target Repo. It is approved by the human before the repo's first Order.
 _Avoid_: Setup, init, bootstrap
+
+**Readiness check**:
+Proof that a Target Repo still works before an Order builds on it: its Run Recipe is readable, its image is available, its tests pass and its app boots healthy on the default branch. Run by code, with no agent, for every Order; Onboarding prepares a repo once, this shows it is still true.
+_Avoid_: Preflight, audit, health check (the Run Recipe's section)
 
 **Companion repo**:
 A Target Repo whose app another Target Repo's app needs running to be verified, named in that repo's Run Recipe with how to reach it. The Verifier starts it alongside, from the Order's Integration Branch when the Order changes it, otherwise from its default branch.
@@ -145,6 +157,10 @@ _Avoid_: QA agent
 **Lens**:
 A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
 _Avoid_: Specialist reviewer, audit agent
+
+**Second-vendor Reviewer**:
+A Reviewer that runs on a model from a different company than the Implementer's, reading a Ticket's whole change rather than one Role's side of it. Only for Target Repos the Owner has allowed, since it sends their code to that company.
+_Avoid_: Codex Reviewer, external reviewer
 
 **Changelog entry**:
 The one entry an Order adds to a Target Repo's changelog, describing that repo's side of the change, written by a changelog Run on that repo's Integration Branch after its last Ticket lands and before Verifying, when its Run Recipe's Docs section names a changelog. Once per Order and Target Repo, never per Ticket; a failed one leaves the entry missing without holding the Order up.
