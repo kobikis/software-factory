@@ -28,7 +28,7 @@ npm ci                              # install (the repo's .npmrc runs no depende
 npm run allowed-install-scripts     # the install scripts .npmrc allows (none today)
 npm run typecheck                   # tsc in every workspace; there is no separate linter
 npm run test:unit                   # Vitest, about 2-3 minutes
-npm run test:e2e                    # Playwright: builds the UI and runs ~60 specs; slow (CI shards it 4 ways)
+npm run test:e2e                    # Playwright: builds the UI and runs ~220 tests in ~55 spec files; slow (CI shards it 4 ways)
 npm run build --workspace @software-factory/web   # production build of the UI
 npm run dev                         # the UI at http://127.0.0.1:3000 with pretend agents
 ```
