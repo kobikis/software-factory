@@ -5,13 +5,13 @@ import { orderLeash, type OrderLeash } from "./order-leash.ts";
 
 const REQUEST: RunRequest = { role: "backend", prompt: "Work", orderId: "order-1", image: "image" };
 
-function setup() {
+function setup(capUsd = 100) {
   const runner = Object.assign(new ScriptedAgentRunner(), { whenIdle: async () => {} });
   const clock = new FakeClock();
   let changes = 0;
   const spent: number[] = [];
   const supervisor = new ScriptedSupervisor();
-  const leash = orderLeash({ runner, supervisor, clock, runBudgetUsd: 5, spent: (mostUsd) => void spent.push(mostUsd) }, () => void (changes += 1));
+  const leash = orderLeash({ runner, supervisor, clock, runBudgetUsd: 5, capUsd, spent: (mostUsd) => void spent.push(mostUsd) }, () => void (changes += 1));
   const heard: string[] = [];
   const onEvent = async (event: RunEvent) => void heard.push(event.type);
   return { runner, supervisor, clock, leash, heard, onEvent, spent, changes: () => changes };
@@ -159,6 +159,49 @@ describe("what an Order may have cost", () => {
     runner.startRun = () => Promise.reject(new Error("EMFILE"));
     await expect(leash.ports.agentRunner.startRun(REQUEST, onEvent)).rejects.toThrow("EMFILE");
     expect([spent.at(-1), leash.startProblem]).toEqual([11, "EMFILE"]);
+  });
+});
+
+describe("an Order whose cut-short turns reach its cap", () => {
+  it("starts no new turn, though little was reported, and lets those at work finish", async () => {
+    const { runner, leash, onEvent, changes } = setup(15);
+    const { agentRunner } = leash.ports;
+    for (let run = 0; run < 5; run += 1) await agentRunner.startRun(REQUEST, onEvent);
+    await runner.reportCost("run-1", cannedCost(0.1));
+    await runner.ask("run-1", [{ question: "Which?" }]);
+    await runner.finish("run-2", "Done.");
+    for (const cut of ["run-3", "run-4"]) await agentRunner.stopRun(cut);
+    expect(leash.atCap).toBe(false);
+    const before = changes();
+
+    // $0.10 reported, and $15 for three turns that said nothing: the last by a steer, whose new turn would be the first too many.
+    await agentRunner.startRun(REQUEST, onEvent);
+    await agentRunner.steerRun("run-6", "Go on.");
+
+    expect([leash.atCap, leash.unreported]).toEqual([true, 3]);
+    expect([runner.steers, runner.state("run-6")]).toEqual([[], "Stopped"]);
+    // Whoever follows the Order is told, as no event may come any more.
+    expect(changes()).toBeGreaterThan(before);
+    await agentRunner.startRun(REQUEST, onEvent);
+    await agentRunner.resumeRun("run-1", "This one.");
+    await agentRunner.continueRun("run-2", "Go on.");
+    expect([runner.runs.length, runner.replies, runner.continued]).toEqual([6, [], []]);
+    expect(runner.state("run-5")).toBe("Running");
+  });
+
+  it("counts what was reported and what the Supervisor cost with them", async () => {
+    const { runner, supervisor, leash, onEvent } = setup(10);
+    const { agentRunner } = leash.ports;
+    await agentRunner.startRun(REQUEST, onEvent);
+    await runner.failAs("run-1", { reason: "The sandbox died", costUnknown: true });
+    await agentRunner.startRun(REQUEST, onEvent);
+    await runner.reportCost("run-2", cannedCost(4.9));
+    expect(leash.atCap).toBe(false);
+
+    supervisor.script({ scores: {}, cost: cannedCost(0.1) });
+    await leash.ports.supervisor.assess({ runId: "run-1", orderId: "order-1", model: "m", instructions: "", observation: "{}" });
+
+    expect(leash.atCap).toBe(true);
   });
 });
 

@@ -11,6 +11,8 @@ export interface OrderLeashOptions {
   readonly clock: Clock;
   /** What each Run may cost. */
   readonly runBudgetUsd: number;
+  /** What the Order may cost. No turn starts once what counts against it is there. */
+  readonly capUsd: number;
   /** Told the most the Order may have cost so far, before anything starts that raises it (`SideRequest.spent`). */
   readonly spent: (mostUsd: number) => void;
 }
@@ -30,6 +32,12 @@ export interface OrderLeash {
   readonly modelsUsed: ReadonlySet<string>;
   /** How many turns were cut short before Claude Code gave their Cost: each may have spent up to its Run's budget. */
   readonly unreported: number;
+  /**
+   * Whether the Order is at its cap, counting a whole Run budget for each
+   * turn cut short: the Foreman, which only knows reported Cost, would go on.
+   * From then on no turn starts; those at work may finish.
+   */
+  readonly atCap: boolean;
   /** Why the latest Run couldn't even be asked of the runner, if one couldn't. */
   readonly startProblem: string | undefined;
   /** Whether something is still to come without anyone doing anything: a timer (a retry, a backoff) or an assessment. */
@@ -40,8 +48,8 @@ export interface OrderLeash {
   gone(): Promise<void>;
 }
 
-/** `changed` is called whenever a Run reported something, a timer's work was done or an assessment ended. */
-export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: OrderLeashOptions, changed: () => void): OrderLeash {
+/** `changed` is called whenever a Run reported something, a turn was cut short or refused, a timer's work was done or an assessment ended. */
+export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, spent }: OrderLeashOptions, changed: () => void): OrderLeash {
   let over = false;
   const runs = new Set<string>();
   /** Runs whose turn at work hasn't reported its Cost yet. */
@@ -58,10 +66,29 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
   const assessments = new Set<Promise<unknown>>();
   let startProblem: string | undefined;
 
-  /** A Run at work, or one that never said, counts for its whole budget: if this process dies now, no one will know better. */
+  /**
+   * What the turns that are over count for: their reported Cost, and a whole
+   * Run budget for each that was cut short. Claude Code's stream gives no
+   * better bound for those: it has no prices, and the output tokens it shows
+   * before a turn's result are too few.
+   */
+  function counted(): number {
+    return [...costs.values()].reduce((sum, usd) => sum + usd, supervisorUsd) + unreported * runBudgetUsd;
+  }
+
+  /** With a hair of give, for sums such as 0.1 + 0.2. */
+  const reaches = (usd: number) => usd >= capUsd - 1e-9;
+
+  /** A Run at work counts for its whole budget too: if this process dies now, no one will know better. */
   function tellSpent(): void {
-    const reported = [...costs.values()].reduce((sum, usd) => sum + usd, supervisorUsd);
-    spent(reported + (starting + working.size + unreported) * runBudgetUsd);
+    spent(counted() + (starting + working.size) * runBudgetUsd);
+  }
+
+  /** Whether no turn may start. Whoever follows the Order looks again, since the Foreman hears nothing of the turn it asked for. */
+  function refused(): boolean {
+    if (!over && !reaches(counted())) return false;
+    changed();
+    return true;
   }
 
   function heard(event: RunEvent): void {
@@ -83,11 +110,12 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
     if (working.delete(runId)) unreported += 1;
     tellSpent();
     await runner.stopRun(runId);
+    changed();
   }
 
   /** Has the runner start another turn of the Run; one that started while the Order was being let go of is stopped at once. */
   async function turn(runId: string, start: () => Promise<void>): Promise<void> {
-    if (over) return;
+    if (refused()) return;
     working.add(runId);
     tellSpent();
     try {
@@ -103,7 +131,7 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
   const agentRunner: AgentRunner = {
     async startRun(request, onEvent) {
       // A Run no one will hear of again, rather than an error the Foreman would log.
-      if (over) return { runId: randomUUID() };
+      if (refused()) return { runId: randomUUID() };
       let handle;
       let turnOver = false;
       starting += 1;
@@ -135,8 +163,9 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
     stopRun: stop,
     async steerRun(runId, guidance) {
       if (over) return;
+      // It cuts one turn short, which says nothing of its Cost, and starts another: not when the first may have reached the cap.
+      if (working.has(runId) && reaches(counted() + runBudgetUsd)) return stop(runId);
       await runner.steerRun(runId, guidance);
-      // The turn it cut short said nothing of its Cost, and the Run is at work on another.
       if (working.has(runId)) unreported += 1;
       tellSpent();
     },
@@ -145,6 +174,7 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
       await runner.holdRun(runId);
       if (working.delete(runId)) unreported += 1;
       tellSpent();
+      changed();
     },
     workInProgress: async (runId) => (over ? {} : runner.workInProgress(runId)),
     // Its state store starts empty, so no Run is ever handed back to it.
@@ -200,6 +230,9 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
     modelsUsed,
     get unreported() {
       return unreported;
+    },
+    get atCap() {
+      return reaches(counted());
     },
     get startProblem() {
       return startProblem;

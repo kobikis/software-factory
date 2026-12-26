@@ -56,6 +56,13 @@ export interface Side {
   readonly name: SideName;
   /** The models it asks for, by who works on them: known before it starts, for the plan and the report. */
   readonly models: Readonly<Record<string, string>>;
+  /** Its agents, when it has several: those at work as it reaches its cap go on costing, so the plan says by how much it can go over. */
+  readonly agents?: {
+    /** What one Run may cost, whatever the cap. */
+    readonly runBudgetUsd: number;
+    /** The most that work at once. */
+    readonly atOnce: number;
+  };
   /** Works on the task to its end. It takes down all it started before it resolves; scoring comes after. */
   run(request: SideRequest): Promise<SideOutcome>;
 }

@@ -122,6 +122,7 @@ describe.concurrent("what benchmark run asks first", () => {
     expect(plan).toMatch(/Sides: +Baseline, on claude-sonnet-5-5/);
     expect(plan).toMatch(/Claude: +the API key in the env file/);
     expect(plan).toMatch(/up to \$30\.00: \$15\.00 for each run/);
+    expect(plan).not.toContain("An Order");
     expect(said).toEqual(["asked", "allowed", "spending", "spending"]);
     expect(opened).toEqual(["opened", "closed"]);
   });
@@ -295,7 +296,8 @@ describe("the three sides", () => {
     expect(reviews).toEqual({ baseline: 0, factory: expect.any(Number), "factory-without-reviewers": 0 });
     expect(reviews.factory).toBeGreaterThan(0);
 
-    expect(printed).toMatch(/up to \$45\.00: .*An Order is stopped once a Run's Cost takes it there/);
+    expect(printed).toMatch(/up to \$45\.00: \$15\.00 for each run/);
+    expect(printed).toMatch(/An Order starts no turn once its Cost, with \$5\.00 for each turn cut short, reaches the cap\. .* over by up to \$5\.00, or up to \$40\.00 while 8 Reviewers work at once\./);
     expect((await world.rows()).map((row) => [...row.slice(0, 5), ...row.slice(6)])).toEqual([
       ["one", "Baseline", "yes", "no", "$1.25", "", "[diff](01-one-baseline.md)"],
       ["one", "Factory", "yes", "no", "$1.60", "", "[diff](02-one-factory.md)"],

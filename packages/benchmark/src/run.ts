@@ -228,6 +228,15 @@ export async function publishResults(tools: Pick<RunTools, "brain" | "sleep">, f
   return false;
 }
 
+/** How far over its cap an Order can go: by what its agents at work may still cost when it gets there. */
+function overByAnOrder({ sides, capUsd }: BenchmarkPlan): string {
+  const agents = sides.flatMap((side) => side.agents ?? []);
+  if (agents.length === 0) return "";
+  const each = Math.min(capUsd, Math.max(...agents.map((its) => its.runBudgetUsd)));
+  const most = Math.max(...agents.map((its) => its.atOnce));
+  return ` An Order starts no turn once its Cost, with ${usd(each)} for each turn cut short, reaches the cap. An agent at work by then is stopped, but may have cost up to a Run's budget: it can go over by up to ${usd(each)}${most > 1 ? `, or up to ${usd(most * each)} while ${most} Reviewers work at once` : ""}.`;
+}
+
 /** What the owner reads before saying yes. */
 export function planText(plan: BenchmarkPlan, claude: string, pretend: boolean): string {
   const { tasks, sides, stopUsd, capUsd, earlier } = plan;
@@ -236,8 +245,6 @@ export function planText(plan: BenchmarkPlan, claude: string, pretend: boolean):
   const finished = tasks.length * sides.length - toDo.length;
   const runs = earlier?.runs ?? [];
   const left = stopUsd - spentUsd(runs);
-  const atOnce = sides.some((side) => side.models.reviewer !== undefined) ? ", or more when several Reviewers work at once" : "";
-  const overByAnOrder = sides.some((side) => side.name !== "baseline") ? ` An Order is stopped once a Run's Cost takes it there, so it can go over by about what one Run may cost${atOnce}.` : "";
   return [
     ...(pretend ? ["Pretend agents on made-up tasks: whatever it says below, nothing is spent.", ""] : []),
     `Benchmark: ${earlier === undefined ? "a new one" : `${earlier.benchmark.id}, carried on. For a new one, use --new`}`,
@@ -248,7 +255,7 @@ export function planText(plan: BenchmarkPlan, claude: string, pretend: boolean):
     ...toDo.map(({ task, side, before }) => `             ${task.id}, ${SIDE_TITLES[side.name]}${before === undefined ? "" : `, again: ${noScoreText(before)}`}`),
     ...(finished === 0 ? [] : [`             ${finished} ${finished === 1 ? "has its score and" : "have their scores and"} won't run again`]),
     `Spending:  ${spentUsd(runs) === 0 ? `${usd(stopUsd)} is the stop for the whole Benchmark, nothing spent yet` : `${spentText(runs)} spent already, ${usd(left)} left of its ${usd(stopUsd)} stop`}`,
-    `It can spend up to ${usd(Math.min(left, toDo.length * capUsd))}: ${usd(capUsd)} for each run, which starts only if all of that is left under the stop. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.${overByAnOrder}`,
+    `It can spend up to ${usd(Math.min(left, toDo.length * capUsd))}: ${usd(capUsd)} for each run, which starts only if all of that is left under the stop. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.${overByAnOrder(plan)}`,
     ...(toDo.length * capUsd > left ? [`If each took its whole cap, there would be room for ${plural(Math.floor((left + 1e-9) / capUsd), "run")}.`] : []),
   ].join("\n");
 }
