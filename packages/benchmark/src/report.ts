@@ -19,6 +19,7 @@ export function reportText(benchmark: BenchmarkRecord, runs: readonly RunRecord[
     ...(benchmark.stopped !== undefined ? [`**Stopped early:** ${oneLine(benchmark.stopped)}`] : []),
     ...changed(runs),
     resultRows(standing(runs)),
+    ...sideTotals(runs),
     spent(benchmark, runs),
     ...happened(runs),
     ...notStarted(benchmark, runs),
@@ -47,6 +48,30 @@ function resultRows(runs: readonly RunRecord[]): string {
       ];
     }),
   );
+}
+
+/** What the Benchmark decides by: tasks solved, then Cost, then time. The Cost is of every start; the rest is of each run's latest. */
+function sideTotals(runs: readonly RunRecord[]): string[] {
+  const latest = standing(runs);
+  const sides = [...new Set(runs.map((run) => run.side))];
+  const rows = sides.map((side) => {
+    const its = latest.filter((run) => run.side === side);
+    const verdicts = its.map(verdictOf);
+    return [
+      SIDE_TITLES[side],
+      `${verdicts.filter((verdict) => verdict.solved === true).length} of ${verdicts.filter((verdict) => verdict.solved !== undefined).length}`,
+      String(verdicts.filter((verdict) => verdict.brokeTests === true).length),
+      spentText(runs.filter((run) => run.side === side)),
+      durationText(its.reduce((sum, run) => sum + (run.ended?.ms ?? 0), 0)),
+    ];
+  });
+  const scored = new Set(latest.filter((run) => verdictOf(run).solved !== undefined).map(runKey));
+  const uneven = [...new Set(runs.map((run) => run.task))].filter((task) => !sides.every((side) => scored.has(runKey({ task, side }))));
+  return [
+    "## Totals for each side",
+    table(["Side", "Solved", "Existing tests broken", "Cost", "Time"], rows),
+    ...(uneven.length === 0 || sides.length < 2 ? [] : [`**These don't compare as they are:** not every side has a score on ${listed(uneven)}.`]),
+  ];
 }
 
 /** A run's Cost, saying so when some of it is unknown. */
@@ -123,11 +148,11 @@ export function whyText(run: RunRecord): readonly string[] {
   return [...endText(run), ...(over > 0.005 ? [`It went ${run.ended?.costKnown === true ? "" : "up to "}${usd(over)} over its ${usd(run.capUsd)} cap.`] : [])];
 }
 
-function endText({ ended }: RunRecord): readonly string[] {
+function endText({ side, ended }: RunRecord): readonly string[] {
   if (ended === undefined) return ["The command was cut off while it was at work."];
   const { ending, score, scoreProblem } = ended;
   const why: string[] = [];
-  if (ending.kind === "ended early") why.push(`The session ended early: ${ending.reason}`);
+  if (ending.kind === "ended early") why.push(`The ${side === "baseline" ? "session" : "Order"} ended early: ${ending.reason}`);
   if (ending.kind === "not run") why.push(`It couldn't run, which isn't the side's doing: ${ending.reason}`);
   if (ending.kind === "refused by Claude") why.push(`Claude refused the work: ${ending.reason}`);
   if (scoreProblem !== undefined) why.push(`Its work couldn't be scored: ${scoreProblem}`);
@@ -170,6 +195,7 @@ const READING_IT = [
     "- **One run per task and side shows only big differences.** The same agent on the same task can end differently the next time, so don't read a small gap as a result.",
     "- Solved: every hidden test passes, the repo's own Test command still passes, and the side finished under its cap.",
     "- The score can't see a side that weakened an existing test, or changed what the Test command calls. Each task's page has the final diff, which never changes the score.",
+    "- The factory's Order gets no human help: it starts with an empty Brain, and a script accepts each answer its agents recommend. It works on one Ticket at a time, but the Reviewers of one round work together, as they always do.",
     "- Time is how long the side worked, without making the copy, building the image or running the tests.",
   ].join("\n"),
 ].join("\n\n");

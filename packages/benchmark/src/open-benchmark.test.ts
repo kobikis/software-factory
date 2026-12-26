@@ -2,12 +2,14 @@ import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NO_CLAUDE_CREDENTIAL, type SandboxGatewayOptions } from "@software-factory/agent-runner-sandcastle";
 import { GitBrainStore } from "@software-factory/brain-git";
+import { PASS_VERDICT } from "@software-factory/foreman";
+import { CANNED_GRILLING_END, CANNED_SPEC, cannedVerdict } from "@software-factory/foreman/fakes";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { envWithFile } from "@software-factory/service/env-file";
-import { benchmarkCommand, checkedTasks, CLAUDE_CREDENTIALS, factoryModels, openBenchmark, openRunnableBenchmark, scoreBranch, type Benchmark, type OpenBenchmarkOptions, type OpenRunnableBenchmarkOptions, type SideOutcome } from "./index.ts";
-import { exampleRepo, fakeGitHub, git, HIDDEN_TEST, removeTempFolders, taskPage, tempFolder } from "./testing.ts";
+import { benchmarkCommand, checkedTasks, CLAUDE_CREDENTIALS, factorySettings, openBenchmark, openRunnableBenchmark, scoreBranch, type Benchmark, type OpenBenchmarkOptions, type OpenRunnableBenchmarkOptions, type RunnableBenchmark, type SideOutcome } from "./index.ts";
+import { commit, exampleRepo, fakeGitHub, git, HIDDEN_TEST, removeTempFolders, taskPage, tempFolder } from "./testing.ts";
 
-vi.setConfig({ testTimeout: 60_000 });
+vi.setConfig({ testTimeout: 120_000 });
 const open: Benchmark[] = [];
 afterEach(async () => {
   for (const benchmark of open.splice(0)) await benchmark.close();
@@ -112,7 +114,7 @@ describe("opening the real Benchmark for a run", () => {
    * agent leaves `greet.sh` changed and uncommitted in a real worktree, and
    * says what it says as Claude Code's own lines.
    */
-  async function runnable(changes: { env?: Record<string, string | undefined>; card?: () => Promise<string | undefined> } = {}) {
+  async function runnable(changes: { env?: Record<string, string | undefined>; card?: () => Promise<string | undefined>; says?: (prompt: string, worktree: string, command: string) => Promise<string> } = {}) {
     const world = await setup();
     const { root, repo } = world;
     const live = join(root, "live", "state");
@@ -133,6 +135,9 @@ describe("opening the real Benchmark for a run", () => {
           ...world.options,
           home: root,
           env,
+          query: () => {
+            throw new Error("No test asks the Supervisor's model");
+          },
           connectionSecrets: {
             read: async (name: string) => {
               cardReads.push(name);
@@ -153,17 +158,26 @@ describe("opening the real Benchmark for a run", () => {
                 return { worktreePath: "/w", close: async () => {} };
               },
             }),
-            run: async (options: { cwd: string; prompt: string; branchStrategy: { branch: string; baseBranch: string }; sandbox: { create(o: object): Promise<{ close(): Promise<void> }> }; agent: { buildPrintCommand(o: object): { command: string } }; logging: { onAgentStreamEvent(e: object): void } }) => {
+            run: async (options: { cwd: string; prompt: string; branchStrategy: { branch: string; baseBranch?: string }; sandbox: { create(o: object): Promise<{ close(): Promise<void> }> }; agent: { buildPrintCommand(o: object): { command: string } }; logging: { onAgentStreamEvent(e: object): void } }) => {
               const worktree = join(options.cwd, ".sandcastle", "worktrees", "agent");
-              await git(options.cwd, "worktree", "add", "--quiet", "-b", options.branchStrategy.branch, worktree, options.branchStrategy.baseBranch);
+              const { branch, baseBranch = "main" } = options.branchStrategy;
+              const there = await git(options.cwd, "branch", "--list", branch);
+              await git(options.cwd, "worktree", "add", "--quiet", ...(there === "" ? ["-b", branch, worktree, baseBranch] : [worktree, branch]));
+              const before = await git(worktree, "rev-parse", "HEAD");
               const handle = await options.sandbox.create({ worktreePath: worktree, mounts: [] });
-              Object.assign(agents.at(-1)!, { command: options.agent.buildPrintCommand({ prompt: options.prompt, dangerouslySkipPermissions: true }).command, prompt: options.prompt });
+              const { command } = options.agent.buildPrintCommand({ prompt: options.prompt, dangerouslySkipPermissions: true });
+              Object.assign(agents.at(-1)!, { command, prompt: options.prompt });
               const say = (line: object) => options.logging.onAgentStreamEvent({ type: "raw", line: JSON.stringify(line) });
-              say({ type: "system", subtype: "init", session_id: "s", plugins: [], mcp_servers: [] });
-              await writeFile(join(worktree, "greet.sh"), "echo Hello $1\n");
-              say({ type: "result", subtype: "success", is_error: false, session_id: "s", result: "Shall I commit it?", total_cost_usd: 1.5, modelUsage: { "claude-opus-5-5": { inputTokens: 1, outputTokens: 1 } } });
+              const session_id = `s${agents.length}`;
+              say({ type: "system", subtype: "init", session_id, plugins: command.includes("enabledPlugins") ? [] : [{ name: "mattpocock-skills" }], mcp_servers: [] });
+              let result = "Shall I commit it?";
+              if (changes.says === undefined) await writeFile(join(worktree, "greet.sh"), "echo Hello $1\n");
+              else result = await changes.says(options.prompt, worktree, command);
+              say({ type: "result", subtype: "success", is_error: false, session_id, result, total_cost_usd: 1.5, modelUsage: { "claude-opus-5-5": { inputTokens: 1, outputTokens: 1 } } });
+              const commits = (await git(worktree, "rev-list", "--reverse", `${before}..HEAD`)).split("\n").filter((sha) => sha !== "");
               await handle.close();
-              return { iterations: [], stdout: "", commits: [], branch: options.branchStrategy.branch };
+              await git(options.cwd, "worktree", "remove", "--force", worktree);
+              return { iterations: [], stdout: "", commits: commits.map((sha) => ({ sha })), branch };
             },
           },
         } as unknown as OpenRunnableBenchmarkOptions),
@@ -176,13 +190,7 @@ describe("opening the real Benchmark for a run", () => {
     const before = await readFile(join(live, "foreman.json"), "utf8");
     const lines: string[] = [];
 
-    // The Docker stand-in has no image to build with, so the image is named here.
-    const code = await benchmarkCommand(["run"], {
-      print: (text) => void lines.push(text),
-      terminal: { isTTY: true, ask: async () => "yes" },
-      open: () => Promise.reject(new Error("no")),
-      openToRun: async () => ({ ...(await openRunnable()), images: { ensureBase: async () => ({ ok: true, image: "software-factory-benchmark:0123456789ab" }) as never, ensureRepo: () => Promise.reject(new Error("no")) } }),
-    });
+    const code = await runOnce(openRunnable, "baseline", lines);
     const printed = lines.join("\n");
 
     expect(printed).toMatch(/Baseline, on claude-opus-5-5 \(session\)/);
@@ -210,16 +218,91 @@ describe("opening the real Benchmark for a run", () => {
     expect((await readdir(root)).sort()).toEqual(["benchmark", "brain", "live", "origin"]);
   });
 
+  /** `benchmark run` on one side. The Docker stand-in has no image to build with, so the image is named here. */
+  const runOnce = (openRunnable: () => Promise<RunnableBenchmark>, side: string, lines: string[]) =>
+    benchmarkCommand(["run", "--side", side], {
+      print: (text) => void lines.push(text),
+      terminal: { isTTY: true, ask: async () => "yes" },
+      open: () => Promise.reject(new Error("no")),
+      openToRun: async () => ({ ...(await openRunnable()), images: { ensureBase: async () => ({ ok: true, image: "software-factory-benchmark:0123456789ab" }) as never, ensureRepo: () => Promise.reject(new Error("no")) } }),
+    });
+
+  it("runs a whole Order on the owner's Settings, whose agents reach its own Brain alone, and leaves the live factory, GitHub and the owner's Brain be", async () => {
+    const TICKET = [{ key: "T1", title: "Greet by name", body: "Greet.\n\n## Acceptance criteria\n\n- [ ] It greets by name", roles: ["backend"], risk: "low", areas: ["api"], blockedBy: [] }];
+    const looked: string[] = [];
+    let brainMcpUrl = "";
+    const says = async (prompt: string, worktree: string, command: string) => {
+      brainMcpUrl = world.gateways[0]!.brainMcpUrl!;
+      const done = (text: string) => `${text}\n<promise>COMPLETE</promise>`;
+      if (prompt.startsWith("/mattpocock-skills:to-spec")) return done(CANNED_SPEC);
+      if (prompt.startsWith("/mattpocock-skills:to-tickets")) return done(`\`\`\`json\n${JSON.stringify(TICKET)}\n\`\`\``);
+      if (prompt.startsWith("/mattpocock-skills:tdd")) {
+        const token = /Bearer ([0-9a-f]{64})/.exec(command)![1]!;
+        for (const path of ["decisions/0001-owners.md", "index.md"]) {
+          const response = await fetch(brainMcpUrl, {
+            method: "POST",
+            headers: { authorization: `Bearer ${token}` },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_brain_page", arguments: { path } } }),
+          });
+          looked.push(await response.text());
+        }
+        const sha = await commit(worktree, "Greet by name", { "greet.sh": "echo Hello $1\n" });
+        return done(`Done.\n\n\`\`\`evidence-map\n1. greet.sh @ ${sha} — it greets\n\`\`\``);
+      }
+      if (prompt.includes("H1: ")) return done(cannedVerdict(prompt));
+      if (prompt.startsWith("/mattpocock-skills:grill")) return done(CANNED_GRILLING_END);
+      return done(`No findings.\n\n${PASS_VERDICT}`);
+    };
+    const world = await runnable({ says });
+    const { root, brain, agents, gateways, live, env, networks, openRunnable } = world;
+    await writeFile(join(live, "foreman.json"), JSON.stringify({ budget: { ownerSettings: { runBudgetUsd: 4, models: { pm: "claude-opus-5-5", implementer: "claude-sonnet-5-5" } }, spend: [{ month: "2026-01", usd: 12 }] } }));
+    await brain.commit({ message: "The owner's", pages: [{ path: "decisions/0001-owners.md", content: "# The owner's own decision\n" }] });
+    const before = [await readFile(join(live, "foreman.json"), "utf8"), await git(env.FACTORY_BRAIN_PATH!, "log", "--format=%s")];
+    const origin = await git(join(root, "origin", "example-app"), "for-each-ref");
+    const lines: string[] = [];
+
+    const code = await runOnce(openRunnable, "factory", lines);
+    const printed = lines.join("\n");
+
+    expect(code, printed).toBe(0);
+    expect(printed).toMatch(/\| greet \| Factory \| yes /);
+    expect(printed).toMatch(/Factory, on claude-opus-5-5 \(pm\), claude-sonnet-5-5 \(implementer\)/);
+    const commandOf = (skill: string) => agents.find(({ prompt }) => prompt.startsWith(`/mattpocock-skills:${skill}`))!.command;
+    for (const skill of ["grill", "to-spec", "to-tickets"]) expect(commandOf(skill)).toContain("--model 'claude-opus-5-5'");
+    expect(commandOf("tdd")).toContain("--model 'claude-sonnet-5-5'");
+    for (const { command } of agents) expect(command).toContain("--max-budget-usd 4");
+    expect(new Set(networks())).toEqual(new Set(["sf-benchmark"]));
+
+    // The Order's own Brain answered, through the Benchmark's gateway, and knows nothing of the owner's.
+    expect(looked[0]).toMatch(/There is no Brain page/);
+    expect(looked[1]).toMatch(/What the factory knows across Orders/);
+    await expect(fetch(brainMcpUrl)).rejects.toThrow();
+
+    // Nothing of it reached the live factory's state, the owner's Brain but for the results, or the Target Repo.
+    expect(await readFile(join(live, "foreman.json"), "utf8")).toBe(before[0]);
+    expect(await readdir(live)).toEqual(["foreman.json"]);
+    expect(await readdir(join(root, "live"))).toEqual(["state"]);
+    expect((await git(env.FACTORY_BRAIN_PATH!, "log", "--format=%s")).split("\n")).toEqual([expect.stringMatching(/^Benchmark .*: 1 of 1 runs$/), ...before[1]!.split("\n")]);
+    expect(await git(join(root, "origin", "example-app"), "for-each-ref")).toBe(origin);
+    expect((await readdir(root)).sort()).toEqual(["benchmark", "brain", "live", "origin"]);
+    expect(JSON.stringify([agents, printed, gateways[0]!.credentials])).not.toMatch(/PLANTED/);
+    for (const path of await readdir(join(root, "benchmark", "orders"), { recursive: true, withFileTypes: true })) {
+      if (path.isFile()) expect(await readFile(join(path.parentPath, path.name), "utf8")).not.toMatch(/PLANTED/);
+    }
+  });
+
   it("can start no agent until spending is allowed", async () => {
     const { env, agents, page, openRunnable } = await runnable();
     const benchmark = await openRunnable();
     const { copies, sides, allowSpending } = benchmark;
+    const [plain, inAnOrder] = sides;
     const commits = { startingCommit: /Starting commit: (\w+)/.exec(page)![1]!, realChange: /Real change: (\w+)/.exec(page)![1]! };
     const task = { id: "greet", targetRepo: "acme/example-app", ...commits, request: "Greet.", hiddenTests: { command: { command: "true", timeoutSeconds: 1 }, files: {} }, addedFiles: {} };
-    const run = async (): Promise<SideOutcome> => sides[0]!.run({ task, copy: await copies.make(task, "starting commit"), image: "software-factory-benchmark:0123456789ab", capUsd: 15, spent: () => {} });
+    const run = async (side = plain!): Promise<SideOutcome> => side.run({ task, copy: await copies.make(task, "starting commit"), image: "software-factory-benchmark:0123456789ab", capUsd: 15, spent: () => {} });
 
     expect(env.ANTHROPIC_API_KEY).toBeDefined();
     expect(await run()).toEqual({ ending: { kind: "refused by Claude", reason: NO_CLAUDE_CREDENTIAL }, costUsd: 0, costKnown: true, modelsUsed: [] });
+    expect(await run(inAnOrder)).toMatchObject({ ending: { kind: "refused by Claude", reason: NO_CLAUDE_CREDENTIAL }, costUsd: 0, costKnown: true, modelsUsed: [] });
     expect(agents).toEqual([]);
 
     allowSpending();
@@ -266,21 +349,35 @@ describe("opening the real Benchmark for a run", () => {
   });
 });
 
-describe("the factory's models", () => {
-  it("are the owner's from Settings, else the env file's, else the defaults, and are only read", async () => {
+describe("the factory's Settings", () => {
+  it("give the owner's models from Settings, else the env file's, else the defaults, and are only read", async () => {
     const home = await tempFolder();
     const state = join(home, ".local", "share", "software-factory", "state");
     const env = { FACTORY_MODEL_IMPLEMENTER: " claude-haiku-5-5 ", FACTORY_MODEL_PM: "claude-haiku-5-5" };
 
-    expect((await factoryModels({}, home)).from.implementer).toBe("the default");
-    expect(await factoryModels(env, home)).toMatchObject({ models: { implementer: "claude-haiku-5-5" }, from: { implementer: "the env file" } });
+    expect((await factorySettings({}, home)).from.implementer).toBe("the default");
+    expect(await factorySettings(env, home)).toMatchObject({ models: { implementer: "claude-haiku-5-5" }, from: { implementer: "the env file" } });
     await expect(access(state)).rejects.toThrow();
 
     await mkdir(state, { recursive: true });
     // As it is saved with a fake in the live factory's world.
     await writeFile(join(state, "foreman.json"), JSON.stringify({ checkpoint: { budget: { ownerSettings: { models: { implementer: "claude-opus-5-5" } } } }, fakeWorld: {} }));
-    expect(await factoryModels(env, home)).toMatchObject({ models: { implementer: "claude-opus-5-5", pm: "claude-haiku-5-5" }, from: { implementer: "Settings", pm: "the env file" } });
+    expect(await factorySettings(env, home)).toMatchObject({ models: { implementer: "claude-opus-5-5", pm: "claude-haiku-5-5" }, from: { implementer: "Settings", pm: "the env file" } });
     expect(await readdir(state)).toEqual(["foreman.json"]);
+  });
+
+  it("come with what else decides how an Order works: the budget of a Run and the Supervisor", async () => {
+    const home = await tempFolder();
+    const live = join(home, "live");
+    const env = { FACTORY_DATA_DIR: live, FACTORY_RUN_BUDGET_USD: "7", FACTORY_SUPERVISOR: "off", FACTORY_SUPERVISOR_EVERY_SECONDS: "60" };
+
+    expect(await factorySettings({ FACTORY_RUN_BUDGET_USD: "lots" }, home)).toMatchObject({ runBudgetUsd: 5, assessEveryMs: 180_000 });
+    expect(await factorySettings({}, home)).not.toHaveProperty("supervisor");
+    expect(await factorySettings(env, home)).toMatchObject({ runBudgetUsd: 7, supervisor: { enabled: false }, assessEveryMs: 60_000 });
+
+    await mkdir(live);
+    await writeFile(join(live, "foreman.json"), JSON.stringify({ budget: { ownerSettings: { runBudgetUsd: 9, supervisor: { enabled: true, graceMinutes: 4 } } } }));
+    expect(await factorySettings(env, home)).toMatchObject({ runBudgetUsd: 9, supervisor: { enabled: true, graceMinutes: 4 } });
   });
 });
 

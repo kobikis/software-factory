@@ -520,7 +520,7 @@ export type RunEvent =
       readonly retry?: false;
       /** Set when Claude Code stopped the Run at its budget (`RunRequest.budgetUsd`). */
       readonly budgetReached?: true;
-      /** Set on a plain session that was cut off before Claude Code gave its Cost: what it spent is unknown, up to its budget. */
+      /** Set when the turn was cut off before Claude Code gave its Cost: what it spent is unknown, up to the Run's budget. */
       readonly costUnknown?: true;
       /**
        * Set when the Run failed before its agent started, while its worktree

@@ -4,12 +4,15 @@ import { join, resolve } from "node:path";
 import { benchmarkSandboxes, claudeCredentialFromEnv, type BenchmarkSandboxes, type BenchmarkSandboxesOptions, type ClaudeCredential, type CloneHost } from "@software-factory/agent-runner-sandcastle";
 import { GitBrainStore } from "@software-factory/brain-git";
 import { errorText, type ConnectionSecrets } from "@software-factory/foreman";
+import { agentSdkSupervisorFromEnv, type QueryFn } from "@software-factory/supervisor-agent-sdk";
+import { startBrainServer, type BrainServer } from "./brain-server.ts";
 import { checkedTasks } from "./checked-tasks.ts";
 import type { Benchmark, RunnableBenchmark } from "./command.ts";
-import { factoryModels } from "./factory-models.ts";
+import { factorySettings } from "./factory-settings.ts";
 import { tryGit } from "./git.ts";
 import { lockBenchmark } from "./lock.ts";
 import { baseline } from "./sides/baseline.ts";
+import { factory } from "./sides/factory.ts";
 import { taskCopies } from "./task-copy.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -26,6 +29,8 @@ export interface OpenBenchmarkOptions extends Pick<BenchmarkSandboxesOptions, "d
 export interface OpenRunnableBenchmarkOptions extends OpenBenchmarkOptions {
   /** Where the Claude for the factory card's key is kept, read when the env has no credential. No default: a test must never read the real one. */
   readonly connectionSecrets: Pick<ConnectionSecrets, "read">;
+  /** The Agent SDK's `query`, for the Supervisor; tests stand in one that spends nothing. */
+  readonly query?: QueryFn;
 }
 
 /** The env's names for a Claude credential: they are taken out, so nothing started from the env could spend tokens. */
@@ -55,19 +60,41 @@ export async function openBenchmark(options: OpenBenchmarkOptions): Promise<Benc
 export async function openRunnableBenchmark(options: OpenRunnableBenchmarkOptions): Promise<RunnableBenchmark> {
   const { env, home = homedir() } = options;
   let allowed: ClaudeCredential | undefined;
-  const { brain, copies, sandboxes, checked, dataDir, close } = await openTools(options, () => allowed);
+  const brainServer = await startBrainServer();
+  let tools;
+  try {
+    tools = await openTools(options, () => allowed, brainServer);
+  } catch (error) {
+    await brainServer.close();
+    throw error;
+  }
+  const { brain, copies, sandboxes, checked, dataDir, close } = tools;
   try {
     const claude = await claudeCredential(env, options.connectionSecrets);
-    const { models, from } = await factoryModels(env, home);
+    const settings = await factorySettings(env, home);
+    const { runner } = sandboxes;
+    // Works on this machine, not in a sandbox, so it is asked for its credential here too: none until spending is allowed.
+    const supervisor = agentSdkSupervisorFromEnv(
+      { PATH: env.PATH },
+      dataDir,
+      (runId) => {
+        const credential = runner.claudeCredentialOf(runId) ?? allowed;
+        return credential && { kind: credential.name === "ANTHROPIC_API_KEY" ? "api-key" : "oauth-token", value: credential.value };
+      },
+      options.query,
+    );
     return {
       brain,
       copies,
       checked,
       dataDir,
-      runner: sandboxes.runner,
+      runner,
       images: sandboxes.images,
-      sides: [baseline({ runner: sandboxes.runner, model: models.implementer })],
-      claude: claude.ok ? { ok: true, what: `${claude.what}. The Implementer's model is from ${from.implementer}.` } : claude,
+      sides: [
+        baseline({ runner, model: settings.models.implementer }),
+        factory({ runner, supervisor, copies, evidence: sandboxes.evidence, brain: brainServer, settings, dataDir }),
+      ],
+      claude: claude.ok ? { ok: true, what: `${claude.what}. The Implementer's model is from ${settings.from.implementer}.` } : claude,
       allowSpending: () => void (claude.ok && (allowed = claude.credential)),
       factoryCommit: await factoryCommit(),
       now: () => new Date(),
@@ -80,8 +107,8 @@ export async function openRunnableBenchmark(options: OpenRunnableBenchmarkOption
   }
 }
 
-/** What both commands stand on. `credential` is asked each time an agent starts. */
-async function openTools(options: OpenBenchmarkOptions, credential: () => ClaudeCredential | undefined) {
+/** What both commands stand on. `credential` is asked each time an agent starts; `brainServer` is closed with the rest. */
+async function openTools(options: OpenBenchmarkOptions, credential: () => ClaudeCredential | undefined, brainServer?: BrainServer) {
   const { host, docker, startGateway, sandcastle, home = homedir() } = options;
   const env = Object.fromEntries(Object.entries(options.env).filter(([name]) => !CLAUDE_CREDENTIALS.includes(name)));
   const brain = await ownersBrain(env, home);
@@ -94,11 +121,12 @@ async function openTools(options: OpenBenchmarkOptions, credential: () => Claude
       dataDir,
       localRepoClones: (targetRepo) => copies.localRepos.clone(targetRepo),
       claudeCredential: credential,
+      ...(brainServer !== undefined && { brain: { mcpUrl: brainServer.mcpUrl, token: brainServer.token } }),
       ...(docker !== undefined && { docker }),
       ...(startGateway !== undefined && { startGateway }),
       ...(sandcastle !== undefined && { sandcastle }),
     });
-    return { brain, copies, sandboxes, dataDir, checked: checkedTasks(dataDir), close: () => sandboxes.close().finally(release) };
+    return { brain, copies, sandboxes, dataDir, checked: checkedTasks(dataDir), close: () => sandboxes.close().finally(() => brainServer?.close()).finally(release) };
   } catch (error) {
     release();
     throw error;

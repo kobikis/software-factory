@@ -992,14 +992,14 @@ SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox:<ha
 
 ### Benchmark
 
-A Benchmark gives the same tasks to the factory and to one plain coding agent, and scores both with hidden tests (see `GLOSSARY.md`). So far its one side is the Baseline, the plain agent. `check` is free, `run` spends money, and `run --pretend` shows how it all works for free:
+A Benchmark gives the same tasks to the factory and to one plain coding agent, and scores both with hidden tests (see `GLOSSARY.md`). Its sides so far are the Baseline, the plain agent, and the factory. `check` is free, `run` spends money, and `run --pretend` shows how it all works for free:
 
 ```sh
 npm run benchmark -- check                 # every task in the Brain
 npm run benchmark -- check greet-by-name   # only the ones named
 npm run benchmark -- run --pretend         # made-up tasks and pretend agents: free
 npm run benchmark -- run                   # every task on every side: shows what it can spend, then asks
-npm run benchmark -- run greet-by-name --side baseline
+npm run benchmark -- run greet-by-name --side baseline   # or --side factory
 npm run benchmark -- run --stop 120 --cap 10   # other limits, in dollars
 npm run benchmark -- run --new             # leaves the latest Benchmark as it is, and starts another
 ```
@@ -1026,11 +1026,27 @@ It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_
 - **Before it starts** it prints the tasks, the sides with their models, the Claude credential it would use (never its value), the runs still to do, what the Benchmark spent already and has left, and the most it can spend now, then asks. Only `yes` starts it. Without someone at a terminal it refuses: nothing else starts a Benchmark, no schedule, page, Surface or agent. It also refuses, before asking, an unknown task or side, a task that `check` hasn't found ready since its page last changed, and a factory with no Claude credential.
 - **One stop for the whole Benchmark.** `run` adds to the latest Benchmark unless you say `--new`, so a pilot of two tasks and a later command for the rest share one stop: $100, or `--stop`. A run (one task on one side) has a cap of $15, or `--cap`, and starts only if its whole cap still fits under what is left. Otherwise the Benchmark ends there, and the report lists the runs it didn't start. A stop or cap you give stays the Benchmark's until you give another.
 - **What counts as spent.** Every start of every run, at its reported Cost. When some of that is unknown, because the command or an agent was cut off, it counts for its whole cap, or for more when more was already reported: a turn that is cut off reports nothing. So where it isn't known, the total is too high rather than too low. When an earlier record can't be read, `run` refuses, unless you say `--new`.
-- **What it can go over.** Claude Code stops a session when its own estimate reaches the cap, so a run can go over by its last reply, and the last run can take the Benchmark over its stop by that much. The report says so for both. The credential is the one the live factory uses: the env file's, else the key on the Claude for the factory card. One set only in your shell is ignored. None of it counts toward the factory's monthly total: the factory's state is only read, for the Implementer's model.
+- **What it can go over.** Claude Code stops a session when its own estimate reaches the cap, so a run can go over by its last reply, and the last run can take the Benchmark over its stop by that much. An Order is stopped as soon as a Run's Cost takes it to the cap, so it can go over by about what one Run may cost, or more when several Reviewers work at once. The report says so for both. The credential is the one the live factory uses: the env file's, else the key on the Claude for the factory card. One set only in your shell is ignored. None of it counts toward the factory's monthly total: the factory's state is only read, for its models, the budget of a Run and the Supervisor's Settings.
 - **Carrying on.** Ctrl-C, a crash, a refusal by Claude or the stop loses nothing that was finished. Give the same command again, without `--new`: it skips each run that has a score, solved or not, and starts the others from a fresh copy, after stopping the sandboxes the last one left behind. A run cut off while it was being scored works again too, and both starts count. A task you change after its run keeps its result; for a fair one, start a new Benchmark. When nothing is left to do it asks nothing, and writes the report again.
 - **When something won't start.** A run whose sandbox, image or copy failed before it cost anything is tried 3 times, 10 seconds and then a minute apart. After that it is `not run`, never not solved, and the next run starts. One that cost something isn't tried again until you give the command again. Tests that can't run are tried 3 times too, without the side working again.
 - **One run at a time.** Each starts from a fresh copy (see below), in the task's image and on the Benchmark's own sandbox network. Once the side is done, code runs the hidden tests and the Test command on its branch. Nothing is made on GitHub.
 - **The Baseline** is one Claude Code session on the Implementer's model (your Settings, else `FACTORY_MODEL_IMPLEMENTER`, else the default). Its prompt is the task's request, word for word, and its system prompt is Claude Code's own. It gets no factory skills (the image's plugin is switched off), Skill Library, Brain, MCP server, finish check or Diff check; if Claude Code loads a plugin or an MCP server all the same, the session is stopped at once and gets no score. `git push` and the web tools are denied, as for every side. It never asks: when the session ends, it is finished. Everything it leaves then goes on its branch, committed or not, even if it worked on a branch of its own.
+- **The factory** is a normal Order, on a Foreman of the Benchmark's own: grilling, spec, Tickets, Reviewers, Lenses and Verifier, with your models, budget of a Run and Supervisor. It ends at the merge Gate, where its Integration Branch is scored. Nothing is merged, and no Retro runs. It works on one Ticket at a time, outside any Coding Hours, but the Reviewers of one round work together, as always. The Cost of every Run and of the Supervisor counts toward its cap, and the report gives it by step. It never pauses at a monthly ceiling. An Order still at work after 8 hours is ended.
+- **No help reaches the factory.** Each Order starts with an empty Brain: your decisions, lessons and added Skills aren't there, and its agents reach no other Brain. It has no secrets, MCP connections or GitHub. A script plays its owner (`scriptedOwner` in `packages/benchmark/src/sides/scripted-owner.ts`):
+
+  | What waits on the owner | What the script does |
+  | --- | --- |
+  | A grilling round, a Question, a seam check | Gives each recommended answer; where there is none, "No preference: use your own judgement and carry on." After 20 answers to one Run, the run ends as not solved, with the question. |
+  | A repo a grilling round proposes adding | Declines it |
+  | The spec Gate | Approves, with the run's cap as the Order's |
+  | A request for real credentials | Refuses |
+  | A Brain change | Turns it down; the report says how many there were |
+  | The Order's cap | Ends the run as not solved, stopped at its cap |
+  | Claude's account or a plan limit | Stops the Benchmark, with no score for the run |
+  | A sandbox, its image or the gateway that failed for good | Ends the run as `not run` |
+  | Anything else, or an Order at rest with nothing to answer | Ends the run as not solved, naming it |
+
+  When a run is over, everything its Order started is stopped before anything else starts. What the Order left (its state with the whole conversation, its Tickets and its Brain) stays in the state folder's `orders/<task>-factory/` until the task's next Order.
 - **`--pretend`** goes through the whole command, the question included, with a made-up repo, tasks and agents in a temp folder: no Docker, network, credential or Brain. Its four tasks show each kind of result.
 
 **The report** covers every run of the Benchmark, whichever command ran it, with a row per task and side. A run started more than once has one row, for its latest start; "What happened" gives what the earlier ones cost.
@@ -1041,7 +1057,9 @@ It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_
 | Existing tests broken | Whether the Test command fails now. It passed on the starting commit, or `check` would have refused the task. |
 | Cost | Claude Code's estimate. `unknown, up to $15.00` when some of it was cut off before it gave one. |
 | Time | How long the side worked, without the copy, the image or the tests. |
-| Stopped | `at its $15.00 cap` (never solved, even if its tests pass), `ended early` (the session broke off: not solved), `not run`, `refused by Claude`, or `cut off` (the command died while it was at work). |
+| Stopped | `at its $15.00 cap` (never solved, even if its tests pass), `ended early` (the session broke off, or the Order stopped before its merge Gate: not solved), `not run`, `refused by Claude`, or `cut off` (the command died while it was at work). |
+
+Below it are the totals for each side, in the order they decide: tasks solved, existing tests broken, Cost and time. The Cost is of every start; the rest is of each run's latest. When the sides don't have a score on the same tasks, it says that their totals don't compare.
 
 It also gives what was spent of the stop, the factory's commit, the models asked for and the ones Claude Code says it used, and says so at the top when the commit, a side's models or the cap changed between runs. It says why any run has no score and which ones are still to do, and how to read it: one run per task and side shows only big differences. If Claude's credit runs out, its credential is refused or a plan limit is hit, the Benchmark stops there, that run gets no score, and the report lists the runs not started.
 

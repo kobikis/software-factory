@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { runBranch, type RunEvent, type RunHandle, type RunRequest, type TestRunRequest, type TestRunResult } from "@software-factory/foreman";
-import { cannedCost, ScriptedAgentRunner } from "@software-factory/foreman/fakes";
-import { commitOnto, git } from "./git.ts";
+import { CannedAgentRunner, cannedCost, InMemoryRepo, ScriptedAgentRunner, type CannedAgentRunnerOptions } from "@software-factory/foreman/fakes";
+import { commitOnto, git, hasCommit } from "./git.ts";
+import type { OrderRunner } from "./sides/order-leash.ts";
 import type { TaskFiles } from "./task.ts";
 
 /** What a pretend agent does in a plain session: the files it writes, what that costs, and how it ends when it isn't finished. */
@@ -73,4 +74,23 @@ export class HostRunner extends ScriptedAgentRunner {
       await rm(folder, { recursive: true, force: true });
     }
   }
+}
+
+/**
+ * The canned agents of an Order, on real clones: they grill, write a spec,
+ * cut Tickets, review and verify as in the factory's own demo, and each
+ * Ticket's commit is a real one, with what `works` says of its repo in it.
+ */
+export function cannedOrderRunner(clone: (targetRepo: string) => Promise<string>, works: (targetRepo: string) => TaskFiles, options: Omit<CannedAgentRunnerOptions, "repo"> = {}): OrderRunner & CannedAgentRunner {
+  class ClonedRepo extends InMemoryRepo {
+    override async commit(targetRepo: string, branch: string, subject: string, files: TaskFiles, base = "main"): Promise<string> {
+      const dir = await clone(targetRepo);
+      const started = await hasCommit(dir, `refs/heads/${branch}`);
+      const commit = await commitOnto(dir, `refs/heads/${started ? branch : base}`, { ...files, ...works(targetRepo) }, subject);
+      await git(dir, ["update-ref", `refs/heads/${branch}`, commit]);
+      return commit;
+    }
+  }
+  // Nothing of a canned Run goes on once it is stopped.
+  return Object.assign(new CannedAgentRunner({ ...options, repo: new ClonedRepo() }), { whenIdle: async () => {} });
 }

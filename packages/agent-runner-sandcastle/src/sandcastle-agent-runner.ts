@@ -164,6 +164,8 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #skillsDir: string;
   readonly reachesMcpConnections: boolean;
   readonly #runs = new Map<string, Run>();
+  /** The turns at work, a stopped Run's too until its sandbox is gone. */
+  readonly #atWork = new Set<Promise<void>>();
   /** Each Claude Code session's totals at the end of its last turn, so a resumed turn's Cost is a difference. */
   readonly #sessions = new Map<string, SessionTotals>();
 
@@ -386,6 +388,15 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 
   /**
+   * Resolves once no agent is at work. `stopRun` only tells one to stop: its
+   * sandbox, and what it may spend, end a little later. For a caller that
+   * must know nothing spends any more, such as a Benchmark between two runs.
+   */
+  async whenIdle(): Promise<void> {
+    while (this.#atWork.size > 0) await Promise.all(this.#atWork);
+  }
+
+  /**
    * The Supervisor's steer: the turn at work is aborted, as stopping would,
    * and once it has ended the same session is resumed with `guidance`, as an
    * owner's reply would be. The interrupted turn reports its Cost, never an
@@ -460,9 +471,10 @@ export class SandcastleAgentRunner implements AgentRunner {
   /** Starts one agent turn in the background; the Run reports how it went. */
   #turn(run: Run, prompt: string, resumeSession?: string, turnSecrets?: Readonly<Record<string, string>>): void {
     const env = { ...run.request.secrets, ...turnSecrets };
-    this.#play(run, prompt, resumeSession, Object.keys(env).length > 0 ? env : undefined).catch((error: unknown) => {
-      console.error(`Run ${run.id} could not report its turn`, error);
-    });
+    const turn = this.#play(run, prompt, resumeSession, Object.keys(env).length > 0 ? env : undefined)
+      .catch((error: unknown) => console.error(`Run ${run.id} could not report its turn`, error))
+      .finally(() => this.#atWork.delete(turn));
+    this.#atWork.add(turn);
   }
 
   async #play(
@@ -608,7 +620,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
 
     if (failure !== undefined || transcript.result?.isError) {
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, ...claudeCodeFailure(transcript, failure) });
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, ...claudeCodeFailure(transcript, failure), ...costUnknown(transcript) });
       return;
     }
 
@@ -699,7 +711,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         type: "RunFailed",
         runId: run.id,
         ...event,
-        ...(transcript.sessionId !== undefined && transcript.result === undefined && { costUnknown: true }),
+        ...costUnknown(transcript),
       });
     const { result } = transcript;
     if (transcript.notPlain !== undefined) failed({ reason: `Claude Code didn't start as a plain session: ${transcript.notPlain}.`, retry: false });
@@ -823,6 +835,11 @@ function claudeCodeFailure(transcript: Transcript, failure: unknown): Pick<Extra
   const account = planLimit ? undefined : transcript.claudeAccount(failureText);
   const reason = planLimit?.message ?? account?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
   return { reason, ...(planLimit && { planLimit }), ...(account && { account }) };
+}
+
+/** Set when Claude Code was at work and was cut off before it gave its Cost. */
+function costUnknown(transcript: Transcript): Pick<Extract<RunEvent, { type: "RunFailed" }>, "costUnknown"> {
+  return transcript.sessionId !== undefined && transcript.result === undefined ? { costUnknown: true } : {};
 }
 
 /** Whether Claude Code lists `name` as the plugin `plugin`, with or without its marketplace. */
