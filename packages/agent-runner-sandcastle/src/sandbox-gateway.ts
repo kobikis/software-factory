@@ -3,8 +3,9 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders, type In
 import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { isMcpConnectionName } from "@software-factory/foreman";
+import { isClaudeCodeCall, NOT_A_CLAUDE_CODE_CALL, reachesOtherServers } from "./anthropic-requests.ts";
 import { answerMcpMessage, type GatewayMcp } from "./mcp-route.ts";
-import { isClaudeCodeCall, isGitHubHost, looksThingsUp, tlsServerName } from "./sealed-gateway.ts";
+import { isGitHubHost, tlsServerName } from "./sealed-gateway.ts";
 
 /**
  * The hosts a sandbox may reach by default (FACTORY_SANDBOX_EGRESS_ALLOW
@@ -98,9 +99,9 @@ const ROUTES: Readonly<Record<string, Route>> = {
     credential: "anthropic",
     // Anthropic's own limit for a Messages request.
     jsonUpTo: 32 * 1024 * 1024,
-    async refuses(_method, path, _body, json) {
-      if (!/^\/v1(\/[A-Za-z0-9_-]+)+$/.test(path.split("?", 1)[0]!)) return "only Anthropic's /v1 API is forwarded";
-      return json === undefined ? undefined : reachesOtherServers(json);
+    async refuses(method, path, _body, json) {
+      if (!isClaudeCodeCall(method, path)) return NOT_A_CLAUDE_CODE_CALL;
+      return reachesOtherServers(json, { webSearch: true });
     },
   },
   github: {
@@ -132,23 +133,6 @@ const ROUTES: Readonly<Record<string, Route>> = {
   },
   npm: { host: "registry.npmjs.org", refuses: async (method) => (READS.has(method) ? undefined : "only reads are allowed") },
 };
-
-/**
- * Why a Messages request would have Anthropic's servers reach another server
- * for the sandbox (ADR-0012): MCP servers, and every server tool but web
- * search, which Claude Code's WebSearch uses. Claude Code's own tools have no
- * `type`, or `custom`.
- */
-function reachesOtherServers(json: Readonly<Record<string, unknown>>): string | undefined {
-  if (Object.hasOwn(json, "mcp_servers")) return "MCP servers are refused";
-  if (!Object.hasOwn(json, "tools")) return undefined;
-  const allowed = (tool: unknown) => {
-    if (typeof tool !== "object" || tool === null || Array.isArray(tool)) return false;
-    const type = (tool as { type?: unknown }).type;
-    return type === undefined || type === "custom" || (typeof type === "string" && /^web_search_\d+$/.test(type));
-  };
-  return Array.isArray(json.tools) && json.tools.every(allowed) ? undefined : "server tools are refused";
-}
 
 /** The parsed body and the bytes to forward for a `jsonUpTo` route, or why it is refused. No body is fine. */
 async function jsonRequest(req: IncomingMessage, limit: number): Promise<{ json?: Record<string, unknown>; body: Buffer } | { refused: string }> {
@@ -354,9 +338,6 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     const route = Object.hasOwn(ROUTES, name) ? ROUTES[name] : undefined;
     if (route === undefined) return refuse(res, 404, GATEWAY_ITSELF, "no such route");
     if (sealed && isGitHubHost(route.host)) return refuse(res, 403, route.host, GITHUB_BLOCKED);
-    if (sealed && route.credential === "anthropic" && !isClaudeCodeCall(req.method ?? "GET", path)) {
-      return refuse(res, 403, route.host, "only Claude Code's messages, token counts and models are forwarded");
-    }
     if (!allows(options.allow, route.host)) return refuse(res, 403, route.host, "not on the egress allowlist");
     let added: OutgoingHttpHeaders = {};
     if (route.credential !== undefined) {
@@ -376,7 +357,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
       body ??= await readUpTo(req, MAX_INSPECTED_BODY);
       return body === undefined ? undefined : body.toString("utf8");
     };
-    const why = (sealed ? looksThingsUp(json) : undefined) ?? (await route.refuses(req.method ?? "GET", path, readBody, json));
+    const why = (sealed ? reachesOtherServers(json, { webSearch: false }) : undefined) ?? (await route.refuses(req.method ?? "GET", path, readBody, json));
     if (why !== undefined) return refuse(res, 403, route.host, why);
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
   }
