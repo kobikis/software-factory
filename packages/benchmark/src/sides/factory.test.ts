@@ -91,7 +91,7 @@ async function setup(changes: Partial<FactoryOptions> = {}) {
   const copy = await copies.make(task, "starting commit");
   const spent: number[] = [];
   const run = (capUsd = 15) => side.run({ task: { id: task.id, request: task.request }, copy, image: IMAGE, capUsd, spent: (mostUsd) => void spent.push(mostUsd) });
-  const folder = join(dataDir, "orders", "one-factory");
+  const folder = join(dataDir, "orders", `one-${side.name}`);
   const saved = async () => (JSON.parse(await readFile(join(folder, "foreman.json"), "utf8")) as { orders: OrderView[] }).orders[0]!;
   return { copy, side, agents, run, spent, folder, saved };
 }
@@ -149,6 +149,28 @@ describe("an Order of the factory side", () => {
       "1. Every signed-in user.\n2. No, ship it to everyone.",
       "1. An end-to-end test of the main path.",
     ]);
+  });
+
+  it("works the same without Reviewers, but for its Reviewers and Lenses", async () => {
+    const withThem = await setup();
+    const without = await setup({ withoutReviewers: true });
+
+    const outcomes = [await withThem.run(), await without.run()];
+
+    for (const outcome of outcomes) expect(outcome).toMatchObject({ ending: { kind: "finished" }, costKnown: true });
+    /** The Runs, by what they do for the Order. */
+    const kinds = ({ agents }: typeof without) => agents.requests.map((request) => (request.ticketId === undefined ? request.role : request.readOnly === true ? "review" : "ticket"));
+    expect(kinds(withThem)).toContain("review");
+    expect(kinds(without)).toEqual(kinds(withThem).filter((kind) => kind !== "review"));
+    // Its Tickets are the same, so what they call for is too: it just doesn't happen.
+    const tickets = async (world: typeof without) => (await world.saved()).tickets.map(({ title, state, roles, risk }) => ({ title, state, roles, risk }));
+    expect(await tickets(without)).toEqual(await tickets(withThem));
+    expect((await without.saved()).tickets.flatMap((ticket) => ticket.lenses ?? [])).toEqual([]);
+
+    const { reviewer: _none, ...models } = MODELS;
+    expect([without.side.name, without.side.models]).toEqual(["factory-without-reviewers", models]);
+    expect(outcomes[1]!.notes).toEqual([expect.stringMatching(/^Its Cost: PM \$0\.10, Implementers \$1\.00, Verifier \$0\.10\.$/)]);
+    expect(outcomes[1]!.costUsd).toBeCloseTo(1.2, 6);
   });
 
   it("starts each time with an empty Brain and nothing of the Order before, and turns down what agents propose for it", async () => {

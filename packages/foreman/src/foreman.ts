@@ -463,6 +463,13 @@ export interface ForemanOptions {
   readonly settings?: SettingsChange;
   /** How many times a Ticket's Reviewers may send its work back to the Implementer before the Ticket fails. Defaults to 3. */
   readonly maxReviewRounds?: number;
+  /**
+   * Gives no Ticket a Role Reviewer or a Lens: its work lands once its finish
+   * check, Diff check and evidence map hold up. For a Benchmark's Foreman, to
+   * measure what review is worth. Not a Setting, so a live factory can't be
+   * switched this way.
+   */
+  readonly withoutReviewers?: true;
   /** How often the Supervisor assesses a working Run, and its observation limits. Whether it does is in Settings. */
   readonly supervisor?: SupervisorOptions;
   /** The owner's IANA time zone. Defaults to UTC; the server passes the host's (TZ). */
@@ -1172,6 +1179,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ticketTracker,
     lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
+    withoutReviewers: options.withoutReviewers === true,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     startReviewer: startReviewerRun,
     startPass: startImplementerPass,

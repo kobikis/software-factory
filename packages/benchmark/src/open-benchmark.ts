@@ -83,6 +83,7 @@ export async function openRunnableBenchmark(options: OpenRunnableBenchmarkOption
       },
       options.query,
     );
+    const order = { runner, supervisor, copies, evidence: sandboxes.evidence, brain: brainServer, settings, dataDir };
     return {
       brain,
       copies,
@@ -90,10 +91,7 @@ export async function openRunnableBenchmark(options: OpenRunnableBenchmarkOption
       dataDir,
       runner,
       images: sandboxes.images,
-      sides: [
-        baseline({ runner, model: settings.models.implementer }),
-        factory({ runner, supervisor, copies, evidence: sandboxes.evidence, brain: brainServer, settings, dataDir }),
-      ],
+      sides: [baseline({ runner, model: settings.models.implementer }), factory(order), factory({ ...order, withoutReviewers: true })],
       claude: claude.ok ? { ok: true, what: `${claude.what}. The Implementer's model is from ${settings.from.implementer}.` } : claude,
       allowSpending: () => void (claude.ok && (allowed = claude.credential)),
       factoryCommit: await factoryCommit(),

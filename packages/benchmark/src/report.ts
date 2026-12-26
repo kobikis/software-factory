@@ -196,6 +196,7 @@ const READING_IT = [
     "- Solved: every hidden test passes, the repo's own Test command still passes, and the side finished under its cap.",
     "- The score can't see a side that weakened an existing test, or changed what the Test command calls. Each task's page has the final diff, which never changes the score.",
     "- The factory's Order gets no human help: it starts with an empty Brain, and a script accepts each answer its agents recommend. It works on one Ticket at a time, but the Reviewers of one round work together, as they always do.",
+    "- The factory without Reviewers is the same Order, but no Ticket gets a Role Reviewer or a Lens. Every other check stays on, so set beside the factory it shows what review is worth.",
     "- Time is how long the side worked, without making the copy, building the image or running the tests.",
   ].join("\n"),
 ].join("\n\n");
