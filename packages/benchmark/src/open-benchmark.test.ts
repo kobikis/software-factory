@@ -390,7 +390,7 @@ describe("the env a run reads", () => {
 
     expect(envWithFile(shell, CLAUDE_CREDENTIALS)).toEqual({ SF_ENV_FILE: file, FACTORY_BRAIN_PATH: "/b", FACTORY_PORT: "1" });
 
-    await writeFile(file, "ANTHROPIC_API_KEY=the file's\n");
+    await writeFile(file, 'ANTHROPIC_API_KEY="the file\'s"\n');
     expect(envWithFile(shell, CLAUDE_CREDENTIALS).ANTHROPIC_API_KEY).toBe("the file's");
   });
 });

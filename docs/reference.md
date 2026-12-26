@@ -1019,7 +1019,7 @@ It prints each task as it is done:
 
 It exits 0 when every task is ready, 1 when one isn't, and 2 for a command line it doesn't understand.
 
-It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_ENV_FILE`, default `~/.config/software-factory/env`), and it can run while the factory does. A repo on GitHub is cloned with `gh`, once. A Local repo (`local/<path>`) is read from its folder under `FACTORY_LOCAL_REPOS_ROOT`. Nothing is written to either. A task it found ready can go in a `run` until its page changes. Its state is in `FACTORY_BENCHMARK_DIR` (default `~/.local/share/software-factory/benchmark`), and one Benchmark command at a time may use that folder.
+It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_ENV_FILE`, default `~/.config/software-factory/env`) as `run.sh` does, with the shell, so `$HOME/…` and `~/…` mean the same to both, and it can run while the factory does. A repo on GitHub is cloned with `gh`, once. A Local repo (`local/<path>`) is read from its folder under `FACTORY_LOCAL_REPOS_ROOT`. Nothing is written to either. A task it found ready can go in a `run` until its page changes. Its state is in `FACTORY_BENCHMARK_DIR` (default `~/.local/share/software-factory/benchmark`), and one Benchmark command at a time may use that folder.
 
 **`run`** has each side work on each task, and scores the results.
 
