@@ -107,6 +107,23 @@ describe("what an Order may have cost", () => {
     expect(leash.unreported).toBe(0);
   });
 
+  it("counts a Run that speaks before the runner answers, unless it failed at once", async () => {
+    const { runner, leash, onEvent, spent } = setup();
+    const startRun = runner.startRun.bind(runner);
+    let first = (runId: string) => runner.progress(runId, { kind: "text", text: "Reading." });
+    runner.startRun = async (...args) => {
+      const handle = await startRun(...args);
+      await first(handle.runId);
+      return handle;
+    };
+
+    await leash.ports.agentRunner.startRun(REQUEST, onEvent);
+    expect(spent.at(-1)).toBe(5);
+    first = (runId) => runner.failSandbox(runId, "No space left");
+    await leash.ports.agentRunner.startRun(REQUEST, onEvent);
+    expect(spent.at(-1)).toBe(5);
+  });
+
   it.each([
     ["the Supervisor steered", (leash: OrderLeash) => leash.ports.agentRunner.steerRun("run-1", "Go on.")],
     ["the Supervisor held for the owner", async (leash: OrderLeash, runner: ScriptedAgentRunner) => {

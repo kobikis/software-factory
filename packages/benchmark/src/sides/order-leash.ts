@@ -105,13 +105,13 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
       // A Run no one will hear of again, rather than an error the Foreman would log.
       if (over) return { runId: randomUUID() };
       let handle;
-      let spoke = false;
+      let turnOver = false;
       starting += 1;
       tellSpent();
       try {
         handle = await runner.startRun(request, async (event) => {
           heard(event);
-          spoke = true;
+          turnOver ||= event.type !== "RunProgressed" && event.type !== "RunProposedBrainChange";
           if (!over || event.type === "RunCostUpdated") await onEvent(event);
           changed();
         });
@@ -125,7 +125,7 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, spent }: O
       const { runId } = handle;
       runs.add(runId);
       // A Run that failed at once has said so already.
-      if (!spoke) working.add(runId);
+      if (!turnOver) working.add(runId);
       tellSpent();
       if (over) await stop(runId);
       return handle;
