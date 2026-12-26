@@ -1,10 +1,10 @@
-import { errorText, plural, usd, type AgentRunner, type BrainPage, type BrainStore, type FinishCheckRequest } from "@software-factory/foreman";
+import { errorText, MAX_ATTEMPTS, plural, usd, type AgentRunner, type BrainPage, type BrainStore, type FinishCheckRequest } from "@software-factory/foreman";
 import { join } from "node:path";
 import { copyFitness, type CheckTools } from "./check.ts";
 import { costText, durationText, noScoreText, reportText, resultsFolder, runText, spentText } from "./report.ts";
-import { awaitsScore, newBenchmarkFiles, runKey, spentUsd, standing, verdictOf, type BenchmarkFiles, type RunEnd, type RunRecord } from "./results.ts";
+import { awaitsScore, canBeScored, newBenchmarkFiles, runKey, spentUsd, standing, verdictOf, type BenchmarkFiles, type PlannedRun, type RunEnd, type RunRecord } from "./results.ts";
 import { scoreBranch, solved, type ScoreRequest } from "./scoring.ts";
-import { SIDE_TITLES, type Side, type SideOutcome } from "./sides/side.ts";
+import { SIDE_TITLES, type Ending, type Side, type SideOutcome } from "./sides/side.ts";
 import { taskImages, type TaskImage } from "./task-image.ts";
 import type { TaskCopy } from "./task-copy.ts";
 import type { BenchmarkTask } from "./task.ts";
@@ -203,7 +203,7 @@ async function oneRun(tools: RunTools, { task, side, capUsd, image, files }: One
       // What it spent before it broke is anyone's guess.
       outcome = { ending: { kind: "not run", reason: errorText(error) }, costUsd: 0, costKnown: false, modelsUsed: [] };
     }
-    const { branch, ...rest } = outcome;
+    const { branch, ...rest } = { ...outcome, ending: triedEnough(outcome.ending, { task: task.id, side: side.name }, files.runs) };
     let end: RunEnd = { ...rest, ms: tools.now().getTime() - from };
     // Kept before the tests run, which are free to run again: the side's work isn't.
     await files.ended(id, end);
@@ -212,7 +212,7 @@ async function oneRun(tools: RunTools, { task, side, capUsd, image, files }: One
         end = { ...end, tree: await files.keepDiff(id, { clone: copy.clone, commit: copy.commit, branch }) };
         // So that a command killed from here on leaves work a later one only has to score.
         await files.ended(id, end);
-        if (outcome.ending.kind !== "not run" && outcome.ending.kind !== "refused by Claude") {
+        if (canBeScored(end.ending)) {
           end = { ...end, ...(await scored(tools, { runner: tools.runner, task, copy, branch, image: ready.image, test })) };
         }
       } catch (error) {
@@ -223,6 +223,13 @@ async function oneRun(tools: RunTools, { task, side, capUsd, image, files }: One
   } finally {
     await removed(tools, copy);
   }
+}
+
+/** A run that broke off as often as the factory may try a Ticket is over: its side had the same chances. */
+function triedEnough(ending: Ending, run: PlannedRun, runs: readonly RunRecord[]): Ending {
+  if (ending.kind !== "broke off") return ending;
+  const times = 1 + runs.filter((other) => runKey(other) === runKey(run) && other.ended?.ending.kind === "broke off").length;
+  return times < MAX_ATTEMPTS ? ending : { kind: "ended early", reason: `it broke off ${times} times on this task, the last time with: ${ending.reason}` };
 }
 
 /** A copy that can't be removed now is when the task's next one is made. */

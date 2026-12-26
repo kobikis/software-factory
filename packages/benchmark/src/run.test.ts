@@ -363,15 +363,6 @@ describe.concurrent("the report", () => {
     for (const text of [page, file]) expect(text).not.toContain(HIDDEN_TEST.path);
   });
 
-  it("shows a session that broke off as not solved, with why", async () => {
-    const { run, rows, report } = await setup({ work: () => ({ files: SOLVES, costUsd: 4, failure: { reason: "claude-code exited with code 137" } }) });
-
-    await run();
-
-    expect((await rows())[0]!.slice(2, 7)).toEqual(["no", "no", "$4.00", "4m 10s", "ended early"]);
-    expect(await report()).toMatch(/one, Baseline: The session ended early: claude-code exited with code 137/);
-  });
-
   it("gives a range for a Cost when the session was cut off before it gave one, and counts it at its cap", async () => {
     const { run, rows, report, records } = await setup({ work: () => ({ failure: { reason: "The sandbox died", costUnknown: true } }) });
 
@@ -947,6 +938,57 @@ describe.concurrent("work that is done but has no score", () => {
     expect((await world.rows())[0]!.slice(2, 5)).toEqual(["yes", "no", "$1.25"]);
     expect(await world.report()).toMatch(new RegExp(`It was started 2 times\\. What came before cost \\$1\\.25: its work couldn't be scored \\(.*${why.source}`));
     expect(await world.report()).toMatch(/Spent: \$2\.50 of/);
+  });
+});
+
+describe.concurrent("a session that broke off", () => {
+  const brokeOff: PretendWork = { files: SOLVES, costUsd: 4, failure: { reason: "claude-code exited with code 137" } };
+
+  it("gets no score but its Cost counts, and it starts again when the owner carries on, not by itself", async () => {
+    let breaks = true;
+    const { run, rows, report, runner } = await setup({ tasks: ["one", "two"], work: (request) => (breaks && request.orderId === "benchmark-one" ? brokeOff : { files: SOLVES, costUsd: 1 }) });
+
+    const { code, printed } = await run();
+
+    expect(code).toBe(1);
+    expect(printed).toMatch(/same command again/);
+    expect(runner.runs.map(({ request }) => request.orderId)).toEqual(["benchmark-one", "benchmark-two"]);
+    // Only the second was scored.
+    expect(runner.testRuns).toHaveLength(2);
+    expect((await rows())[0]!.slice(2, 7)).toEqual(["no score", "–", "$4.00", "4m 10s", "broke off"]);
+    expect(await report()).toMatch(/one, Baseline: The session broke off, which may not be its own doing: claude-code exited with code 137/);
+    expect(await report()).toMatch(/## No score yet\n\n[^]*- one, Baseline: broke off\n/);
+
+    breaks = false;
+    const again = await run();
+    expect(again.code).toBe(0);
+    expect(planOf(again.printed)).toMatch(/one, Baseline, again: broke off/);
+    expect((await rows())[0]!.slice(2, 5)).toEqual(["yes", "no", "$1.00"]);
+    expect(await report()).toMatch(/Spent: \$6\.00 of/);
+  });
+
+  it("isn't solved the third time on the same task, with the reason", async () => {
+    const refused: PretendWork = { costUsd: 0.5, failure: { reason: "no credit", account: { kind: "credit", message: "no credit" } } };
+    const session = [brokeOff, refused, brokeOff, brokeOff];
+    const world = await setup({ work: () => session.shift()! });
+    await world.run();
+    // Neither a refusal by Claude nor the owner's Ctrl-C is the session breaking off.
+    await world.run();
+    let working = false;
+    const works = world.runner.works;
+    world.runner.works = () => ((working = true), forever());
+    await killed(world, () => working);
+    world.runner.works = works;
+    await world.run();
+    expect((await world.rows())[0]![2]).toBe("no score");
+
+    expect((await world.run()).code).toBe(0);
+
+    expect((await world.rows())[0]!.slice(2, 7)).toEqual(["no", "no", "$4.00", "4m 10s", "ended early"]);
+    expect(await world.report()).toMatch(/one, Baseline: The session ended early: it broke off 3 times on this task, the last time with: claude-code exited with code 137/);
+    const { length } = world.runner.runs;
+    await world.run();
+    expect(world.runner.runs).toHaveLength(length);
   });
 });
 

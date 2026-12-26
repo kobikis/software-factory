@@ -159,6 +159,7 @@ function endText({ side, ended }: RunRecord): readonly string[] {
   const { ending, score, scoreProblem } = ended;
   const why: string[] = [];
   if (ending.kind === "ended early") why.push(`The ${side === "baseline" ? "session" : "Order"} ended early: ${ending.reason}`);
+  if (ending.kind === "broke off") why.push(`The session broke off, which may not be its own doing: ${ending.reason}`);
   if (ending.kind === "not run") why.push(`It couldn't run, which isn't the side's doing: ${ending.reason}`);
   if (ending.kind === "refused by Claude") why.push(`Claude refused the work: ${ending.reason}`);
   if (scoreProblem !== undefined) why.push(`Its work couldn't be scored: ${scoreProblem}`);

@@ -27,6 +27,9 @@ export interface SideRequest {
 /**
  * How a side's work on a task ended. Only `finished` work can be solved.
  * - `stopped at its cap`, `ended early`: not solved, whatever the tests say.
+ * - `broke off`: the Baseline's one session was cut off (an API error, a dropped connection, a kill), which
+ *   may not be its doing. The factory would try such a Ticket again by itself, so there is no score, and a later
+ *   command starts the run again. The third time it is `ended early`.
  * - `not run`: not the side's doing (Docker, the sandbox, its image), so no score.
  * - `refused by Claude`: the account's credit, credential or plan limit. No score, and the Benchmark stops.
  */
@@ -34,6 +37,7 @@ export type Ending =
   | { readonly kind: "finished" }
   | { readonly kind: "stopped at its cap" }
   | { readonly kind: "ended early"; readonly reason: string }
+  | { readonly kind: "broke off"; readonly reason: string }
   | { readonly kind: "not run"; readonly reason: string }
   | { readonly kind: "refused by Claude"; readonly reason: string };
 

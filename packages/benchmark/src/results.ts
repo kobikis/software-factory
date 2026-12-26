@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { applyOnto, git, writeDiff } from "./git.ts";
 import type { Score } from "./scoring.ts";
 import { solved } from "./scoring.ts";
-import type { SideName, SideOutcome } from "./sides/side.ts";
+import type { Ending, SideName, SideOutcome } from "./sides/side.ts";
 import { putWhole, writeWhole, writeWholeSync } from "./write-whole.ts";
 
 /** One Benchmark as `benchmark.json` keeps it: everything about it but its runs. */
@@ -68,8 +68,13 @@ export interface Verdict {
   readonly brokeTests?: boolean;
 }
 
+/** Whether how a side ended leaves work to judge, solved or not. */
+export function canBeScored({ kind }: Ending): boolean {
+  return kind !== "not run" && kind !== "refused by Claude" && kind !== "broke off";
+}
+
 export function verdictOf({ ended }: Pick<RunRecord, "ended">): Verdict {
-  if (ended === undefined || ended.ending.kind === "not run" || ended.ending.kind === "refused by Claude") return {};
+  if (ended === undefined || !canBeScored(ended.ending)) return {};
   const existing = ended.score?.existingTests.outcome;
   const brokeTests = existing === undefined || existing === "not run" ? {} : { brokeTests: existing === "failed" };
   if (ended.ending.kind !== "finished") return { solved: false, ...brokeTests };

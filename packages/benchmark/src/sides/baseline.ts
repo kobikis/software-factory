@@ -57,7 +57,7 @@ export function baseline({ runner, model }: BaselineOptions): Side {
   };
 }
 
-/** `started`: Claude Code was at work, so what went wrong may be the session's own doing. */
+/** `started`: Claude Code was at work, so whatever went wrong cut its session off. */
 function endingOf(ended: Ended, started: boolean): Ending {
   if (ended.type === "RunFinished") return { kind: "finished" };
   const { reason } = ended;
@@ -65,5 +65,5 @@ function endingOf(ended: Ended, started: boolean): Ending {
   if (ended.budgetReached === true) return { kind: "stopped at its cap" };
   // `retry: false`: it was no plain session, its work was lost, or the sandbox refused the copy.
   if (!started || ended.sandbox === true || ended.gatewayDown === true || ended.retry === false) return { kind: "not run", reason };
-  return { kind: "ended early", reason };
+  return { kind: "broke off", reason };
 }

@@ -29,7 +29,7 @@ export const NO_PREFERENCE = "No preference: use your own judgement and carry on
 export const MAX_ROUNDS = 20;
 
 /** Which ending counts when there are several at once: whatever isn't the side's doing first, and an open merge Gate last. */
-const PRECEDENCE: readonly Ending["kind"][] = ["refused by Claude", "stopped at its cap", "not run", "ended early", "finished"];
+const PRECEDENCE: readonly Ending["kind"][] = ["refused by Claude", "stopped at its cap", "not run", "broke off", "ended early", "finished"];
 
 /**
  * The owner of a Benchmark's Order: one fixed answer to each thing that waits
