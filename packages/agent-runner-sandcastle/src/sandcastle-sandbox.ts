@@ -680,7 +680,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
       config: {
         permissions: {
-          deny: [...FORBIDDEN_TO_AGENTS, ...(invocation.readOnly === true ? FORBIDDEN_TO_READ_ONLY_RUNS : [])],
+          deny: [...FORBIDDEN_TO_AGENTS, ...(invocation.readOnly === true ? FORBIDDEN_TO_READ_ONLY_RUNS : []), ...(options.network?.deniedTools ?? [])],
         },
       },
       extraArgs: [

@@ -290,3 +290,108 @@ describe("the locked sandbox network", () => {
     expect(one.agentEnv.CLAUDE_CODE_OAUTH_TOKEN).not.toBe(two.agentEnv.CLAUDE_CODE_OAUTH_TOKEN);
   });
 });
+
+describe("a sandbox network of its own name, beside another factory's on the same Docker", () => {
+  /** Docker's CLI over the networks and containers there are, which refuses a name twice, as Docker does. */
+  function sharedDocker() {
+    const networks = new Map<string, { internal: boolean }>();
+    const containers = new Map<string, { networks: string[]; port: string }>();
+    const docker = async (args: readonly string[]): Promise<string> => {
+      const name = args.at(-1)!;
+      const [command, sub] = args;
+      if (command === "network" && sub === "inspect") {
+        if (!networks.has(name)) throw new Error("Error: No such network");
+        return `${networks.get(name)!.internal}\n`;
+      }
+      if (command === "network" && sub === "create") return void networks.set(name, { internal: args.includes("--internal") }), "";
+      if (command === "network" && sub === "rm") {
+        for (const network of args.slice(2)) networks.delete(network);
+        return "";
+      }
+      if (command === "network" && sub === "connect") return void containers.get(name)!.networks.push(args.at(-2)!), "";
+      if (command === "rm") return void containers.delete(name), "";
+      if (command === "inspect") {
+        if (!containers.has(name)) throw new Error("Error: No such object");
+        return "true\n";
+      }
+      if (command === "run") {
+        const named = args[args.indexOf("--name") + 1]!;
+        if (containers.has(named)) throw new Error(`Conflict. The container name "/${named}" is already in use`);
+        containers.set(named, { networks: [args[args.indexOf("--network") + 1]!], port: name });
+        return "";
+      }
+      throw new Error(`unexpected docker ${args.join(" ")}`);
+    };
+    return { docker, networks, containers };
+  }
+
+  const onPort = (port: number) => async (): Promise<SandboxGateway> => {
+    let up = true;
+    return { port, listening: () => up, close: async () => void (up = false) };
+  };
+  const LIVE = { networks: ["sf-sandbox-egress", "sf-sandbox"], port: "41000" };
+  const OWN = { networks: ["sf-benchmark-egress", "sf-benchmark"], port: "42000" };
+
+  it("each starts its own networks and relay, whichever starts first, and leaves the other's alone", async () => {
+    for (const order of ["live first", "benchmark first"]) {
+      const { docker, networks, containers } = sharedDocker();
+      const live = network({ docker, startGateway: onPort(41000) }).locked;
+      const own = network({ docker, startGateway: onPort(42000), name: "sf-benchmark" }).locked;
+
+      for (const one of order === "live first" ? [live, own, live] : [own, live, own]) await one.ready();
+
+      expect(Object.fromEntries(containers)).toEqual({ "sf-sandbox-gateway": LIVE, "sf-benchmark-gateway": OWN });
+      expect(Object.fromEntries(networks)).toEqual({
+        "sf-sandbox": { internal: true },
+        "sf-sandbox-egress": { internal: false },
+        "sf-benchmark": { internal: true },
+        "sf-benchmark-egress": { internal: false },
+      });
+      expect([live.name, own.name]).toEqual(["sf-sandbox", "sf-benchmark"]);
+      // Its sandboxes find their own relay under the same name, each on its own network.
+      expect(own.env).toEqual(live.env);
+    }
+  });
+
+  it("closing one takes its own gateway, relay and networks away, and can start again", async () => {
+    const { docker, networks, containers } = sharedDocker();
+    const live = network({ docker, startGateway: onPort(41000) }).locked;
+    const own = network({ docker, startGateway: onPort(42000), name: "sf-benchmark" }).locked;
+    await live.ready();
+    await own.ready();
+
+    await own.close();
+
+    expect(Object.fromEntries(containers)).toEqual({ "sf-sandbox-gateway": LIVE });
+    expect([...networks.keys()].sort()).toEqual(["sf-sandbox", "sf-sandbox-egress"]);
+
+    await own.ready();
+    expect(Object.fromEntries(containers)).toEqual({ "sf-sandbox-gateway": LIVE, "sf-benchmark-gateway": OWN });
+  });
+
+  it("closing one that never started touches nothing", async () => {
+    const { locked, commands } = network({ name: "sf-benchmark" });
+
+    await locked.close();
+
+    expect(commands).toEqual([]);
+  });
+
+  it.each(["sf-sandbox-egress", "sf-sandbox-gateway", "SF", "a b", "--internal", ""])("refuses %j as a name: Docker couldn't take it, or it could be another factory's", (name) => {
+    expect(() => network({ name })).toThrow(/network name/);
+  });
+
+  it("a sealed network has a sealed gateway, never offers the agent web tools, and doesn't suggest opening sandboxes when it is down", async () => {
+    const { locked, gateways } = network({ sealed: true });
+    await locked.ready();
+    const down = network({ sealed: true, startGateway: async () => Promise.reject(new Error("listen EADDRINUSE")) }).locked;
+
+    const error = (await down.ready().catch((caught: unknown) => caught)) as Error;
+
+    expect(gateways[0]).toMatchObject({ sealed: true });
+    expect(locked.deniedTools).toEqual(["WebSearch", "WebFetch"]);
+    expect(network().locked.deniedTools).toBeUndefined();
+    expect(error).toBeInstanceOf(SandboxGatewayDown);
+    expect(error.message).not.toContain("FACTORY_SANDBOX_EGRESS");
+  });
+});
