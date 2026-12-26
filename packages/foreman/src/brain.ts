@@ -170,13 +170,18 @@ export function assertBrainChange(change: BrainChange): void {
   if (new Set(paths).size !== paths.length) throw new Error("A Brain change writes or deletes each path once.");
 }
 
+/** The Brain's folders no agent may find or read. */
+const HIDDEN_FOLDERS: readonly string[] = [BRAIN_PATHS.holdout];
+
 /**
  * True for a Brain page no agent may find or read: Holdout Scenarios, which
  * only the Verifier sees, and only in its prompt (ADR-0006). The owner still
- * reads them in the Brain browser.
+ * reads them in the Brain browser. On a Mac the file system finds the same page
+ * whatever its path's letter case or Unicode form, so neither counts here.
  */
 export function isHiddenFromAgents(path: string): boolean {
-  return path === BRAIN_PATHS.holdout || path.startsWith(`${BRAIN_PATHS.holdout}/`);
+  const folder = path.normalize("NFKC").toLowerCase().split("/")[0]!;
+  return HIDDEN_FOLDERS.includes(folder);
 }
 
 /** True if `path` is inside the folder `dir` (as returned by `brainFolder`). */
