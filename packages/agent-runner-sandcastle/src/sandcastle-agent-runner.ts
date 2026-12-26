@@ -30,7 +30,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
@@ -286,6 +286,9 @@ export class SandcastleAgentRunner implements AgentRunner {
     const { skills = [], ...rest } = request;
     const { targetRepo } = rest;
     if (!targetRepo) throw new Error("A real Run needs the Order's Target Repo.");
+    if (rest.plainSession === true && (skills.length > 0 || (rest.mcpConnections ?? []).length > 0 || rest.finishCheck !== undefined || rest.diffCheck !== undefined)) {
+      throw new Error("A plain session gets no Skills, MCP connections, finish check or Diff check.");
+    }
     const id = randomUUID();
     // The folder exists before the sandbox starts, so it can be mounted; a Run that can't keep evidence doesn't start.
     const evidenceDir =
@@ -505,11 +508,15 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(run.request.criteriaCount !== undefined && { criteriaCount: run.request.criteriaCount }),
         model: run.model,
         prompt,
-        appendSystemPrompt: [
-          REPLY_PROTOCOL,
-          ...(run.request.role === CREDENTIALS_ROLE ? [CREDENTIALS_PROTOCOL] : []),
-          ...((run.request.mcpConnections ?? []).length > 0 ? [MCP_ASK_PROTOCOL] : []),
-        ].join("\n\n"),
+        appendSystemPrompt:
+          run.request.plainSession === true
+            ? ""
+            : [
+                REPLY_PROTOCOL,
+                ...(run.request.role === CREDENTIALS_ROLE ? [CREDENTIALS_PROTOCOL] : []),
+                ...((run.request.mcpConnections ?? []).length > 0 ? [MCP_ASK_PROTOCOL] : []),
+              ].join("\n\n"),
+        ...(run.request.plainSession === true && { plain: true as const }),
         ...(env !== undefined && { env }),
         ...(run.claude !== undefined && { claude: run.claude }),
         ...(run.evidenceDir !== undefined && { evidenceDir: run.evidenceDir }),
@@ -554,6 +561,10 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
 
+    if (run.request.plainSession === true) {
+      this.#endPlainSession(run, transcript, failure, budgetReason);
+      return;
+    }
     if (prompt.startsWith(`/${SKILLS_PLUGIN}:`) && transcript.plugins && !transcript.plugins.some((name) => isPlugin(name, SKILLS_PLUGIN))) {
       this.#end(run, "Failed", {
         type: "RunFailed",
@@ -571,7 +582,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       return;
     }
     if (transcript.result?.budgetReached) {
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason });
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: budgetReason, budgetReached: true });
       return;
     }
 
@@ -597,11 +608,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
 
     if (failure !== undefined || transcript.result?.isError) {
-      const failureText = failure === undefined ? "" : errorText(failure);
-      const planLimit = transcript.planLimit(failureText);
-      const account = planLimit ? undefined : transcript.claudeAccount(failureText);
-      const reason = planLimit?.message ?? account?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...(planLimit && { planLimit }), ...(account && { account }) });
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, ...claudeCodeFailure(transcript, failure) });
       return;
     }
 
@@ -683,6 +690,27 @@ export class SandcastleAgentRunner implements AgentRunner {
   }
 
   /**
+   * How a plain session ended: finished once Claude Code gave its result,
+   * whatever its last words, which are never read as a question or a proposal.
+   */
+  #endPlainSession(run: Run, transcript: Transcript, failure: unknown, budgetReason: string): void {
+    const failed = (event: Omit<Extract<RunEvent, { type: "RunFailed" }>, "type" | "runId">) =>
+      this.#end(run, "Failed", {
+        type: "RunFailed",
+        runId: run.id,
+        ...event,
+        ...(transcript.sessionId !== undefined && transcript.result === undefined && { costUnknown: true }),
+      });
+    const { result } = transcript;
+    if (transcript.notPlain !== undefined) failed({ reason: `Claude Code didn't start as a plain session: ${transcript.notPlain}.`, retry: false });
+    else if (result?.budgetReached) failed({ reason: budgetReason, budgetReached: true });
+    else if (failure instanceof WorkNotKept) failed({ reason: failure.message, retry: false });
+    else if (result === undefined || result.isError) failed(claudeCodeFailure(transcript, failure));
+    // Claude Code ended well: what went wrong after it, such as copying its session out, takes nothing from its work.
+    else this.#end(run, "Finished", { type: "RunFinished", runId: run.id, ...(result.text.trim() !== "" && { summary: result.text.trim() }), branch: run.branch, commits: run.commits });
+  }
+
+  /**
    * The Diff check of the pass on `branch` against the branch it started
    * from, or why its changes couldn't be read. Only the result leaves here:
    * rule, path and line, never the diff or anything it matched.
@@ -723,6 +751,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       const checked = transcript.finishChecks.length;
       const loaded = transcript.skillsLoaded.length;
       transcript.read(event.line);
+      if (run.request.plainSession === true && transcript.notPlain !== undefined) run.controller?.abort(new Error(transcript.notPlain));
       (run.work ??= new WorkLog()).read(event.line);
       for (const check of transcript.finishChecks.slice(checked)) {
         this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "finishCheck", check } });
@@ -753,7 +782,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     const before = (key && this.#sessions.get(key)) || NO_COST;
     run.cost = addCost(run.cost, costSince(before, totals));
     if (key) this.#sessions.set(key, maxTotals(before, totals));
-    this.#report(run, { type: "RunCostUpdated", runId: run.id, cost: run.cost });
+    this.#report(run, { type: "RunCostUpdated", runId: run.id, cost: run.cost, ...(transcript.result.models.length > 0 && { models: transcript.result.models }) });
   }
 
   #end(run: Run, state: RunState, event: RunEvent): void {
@@ -785,6 +814,15 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (!run) throw new Error(`No Run ${runId}`);
     return run;
   }
+}
+
+/** Why Claude Code's turn failed: the plan's limit, its account, or its own words. */
+function claudeCodeFailure(transcript: Transcript, failure: unknown): Pick<Extract<RunEvent, { type: "RunFailed" }>, "reason" | "planLimit" | "account"> {
+  const failureText = failure === undefined ? "" : errorText(failure);
+  const planLimit = transcript.planLimit(failureText);
+  const account = planLimit ? undefined : transcript.claudeAccount(failureText);
+  const reason = planLimit?.message ?? account?.message ?? (failureText || transcript.finalText.trim() || "Claude Code reported an error.");
+  return { reason, ...(planLimit && { planLimit }), ...(account && { account }) };
 }
 
 /** Whether Claude Code lists `name` as the plugin `plugin`, with or without its marketplace. */

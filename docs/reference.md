@@ -54,7 +54,7 @@ Requires Node 26 and npm 11. The repo is an npm-workspaces monorepo:
 - `packages/brain-mcp`: the Brain as a read-only MCP server for agents (`search_brain` and `read_brain_page`), served by the UI at `POST /api/mcp` (stateless Streamable HTTP, one JSON reply per request). Holdout Scenarios (`holdout/`) and the Benchmark's pages (`benchmark/`) are never found or read through it, whatever letter case an agent asks for them in.
 - `packages/secret-store-keychain`: the real secret store, reading Run Recipe secrets from the macOS Keychain with the `security` CLI (see "Secrets per Run" below). The SecretStore contract runs against it with a fake `security` by default.
 - `packages/service`: runs the factory as an always-on launchd service on the owner's Mac (see "Always-on service" below). It picks the UI's bind address and renders the LaunchAgent; `bin/` holds the scripts the owner runs.
-- `packages/benchmark`: the Benchmark's command line (`npm run benchmark`): its tasks, the copies of a repo its sides work in, and their scoring (see "Benchmark" below). The live factory never uses it.
+- `packages/benchmark`: the Benchmark's command line (`npm run benchmark`): its tasks, the copies of a repo its sides work in, the sides, their scoring and the report (see "Benchmark" below). The live factory never uses it.
 - `apps/web`: the factory UI, a Next.js Surface. It hosts the Foreman in its server process, forwards commands to it over `POST /api/commands`, and streams its events over Server-Sent Events at `/api/events`. At startup it attaches the Slack Surface to the same Foreman. Each Order's page (`/orders/<id>`, see "The Order page") shows its spec, conversation, Tickets, Runs, Cost and Holdout evidence. The merge Gate in the Inbox shows the same evidence. `GET /api/evidence/<runId>/<path>` serves a Verifier Run's files, sandboxed by its Content-Security-Policy so a captured HTML page can't run scripts in the UI's origin. The Inbox (`/inbox`) lists everything waiting on the owner, with Approve and Reject, Continue and Stop for a cap pause, Try again and Stop for a Verifying escalation, Retry and Stop for a Verifier that failed every attempt, Retry and Abandon for a failed PM or Onboarding Run (see "A failed PM or Onboarding Run"), an answer box for an agent's Question or for the to-spec PM Run's seam check (questions in the grilling rounds stay in the conversation), Retry and Take over for a Ticket that failed every attempt, Resume now and Keep waiting at a plan limit, with its reset time, or Resume and Stop for a Claude account hold. Each Order shows its Cost by Role and per Run, live, and the board shows the Cost totals. Factory settings (`/settings/factory`) edits the caps, the Run limit, the model per Role and Coding Hours (see "Cost, caps and Settings"); General settings (`/settings`) holds Slack and the appearance (see "The sidebar"). The Brain browser (`/brain`) shows the Brain's index, decisions, Target Repo pages, Dossiers, lessons and preferences, read-only; an Order's page links to its Dossier once it has one. It holds no business logic. By default its agents are canned fakes: the PM asks two grilling rounds and ends with three canned Holdout Scenarios, writes a canned spec and cuts four canned Tickets (rated low risk, two of them touching api or data, so they get a security or privacy Lens), and each Ticket Run reports one activity, commits one change to an in-memory repo and finishes after a second (its canned Reviewers and Lenses pass it half a second later; "Main screen" also changes a dependency manifest, which adds a security Lens), except that the Implementer of "Saved settings" first asks a Question. The canned Verifier boots, keeps a boot log and a script and a screenshot per scenario, and passes every scenario a second after Verifying starts. `FACTORY_AGENT_RUNNER=sandcastle`, or Real agents on Factory settings → Agents, switches to the real agent runner (see "Agents"). The Settings start from env (see "Cost, caps and Settings").
 
 ```sh
@@ -992,11 +992,14 @@ SF_SANDBOX_NETWORK_CONTRACT=1 FACTORY_SANDBOX_IMAGE=software-factory-sandbox:<ha
 
 ### Benchmark
 
-A Benchmark gives the same tasks to the factory and to one plain coding agent, and scores both with hidden tests (see `GLOSSARY.md`). So far it has one command, which checks the tasks for free:
+A Benchmark gives the same tasks to the factory and to one plain coding agent, and scores both with hidden tests (see `GLOSSARY.md`). So far its one side is the Baseline, the plain agent. `check` is free, `run` spends money, and `run --pretend` shows how it all works for free:
 
 ```sh
 npm run benchmark -- check                 # every task in the Brain
 npm run benchmark -- check greet-by-name   # only the ones named
+npm run benchmark -- run --pretend         # made-up tasks and pretend agents: free
+npm run benchmark -- run                   # every task on every side: shows what it can spend, then asks
+npm run benchmark -- run greet-by-name --side baseline
 ```
 
 **`check`** shows whether a task's tests can decide a result. For each task it makes two fresh copies of the repo, one at the starting commit and one at the real change, adds the task's files to both, and runs four things in sandboxes, with no agent and no Claude credential:
@@ -1014,7 +1017,31 @@ It prints each task as it is done:
 
 It exits 0 when every task is ready, 1 when one isn't, and 2 for a command line it doesn't understand.
 
-It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_ENV_FILE`, default `~/.config/software-factory/env`), and it can run while the factory does. A repo on GitHub is cloned with `gh`, once. A Local repo (`local/<path>`) is read from its folder under `FACTORY_LOCAL_REPOS_ROOT`. Nothing is written to either. Its state is in `FACTORY_BENCHMARK_DIR` (default `~/.local/share/software-factory/benchmark`), and one Benchmark command at a time may use that folder.
+It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_ENV_FILE`, default `~/.config/software-factory/env`), and it can run while the factory does. A repo on GitHub is cloned with `gh`, once. A Local repo (`local/<path>`) is read from its folder under `FACTORY_LOCAL_REPOS_ROOT`. Nothing is written to either. A task it found ready can go in a `run` until its page changes. Its state is in `FACTORY_BENCHMARK_DIR` (default `~/.local/share/software-factory/benchmark`), and one Benchmark command at a time may use that folder.
+
+**`run`** has each side work on each task, and scores the results.
+
+- **Before it starts** it prints the tasks, the sides with their models, the Claude credential it would use (never its value) and the most it can spend, then asks. Only `yes` starts it. Without someone at a terminal it refuses: nothing else starts a Benchmark, no schedule, page, Surface or agent. It also refuses, before asking, an unknown task or side, a task that `check` hasn't found ready since its page last changed, and a factory with no Claude credential.
+- **What it spends.** Each run (one task on one side) has a cap of $15. Claude Code stops a session when its own estimate reaches the cap, so a run can go over by its last reply. The credential is the one the live factory uses: the env file's, else the key on the Claude for the factory card. One set only in your shell is ignored. None of it counts toward the factory's monthly total: the factory's state is only read, for the Implementer's model.
+- **One run at a time.** Each starts from a fresh copy (see below), in the task's image and on the Benchmark's own sandbox network. Once the side is done, code runs the hidden tests and the Test command on its branch. Nothing is made on GitHub.
+- **The Baseline** is one Claude Code session on the Implementer's model (your Settings, else `FACTORY_MODEL_IMPLEMENTER`, else the default). Its prompt is the task's request, word for word, and its system prompt is Claude Code's own. It gets no factory skills (the image's plugin is switched off), Skill Library, Brain, MCP server, finish check or Diff check; if Claude Code loads a plugin or an MCP server all the same, the session is stopped at once and gets no score. `git push` and the web tools are denied, as for every side. It never asks: when the session ends, it is finished. Everything it leaves then goes on its branch, committed or not, even if it worked on a branch of its own.
+- **`--pretend`** goes through the whole command, the question included, with a made-up repo, tasks and agents in a temp folder: no Docker, network, credential or Brain. Its four tasks show each kind of result.
+
+**The report** has a row per task and side:
+
+| Column | |
+| --- | --- |
+| Solved | `yes` when every hidden test passes, the Test command still passes and the side finished under its cap. `no score` when there is no saying: Docker, a sandbox or the image failed, or Claude refused the work. |
+| Existing tests broken | Whether the Test command fails now. It passed on the starting commit, or `check` would have refused the task. |
+| Cost | Claude Code's estimate. `unknown, up to $15.00` when the session was cut off before it gave one. |
+| Time | How long the side worked, without the copy, the image or the tests. |
+| Stopped | `at its $15.00 cap` (never solved, even if its tests pass), `ended early` (the session broke off: not solved), `not run`, or `refused by Claude`. |
+
+It also gives the factory's commit, the models asked for and the ones Claude Code says it used, why any run has no score, and how to read it: one run per task and side shows only big differences. If Claude's credit runs out, its credential is refused or a plan limit is hit, the Benchmark stops there, that run gets no score, and the report lists the runs not started.
+
+The score can't see a side that weakened an existing test or changed what the Test command calls. Each run's page has its final diff, so read it; it never changes the score.
+
+Results go in the Brain, in `benchmark/results/<when it started>/`: `report.md` and a page per run, committed after every run. The same files, with each run's record and whole diff (`runs/<run>.json`, `runs/<run>.diff`), are in the state folder's `benchmarks/<when it started>/`, which is written first and has everything even if the Brain couldn't be written. `run` exits 0 when every run has a score, and 1 otherwise.
 
 **Writing a Benchmark task.** A task is one page in the Brain, `benchmark/tasks/<name>.md`, with a name in lower-case letters, digits and dashes. Commit it: the Brain lists only committed pages, so `check` without names passes over the others. A made-up one:
 
@@ -1056,7 +1083,7 @@ Time limit: 5 minutes
 `````
 
 - **The commits** are full 40-character SHAs. The starting commit is the one before the change, and the real change must build on it.
-- **Request** is what every side is asked, word for word. If it has headings of its own, put all of it in a fenced block.
+- **Request** is what every side is asked, word for word. If it has headings of its own, put all of it in a fenced block. It can't start with a slash, which Claude Code would take for a command.
 - **Hidden tests** are the command that runs them, in one fenced block with an optional time limit (10 minutes by default, 15 at most), then each test file: a `###` heading with its path and one fenced block with its text. They must check what shows from outside (a response, a message, a screen) and never name an internal function, since each side may build it differently. The command starts in a fresh checkout, so it installs what it needs, unless the image has it.
 - **Added files** go on top of the starting commit for every side: whatever it lacks of the Onboarding files (`docs/agents/issue-tracker.md`, `docs/agents/agent-map.md`, `docs/agents/run-recipe.md`) and, if the repo needs more than the Base image, `.sandcastle/Dockerfile`. A file that is there already is replaced. Leave out anything written after the real change that gives it away.
 - **Fences.** A file with fences of its own, such as a Run Recipe, needs a longer fence around it. Files are text and end in a newline; a new file isn't executable, so run a script with `sh`.

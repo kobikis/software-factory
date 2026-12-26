@@ -65,6 +65,7 @@ export function readTask(id: string, page: string): TaskRead {
   const request = requestLines === undefined ? undefined : requestText(requestLines);
   if (request === undefined) problems.push("Request is missing: add a `## Request` section.");
   else if (request === "") problems.push("Request is empty.");
+  else if (request.startsWith("/")) problems.push("Request starts with a slash, which Claude Code would take for a command: put a word before it.");
 
   const hidden = sections.get("Hidden tests");
   let command: FinishCheckRequest | undefined;

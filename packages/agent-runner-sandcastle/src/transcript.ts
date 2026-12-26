@@ -66,6 +66,8 @@ export class Transcript {
   sessionId: string | undefined;
   /** The plugins Claude Code loaded, by name, if its init line listed them. */
   plugins: readonly string[] | undefined;
+  /** What Claude Code's init line shows it loaded that a plain session mustn't have, in words. */
+  notPlain: string | undefined;
   /** The last `result` line's fields the runner needs. */
   result:
     | {
@@ -74,6 +76,8 @@ export class Transcript {
         /** Claude Code stopped the turn at `--max-budget-usd`. */
         readonly budgetReached: boolean;
         readonly totals: SessionTotals;
+        /** Every model it used, by name, sorted. */
+        readonly models: readonly string[];
       }
     | undefined;
   #rateLimitRejected: { resetsAt?: string } | undefined;
@@ -105,6 +109,7 @@ export class Transcript {
             : [],
         );
       }
+      this.notPlain = notPlain(message);
     }
     if (message.type === "assistant") this.#readAssistant(message);
     if (message.type === "rate_limit_event") this.#readRateLimit(message);
@@ -120,6 +125,7 @@ export class Transcript {
         isError: message.is_error === true,
         budgetReached: message.subtype === "error_max_budget_usd",
         totals: totalsOf(message),
+        models: Object.keys((message.modelUsage as object | null | undefined) ?? {}).sort(),
       };
     }
   }
@@ -175,6 +181,19 @@ export class Transcript {
     const resetsAt = typeof info.resetsAt === "number" ? new Date(info.resetsAt * 1000).toISOString() : undefined;
     this.#rateLimitRejected = resetsAt ? { resetsAt } : {};
   }
+}
+
+/**
+ * What Claude Code's init line shows it loaded besides itself: a plugin
+ * (unless it is one Claude Code comes with, whose source ends in `@builtin`)
+ * or an MCP server. A line that doesn't list its plugins can't show there are none.
+ */
+function notPlain(init: Record<string, unknown>): string | undefined {
+  const { plugins, mcp_servers: servers = [] } = init as { plugins?: { name?: unknown; source?: unknown }[]; mcp_servers?: { name?: unknown }[] };
+  if (!Array.isArray(plugins) || !Array.isArray(servers)) return "it didn't say which plugins and MCP servers it loaded";
+  const plugin = plugins.find((loaded) => !(typeof loaded?.source === "string" && loaded.source.endsWith("@builtin")));
+  if (plugin !== undefined) return `it loaded the plugin ${String(plugin?.name)}`;
+  return servers.length > 0 ? `it loaded the MCP server ${String(servers[0]?.name)}` : undefined;
 }
 
 /** The library Skill a Skill tool call's input loads (`{ skill: "library:<name>" }`), by its name; undefined for any other Skill. */

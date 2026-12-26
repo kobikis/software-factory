@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import type { CloneHost } from "@software-factory/agent-runner-sandcastle";
-import type { TestRunRequest, TestRunResult } from "@software-factory/foreman";
-import { ScriptedAgentRunner } from "@software-factory/foreman/fakes";
+
+export { HostRunner } from "./host-runner.ts";
 
 /** Made-up Target Repos on this disk, for the tests: no GitHub, no Docker. */
 
@@ -103,53 +103,16 @@ export function fakeGitHub(repos: Readonly<Record<string, string>>): CloneHost &
 }
 
 /** The task's page as the owner writes it, made up from the example repo. */
-export function taskPage(repo: Pick<ExampleRepo, "startingCommit" | "realChange">, parts: { targetRepo?: string; hidden?: string; hiddenCommand?: string; added?: Readonly<Record<string, string>> } = {}): string {
+export function taskPage(repo: Pick<ExampleRepo, "startingCommit" | "realChange">, parts: { targetRepo?: string; request?: string; hidden?: string; hiddenCommand?: string; added?: Readonly<Record<string, string>> } = {}): string {
   const file = (path: string, text: string) => `### \`${path}\`\n\n\`\`\`\`\n${text}\`\`\`\``;
   return [
     "# Greet visitors by name",
     `- Target Repo: ${parts.targetRepo ?? "acme/example-app"}\n- Starting commit: ${repo.startingCommit}\n- Real change: ${repo.realChange}`,
-    "## Request\n\nGreet a visitor by the name they give.",
+    `## Request\n\n${parts.request ?? "Greet a visitor by the name they give."}`,
     `## Hidden tests\n\n### Command\n\n\`\`\`sh\n${parts.hiddenCommand ?? HIDDEN_TEST.command}\n\`\`\``,
     file(HIDDEN_TEST.path, parts.hidden ?? HIDDEN_TEST.text),
     "## Added files",
     ...Object.entries(parts.added ?? ADDED_FILES).map(([path, text]) => file(path, text)),
     "",
   ].join("\n\n");
-}
-
-/**
- * The scripted agent runner, whose test runs really run: the command, with
- * `sh`, in a throwaway checkout of the branch in the clone. `goes` decides a
- * run's result instead, as a sandbox that didn't start would.
- */
-export class HostTestRunner extends ScriptedAgentRunner {
-  readonly #clone: (targetRepo: string) => Promise<string>;
-  /** A run's result without running it; undefined runs it. */
-  goes: (request: TestRunRequest) => TestRunResult | undefined = () => undefined;
-
-  constructor(clone: (targetRepo: string) => Promise<string>) {
-    super();
-    this.#clone = clone;
-  }
-
-  override async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
-    await super.runTests(request, onResult);
-    const index = this.testRuns.length - 1;
-    void (this.goes(request) === undefined ? this.#run(request) : Promise.resolve(this.goes(request)!)).then((result) => this.finishTests(result, index));
-  }
-
-  async #run(request: TestRunRequest): Promise<TestRunResult> {
-    const clone = await this.#clone(request.targetRepo);
-    const checkout = join(await tempFolder(), "checkout");
-    await git(clone, "worktree", "add", "--quiet", "-b", request.testBranch, checkout, request.branch);
-    try {
-      return await promisify(execFile)("sh", ["-c", `(${request.test.command}) 2>&1`], { cwd: checkout }).then(
-        ({ stdout }) => ({ outcome: "passed", output: stdout }) as const,
-        (error: { stdout: string }) => ({ outcome: "failed", output: error.stdout }) as const,
-      );
-    } finally {
-      await git(clone, "worktree", "remove", "--force", checkout);
-      await git(clone, "branch", "--quiet", "-D", request.testBranch);
-    }
-  }
 }

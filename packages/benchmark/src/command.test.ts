@@ -3,8 +3,8 @@ import { join } from "node:path";
 import type { TestRunRequest } from "@software-factory/foreman";
 import { FakeSandboxImages, InMemoryBrainStore } from "@software-factory/foreman/fakes";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { benchmarkCommand, taskCopies } from "./index.ts";
-import { ADDED_FILES, EXAMPLE_FILES, exampleRepo, fakeGitHub, git, HIDDEN_TEST, HostTestRunner, removeTempFolders, taskPage, tempFolder, type ExampleRepo } from "./testing.ts";
+import { benchmarkCommand, checkedTasks, taskCopies } from "./index.ts";
+import { ADDED_FILES, EXAMPLE_FILES, exampleRepo, fakeGitHub, git, HIDDEN_TEST, HostRunner, removeTempFolders, taskPage, tempFolder, type ExampleRepo } from "./testing.ts";
 
 // Plenty of git, on a machine that may be busy.
 vi.setConfig({ testTimeout: 60_000 });
@@ -16,7 +16,7 @@ async function setup(pages: (repo: ExampleRepo) => Readonly<Record<string, strin
   const repo = await exampleRepo(join(root, "origin"), change);
   const dataDir = join(root, "benchmark");
   const copies = taskCopies({ dataDir, host: fakeGitHub({ "acme/example-app": repo.folder }), home: root });
-  const runner = new HostTestRunner((targetRepo) => copies.localRepos.clone(targetRepo));
+  const runner = new HostRunner((targetRepo) => copies.localRepos.clone(targetRepo));
   const images = new FakeSandboxImages();
   const brain = new InMemoryBrainStore();
   const tasks = Object.entries(pages(repo)).map(([id, content]) => ({ path: `benchmark/tasks/${id}.md`, content }));
@@ -27,10 +27,12 @@ async function setup(pages: (repo: ExampleRepo) => Readonly<Record<string, strin
     const lines: string[] = [];
     const code = await benchmarkCommand(args, {
       print: (text) => void lines.push(text),
+      terminal: { isTTY: true, ask: () => Promise.reject(new Error("A check asks nothing")) },
       open: async () => {
         opened += 1;
-        return { brain, copies, runner, images, close: async () => void (closed += 1) };
+        return { brain, copies, runner, images, checked: checkedTasks(dataDir), close: async () => void (closed += 1) };
       },
+      openToRun: () => Promise.reject(new Error("A check opens nothing that can start an agent")),
     });
     return { code, printed: lines.join("\n") };
   }
@@ -240,7 +242,7 @@ describe.concurrent("the benchmark command", () => {
   it("shows how it is used, and opens nothing, for no command, an unknown one or an unknown option", async () => {
     const { benchmark, opens, dataDir } = await setup(() => ({}));
 
-    for (const args of [[], ["frobnicate"], ["check", "--all"]]) {
+    for (const args of [[], ["frobnicate"], ["check", "--all"], ["check", "--side", "baseline"], ["check", "--pretend"], ["run", "--yes"]]) {
       expect(await benchmark(...args)).toEqual({ code: 2, printed: expect.stringContaining("check [task") });
     }
     expect(await benchmark("--help")).toEqual({ code: 0, printed: expect.stringContaining("check [task") });

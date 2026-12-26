@@ -36,6 +36,7 @@ import {
   timeLimitWords,
 } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
+import { keepPlainWork, SKILLS_PLUGIN_ID } from "./plain-session.ts";
 import type { FactorySandboxes } from "./factory-sandboxes.ts";
 import {
   DEFAULT_SANDBOX_LIMITS,
@@ -54,6 +55,7 @@ import {
   CompanionDown,
   SandboxRefused,
   SandboxStartFailed,
+  WorkNotKept,
   type BranchWork,
   type Sandbox,
   type SandboxCommand,
@@ -682,17 +684,22 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         permissions: {
           deny: [...FORBIDDEN_TO_AGENTS, ...(invocation.readOnly === true ? FORBIDDEN_TO_READ_ONLY_RUNS : []), ...(options.network?.deniedTools ?? [])],
         },
+        ...(invocation.plain === true && { enabledPlugins: { [SKILLS_PLUGIN_ID]: false } }),
       },
-      extraArgs: [
-        "--append-system-prompt",
-        invocation.appendSystemPrompt,
-        // The finish-check hook's reports reach the runner as `hook_response` lines in the stream.
-        "--include-hook-events",
-        ...(options.brainMcpUrl === undefined && mcpServers.length === 0 ? [] : ["--mcp-config", mcpConfig(options.brainMcpUrl, options.brainMcpToken, mcpServers)]),
-        // The Run's Skills from the Skill Library: available by description, never forced into the prompt.
-        ...(invocation.pluginDir === undefined ? [] : ["--plugin-dir", SANDBOX_LIBRARY_DIR]),
-        ...(options.extraArgs ?? []),
-      ],
+      extraArgs:
+        invocation.plain === true
+          ? // No MCP server at all, whatever the image or the repo configures.
+            ["--strict-mcp-config"]
+          : [
+              "--append-system-prompt",
+              invocation.appendSystemPrompt,
+              // The finish-check hook's reports reach the runner as `hook_response` lines in the stream.
+              "--include-hook-events",
+              ...(options.brainMcpUrl === undefined && mcpServers.length === 0 ? [] : ["--mcp-config", mcpConfig(options.brainMcpUrl, options.brainMcpToken, mcpServers)]),
+              // The Run's Skills from the Skill Library: available by description, never forced into the prompt.
+              ...(invocation.pluginDir === undefined ? [] : ["--plugin-dir", SANDBOX_LIBRARY_DIR]),
+              ...(options.extraArgs ?? []),
+            ],
     });
     // The clone's lock is held from the start of run() until the Run's worktree is registered (the sandbox starts on
     // it), and again from the sandbox's close until run() is over, which covers the worktree's removal.
@@ -703,10 +710,21 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     const hardened = underNoNewPrivileges(claude);
     const agent = startingAgent(secretsFolder === undefined ? hardened : sourcingSecrets(hardened), () => (agentStarted = true));
     let result: RunResult;
+    let notKept: WorkNotKept | undefined;
+    /** A plain session's work goes on its branch, however the session ended. */
+    const keep = async (worktree: string) => {
+      if (!agentStarted) return;
+      try {
+        await keepPlainWork({ clone: cwd, worktree, branch: invocation.branch });
+      } catch (error) {
+        notKept = new WorkNotKept(`What the session did couldn't be put on its branch: ${errorText(error)}`, { cause: error });
+      }
+    };
+    const provider = invocation.plain === true ? keepingWork(sandbox.provider, keep) : sandbox.provider;
     try {
       result = await run({
         agent,
-        sandbox: holdingCloneLock(sandbox.provider, lock),
+        sandbox: holdingCloneLock(provider, lock),
         cwd,
         prompt: invocation.prompt,
         maxIterations: 1,
@@ -737,8 +755,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           },
         },
       });
+      if (notKept !== undefined) throw notKept;
     } catch (error) {
-      if (agentStarted || invocation.signal.aborted) throw error;
+      if (agentStarted || invocation.signal.aborted) throw notKept ?? error;
       const refusal = sandbox.refusal();
       if (refusal !== undefined) throw refusal;
       throw new SandboxStartFailed(`The sandbox failed to start, before the agent started: ${errorText(error)}`, { cause: error });
@@ -1014,6 +1033,29 @@ function holdingCloneLock(provider: SandboxProvider, lock: HeldCloneLock): Sandb
             await lock.take();
           }
           await lock.sandboxClosed((createOptions as { worktreePath?: string } | undefined)?.worktreePath);
+        },
+      };
+    },
+  };
+  return wrapped as unknown as SandboxProvider;
+}
+
+/** The sandbox provider, calling `keep` with the host's worktree once the sandbox has closed, before Sandcastle removes the worktree. */
+function keepingWork(provider: SandboxProvider, keep: (worktree: string) => Promise<void>): SandboxProvider {
+  type Handle = { close(): Promise<void> };
+  const inner = provider as unknown as { create(options: unknown): Promise<Handle> };
+  const wrapped = {
+    ...provider,
+    async create(createOptions: { readonly worktreePath: string }): Promise<Handle> {
+      const handle = await inner.create(createOptions);
+      return {
+        ...handle,
+        async close() {
+          try {
+            await handle.close();
+          } finally {
+            await keep(createOptions.worktreePath);
+          }
         },
       };
     },
