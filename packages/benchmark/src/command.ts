@@ -6,7 +6,7 @@ import type { CheckedTasks } from "./checked-tasks.ts";
 import { reportText, resultsFolder } from "./report.ts";
 import { latestBenchmarkFiles, runKey, standing, verdictOf, type BenchmarkFiles } from "./results.ts";
 import { DEFAULT_RUN_CAP_USD, DEFAULT_STOP_USD, noRoom, planText, publishResults, runBenchmark, runsToDo, type BenchmarkPlan, type RunTools } from "./run.ts";
-import type { Side } from "./sides/side.ts";
+import { SIDE_TITLES, type Side } from "./sides/side.ts";
 import { readTask, taskIds, TASKS_FOLDER, type BenchmarkTask, type TaskRead } from "./task.ts";
 import type { Terminal } from "./terminal.ts";
 
@@ -19,9 +19,10 @@ const USAGE = [
   `                  ${TASKS_FOLDER}/ unless some are named.`,
   "",
   "  run [task…] [--side <side>]… [--stop <dollars>] [--cap <dollars>] [--new] [--pretend]",
-  "                  Has every side (baseline, factory) work on each task and scores the results. THIS",
-  "                  SPENDS MONEY: it shows what it can spend, and starts only when you type yes in a",
-  "                  terminal. Runs every task and side unless some are named; a task must have been",
+  "                  Has each side work on each task and scores the results. The sides are",
+  `                  ${Object.keys(SIDE_TITLES).join(", ")}.`,
+  "                  THIS SPENDS MONEY: it shows what it can spend, and starts only when you type yes in",
+  "                  a terminal. Runs every task and side unless some are named; a task must have been",
   "                  found ready by check first.",
   "                  It adds to the latest Benchmark: what that spent counts toward its stop, and runs",
   "                  with a score aren't repeated. So the same command again carries on a stopped one.",

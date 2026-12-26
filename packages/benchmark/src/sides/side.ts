@@ -2,7 +2,7 @@ import type { TaskCopy } from "../task-copy.ts";
 import type { BenchmarkTask } from "../task.ts";
 
 /** The sides a Benchmark has, by the name the owner types, with each one's name in the report. */
-export const SIDE_TITLES = { baseline: "Baseline", factory: "Factory" } as const;
+export const SIDE_TITLES = { baseline: "Baseline", factory: "Factory", "factory-without-reviewers": "Factory without Reviewers" } as const;
 export type SideName = keyof typeof SIDE_TITLES;
 
 /** What a side gets for one run. Nothing in it tells of the hidden tests or the real change. */

@@ -260,27 +260,25 @@ describe.concurrent("the Baseline's run", () => {
   });
 });
 
-describe("the factory beside the Baseline", () => {
-  it("starts from the same commit, files, image and request, and is scored and reported as the Baseline is", async () => {
-    const starts: Record<string, { commit: string; image: string; request: string }> = {};
+describe("the three sides", () => {
+  it("start from the same commit, files, image and request, all by default, and are scored and reported alike", async () => {
+    const starts: Record<string, { commit: string; files: string; image: string; request: string }> = {};
+    const reviews: Record<string, number> = {};
     const world = await setup({
       changes: ({ copies, dataDir, sides }) => {
         const evidence = new InMemoryEvidenceStore();
-        const inAnOrder = factory({
-          runner: cannedOrderRunner((targetRepo) => copies.localRepos.clone(targetRepo), () => SOLVES, { ticketRunMs: 10, reviewRunMs: 10, evidenceStore: evidence }),
-          supervisor: new CannedSupervisor(),
-          copies,
-          evidence,
-          brain: { serve() {} },
-          settings: { ...DEFAULT_SETTINGS, assessEveryMs: 0 },
-          dataDir,
-        });
+        const canned = cannedOrderRunner((targetRepo) => copies.localRepos.clone(targetRepo), () => SOLVES, { ticketRunMs: 10, reviewRunMs: 10, evidenceStore: evidence });
+        const order = { runner: canned, supervisor: new CannedSupervisor(), copies, evidence, brain: { serve() {} }, settings: { ...DEFAULT_SETTINGS, assessEveryMs: 0 }, dataDir };
         return {
-          sides: [...sides, inAnOrder].map((side) => ({
+          sides: [...sides, factory(order), factory({ ...order, withoutReviewers: true })].map((side) => ({
             ...side,
             run: async (request) => {
-              starts[side.name] = { commit: await git(request.copy.clone, "rev-parse", "main"), image: request.image, request: request.task.request };
-              return side.run(request);
+              const { clone } = request.copy;
+              starts[side.name] = { commit: await git(clone, "rev-parse", "main"), files: await git(clone, "ls-tree", "-r", "main"), image: request.image, request: request.task.request };
+              const before = canned.runs.length;
+              const outcome = await side.run(request);
+              reviews[side.name] = canned.runs.slice(before).filter((run) => run.request.ticketId !== undefined && run.request.readOnly === true).length;
+              return outcome;
             },
           })),
         };
@@ -290,14 +288,31 @@ describe("the factory beside the Baseline", () => {
     const { code, printed } = await world.run();
 
     expect(code).toBe(0);
+    expect(Object.keys(starts)).toEqual(["baseline", "factory", "factory-without-reviewers"]);
+    expect(starts.baseline).toMatchObject({ request: "Greet a visitor by the name they give.", files: expect.stringContaining("docs/agents/run-recipe.md") });
     expect(starts.factory).toEqual(starts.baseline);
-    expect(printed).toMatch(/up to \$30\.00: .*An Order is stopped once a Run's Cost takes it there/);
-    expect((await world.rows()).map((row) => row.slice(0, 4))).toEqual([["one", "Baseline", "yes", "no"], ["one", "Factory", "yes", "no"]]);
+    expect(starts["factory-without-reviewers"]).toEqual(starts.baseline);
+    expect(reviews).toEqual({ baseline: 0, factory: expect.any(Number), "factory-without-reviewers": 0 });
+    expect(reviews.factory).toBeGreaterThan(0);
+
+    expect(printed).toMatch(/up to \$45\.00: .*An Order is stopped once a Run's Cost takes it there/);
+    expect((await world.rows()).map((row) => [...row.slice(0, 5), ...row.slice(6)])).toEqual([
+      ["one", "Baseline", "yes", "no", "$1.25", "", "[diff](01-one-baseline.md)"],
+      ["one", "Factory", "yes", "no", "$1.60", "", "[diff](02-one-factory.md)"],
+      ["one", "Factory without Reviewers", "yes", "no", "$1.20", "", "[diff](03-one-factory-without-reviewers.md)"],
+    ]);
     const text = await world.report();
-    expect(text).toMatch(/\| Baseline \| 1 of 1 \| 0 +\| \$1\.25 [^]*\| Factory  \| 1 of 1 \| 0 +\| \$1\.60 /);
-    expect(text).toMatch(/one, Factory: Its Cost: PM \$0\.10, Implementers \$1\.00/);
-    // What was scored is its Integration Branch: every Ticket's work.
-    expect(await world.brain.read(`${RESULTS}/02-one-factory.md`)).toMatch(/\+echo Hello \$1[^]*tickets\//);
+    const totals = text.split("## Totals for each side\n\n")[1]!.split("\n\n")[0]!.split("\n").slice(2);
+    expect(totals.map((line) => line.split("|").slice(1, 5).map((cell) => cell.trim()))).toEqual([
+      ["Baseline", "1 of 1", "0", "$1.25"],
+      ["Factory", "1 of 1", "0", "$1.60"],
+      ["Factory without Reviewers", "1 of 1", "0", "$1.20"],
+    ]);
+    expect(text).toContain("Spent: $4.05 of its $100.00 stop");
+    expect(text).toMatch(/one, Factory: Its Cost: PM \$0\.10, Implementers \$1\.00.*Reviewers/);
+    expect(text).toMatch(/one, Factory without Reviewers: Its Cost: PM \$0\.10, Implementers \$1\.00, Verifier \$0\.10\./);
+    // What was scored is each Integration Branch: every Ticket's work.
+    for (const page of ["02-one-factory", "03-one-factory-without-reviewers"]) expect(await world.brain.read(`${RESULTS}/${page}.md`)).toMatch(/\+echo Hello \$1[^]*tickets\//);
   }, 120_000);
 });
 
@@ -355,12 +370,12 @@ describe.concurrent("the report", () => {
     expect(await report()).toMatch(/one, Baseline: The session ended early: claude-code exited with code 137/);
   });
 
-  it("says a Cost is unknown when the session was cut off before it gave one, and counts it at its cap", async () => {
+  it("gives a range for a Cost when the session was cut off before it gave one, and counts it at its cap", async () => {
     const { run, rows, report, records } = await setup({ work: () => ({ failure: { reason: "The sandbox died", costUnknown: true } }) });
 
     await run();
 
-    expect((await rows())[0]![4]).toBe("unknown, up to $15.00");
+    expect((await rows())[0]![4]).toBe("$0.00 to $15.00");
     expect(await report()).toMatch(/Spent: at most \$15\.00/);
     expect((await records()).map(countedUsd)).toEqual([15]);
   });
@@ -373,7 +388,7 @@ describe.concurrent("the report", () => {
 
     await run();
 
-    expect((await rows())[0]![4]).toBe("unknown, up to $15.00");
+    expect((await rows())[0]![4]).toBe("$0.00 to $15.00");
     expect((await records()).map(countedUsd)).toEqual([15]);
   });
 
@@ -449,7 +464,7 @@ describe.concurrent("a Benchmark's results", () => {
 
     expect((await run()).code).toBe(1);
 
-    expect((await rows())[0]!.slice(2, 7)).toEqual(["no score", "–", "unknown, up to $15.00", "0s", "not run"]);
+    expect((await rows())[0]!.slice(2, 7)).toEqual(["no score", "–", "$0.00 to $15.00", "0s", "not run"]);
     expect((await records()).map(countedUsd)).toEqual([15]);
   });
 
@@ -884,9 +899,11 @@ describe("benchmark run --pretend", () => {
     expect(code).toBe(0);
     expect(printed).toMatch(/Pretend agents on made-up tasks: .*nothing is spent/);
     expect(printed).toMatch(/none of this is a real result/);
-    for (const name of ["greet-by-name", "greet-loudly", "say-goodbye", "translate-the-greeting"]) expect(printed).toMatch(new RegExp(`${name} +\\| Factory  \\| ${name === "greet-by-name" ? "yes" : "no "} `));
-    expect(printed).toMatch(/\| Baseline \| 1 of 4 \| 1 [^]*\| Factory  \| 1 of 4 \| 1 /);
-    for (const row of [/greet-by-name +\| Baseline \| yes +\| no /, /greet-loudly +\| Baseline \| no +\| yes /, /say-goodbye +\| Baseline \| no +\| no /, /translate-the-greeting +\| Baseline \| no .*at its \$15\.00 cap/]) expect(printed).toMatch(row);
+    for (const side of ["Factory", "Factory without Reviewers"]) {
+      for (const name of ["greet-by-name", "greet-loudly", "say-goodbye", "translate-the-greeting"]) expect(printed).toMatch(new RegExp(`${name} +\\| ${side} +\\| ${name === "greet-by-name" ? "yes" : "no "} `));
+    }
+    expect(printed).toMatch(/\| Baseline +\| 1 of 4 \| 1 [^]*\| Factory +\| 1 of 4 \| 1 [^]*\| Factory without Reviewers +\| 1 of 4 \| 1 /);
+    for (const row of [/greet-by-name +\| Baseline +\| yes +\| no /, /greet-loudly +\| Baseline +\| no +\| yes /, /say-goodbye +\| Baseline +\| no +\| no /, /translate-the-greeting +\| Baseline +\| no .*at its \$15\.00 cap/]) expect(printed).toMatch(row);
   }, 180_000);
 });
 

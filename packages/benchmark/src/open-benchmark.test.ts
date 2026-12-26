@@ -295,14 +295,15 @@ describe("opening the real Benchmark for a run", () => {
     const { env, agents, page, openRunnable } = await runnable();
     const benchmark = await openRunnable();
     const { copies, sides, allowSpending } = benchmark;
-    const [plain, inAnOrder] = sides;
+    expect(sides.map((side) => side.name)).toEqual(["baseline", "factory", "factory-without-reviewers"]);
+    const [plain, ...inAnOrder] = sides;
     const commits = { startingCommit: /Starting commit: (\w+)/.exec(page)![1]!, realChange: /Real change: (\w+)/.exec(page)![1]! };
     const task = { id: "greet", targetRepo: "acme/example-app", ...commits, request: "Greet.", hiddenTests: { command: { command: "true", timeoutSeconds: 1 }, files: {} }, addedFiles: {} };
     const run = async (side = plain!): Promise<SideOutcome> => side.run({ task, copy: await copies.make(task, "starting commit"), image: "software-factory-benchmark:0123456789ab", capUsd: 15, spent: () => {} });
 
     expect(env.ANTHROPIC_API_KEY).toBeDefined();
     expect(await run()).toEqual({ ending: { kind: "refused by Claude", reason: NO_CLAUDE_CREDENTIAL }, costUsd: 0, costKnown: true, modelsUsed: [] });
-    expect(await run(inAnOrder)).toMatchObject({ ending: { kind: "refused by Claude", reason: NO_CLAUDE_CREDENTIAL }, costUsd: 0, costKnown: true, modelsUsed: [] });
+    for (const side of inAnOrder) expect(await run(side)).toMatchObject({ ending: { kind: "refused by Claude", reason: NO_CLAUDE_CREDENTIAL }, costUsd: 0, costKnown: true, modelsUsed: [] });
     expect(agents).toEqual([]);
 
     allowSpending();

@@ -201,7 +201,7 @@ function resultText(run: RunRecord): string {
     solved === undefined ? "no score" : solved ? "solved" : "not solved",
     ...(brokeTests === true ? ["existing tests broken"] : []),
     ...(ending.kind === "finished" ? [] : [`${ending.kind}${reason}`]),
-    costText(run),
+    costText([run]),
     durationText(ms),
   ].join(", ");
 }
@@ -236,6 +236,8 @@ export function planText(plan: BenchmarkPlan, claude: string, pretend: boolean):
   const finished = tasks.length * sides.length - toDo.length;
   const runs = earlier?.runs ?? [];
   const left = stopUsd - spentUsd(runs);
+  const atOnce = sides.some((side) => side.models.reviewer !== undefined) ? ", or more when several Reviewers work at once" : "";
+  const overByAnOrder = sides.some((side) => side.name !== "baseline") ? ` An Order is stopped once a Run's Cost takes it there, so it can go over by about what one Run may cost${atOnce}.` : "";
   return [
     ...(pretend ? ["Pretend agents on made-up tasks: whatever it says below, nothing is spent.", ""] : []),
     `Benchmark: ${earlier === undefined ? "a new one" : `${earlier.benchmark.id}, carried on. For a new one, use --new`}`,
@@ -246,7 +248,7 @@ export function planText(plan: BenchmarkPlan, claude: string, pretend: boolean):
     ...toDo.map(({ task, side, before }) => `             ${task.id}, ${SIDE_TITLES[side.name]}${before === undefined ? "" : `, again: ${noScoreText(before)}`}`),
     ...(finished === 0 ? [] : [`             ${finished} ${finished === 1 ? "has its score and" : "have their scores and"} won't run again`]),
     `Spending:  ${spentUsd(runs) === 0 ? `${usd(stopUsd)} is the stop for the whole Benchmark, nothing spent yet` : `${spentText(runs)} spent already, ${usd(left)} left of its ${usd(stopUsd)} stop`}`,
-    `It can spend up to ${usd(Math.min(left, toDo.length * capUsd))}: ${usd(capUsd)} for each run, which starts only if all of that is left under the stop. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.${sides.some((side) => side.name !== "baseline") ? " An Order is stopped once a Run's Cost takes it there, so it can go over by about what one Run may cost, or more when several Reviewers work at once." : ""}`,
+    `It can spend up to ${usd(Math.min(left, toDo.length * capUsd))}: ${usd(capUsd)} for each run, which starts only if all of that is left under the stop. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.${overByAnOrder}`,
     ...(toDo.length * capUsd > left ? [`If each took its whole cap, there would be room for ${plural(Math.floor((left + 1e-9) / capUsd), "run")}.`] : []),
   ].join("\n");
 }

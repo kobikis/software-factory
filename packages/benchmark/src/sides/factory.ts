@@ -43,6 +43,8 @@ export interface FactoryOptions {
   readonly settings: Omit<FactorySettings, "from">;
   /** The Benchmark's own state folder. Each Order's own is in it, at `orders/<task>-<side>/`. */
   readonly dataDir: string;
+  /** The factory without Reviewers: the same Order, in which no Ticket gets a Role Reviewer or a Lens. */
+  readonly withoutReviewers?: true;
   /** Default: the system's. */
   readonly clock?: Clock;
   /** The longest an Order may take: a last resort, since a silent Run is stopped by the Foreman and an idle Order ends here. Default: MAX_ORDER_MS. */
@@ -57,13 +59,14 @@ const MAX_STOP_MS = 5 * 60_000;
 /**
  * The factory: a normal Order from grilling to its merge Gate, on a Foreman
  * of its own with a script for its owner. Nothing is merged, so no Retro runs.
+ * With `withoutReviewers` it is a side of its own, to show what review is worth.
  */
 export function factory(options: FactoryOptions): Side {
-  const name = "factory";
-  const { supervisor, ...models } = options.settings.models;
+  const name = options.withoutReviewers === true ? "factory-without-reviewers" : "factory";
+  const { supervisor, reviewer, ...models } = options.settings.models;
   return {
     name,
-    models: { ...models, ...(options.settings.supervisor?.enabled !== false && { supervisor }) },
+    models: { ...models, ...(options.withoutReviewers !== true && { reviewer }), ...(options.settings.supervisor?.enabled !== false && { supervisor }) },
     run: (request) => runOrder(name, options, request),
   };
 }
@@ -91,6 +94,7 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
       codingHours: NO_CODING_HOURS,
       newRunsPaused: false,
     },
+    ...(options.withoutReviewers === true && { withoutReviewers: true }),
     // The image every side of the task gets, whatever the Foreman would build.
     sandboxImage: image,
     // The merge Gate never merges, and an Order at rest must look so.

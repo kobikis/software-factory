@@ -7,7 +7,7 @@ import type { RunnableBenchmark } from "./command.ts";
 import { commitOnto, git } from "./git.ts";
 import { cannedOrderRunner, HostRunner, type PretendWork } from "./host-runner.ts";
 import { baseline } from "./sides/baseline.ts";
-import { factory } from "./sides/factory.ts";
+import { factory, type FactoryOptions } from "./sides/factory.ts";
 import { taskCopies } from "./task-copy.ts";
 import { TASKS_FOLDER, type TaskFiles } from "./task.ts";
 
@@ -87,7 +87,7 @@ export async function openPretendBenchmark(): Promise<RunnableBenchmark> {
   };
   const evidence = new InMemoryEvidenceStore();
   const models = { pm: "pretend-model", implementer: "pretend-model", reviewer: "pretend-model", verifier: "pretend-model", supervisor: "pretend-model" };
-  const inAnOrder = factory({
+  const order: FactoryOptions = {
     runner: cannedOrderRunner(
       (targetRepo) => copies.localRepos.clone(targetRepo),
       (targetRepo) => TASKS[targetRepo.replace(/^local\//, "")]!.work.files ?? {},
@@ -100,7 +100,7 @@ export async function openPretendBenchmark(): Promise<RunnableBenchmark> {
     brain: { serve() {} },
     settings: { ...DEFAULT_SETTINGS, models, assessEveryMs: 0 },
     dataDir,
-  });
+  };
   return {
     pretend: true,
     brain,
@@ -109,7 +109,7 @@ export async function openPretendBenchmark(): Promise<RunnableBenchmark> {
     images: new FakeSandboxImages(),
     checked: { isReady: async () => true, record: async () => {} },
     dataDir,
-    sides: [baseline({ runner, model: models.implementer }), inAnOrder],
+    sides: [baseline({ runner, model: models.implementer }), factory(order), factory({ ...order, withoutReviewers: true })],
     claude: { ok: true, what: "none, as the agents are pretend" },
     allowSpending() {},
     factoryCommit: "pretend",

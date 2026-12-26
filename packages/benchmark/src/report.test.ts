@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reportText, type RunEnd, type RunRecord, type SideName } from "./index.ts";
+import { reportText, runText, type RunEnd, type RunRecord, type SideName } from "./index.ts";
 
 /** A run that finished and was scored, unless told otherwise. */
 function record(task: string, side: SideName, end: Partial<RunEnd> & { solved?: boolean; broke?: boolean } = {}): RunRecord {
@@ -69,7 +69,37 @@ describe("the report's totals for each side", () => {
     expect(notes).toEqual([]);
   });
 
-  it("says a side's Cost is a limit when one of its runs' is unknown", () => {
-    expect(totals(record("one", "factory", { ending: { kind: "ended early", reason: "it stopped" }, costUsd: 3, costKnown: false })).rows).toEqual([["Factory", "0 of 1", "0", "at most $15.00", "1m 0s"]]);
+  it("gives a range when some of a side's Cost is unknown: from what was reported to what counts against the stop", () => {
+    const cutShort = { ...record("one", "factory", { costUsd: 6.2, costKnown: false }), capUsd: 10, mostUsd: 11.2 };
+    const { rows } = totals(cutShort, record("two", "factory", { costUsd: 4 }), record("one", "baseline", { costUsd: 2 }));
+
+    expect(rows.map((row) => row[3])).toEqual(["$10.20 to $15.20", "$2.00"]);
+  });
+});
+
+describe("a run's Cost", () => {
+  const benchmark = { id: "b", planned: [], stopUsd: 100, capUsd: 10 };
+  const costIn = (text: string) => text.split("\n").find((line) => line.startsWith("| one "))!.split("|")[5]!.trim();
+
+  it.each([
+    ["all of it was reported", { costUsd: 6.2 }, 11.2, "$6.20", "Spent: $6.20 of"],
+    ["a turn was cut short", { costUsd: 6.2, costKnown: false }, 11.2, "$6.20 to $11.20", "Spent: at most $11.20 of"],
+    ["it counts for its cap", { costUsd: 3, costKnown: false }, undefined, "$3.00 to $10.00", "Spent: at most $10.00 of"],
+    ["what was reported is all that counts", { costUsd: 12, costKnown: false }, undefined, "$12.00, not all of it reported", "Spent: at most $12.00 of"],
+  ])("is shown in its row and on its page, and counts against the stop as before, when %s", (_when, end, mostUsd, shown, spent) => {
+    const run = { ...record("one", "factory", end), capUsd: 10, ...(mostUsd !== undefined && { mostUsd }) };
+    const text = reportText(benchmark, [run]);
+
+    expect(costIn(text)).toBe(shown);
+    expect(runText(run, undefined, "x.diff")).toContain(`- Cost: ${shown}\n`);
+    expect(text).toContain(spent);
+  });
+
+  it("is a range from nothing when the command was cut off, and the report says what a range means", () => {
+    const { ended: _cutOff, ...run } = record("one", "factory");
+    const text = reportText(benchmark, [{ ...run, mostUsd: 21 }]);
+
+    expect(costIn(text)).toBe("$0.00 to $21.00");
+    expect(text.split("## Reading it")[1]).toMatch(/A Cost such as "\$6\.20 to \$15\.00" is a range: .*reported.*counts against the stop/);
   });
 });
