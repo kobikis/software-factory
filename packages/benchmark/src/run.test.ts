@@ -370,12 +370,12 @@ describe.concurrent("the report", () => {
     expect(await report()).toMatch(/one, Baseline: The session ended early: claude-code exited with code 137/);
   });
 
-  it("says a Cost is unknown when the session was cut off before it gave one, and counts it at its cap", async () => {
+  it("gives a range for a Cost when the session was cut off before it gave one, and counts it at its cap", async () => {
     const { run, rows, report, records } = await setup({ work: () => ({ failure: { reason: "The sandbox died", costUnknown: true } }) });
 
     await run();
 
-    expect((await rows())[0]![4]).toBe("unknown, up to $15.00");
+    expect((await rows())[0]![4]).toBe("$0.00 to $15.00");
     expect(await report()).toMatch(/Spent: at most \$15\.00/);
     expect((await records()).map(countedUsd)).toEqual([15]);
   });
@@ -388,7 +388,7 @@ describe.concurrent("the report", () => {
 
     await run();
 
-    expect((await rows())[0]![4]).toBe("unknown, up to $15.00");
+    expect((await rows())[0]![4]).toBe("$0.00 to $15.00");
     expect((await records()).map(countedUsd)).toEqual([15]);
   });
 
@@ -464,7 +464,7 @@ describe.concurrent("a Benchmark's results", () => {
 
     expect((await run()).code).toBe(1);
 
-    expect((await rows())[0]!.slice(2, 7)).toEqual(["no score", "–", "unknown, up to $15.00", "0s", "not run"]);
+    expect((await rows())[0]!.slice(2, 7)).toEqual(["no score", "–", "$0.00 to $15.00", "0s", "not run"]);
     expect((await records()).map(countedUsd)).toEqual([15]);
   });
 

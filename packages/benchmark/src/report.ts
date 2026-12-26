@@ -1,5 +1,5 @@
 import { BRAIN_PATHS, listed, usd } from "@software-factory/foreman";
-import { countedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
+import { countedUsd, reportedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
 import type { TestsOutcome } from "./scoring.ts";
 import { SIDE_TITLES } from "./sides/side.ts";
 
@@ -41,7 +41,7 @@ function resultRows(runs: readonly RunRecord[]): string {
         SIDE_TITLES[run.side],
         verdict.solved === undefined ? "no score" : yesNo(verdict.solved),
         yesNo(verdict.brokeTests),
-        costText(run),
+        costText([run]),
         run.ended === undefined ? "–" : durationText(run.ended.ms),
         stoppedText(run),
         `[diff](${run.id}.md)`,
@@ -61,7 +61,7 @@ function sideTotals(runs: readonly RunRecord[]): string[] {
       SIDE_TITLES[side],
       `${verdicts.filter((verdict) => verdict.solved === true).length} of ${verdicts.filter((verdict) => verdict.solved !== undefined).length}`,
       String(verdicts.filter((verdict) => verdict.brokeTests === true).length),
-      spentText(runs.filter((run) => run.side === side)),
+      costText(runs.filter((run) => run.side === side)),
       durationText(its.reduce((sum, run) => sum + (run.ended?.ms ?? 0), 0)),
     ];
   });
@@ -74,10 +74,15 @@ function sideTotals(runs: readonly RunRecord[]): string[] {
   ];
 }
 
-/** A run's Cost, saying so when some of it is unknown. */
-export function costText(run: Pick<RunRecord, "capUsd" | "mostUsd" | "ended">): string {
-  return `${run.ended?.costKnown === true ? "" : "unknown, up to "}${usd(countedUsd(run))}`;
+/** What runs cost together: when some of it is unknown, from what was reported to what counts against the stop. */
+export function costText(runs: readonly RunRecord[]): string {
+  const counted = usd(spentUsd(runs));
+  if (runs.every(isCostKnown)) return counted;
+  const reported = usd(runs.reduce((sum, run) => sum + reportedUsd(run), 0));
+  return reported === counted ? `${counted}, not all of it reported` : `${reported} to ${counted}`;
 }
+
+const isCostKnown = (run: RunRecord) => run.ended?.costKnown === true;
 
 function stoppedText({ ended, capUsd }: RunRecord): string {
   switch (ended?.ending.kind) {
@@ -94,11 +99,11 @@ function stoppedText({ ended, capUsd }: RunRecord): string {
 
 /** What runs count for together: "at most" when the Cost of one of them is unknown. */
 export function spentText(runs: readonly RunRecord[]): string {
-  return `${runs.every((run) => run.ended?.costKnown === true) ? "" : "at most "}${usd(spentUsd(runs))}`;
+  return `${runs.every(isCostKnown) ? "" : "at most "}${usd(spentUsd(runs))}`;
 }
 
 function spent({ stopUsd }: BenchmarkRecord, runs: readonly RunRecord[]): string {
-  const known = runs.every((run) => run.ended?.costKnown === true);
+  const known = runs.every(isCostKnown);
   const over = spentUsd(runs) - stopUsd;
   return [
     `Spent: ${spentText(runs)} of its ${usd(stopUsd)} stop in Claude Code's estimate`,
@@ -194,6 +199,7 @@ const READING_IT = [
   [
     "- **One run per task and side shows only big differences.** The same agent on the same task can end differently the next time, so don't read a small gap as a result.",
     "- Solved: every hidden test passes, the repo's own Test command still passes, and the side finished under its cap.",
+    `- A Cost such as "$6.20 to $15.00" is a range: some of it is unknown, as an agent was cut off before it gave its Cost. The first amount is what was reported. The second is what counts against the stop: the most it may be, and never less than the run's cap. When two sides' ranges overlap, their Costs don't say which side was cheaper.`,
     "- The score can't see a side that weakened an existing test, or changed what the Test command calls. Each task's page has the final diff, which never changes the score.",
     "- The factory's Order gets no human help: it starts with an empty Brain, and a script accepts each answer its agents recommend. It works on one Ticket at a time, but the Reviewers of one round work together, as they always do.",
     "- The factory without Reviewers is the same Order, but no Ticket gets a Role Reviewer or a Lens. Every other check stays on, so set beside the factory it shows what review is worth.",
@@ -216,7 +222,7 @@ export function runText(run: RunRecord, diff: string | undefined, diffFile: stri
       `- Solved: ${solved === undefined ? "no score" : solved ? "yes" : "no"}`,
       ...(brokeTests === undefined ? [] : [`- Existing tests broken: ${brokeTests ? "yes" : "no"}`]),
       ...(run.ended?.ending.kind === "stopped at its cap" ? [`- Stopped at its ${usd(run.capUsd)} cap`] : []),
-      `- Cost: ${costText(run)}`,
+      `- Cost: ${costText([run])}`,
       ...whyText(run).map((why) => `- ${oneLine(why)}`),
     ].join("\n"),
     ...testsText("Hidden tests", score?.hiddenTests),

@@ -201,7 +201,7 @@ function resultText(run: RunRecord): string {
     solved === undefined ? "no score" : solved ? "solved" : "not solved",
     ...(brokeTests === true ? ["existing tests broken"] : []),
     ...(ending.kind === "finished" ? [] : [`${ending.kind}${reason}`]),
-    costText(run),
+    costText([run]),
     durationText(ms),
   ].join(", ");
 }

@@ -1047,7 +1047,7 @@ It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_
   | A sandbox, its image or the gateway that failed for good | Ends the run as `not run` |
   | Anything else, or an Order at rest with nothing to answer | Ends the run as not solved, naming it |
 
-  When a run is over, everything its Order started is stopped before anything else starts. What the Order left (its state with the whole conversation, its Tickets and its Brain) stays in the state folder's `orders/<task>-<side>/` until the task's next Order.
+  When a run is over, everything its Order started is stopped before anything else starts. What the Order left (its state with the whole conversation, its Tickets and its Brain) stays in the state folder's `orders/<task>-<side>/` until that side's next Order on the task.
 - **`--pretend`** goes through the whole command, the question included, with a made-up repo, tasks and agents in a temp folder: no Docker, network, credential or Brain. Its four tasks show each kind of result.
 
 **The report** covers every run of the Benchmark, whichever command ran it, with a row per task and side. A run started more than once has one row, for its latest start; "What happened" gives what the earlier ones cost.
@@ -1056,7 +1056,7 @@ It needs Docker and `FACTORY_BRAIN_PATH`, which it reads from the env file (`SF_
 | --- | --- |
 | Solved | `yes` when every hidden test passes, the Test command still passes and the side finished under its cap. `no score` when there is no saying: Docker, a sandbox or the image failed, or Claude refused the work. |
 | Existing tests broken | Whether the Test command fails now. It passed on the starting commit, or `check` would have refused the task. |
-| Cost | Claude Code's estimate. `unknown, up to $15.00` when some of it was cut off before it gave one. |
+| Cost | Claude Code's estimate. When an agent was cut off before it gave its Cost, a range such as `$6.20 to $15.00`: from what was reported to what counts against the stop, which is never less than the run's cap. The totals for each side add these up the same way. When two sides' ranges overlap, their Costs don't say which was cheaper. |
 | Time | How long the side worked, without the copy, the image or the tests. |
 | Stopped | `at its $15.00 cap` (never solved, even if its tests pass), `ended early` (the session broke off, or the Order stopped before its merge Gate: not solved), `not run`, `refused by Claude`, or `cut off` (the command died while it was at work). |
 

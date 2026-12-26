@@ -85,6 +85,11 @@ export function countedUsd({ capUsd, mostUsd, ended }: Pick<RunRecord, "capUsd" 
   return Math.max(capUsd, mostUsd || 0, ended?.costUsd || 0);
 }
 
+/** What Claude Code reported a run cost: all of it, or the least it may be when some is unknown. $0 for a run that was cut off with the command. */
+export function reportedUsd({ ended }: Pick<RunRecord, "ended">): number {
+  return ended?.costUsd || 0;
+}
+
 /** What all these runs count for together: every start of each, whatever came of it. */
 export function spentUsd(runs: readonly RunRecord[]): number {
   return runs.reduce((sum, run) => sum + countedUsd(run), 0);
