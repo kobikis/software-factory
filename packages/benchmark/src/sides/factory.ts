@@ -4,9 +4,12 @@ import { CLONE_LOCKS } from "@software-factory/agent-runner-sandcastle";
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
   createForeman,
+  LENSES,
   FileStateStore,
   NO_CODING_HOURS,
+  plural,
   systemClock,
+  TICKET_ROLES,
   usd,
   type BrainStore,
   type Clock,
@@ -66,7 +69,9 @@ export function factory(options: FactoryOptions): Side {
   const { supervisor, reviewer, ...models } = options.settings.models;
   return {
     name,
-    models: { ...models, ...(options.withoutReviewers !== true && { reviewer }), ...(options.settings.supervisor?.enabled !== false && { supervisor }) },
+    models: { ...models, ...(options.withoutReviewers !== true && { reviewer }), ...(options.settings.supervisor.enabled !== false && { supervisor }) },
+    // One Ticket is worked on at a time, and all its Reviewers at once: at most one for each Role and Lens.
+    agents: { runBudgetUsd: options.settings.runBudgetUsd, atOnce: options.withoutReviewers === true ? 1 : TICKET_ROLES.length + LENSES.length },
     run: (request) => runOrder(name, options, request),
   };
 }
@@ -81,11 +86,11 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
 
   const news = newsOf();
   const runBudgetUsd = Math.min(options.settings.runBudgetUsd, capUsd);
-  const leash = orderLeash({ runner: options.runner, supervisor: options.supervisor, clock, runBudgetUsd, spent }, news.tell);
+  const leash = orderLeash({ runner: options.runner, supervisor: options.supervisor, clock, runBudgetUsd, capUsd, spent }, news.tell);
   const foreman = createForeman(orderPorts(options, leash, brainStore, folder), {
     settings: {
       models: options.settings.models,
-      ...(options.settings.supervisor !== undefined && { supervisor: options.settings.supervisor }),
+      supervisor: options.settings.supervisor,
       runBudgetUsd,
       orderCapUsd: capUsd,
       // Its spend starts at nothing and is only this Order's: the cap is what stops it.
@@ -142,17 +147,17 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
 
   const order = foreman.orders().find((candidate) => candidate.id === orderId);
   const branch = order?.integrationBranch;
-  const { unreported } = leash;
+  const reportedUsd = order?.cost.total.estimatedUsd ?? 0;
   return {
     ending,
     ...(branch !== undefined && (await hasCommit(copy.clone, `refs/heads/${branch}`)) && { branch }),
-    costUsd: order?.cost.total.estimatedUsd ?? 0,
-    costKnown: stopped && unreported === 0,
+    costUsd: reportedUsd,
+    costKnown: stopped && leash.unreported === 0,
     modelsUsed: [...leash.modelsUsed].sort(),
     notes: [
       ...(order === undefined ? [] : costByWork(order)),
-      ...(unreported > 0 ? [`${counted(unreported, "turn was", "turns were")} cut short, by the Supervisor or by a stop, before giving a Cost: ${usd(order?.cost.total.estimatedUsd ?? 0)} is what the others reported.`] : []),
-      ...(proposals > 0 ? [`${counted(proposals, "Brain change was", "Brain changes were")} proposed and turned down.`] : []),
+      ...cutShortText(leash.unreported, reportedUsd, runBudgetUsd),
+      ...(proposals > 0 ? [`${plural(proposals, "Brain change")} ${proposals === 1 ? "was" : "were"} proposed and turned down.`] : []),
       ...(stopped ? [] : [`Its last agents hadn't stopped after ${durationText(maxStopMs)} and may have gone on spending. Look for their sandboxes with docker ps.`]),
     ],
   };
@@ -168,7 +173,7 @@ async function follow(foreman: Foreman, leash: OrderLeash, news: News, orderId: 
     const next = news.next();
     await settled(foreman);
     const order = foreman.orders().find((candidate) => candidate.id === orderId)!;
-    const move = scriptedOwner({ order, inbox: foreman.inbox(), capUsd, answered, failures: leash.failures });
+    const move = scriptedOwner({ order, inbox: foreman.inbox(), capUsd, atCap: leash.atCap, answered, failures: leash.failures });
     if (move === undefined) {
       // Whatever happened since the Foreman settled is looked at first.
       if (news.count === count && !leash.pending && !order.runs.some((run) => run.status === "Running")) return atRest(order, leash);
@@ -191,6 +196,15 @@ function atRest(order: OrderView, { startProblem }: OrderLeash): Ending {
   if (startProblem !== undefined) return { kind: "not run", reason: `A Run couldn't start: ${startProblem}` };
   const last = order.conversation.findLast((message) => message.author === "Factory")?.text;
   return { kind: "ended early", reason: `it stopped in ${order.phase} with nothing waiting on the owner${last === undefined ? "" : `. The factory's last words: ${last}`}` };
+}
+
+/** What counts for the turns no one knows the Cost of, beside what was reported. */
+function cutShortText(turns: number, reportedUsd: number, runBudgetUsd: number): string[] {
+  if (turns === 0) return [];
+  const [counts, those] = [turns * runBudgetUsd, turns === 1 ? "that turn" : "those turns"];
+  return [
+    `${plural(turns, "turn")} ${turns === 1 ? "was" : "were"} cut short, by the Supervisor or by a stop, before giving a Cost. ${usd(reportedUsd + counts)} counts for this Benchmark run: ${usd(reportedUsd)} that was reported, and ${usd(counts)} for ${those}, the whole ${usd(runBudgetUsd)} budget of a Run${turns === 1 ? "" : " for each"}.`,
+  ];
 }
 
 /** What each step of the factory cost: what a Benchmark is there to weigh. */
@@ -290,5 +304,3 @@ async function within<T>(clock: Clock, ms: number, promise: Promise<T>): Promise
     promise.catch(() => {});
   }
 }
-
-const counted = (count: number, one: string, more: string) => `${count} ${count === 1 ? one : more}`;

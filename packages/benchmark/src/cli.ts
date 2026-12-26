@@ -12,11 +12,11 @@ import { ownersTerminal } from "./terminal.ts";
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => setImmediate(() => process.exit(130)));
 
 /** The live factory runs as a service, which sees the env file and never this shell: nor may a key that only the shell has be spent on. */
-const env = () => envWithFile(process.env, CLAUDE_CREDENTIALS);
+const factoryEnv = () => envWithFile(process.env, CLAUDE_CREDENTIALS);
 
 /** Where the Claude for the factory card keeps its key, as the live factory picks it. */
-function connectionSecrets() {
-  const inMemory = process.platform !== "darwin" || env().FACTORY_CONNECTION_SECRETS?.trim() === "memory";
+function connectionSecrets(env: ReturnType<typeof factoryEnv>) {
+  const inMemory = process.platform !== "darwin" || env.FACTORY_CONNECTION_SECRETS?.trim() === "memory";
   return inMemory ? { read: async () => undefined } : new KeychainConnectionSecrets();
 }
 
@@ -24,8 +24,12 @@ try {
   process.exitCode = await benchmarkCommand(process.argv.slice(2), {
     print: (text) => console.log(text),
     terminal: ownersTerminal(),
-    open: () => openBenchmark({ env: env() }),
-    openToRun: ({ pretend }) => (pretend ? openPretendBenchmark() : openRunnableBenchmark({ env: env(), connectionSecrets: connectionSecrets() })),
+    open: async () => openBenchmark({ env: factoryEnv() }),
+    async openToRun({ pretend }) {
+      if (pretend) return openPretendBenchmark();
+      const env = factoryEnv();
+      return openRunnableBenchmark({ env, connectionSecrets: connectionSecrets(env) });
+    },
   });
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

@@ -5,7 +5,7 @@ import { checkTasks, type CheckTools, type TaskCheck } from "./check.ts";
 import type { CheckedTasks } from "./checked-tasks.ts";
 import { reportText, resultsFolder } from "./report.ts";
 import { latestBenchmarkFiles, runKey, standing, verdictOf, type BenchmarkFiles } from "./results.ts";
-import { DEFAULT_RUN_CAP_USD, DEFAULT_STOP_USD, noRoom, planText, publishResults, runBenchmark, runsToDo, type BenchmarkPlan, type RunTools } from "./run.ts";
+import { DEFAULT_BENCHMARK_RUN_CAP_USD, DEFAULT_STOP_USD, noRoom, planText, publishResults, runBenchmark, runsToDo, type BenchmarkPlan, type RunTools } from "./run.ts";
 import { SIDE_TITLES, type Side } from "./sides/side.ts";
 import { readTask, taskIds, TASKS_FOLDER, type BenchmarkTask, type TaskRead } from "./task.ts";
 import type { Terminal } from "./terminal.ts";
@@ -28,7 +28,7 @@ const USAGE = [
   "                  with a score aren't repeated. So the same command again carries on a stopped one.",
   "                  --new starts another Benchmark, with a stop of its own. Leave it out to carry that on.",
   `                  --stop is the most the whole Benchmark may spend, over all its commands (${usd(DEFAULT_STOP_USD)}).`,
-  `                  --cap is the most one run may cost, which is one task on one side (${usd(DEFAULT_RUN_CAP_USD)}).`,
+  `                  --cap is the most one Benchmark run may cost: one task on one side (${usd(DEFAULT_BENCHMARK_RUN_CAP_USD)}).`,
   "                  Both keep what an earlier command of the same Benchmark gave them.",
   "                  --pretend shows how it works for free, with made-up tasks and pretend agents.",
 ].join("\n");
@@ -211,26 +211,28 @@ async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, pri
     tasks,
     sides: benchmark.sides.filter((side) => chosen.sides.length === 0 || chosen.sides.includes(side.name)),
     stopUsd: chosen.stopUsd ?? earlier?.benchmark.stopUsd ?? DEFAULT_STOP_USD,
-    capUsd: chosen.capUsd ?? earlier?.benchmark.capUsd ?? DEFAULT_RUN_CAP_USD,
+    capUsd: chosen.capUsd ?? earlier?.benchmark.capUsd ?? DEFAULT_BENCHMARK_RUN_CAP_USD,
     ...(earlier !== undefined && { earlier }),
   };
-  if (earlier !== undefined && runsToDo(plan).length === 0) {
+  const { score, start } = runsToDo(plan);
+  if (earlier !== undefined && score.length + start.length === 0) {
     // The command that finished the last of them may have been killed before it could write its report.
     const inBrain = await publishResults(benchmark, earlier, print);
     showResults(benchmark, earlier, inBrain, print);
     print(`Nothing was started: every one of these runs has its score already. To run them again, start a new Benchmark with --new.`);
     return inBrain ? 0 : 1;
   }
-  if (!benchmark.claude.ok) {
+  // Neither keeps work that is paid for from its score.
+  if (!benchmark.claude.ok && start.length > 0) {
     print(`Nothing was started. ${benchmark.claude.problem}`);
     return 1;
   }
-  const full = noRoom(plan, earlier?.runs ?? []);
-  if (full !== undefined) {
-    print(`Nothing was started: ${full}. Give it a higher --stop${earlier === undefined ? "" : ", start a new Benchmark with --new,"} or a lower --cap.`);
+  const tooLittle = noRoom(plan, earlier?.runs ?? []);
+  if (tooLittle !== undefined && score.length === 0) {
+    print(`Nothing was started: ${tooLittle}. Give it a higher --stop${earlier === undefined ? "" : ", start a new Benchmark with --new,"} or a lower --cap.`);
     return 1;
   }
-  print(`${planText(plan, benchmark.claude.what, benchmark.pretend === true)}\n`);
+  print(`${planText(plan, benchmark.claude.ok ? benchmark.claude.what : "none, and scoring needs none", benchmark.pretend === true)}\n`);
   const answer = await terminal.ask("Type yes to start. Anything else spends nothing: ");
   if (answer.trim().toLowerCase() !== "yes") {
     print("Nothing was started and nothing was spent.");
@@ -242,7 +244,7 @@ async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, pri
   showResults(benchmark, files, inBrain, print);
   const scored = new Set(standing(files.runs).filter((record) => verdictOf(record).solved !== undefined).map(runKey));
   if (files.benchmark.planned.every((planned) => scored.has(runKey(planned)))) return inBrain ? 0 : 1;
-  if (benchmark.pretend !== true) print(`Some runs have no score. The same command again${chosen.startNew ? ", without --new," : ""} carries on: it runs only those.`);
+  if (benchmark.pretend !== true) print(`Some runs have no score. The same command again${chosen.startNew ? ", without --new," : ""} carries on with only those.`);
   return 1;
 }
 

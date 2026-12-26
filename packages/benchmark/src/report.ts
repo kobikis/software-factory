@@ -1,5 +1,5 @@
 import { BRAIN_PATHS, listed, usd } from "@software-factory/foreman";
-import { countedUsd, reportedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
+import { awaitsScore, countedUsd, reportedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type BenchmarkRunRecord } from "./results.ts";
 import type { TestsOutcome } from "./scoring.ts";
 import { SIDE_TITLES } from "./sides/side.ts";
 
@@ -12,7 +12,7 @@ export function resultsFolder(benchmarkId: string): string {
  * The whole Benchmark as the owner reads it, made from its records alone, so
  * it covers every run whichever command ran it.
  */
-export function reportText(benchmark: BenchmarkRecord, runs: readonly RunRecord[]): string {
+export function reportText(benchmark: BenchmarkRecord, runs: readonly BenchmarkRunRecord[]): string {
   return `${[
     `# Benchmark ${benchmark.id}`,
     ...(benchmark.pretend === true ? ["**Pretend agents worked on made-up tasks: none of this is a real result, and nothing was spent.**"] : []),
@@ -30,7 +30,7 @@ export function reportText(benchmark: BenchmarkRecord, runs: readonly RunRecord[
 }
 
 /** One row per task and side: its latest start, the only one that can have a score. */
-function resultRows(runs: readonly RunRecord[]): string {
+function resultRows(runs: readonly BenchmarkRunRecord[]): string {
   const yesNo = (is: boolean | undefined) => (is === undefined ? "–" : is ? "yes" : "no");
   return table(
     ["Task", "Side", "Solved", "Existing tests broken", "Cost", "Time", "Stopped", "Work"],
@@ -51,7 +51,7 @@ function resultRows(runs: readonly RunRecord[]): string {
 }
 
 /** What the Benchmark decides by: tasks solved, then Cost, then time. The Cost is of every start; the rest is of each run's latest. */
-function sideTotals(runs: readonly RunRecord[]): string[] {
+function sideTotals(runs: readonly BenchmarkRunRecord[]): string[] {
   const latest = standing(runs);
   const sides = [...new Set(runs.map((run) => run.side))];
   const rows = sides.map((side) => {
@@ -75,16 +75,16 @@ function sideTotals(runs: readonly RunRecord[]): string[] {
 }
 
 /** What runs cost together: when some of it is unknown, from what was reported to what counts against the stop. */
-export function costText(runs: readonly RunRecord[]): string {
+export function costText(runs: readonly BenchmarkRunRecord[]): string {
   const counted = usd(spentUsd(runs));
   if (runs.every(isCostKnown)) return counted;
   const reported = usd(runs.reduce((sum, run) => sum + reportedUsd(run), 0));
   return reported === counted ? `${counted}, not all of it reported` : `${reported} to ${counted}`;
 }
 
-const isCostKnown = (run: RunRecord) => run.ended?.costKnown === true;
+const isCostKnown = (run: BenchmarkRunRecord) => run.ended?.costKnown === true;
 
-function stoppedText({ ended, capUsd }: RunRecord): string {
+function stoppedText({ ended, capUsd }: BenchmarkRunRecord): string {
   switch (ended?.ending.kind) {
     case undefined:
       return "cut off";
@@ -98,23 +98,23 @@ function stoppedText({ ended, capUsd }: RunRecord): string {
 }
 
 /** What runs count for together: "at most" when the Cost of one of them is unknown. */
-export function spentText(runs: readonly RunRecord[]): string {
+export function spentText(runs: readonly BenchmarkRunRecord[]): string {
   return `${runs.every(isCostKnown) ? "" : "at most "}${usd(spentUsd(runs))}`;
 }
 
-function spent({ stopUsd }: BenchmarkRecord, runs: readonly RunRecord[]): string {
+function spent({ stopUsd }: BenchmarkRecord, runs: readonly BenchmarkRunRecord[]): string {
   const known = runs.every(isCostKnown);
   const over = spentUsd(runs) - stopUsd;
   return [
     `Spent: ${spentText(runs)} of its ${usd(stopUsd)} stop in Claude Code's estimate`,
-    ...(known ? [] : [", counting a run whose Cost is unknown at its cap or more"]),
-    ...(over > 0.005 ? [`. That is ${usd(over)} over, as a run can go over its cap`] : []),
+    ...(known ? [] : [", counting a Benchmark run whose Cost is unknown at its cap or more"]),
+    ...(over > 0.005 ? [`. That is ${usd(over)} over, as a Benchmark run can go over its cap`] : []),
     ". It isn't in the factory's monthly total.",
   ].join("");
 }
 
 /** What wasn't the same for every run, though the factory was meant to be. */
-function changed(runs: readonly RunRecord[]): string[] {
+function changed(runs: readonly BenchmarkRunRecord[]): string[] {
   const differs = (values: readonly string[]) => new Set(values).size > 1;
   const sides = [...new Set(runs.map((run) => run.side))].filter((side) => differs(runs.filter((run) => run.side === side).map(askedFor)));
   const what = [
@@ -126,13 +126,13 @@ function changed(runs: readonly RunRecord[]): string[] {
 }
 
 /** The models a run's side asked for, by who works on them. */
-const askedFor = (run: RunRecord) =>
+const askedFor = (run: BenchmarkRunRecord) =>
   Object.entries(run.models)
     .map(([who, model]) => `${model} (${who})`)
     .join(", ");
 
 /** The runs whose row needs a reason, what else a side reported, and what a run's earlier starts came to. */
-function happened(runs: readonly RunRecord[]): string[] {
+function happened(runs: readonly BenchmarkRunRecord[]): string[] {
   const lines = standing(runs).flatMap((run) => {
     const earlier = runs.filter((other) => runKey(other) === runKey(run) && other !== run);
     const before = `It was started ${earlier.length + 1} times. What came before cost ${spentText(earlier)}: ${[...new Set(earlier.map(noScoreText))].join(", ")}.`;
@@ -143,21 +143,23 @@ function happened(runs: readonly RunRecord[]): string[] {
 }
 
 /** Why a run without a score has none, in a few words. */
-export function noScoreText(run: RunRecord): string {
-  return stoppedText(run) || "its work couldn't be scored";
+export function noScoreText(run: BenchmarkRunRecord): string {
+  const problem = run.ended?.scoreProblem;
+  return stoppedText(run) || `its work couldn't be scored${problem === undefined ? "" : ` (${oneLine(problem)})`}`;
 }
 
 /** Why a run has no score, or ended before it was finished. */
-export function whyText(run: RunRecord): readonly string[] {
+export function whyText(run: BenchmarkRunRecord): readonly string[] {
   const over = countedUsd(run) - run.capUsd;
   return [...endText(run), ...(over > 0.005 ? [`It went ${run.ended?.costKnown === true ? "" : "up to "}${usd(over)} over its ${usd(run.capUsd)} cap.`] : [])];
 }
 
-function endText({ side, ended }: RunRecord): readonly string[] {
+function endText({ side, ended }: BenchmarkRunRecord): readonly string[] {
   if (ended === undefined) return ["The command was cut off while it was at work."];
   const { ending, score, scoreProblem } = ended;
   const why: string[] = [];
   if (ending.kind === "ended early") why.push(`The ${side === "baseline" ? "session" : "Order"} ended early: ${ending.reason}`);
+  if (ending.kind === "broke off") why.push(`The session broke off, which may not be its own doing: ${ending.reason}`);
   if (ending.kind === "not run") why.push(`It couldn't run, which isn't the side's doing: ${ending.reason}`);
   if (ending.kind === "refused by Claude") why.push(`Claude refused the work: ${ending.reason}`);
   if (scoreProblem !== undefined) why.push(`Its work couldn't be scored: ${scoreProblem}`);
@@ -166,21 +168,21 @@ function endText({ side, ended }: RunRecord): readonly string[] {
   return why;
 }
 
-function notStarted({ planned }: BenchmarkRecord, runs: readonly RunRecord[]): string[] {
+function notStarted({ planned }: BenchmarkRecord, runs: readonly BenchmarkRunRecord[]): string[] {
   const missing = planned.filter(({ task, side }) => !runs.some((run) => run.task === task && run.side === side));
   return missing.length === 0 ? [] : [`## Not started\n\n${missing.map(({ task, side }) => `- ${task}, ${SIDE_TITLES[side]}`).join("\n")}`];
 }
 
-/** The runs that a later command would start again. */
-function noScoreYet(runs: readonly RunRecord[]): string[] {
+/** The runs that a later command would start again, or only score. */
+function noScoreYet(runs: readonly BenchmarkRunRecord[]): string[] {
   const again = standing(runs).filter((run) => verdictOf(run).solved === undefined);
   if (again.length === 0) return [];
-  return [`## No score yet\n\nNaming their tasks in \`run\` again starts these again, from a fresh copy.\n\n${again.map((run) => `- ${run.task}, ${SIDE_TITLES[run.side]}: ${noScoreText(run)}`).join("\n")}`];
+  return [`## No score yet\n\nNaming their tasks in \`run\` again goes on with these. A side starts again, from a fresh copy, unless its work only has to be scored.\n\n${again.map((run) => `- ${run.task}, ${SIDE_TITLES[run.side]}: ${noScoreText(run)}${awaitsScore(run) ? ". Scoring it again is free" : ""}`).join("\n")}`];
 }
 
 /** The factory's commit, the models and the cap: when runs differ, every one there was, with its runs. */
-function ranOn(runs: readonly RunRecord[]): string {
-  const each = (its: readonly RunRecord[], value: (run: RunRecord) => string) => {
+function ranOn(runs: readonly BenchmarkRunRecord[]): string {
+  const each = (its: readonly BenchmarkRunRecord[], value: (run: BenchmarkRunRecord) => string) => {
     const values = [...new Set(its.map(value))];
     if (values.length < 2) return values.join("");
     const numbers = (which: string) => its.filter((run) => value(run) === which).map((run) => run.id.split("-")[0]);
@@ -191,15 +193,15 @@ function ranOn(runs: readonly RunRecord[]): string {
     const used = [...new Set(its.flatMap((run) => run.ended?.modelsUsed ?? []))].join(", ");
     return `- ${SIDE_TITLES[side]}: ${each(its, askedFor)}${used === "" ? "" : `. Claude Code reported using ${used}`}`;
   });
-  return ["## What it ran on", [`- Factory commit: ${each(runs, (run) => run.factoryCommit) || "none ran"}`, ...sides, ...(runs.length === 0 ? [] : [`- Cap for each run: ${each(runs, (run) => usd(run.capUsd))}`])].join("\n")].join("\n\n");
+  return ["## What it ran on", [`- Factory commit: ${each(runs, (run) => run.factoryCommit) || "none ran"}`, ...sides, ...(runs.length === 0 ? [] : [`- Cap for each Benchmark run: ${each(runs, (run) => usd(run.capUsd))}`])].join("\n")].join("\n\n");
 }
 
 const READING_IT = [
   "## Reading it",
   [
-    "- **One run per task and side shows only big differences.** The same agent on the same task can end differently the next time, so don't read a small gap as a result.",
+    "- **One Benchmark run per task and side shows only big differences.** The same agent on the same task can end differently the next time, so don't read a small gap as a result.",
     "- Solved: every hidden test passes, the repo's own Test command still passes, and the side finished under its cap.",
-    `- A Cost such as "$6.20 to $15.00" is a range: some of it is unknown, as an agent was cut off before it gave its Cost. The first amount is what was reported. The second is what counts against the stop: the most it may be, and never less than the run's cap. When two sides' ranges overlap, their Costs don't say which side was cheaper.`,
+    `- A Cost such as "$6.20 to $15.00" is a range: some of it is unknown, as an agent was cut off before it gave its Cost. The first amount is what was reported. The second is what counts against the stop: the most it may be, and never less than the Benchmark run's cap. When two sides' ranges overlap, their Costs don't say which side was cheaper.`,
     "- The score can't see a side that weakened an existing test, or changed what the Test command calls. Each task's page has the final diff, which never changes the score.",
     "- The factory's Order gets no human help: it starts with an empty Brain, and a script accepts each answer its agents recommend. It works on one Ticket at a time, but the Reviewers of one round work together, as they always do.",
     "- The factory without Reviewers is the same Order, but no Ticket gets a Role Reviewer or a Lens. Every other check stays on, so set beside the factory it shows what review is worth.",
@@ -211,7 +213,7 @@ const READING_IT = [
 const MAX_DIFF = 1_000_000;
 
 /** One run's page: how its tests went, and its final diff. `diffFile`: where all of the diff is. */
-export function runText(run: RunRecord, diff: string | undefined, diffFile: string): string {
+export function runText(run: BenchmarkRunRecord, diff: string | undefined, diffFile: string): string {
   const { solved, brokeTests } = verdictOf(run);
   const score = run.ended?.score;
   const shown = diff === undefined || diff.length <= MAX_DIFF ? diff : diff.slice(0, MAX_DIFF);

@@ -80,7 +80,7 @@ export async function openPretendBenchmark(): Promise<RunnableBenchmark> {
   const dataDir = join(root, "benchmark");
   const copies = taskCopies({ dataDir, localReposRoot: repos, home: root });
   const runner = new HostRunner((targetRepo) => copies.localRepos.clone(targetRepo));
-  runner.works = async (request) => {
+  runner.sessionWork = async (request) => {
     // Long enough to see it work.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     return TASKS[request.orderId.replace(/^benchmark-/, "")]!.work;

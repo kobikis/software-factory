@@ -3,7 +3,9 @@ import { join } from "node:path";
 import type { TestRunRequest } from "@software-factory/foreman";
 import { FakeSandboxImages, InMemoryBrainStore } from "@software-factory/foreman/fakes";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { benchmarkCommand, checkedTasks, taskCopies } from "./index.ts";
+import { checkedTasks } from "./checked-tasks.ts";
+import { benchmarkCommand } from "./command.ts";
+import { taskCopies } from "./task-copy.ts";
 import { ADDED_FILES, EXAMPLE_FILES, exampleRepo, fakeGitHub, git, HIDDEN_TEST, HostRunner, removeTempFolders, taskPage, tempFolder, type ExampleRepo } from "./testing.ts";
 
 // Plenty of git, on a machine that may be busy.
@@ -127,7 +129,7 @@ describe.concurrent("benchmark check", () => {
 
   it("doesn't refuse a task whose sandbox failed to start: it says so, and that the task wasn't checked", async () => {
     const { benchmark, runner } = await setup((repo) => ({ "greet-by-name": taskPage(repo) }));
-    runner.goes = (request) => (onRealChange(request) && isHidden(request) ? { outcome: "failed", error: "Cannot connect to the Docker daemon.", sandbox: true } : undefined);
+    runner.testResult = (request) => (onRealChange(request) && isHidden(request) ? { outcome: "failed", error: "Cannot connect to the Docker daemon.", sandbox: true } : undefined);
 
     const { code, printed } = await benchmark("check");
 
@@ -139,7 +141,7 @@ describe.concurrent("benchmark check", () => {
 
   it("doesn't take tests that couldn't run on the starting commit for failing ones", async () => {
     const { benchmark, runner } = await setup((repo) => ({ "greet-by-name": taskPage(repo) }));
-    runner.goes = (request) => (!onRealChange(request) && isHidden(request) ? { outcome: "failed", error: "The sandbox gateway is down." } : undefined);
+    runner.testResult = (request) => (!onRealChange(request) && isHidden(request) ? { outcome: "failed", error: "The sandbox gateway is down." } : undefined);
 
     const { code, printed } = await benchmark("check");
 

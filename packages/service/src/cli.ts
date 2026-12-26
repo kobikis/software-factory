@@ -48,7 +48,14 @@ switch (command) {
   }
   case "restart-drain": {
     const { values } = parseArgs({ args: rest, options: { cancel: { type: "boolean" } }, strict: true });
-    const result = await requestDrain(envWithFile(process.env), { cancel: values.cancel === true });
+    let env;
+    try {
+      env = envWithFile(process.env);
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    }
+    const result = await requestDrain(env, { cancel: values.cancel === true });
     if (!result.ok) {
       console.error(result.error);
       process.exit(1);

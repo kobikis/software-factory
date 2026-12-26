@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { readTask, type TaskRead } from "./index.ts";
+import { readTask, type TaskRead } from "./task.ts";
 
 const START = "a".repeat(40);
 const REAL = "b".repeat(40);

@@ -2,11 +2,16 @@ import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NO_CLAUDE_CREDENTIAL, type SandboxGatewayOptions } from "@software-factory/agent-runner-sandcastle";
 import { GitBrainStore } from "@software-factory/brain-git";
-import { PASS_VERDICT } from "@software-factory/foreman";
-import { CANNED_GRILLING_END, CANNED_SPEC, cannedVerdict } from "@software-factory/foreman/fakes";
+import { createForeman, DEFAULT_SETTINGS, FileStateStore, PASS_VERDICT, settingsFromEnv, type SettingsChange } from "@software-factory/foreman";
+import { CANNED_GRILLING_END, CANNED_SPEC, cannedVerdict, createFakePorts, withFakeWorld } from "@software-factory/foreman/fakes";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { envWithFile } from "@software-factory/service/env-file";
-import { benchmarkCommand, checkedTasks, CLAUDE_CREDENTIALS, factorySettings, openBenchmark, openRunnableBenchmark, scoreBranch, type Benchmark, type OpenBenchmarkOptions, type OpenRunnableBenchmarkOptions, type RunnableBenchmark, type SideOutcome } from "./index.ts";
+import { checkedTasks } from "./checked-tasks.ts";
+import { benchmarkCommand, type Benchmark, type RunnableBenchmark } from "./command.ts";
+import { factorySettings } from "./factory-settings.ts";
+import { CLAUDE_CREDENTIALS, openBenchmark, openRunnableBenchmark, type OpenBenchmarkOptions, type OpenRunnableBenchmarkOptions } from "./open-benchmark.ts";
+import { scoreBranch } from "./scoring.ts";
+import type { SideOutcome } from "./sides/side.ts";
 import { commit, exampleRepo, fakeGitHub, git, HIDDEN_TEST, removeTempFolders, taskPage, tempFolder } from "./testing.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -119,7 +124,7 @@ describe("opening the real Benchmark for a run", () => {
     const { root, repo } = world;
     const live = join(root, "live", "state");
     await mkdir(live, { recursive: true });
-    await writeFile(join(live, "foreman.json"), JSON.stringify({ budget: { ownerSettings: { models: { implementer: "claude-opus-5-5", assistant: "retired" } }, spend: [{ month: "2026-01", usd: 12 }] } }));
+    await writeFile(join(live, "foreman.json"), JSON.stringify({ budget: { ownerSettings: { models: { implementer: "claude-opus-5-5" } }, spend: [{ month: "2026-01", usd: 12 }] } }));
     const env = { ...world.env, FACTORY_DATA_DIR: live, FACTORY_MODEL_IMPLEMENTER: "claude-haiku-5-5", ...changes.env };
     const page = taskPage(repo);
     const brain = new GitBrainStore({ path: env.FACTORY_BRAIN_PATH! });
@@ -372,13 +377,44 @@ describe("the factory's Settings", () => {
     const live = join(home, "live");
     const env = { FACTORY_DATA_DIR: live, FACTORY_RUN_BUDGET_USD: "7", FACTORY_SUPERVISOR: "off", FACTORY_SUPERVISOR_EVERY_SECONDS: "60" };
 
-    expect(await factorySettings({ FACTORY_RUN_BUDGET_USD: "lots" }, home)).toMatchObject({ runBudgetUsd: 5, assessEveryMs: 180_000 });
-    expect(await factorySettings({}, home)).not.toHaveProperty("supervisor");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await factorySettings({ FACTORY_RUN_BUDGET_USD: "lots" }, home)).toMatchObject({ runBudgetUsd: 5, supervisor: DEFAULT_SETTINGS.supervisor, assessEveryMs: 180_000 });
+    logged.mockRestore();
     expect(await factorySettings(env, home)).toMatchObject({ runBudgetUsd: 7, supervisor: { enabled: false }, assessEveryMs: 60_000 });
 
     await mkdir(live);
     await writeFile(join(live, "foreman.json"), JSON.stringify({ budget: { ownerSettings: { runBudgetUsd: 9, supervisor: { enabled: true, graceMinutes: 4 } } } }));
     expect(await factorySettings(env, home)).toMatchObject({ runBudgetUsd: 9, supervisor: { enabled: true, graceMinutes: 4 } });
+  });
+});
+
+describe("the factory a Benchmark measures", () => {
+  const env = { FACTORY_MODEL_PM: "claude-haiku-5-5", FACTORY_MODEL_VERIFIER: " ", FACTORY_RUN_BUDGET_USD: "7", FACTORY_SUPERVISOR: "off" };
+
+  /** The Settings a live Foreman works with, on its own checkpoint in `state`, after the owner changed some. */
+  async function live(state: string, change: SettingsChange, world: Readonly<Record<string, never>> | undefined) {
+    const file = new FileStateStore({ path: join(state, "foreman.json") });
+    const start = () => createForeman({ ...createFakePorts(), stateStore: world === undefined ? file : withFakeWorld(file, world) }, { settings: settingsFromEnv(env) });
+    const foreman = start();
+    await foreman.ready();
+    expect(await foreman.execute({ type: "UpdateSettings", settings: change, from: "ui" })).toMatchObject({ ok: true });
+    // As it has them after a restart.
+    const restarted = start();
+    await restarted.ready();
+    return restarted.settings();
+  }
+
+  it.each([
+    ["nothing but its own checkpoint", undefined],
+    ["fakes in its world", {}],
+  ])("is the owner's: a live Foreman with %s, on the same env and data folder, has the same Settings", async (_what, world) => {
+    const state = await tempFolder();
+    const { models, runBudgetUsd, supervisor } = await live(state, { runBudgetUsd: 9, models: { implementer: "claude-opus-5-5", supervisor: "claude-sonnet-5-5" }, supervisor: { graceMinutes: 4, thresholds: { worker_stuck: 0.9 } } }, world);
+
+    const measured = await factorySettings({ ...env, FACTORY_DATA_DIR: state });
+
+    expect({ models: measured.models, runBudgetUsd: measured.runBudgetUsd, supervisor: measured.supervisor }).toEqual({ models, runBudgetUsd, supervisor });
+    expect(measured).toMatchObject({ models: { pm: "claude-haiku-5-5", implementer: "claude-opus-5-5" }, from: { pm: "the env file", implementer: "Settings", verifier: "the default" }, runBudgetUsd: 9 });
   });
 });
 
@@ -390,7 +426,7 @@ describe("the env a run reads", () => {
 
     expect(envWithFile(shell, CLAUDE_CREDENTIALS)).toEqual({ SF_ENV_FILE: file, FACTORY_BRAIN_PATH: "/b", FACTORY_PORT: "1" });
 
-    await writeFile(file, "ANTHROPIC_API_KEY=the file's\n");
+    await writeFile(file, 'ANTHROPIC_API_KEY="the file\'s"\n');
     expect(envWithFile(shell, CLAUDE_CREDENTIALS).ANTHROPIC_API_KEY).toBe("the file's");
   });
 });

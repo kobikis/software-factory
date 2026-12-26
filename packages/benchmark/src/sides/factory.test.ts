@@ -321,7 +321,7 @@ describe("an Order that ends before its merge Gate", () => {
       // The Run never said what it spent.
       costKnown: false,
       modelsUsed: [],
-      notes: ["1 turn was cut short, by the Supervisor or by a stop, before giving a Cost: $0.00 is what the others reported."],
+      notes: ["1 turn was cut short, by the Supervisor or by a stop, before giving a Cost. $5.00 counts for this Benchmark run: $0.00 that was reported, and $5.00 for that turn, the whole $5.00 budget of a Run."],
     });
   });
 
@@ -338,16 +338,31 @@ describe("an Order that ends before its merge Gate", () => {
   it("doesn't know its Cost once the Supervisor cut a turn short, however well it ended", async () => {
     const { agents, run, spent } = await setup({ settings: { ...DEFAULT_SETTINGS, models: MODELS, assessEveryMs: 20, supervisor: { graceMinutes: 0.0001 } } });
     agents.takes = (request) => request.ticketId !== undefined;
-    const running = run(1);
+    const running = run(8);
     await vi.waitFor(() => expect(agents.taken.steers).toHaveLength(1), 60_000);
 
-    void agents.taken.reportCost("taken-1", cannedCost(1));
+    void agents.taken.reportCost("taken-1", cannedCost(3));
 
     const outcome = await running;
     expect(outcome).toMatchObject({ ending: { kind: "stopped at its cap" }, costKnown: false });
     expect(outcome.notes).toContainEqual(expect.stringMatching(/^1 turn was cut short, by the Supervisor/));
-    // What was reported, and the lost turn's budget: here the cap, which is under a Run's own.
-    expect(spent.at(-1)).toBeCloseTo(outcome.costUsd + 1, 6);
+    // What was reported, and the lost turn's budget.
+    expect(outcome.costUsd).toBeCloseTo(3.1, 1);
+    expect(spent.at(-1)).toBeCloseTo(outcome.costUsd + 5, 6);
+  });
+
+  it("stops at its cap when its cut-short turns may have reached it, and says how much of that was reported", async () => {
+    const { agents, run, spent } = await setup();
+    // Each try at the Ticket dies without a word of its Cost. The Foreman, which counts reported Cost only, would try a third time.
+    agents.takes = (request) => request.ticketId !== undefined;
+    agents.started = (runId, request) => void (request.ticketId !== undefined && setTimeout(() => agents.taken.failAs(runId, { reason: "The sandbox died", costUnknown: true }), 5));
+
+    const outcome = await run(10);
+
+    expect(outcome).toMatchObject({ ending: { kind: "stopped at its cap" }, costUsd: 0.1, costKnown: false });
+    expect(agents.taken.runs).toHaveLength(2);
+    expect(outcome.notes).toContain("2 turns were cut short, by the Supervisor or by a stop, before giving a Cost. $10.10 counts for this Benchmark run: $0.10 that was reported, and $10.00 for those turns, the whole $5.00 budget of a Run for each.");
+    expect(spent.at(-1)).toBeCloseTo(10.1, 6);
   });
 
   it("waits for the Supervisor's last assessment, and counts it", async () => {

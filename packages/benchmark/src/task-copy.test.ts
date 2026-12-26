@@ -1,7 +1,8 @@
 import { access, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { readTask, taskCopies, TaskProblem, type BenchmarkTask } from "./index.ts";
+import { taskCopies, TaskProblem } from "./task-copy.ts";
+import { readTask, type BenchmarkTask } from "./task.ts";
 import { ADDED_FILES, commit, exampleRepo, fakeGitHub, git, taskPage, tempFolder, removeTempFolders, type ExampleRepo } from "./testing.ts";
 
 // Plenty of git, on a machine that may be busy.

@@ -7,8 +7,10 @@ export interface OwnersView {
   readonly order: OrderView;
   /** The Inbox of the run's own Foreman, which has this one Order. */
   readonly inbox: readonly InboxItem[];
-  /** The most the run may cost, which is the Order's cap from its spec Gate on. */
+  /** The most the Benchmark run may cost, which is the Order's cap from its spec Gate on. */
   readonly capUsd: number;
+  /** What counts against the cap has reached it, though the Foreman may not know (`OrderLeash.atCap`). */
+  readonly atCap: boolean;
   /** How many times each Run was answered already, by its id. */
   readonly answered: ReadonlyMap<string, number>;
   /** How each failed Run failed, by its id. */
@@ -27,7 +29,7 @@ export const NO_PREFERENCE = "No preference: use your own judgement and carry on
 export const MAX_ROUNDS = 20;
 
 /** Which ending counts when there are several at once: whatever isn't the side's doing first, and an open merge Gate last. */
-const PRECEDENCE: readonly Ending["kind"][] = ["refused by Claude", "stopped at its cap", "not run", "ended early", "finished"];
+const PRECEDENCE: readonly Ending["kind"][] = ["refused by Claude", "stopped at its cap", "not run", "broke off", "ended early", "finished"];
 
 /**
  * The owner of a Benchmark's Order: one fixed answer to each thing that waits
@@ -35,7 +37,7 @@ const PRECEDENCE: readonly Ending["kind"][] = ["refused by Claude", "stopped at 
  * nothing waits. The caller carries the move out and asks again.
  */
 export function scriptedOwner(view: OwnersView): OwnersMove | undefined {
-  const moves = [...grillingMove(view), ...view.inbox.map((item) => itemMove(item, view))];
+  const moves: OwnersMove[] = [...(view.atCap ? [{ ending: { kind: "stopped at its cap" } } as const] : []), ...grillingMove(view), ...view.inbox.map((item) => itemMove(item, view))];
   const endings = moves.flatMap((move) => ("ending" in move ? [move.ending] : []));
   if (endings.length === 0) return moves[0];
   return { ending: endings.sort((a, b) => PRECEDENCE.indexOf(a.kind) - PRECEDENCE.indexOf(b.kind))[0]! };

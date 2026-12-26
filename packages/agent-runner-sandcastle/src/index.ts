@@ -27,7 +27,7 @@ export { GATEWAY_URL, lockedSandboxNetwork, openMcpGateway, SANDBOX_NETWORK } fr
 export type { ClosableSandboxNetwork, DockerCli, LockedSandboxNetwork, LockedSandboxNetworkOptions, OpenMcpGateway } from "./sandbox-network.ts";
 export { answerMcpMessage, CREDENTIAL_REMOVED, MCP_GATEWAY_TIMEOUT_MS, MCP_RESULT_LIMIT } from "./mcp-route.ts";
 export type { GatewayMcp, McpRouteAnswer } from "./mcp-route.ts";
-export { BENCHMARK_NETWORK, benchmarkSandboxes } from "./benchmark-sandboxes.ts";
+export { benchmarkSandboxes } from "./benchmark-sandboxes.ts";
 export type { BenchmarkSandboxes, BenchmarkSandboxesOptions } from "./benchmark-sandboxes.ts";
 export { CompanionDown, SandboxGatewayDown } from "./sandbox.ts";
 export { baseDockerfile, BENCHMARK_IMAGE_REPOSITORIES, buildEnv, DockerSandboxImages, dockerSandboxImagesFromEnv } from "./sandbox-images.ts";

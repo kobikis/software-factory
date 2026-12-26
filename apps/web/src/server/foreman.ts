@@ -1,6 +1,10 @@
 import { GitBrainStore } from "@software-factory/brain-git";
 import {
+  assessEveryMsFromEnv,
+  checkpointFile,
   createForeman,
+  factoryDataDirFromEnv,
+  settingsFromEnv,
   sandboxImageProblem,
   FileStateStore,
   isLocalRepo,
@@ -18,7 +22,6 @@ import {
   type SecretStore,
   type SettingsChange,
   type SupervisorModel,
-  type SupervisorOptions,
   type RepoDocs,
   type SandboxImages,
   type Tracker,
@@ -53,11 +56,9 @@ import {
 import { GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "@software-factory/repo-git";
 import { FileTracker } from "@software-factory/tracker-file";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
-import { settingsFromEnv } from "./settings-from-env";
 import { skillSourceFromEnv } from "./skill-source";
 import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
-import { factoryDataDirFromEnv } from "./data-dir";
 import { connectionEnv } from "./connection-env";
 import { sandboxImagesFromEnv } from "./sandbox-images";
 import { realAgents } from "./factory-agents";
@@ -241,23 +242,6 @@ function fakeRepoHost(repo: InMemoryRepo, localRepos: GitLocalRepos): RepoHost {
 }
 
 /**
- * How often the Supervisor assesses a working Run: every
- * FACTORY_SUPERVISOR_EVERY_SECONDS (0 for never). By default every 3 minutes
- * with real agents, and every 0.4 seconds with canned ones, whose Ticket Runs
- * last a second.
- */
-function supervisorOptions(): SupervisorOptions {
-  const raw = process.env.FACTORY_SUPERVISOR_EVERY_SECONDS?.trim();
-  const fallback = process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? 180 : 0.4;
-  const seconds = raw ? Number(raw) : fallback;
-  if (!Number.isFinite(seconds) || seconds < 0) {
-    console.error(`Ignoring FACTORY_SUPERVISOR_EVERY_SECONDS=${raw}: it must be a number of seconds, or 0 for never.`);
-    return { assessEveryMs: fallback * 1000 };
-  }
-  return { assessEveryMs: seconds * 1000 };
-}
-
-/**
  * Where Run Recipe secrets come from: the macOS Keychain with
  * FACTORY_SECRET_STORE=keychain, otherwise an empty in-memory store, so Runs
  * get no secrets (README "Secrets per Run").
@@ -317,7 +301,7 @@ function trackers(github: boolean, fake: Tracker): (targetRepo: string) => Track
  * turn up when the real agents start.
  */
 function stateStore(world: Readonly<Record<string, SavableFake>>) {
-  const file = process.env.FACTORY_AGENT_RUNNER === "sandcastle" ? "foreman.json" : "canned-foreman.json";
+  const file = checkpointFile(process.env.FACTORY_AGENT_RUNNER === "sandcastle");
   return withFakeWorld(new FileStateStore({ path: join(factoryDataDirFromEnv(process.env), file) }), world);
 }
 
@@ -390,7 +374,7 @@ export function getForeman(): Foreman {
     {
       settings: startingSettings(),
       ...(imageOverride !== undefined && { sandboxImage: imageOverride }),
-      supervisor: supervisorOptions(),
+      supervisor: { assessEveryMs: assessEveryMsFromEnv(process.env, process.env.FACTORY_AGENT_RUNNER === "sandcastle") },
       timeZone: hostTimeZone(),
       ...(carried !== undefined && { carriedSettings: carried }),
       ...(exitForRestart !== undefined && { exitForRestart }),

@@ -23,11 +23,19 @@ function grilling(round: Partial<NonNullable<OrderView["conversation"][number]["
 
 const item = (fields: object): InboxItem => ({ id: "item-1", openedAt: "", title: "The title", orderId: "order-1", ...fields }) as unknown as InboxItem;
 
-const move = (view: Partial<OwnersView>) => scriptedOwner({ order: order(), inbox: [], capUsd: 15, answered: new Map(), failures: new Map(), ...view });
+const move = (view: Partial<OwnersView>) => scriptedOwner({ order: order(), inbox: [], capUsd: 15, atCap: false, answered: new Map(), failures: new Map(), ...view });
 
 describe("the scripted owner", () => {
   it("does nothing while nothing waits", () => {
     expect(move({ order: order({ runs: [run({ status: "Running" })] }) })).toBeUndefined();
+  });
+
+  it("ends the run at its cap, whatever else waits but a refusal by Claude", () => {
+    const [gate, credit] = [item({ kind: "MergeGate" }), item({ kind: "ClaudeAccount", message: "No credit" })];
+
+    expect(move({ atCap: true })).toEqual({ ending: { kind: "stopped at its cap" } });
+    expect(move({ atCap: true, inbox: [gate], order: grilling({}) })).toEqual({ ending: { kind: "stopped at its cap" } });
+    expect(move({ atCap: true, inbox: [credit] })).toEqual({ ending: { kind: "refused by Claude", reason: "No credit" } });
   });
 
   it("answers a grilling round with each recommended answer, and has no preference where there is none", () => {
