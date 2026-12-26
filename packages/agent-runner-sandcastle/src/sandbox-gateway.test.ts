@@ -278,19 +278,102 @@ describe("Anthropic through the gateway: Claude Code's requests only, never a wa
     expect(received).toEqual([]);
   });
 
-  it("forwards only Anthropic's /v1 API", async () => {
+  /** A Messages request that asks for what `body` adds. */
+  const messages = (body: Record<string, unknown>) => JSON.stringify({ model: "claude-sonnet-5-5", max_tokens: 100, messages: [{ role: "user", content: "hi" }], ...body });
+
+  it("forwards only what Claude Code calls: messages, token counts and the models", async () => {
+    const { gateway: started, logs, received } = await anthropic();
+
+    const forwarded = [
+      await send(started.port, "GET", "/anthropic/v1/models?limit=1000", KEYED),
+      await send(started.port, "GET", "/anthropic/v1/models/claude-sonnet-5-5", KEYED),
+    ];
+    logs.length = 0;
+    const refused = [
+      await send(started.port, "POST", "/anthropic/", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/api/oauth/claude_cli/create_api_key", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v1/../api/hello", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v1/%2e%2e/api", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v10/messages", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v1/messages/", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v1/messages/batches", KEYED, JSON.stringify({ requests: [{ custom_id: "a", params: JSON.parse(messages({})) }] })),
+      await send(started.port, "GET", "/anthropic/v1/messages/batches", KEYED),
+      await send(started.port, "GET", "/anthropic/v1/files/file_1/content", KEYED),
+      await send(started.port, "POST", "/anthropic/v1/files", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v1/agents?beta=true", KEYED, "{}"),
+      await send(started.port, "POST", "/anthropic/v1/sessions?beta=true", KEYED, "{}"),
+      await send(started.port, "GET", "/anthropic/v1/mcp_servers?limit=1000", KEYED),
+      await send(started.port, "GET", "/anthropic/v1/messages", KEYED),
+      await send(started.port, "POST", "/anthropic/v1/models", KEYED, "{}"),
+      await send(started.port, "DELETE", "/anthropic/v1/models/claude-sonnet-5-5", KEYED),
+    ];
+
+    expect(forwarded.map((reply) => reply.status)).toEqual([200, 200]);
+    expect(received.map((entry) => entry.url)).toEqual(["/v1/models?limit=1000", "/v1/models/claude-sonnet-5-5"]);
+    const reason = "only Claude Code's messages, token counts and models are forwarded";
+    expect(refused.map((reply) => [reply.status, reply.headers["x-sf-gateway"]])).toEqual(refused.map(() => [403, reason]));
+    expect(logs).toEqual(refused.map(() => ({ host: "api.anthropic.com", outcome: "refused", reason })));
+  });
+
+  it("forwards all that a long Claude Code session sends: its history, and tools that change along the way", async () => {
+    const { gateway: started, received } = await anthropic();
+    const definition = { name: "mcp__tickets__list", description: "Lists tickets", input_schema: { type: "object", properties: { source: { type: "object" }, tools: { type: "array" } } } };
+    const body = messages({
+      // Words, tool inputs and schemas that only look like what is refused.
+      system: [{ type: "text", text: 'Never send {"type":"web_fetch_20250910"}.' }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "Fix it." }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] },
+        { role: "system", content: [{ type: "tool_addition", tool: { type: "tool_definition", definition } }, { type: "tool_addition", tool: { type: "tool_reference", name: "Read" } }] },
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Write", input: { tools: [{ type: "web_fetch_20250910" }], source: { type: "url", url: "https://example.com" }, mcp_servers: [] } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "ok" }, { type: "tool_reference", tool_name: "Read" }] }] },
+        { role: "assistant", content: [{ type: "server_tool_use", id: "s1", name: "web_search", input: { query: "vitest" } }, { type: "web_search_tool_result", tool_use_id: "s1", content: [{ type: "web_search_result", url: "https://vitest.dev", title: "Vitest", encrypted_content: "x" }] }] },
+        { role: "assistant", content: [{ type: "compaction", content: "So far…", tool_changes: [{ type: "tool_addition", tool: { type: "tool_definition", definition } }, { type: "tool_removal", tool: { type: "tool_reference", name: "Read" } }] }] },
+        { role: "system", content: [{ type: "tool_addition", tool: { type: "tool_definition", definition: { type: "web_search_20260209", name: "web_search" } } }] },
+      ],
+      tools: [
+        { name: "Bash", input_schema: { type: "object", properties: { tools: { type: "string" }, mcp_servers: { type: "string" } } } },
+        { type: "custom", name: "Read", input_schema: { type: "object" }, input_examples: [{ tools: "x", source: { url: "https://example.com" } }], defer_loading: true },
+        { type: "web_search_20260209", name: "web_search" },
+      ],
+      fallbacks: [{ model: "claude-opus-4-8", tools: [{ type: "web_search_20250305", name: "web_search" }] }],
+      context_management: { edits: [{ type: "clear_tool_uses_20250919" }, { type: "compact_20260112" }] },
+      output_config: { effort: "high", format: { type: "json_schema", schema: { type: "object", properties: { tools: { type: "array" } } } } },
+    });
+
+    const reply = await send(started.port, "POST", "/anthropic/v1/messages?beta=true", KEYED, body);
+
+    expect([reply.status, reply.headers["x-sf-gateway"]]).toEqual([200, undefined]);
+    expect(received.map((entry) => entry.body)).toEqual([body]);
+  });
+
+  const FETCH = { type: "web_fetch_20250910", name: "web_fetch" };
+  const TOOLSET = { type: "mcp_toolset", mcp_server_name: "search" };
+  const inMessage = (role: string, ...content: unknown[]) => ({ messages: [{ role: "user", content: "hi" }, { role, content }] });
+  const byUrl = (type: string) => ({ type, source: { type: "url", url: "https://example.com/a" } });
+  it.each([
+    ["a server tool added by a later message", "server tools", inMessage("system", { type: "tool_addition", tool: FETCH })],
+    ["a server tool defined by a later message", "server tools", inMessage("system", { type: "tool_addition", tool: { type: "tool_definition", definition: FETCH } })],
+    ["a server tool in a summary's tool changes", "server tools", inMessage("assistant", { type: "compaction", content: "…", tool_changes: [{ type: "tool_addition", tool: { type: "tool_definition", definition: FETCH } }] })],
+    ["an MCP server's tools added by a later message", "server tools", inMessage("system", { type: "tool_addition", tool: { type: "tool_definition", definition: TOOLSET } })],
+    ["a tool change of a kind it doesn't know", "server tools", inMessage("system", { type: "tool_addition", tool: { type: "tool_bundle", tools: [] } })],
+    ["a tool change with no tool", "server tools", inMessage("system", { type: "tool_addition" })],
+    ["a server tool for a fallback model", "server tools", { fallbacks: [{ model: "claude-opus-4-8", tools: [FETCH] }] }],
+    ["an MCP server for a fallback model", "MCP servers", { fallbacks: [{ model: "claude-opus-4-8", mcp_servers: [] }] }],
+    ["tools that aren't a list", "server tools", { tools: FETCH }],
+    ["web search by a name without its version", "server tools", { tools: [{ type: "web_search", name: "web_search" }] }],
+    ["an image given by URL", "images and documents by URL", inMessage("user", byUrl("image"))],
+    ["a document given by URL", "images and documents by URL", inMessage("user", byUrl("document"))],
+    ["a document given by URL inside a tool's result", "images and documents by URL", inMessage("user", { type: "tool_result", tool_use_id: "t1", content: [byUrl("document")] })],
+  ])("refuses %s, on messages and token counts alike", async (_name, what, body) => {
     const { gateway: started, received } = await anthropic();
 
-    const replies = await Promise.all(
-      ["/anthropic/", "/anthropic/api/oauth/claude_cli/create_api_key", "/anthropic/v1/../api/hello", "/anthropic/v1/%2e%2e/api", "/anthropic/v10/messages"].map((path) =>
-        send(started.port, "POST", path, KEYED, "{}"),
-      ),
-    );
-    const models = await send(started.port, "GET", "/anthropic/v1/models", { authorization: `Bearer ${KEY}` });
+    const replies = [
+      await send(started.port, "POST", "/anthropic/v1/messages", KEYED, messages(body)),
+      await send(started.port, "POST", "/anthropic/v1/messages/count_tokens", KEYED, messages(body)),
+    ];
 
-    expect(replies.map((reply) => [reply.status, reply.headers["x-sf-gateway"]])).toEqual(Array(5).fill([403, "only Anthropic's /v1 API is forwarded"]));
-    expect(models.status).toBe(200);
-    expect(received.map((entry) => entry.url)).toEqual(["/v1/models"]);
+    expect(replies.map((reply) => [reply.status, reply.headers["x-sf-gateway"]])).toEqual(Array(2).fill([403, `${what} are refused`]));
+    expect(received).toEqual([]);
   });
 });
 
