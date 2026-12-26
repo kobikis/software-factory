@@ -18,6 +18,7 @@ export function reportText(benchmark: BenchmarkRecord, runs: readonly RunRecord[
     ...(benchmark.pretend === true ? ["**Pretend agents worked on made-up tasks: none of this is a real result, and nothing was spent.**"] : []),
     ...(benchmark.stopped !== undefined ? [`**Stopped early:** ${oneLine(benchmark.stopped)}`] : []),
     resultRows(runs),
+    ...sideTotals(runs),
     spent(runs),
     ...happened(runs),
     ...notStarted(benchmark, runs),
@@ -45,6 +46,30 @@ function resultRows(runs: readonly RunRecord[]): string {
       ];
     }),
   );
+}
+
+/** What the Benchmark decides by: tasks solved, then Cost, then time. Runs with no score say nothing about their side, so they are left out. */
+function sideTotals(runs: readonly RunRecord[]): string[] {
+  const scored = runs.filter((run) => verdictOf(run).solved !== undefined);
+  const sides = [...new Set(runs.map((run) => run.side))];
+  const rows = sides.map((side) => {
+    const its = scored.filter((run) => run.side === side);
+    const verdicts = its.map(verdictOf);
+    const known = its.every((run) => run.ended?.costKnown === true);
+    return [
+      SIDE_TITLES[side],
+      `${verdicts.filter((verdict) => verdict.solved === true).length} of ${its.length}`,
+      String(verdicts.filter((verdict) => verdict.brokeTests === true).length),
+      `${known ? "" : "at most "}${usd(its.reduce((sum, run) => sum + countedUsd(run), 0))}`,
+      durationText(its.reduce((sum, run) => sum + run.ended!.ms, 0)),
+    ];
+  });
+  const uneven = [...new Set(runs.map((run) => run.task))].filter((task) => !sides.every((side) => scored.some((run) => run.task === task && run.side === side)));
+  return [
+    "## Totals for each side",
+    table(["Side", "Solved", "Existing tests broken", "Cost", "Time"], rows),
+    ...(uneven.length === 0 || sides.length < 2 ? [] : [`**These don't compare as they are:** only runs with a score count, and not every side has one on ${uneven.join(", ")}.`]),
+  ];
 }
 
 /** A run's Cost, saying so when some of it is unknown. */
@@ -81,11 +106,11 @@ function happened(runs: readonly RunRecord[]): string[] {
 }
 
 /** Why a run has no score, or ended before it was finished. */
-export function whyText({ ended }: Pick<RunRecord, "ended">): readonly string[] {
+export function whyText({ side, ended }: Pick<RunRecord, "side" | "ended">): readonly string[] {
   if (ended === undefined) return ["The command was cut off while it was at work."];
   const { ending, score, scoreProblem } = ended;
   const why: string[] = [];
-  if (ending.kind === "ended early") why.push(`The session ended early: ${ending.reason}`);
+  if (ending.kind === "ended early") why.push(`The ${side === "baseline" ? "session" : "Order"} ended early: ${ending.reason}`);
   if (ending.kind === "not run") why.push(`It couldn't run, which isn't the side's doing: ${ending.reason}`);
   if (ending.kind === "refused by Claude") why.push(`Claude refused the work: ${ending.reason}`);
   if (scoreProblem !== undefined) why.push(`Its work couldn't be scored: ${scoreProblem}`);
@@ -116,6 +141,7 @@ const READING_IT = [
     "- **One run per task and side shows only big differences.** The same agent on the same task can end differently the next time, so don't read a small gap as a result.",
     "- Solved: every hidden test passes, the repo's own Test command still passes, and the side finished under its cap.",
     "- The score can't see a side that weakened an existing test, or changed what the Test command calls. Each task's page has the final diff, which never changes the score.",
+    "- The factory's Order gets no human help: it starts with an empty Brain, and a script accepts each answer its agents recommend. It works on one Ticket at a time, but the Reviewers of one round work together, as they always do.",
     "- Time is how long the side worked, without making the copy, building the image or running the tests.",
   ].join("\n"),
 ].join("\n\n");

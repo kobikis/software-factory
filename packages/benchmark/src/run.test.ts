@@ -1,11 +1,12 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import type { RunRequest } from "@software-factory/foreman";
-import { FakeSandboxImages, InMemoryBrainStore } from "@software-factory/foreman/fakes";
+import { DEFAULT_SETTINGS, type RunRequest } from "@software-factory/foreman";
+import { CannedSupervisor, FakeSandboxImages, InMemoryBrainStore, InMemoryEvidenceStore } from "@software-factory/foreman/fakes";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { PretendWork } from "./host-runner.ts";
-import { baseline, benchmarkCommand, checkedTasks, countedUsd, openPretendBenchmark, ownersTerminal, taskCopies, type RunnableBenchmark, type RunRecord } from "./index.ts";
+import { cannedOrderRunner } from "./host-runner.ts";
+import { baseline, benchmarkCommand, checkedTasks, countedUsd, factory, openPretendBenchmark, ownersTerminal, taskCopies, type RunnableBenchmark, type RunRecord } from "./index.ts";
 import { ADDED_FILES, exampleRepo, fakeGitHub, git, HIDDEN_TEST, HostRunner, removeTempFolders, taskPage, tempFolder } from "./testing.ts";
 
 // Plenty of git, on a machine that may be busy.
@@ -86,8 +87,9 @@ async function setup({ work = () => ({ files: SOLVES, costUsd: 1.25 }), tasks = 
   /** The report's rows, cell by cell. */
   const rows = async () =>
     (await report())
+      .split("\n\n")
+      .find((part) => part.startsWith("| Task"))!
       .split("\n")
-      .filter((line) => line.startsWith("| "))
       .slice(2)
       .map((line) => line.slice(2, -2).split(" | ").map((cell) => cell.trim()));
   const records = async () => {
@@ -254,6 +256,47 @@ describe.concurrent("the Baseline's run", () => {
     expect(await state()).toEqual(before);
     for (const folder of ["folders", "repos"]) expect((await readdir(join(dataDir, folder), { recursive: true })).filter((path) => path.includes("one"))).toEqual([]);
   });
+});
+
+describe("the factory beside the Baseline", () => {
+  it("starts from the same commit, files, image and request, and is scored and reported as the Baseline is", async () => {
+    const starts: Record<string, { commit: string; image: string; request: string }> = {};
+    const world = await setup({
+      changes: ({ copies, dataDir, sides }) => {
+        const evidence = new InMemoryEvidenceStore();
+        const inAnOrder = factory({
+          runner: cannedOrderRunner((targetRepo) => copies.localRepos.clone(targetRepo), () => SOLVES, { ticketRunMs: 10, reviewRunMs: 10, evidenceStore: evidence }),
+          supervisor: new CannedSupervisor(),
+          copies,
+          evidence,
+          brain: { serve() {} },
+          settings: { ...DEFAULT_SETTINGS, assessEveryMs: 0 },
+          dataDir,
+        });
+        return {
+          sides: [...sides, inAnOrder].map((side) => ({
+            ...side,
+            run: async (request) => {
+              starts[side.name] = { commit: await git(request.copy.clone, "rev-parse", "main"), image: request.image, request: request.task.request };
+              return side.run(request);
+            },
+          })),
+        };
+      },
+    });
+
+    const { code, printed } = await world.run();
+
+    expect(code).toBe(0);
+    expect(starts.factory).toEqual(starts.baseline);
+    expect(printed).toMatch(/up to \$30\.00: .*An Order is stopped once a Run's Cost takes it there/);
+    expect((await world.rows()).map((row) => row.slice(0, 4))).toEqual([["one", "Baseline", "yes", "no"], ["one", "Factory", "yes", "no"]]);
+    const text = await world.report();
+    expect(text).toMatch(/\| Baseline \| 1 of 1 \| 0 +\| \$1\.25 [^]*\| Factory  \| 1 of 1 \| 0 +\| \$1\.60 /);
+    expect(text).toMatch(/one, Factory: Its Cost: PM \$0\.10, Implementers \$1\.00/);
+    // What was scored is its Integration Branch: every Ticket's work.
+    expect(await world.brain.read(`${RESULTS}/02-one-factory.md`)).toMatch(/\+echo Hello \$1[^]*tickets\//);
+  }, 120_000);
 });
 
 describe.concurrent("the report", () => {
@@ -468,8 +511,10 @@ describe("benchmark run --pretend", () => {
     expect(code).toBe(0);
     expect(printed).toMatch(/Pretend agents on made-up tasks: .*nothing is spent/);
     expect(printed).toMatch(/none of this is a real result/);
+    for (const name of ["greet-by-name", "greet-loudly", "say-goodbye", "translate-the-greeting"]) expect(printed).toMatch(new RegExp(`${name} +\\| Factory  \\| ${name === "greet-by-name" ? "yes" : "no "} `));
+    expect(printed).toMatch(/\| Baseline \| 1 of 4 \| 1 [^]*\| Factory  \| 1 of 4 \| 1 /);
     for (const row of [/greet-by-name +\| Baseline \| yes +\| no /, /greet-loudly +\| Baseline \| no +\| yes /, /say-goodbye +\| Baseline \| no +\| no /, /translate-the-greeting +\| Baseline \| no .*at its \$15\.00 cap/]) expect(printed).toMatch(row);
-  });
+  }, 180_000);
 });
 
 describe("the owner's terminal", () => {

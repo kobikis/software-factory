@@ -63,11 +63,12 @@ const TOOLS = [
 type JsonRpcId = string | number | null;
 
 class RpcError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-  ) {
+  readonly code: number;
+
+  // Written out, not a parameter property: the Benchmark's command runs this file on plain Node (type stripping).
+  constructor(code: number, message: string) {
     super(message);
+    this.code = code;
   }
 }
 

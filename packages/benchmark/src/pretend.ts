@@ -1,11 +1,13 @@
+import { DEFAULT_SETTINGS } from "@software-factory/foreman";
 import { mkdir, mkdtemp, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FakeSandboxImages, InMemoryBrainStore } from "@software-factory/foreman/fakes";
+import { CannedSupervisor, FakeSandboxImages, InMemoryBrainStore, InMemoryEvidenceStore } from "@software-factory/foreman/fakes";
 import type { RunnableBenchmark } from "./command.ts";
 import { commitOnto, git } from "./git.ts";
-import { HostRunner, type PretendWork } from "./host-runner.ts";
+import { cannedOrderRunner, HostRunner, type PretendWork } from "./host-runner.ts";
 import { baseline } from "./sides/baseline.ts";
+import { factory } from "./sides/factory.ts";
 import { taskCopies } from "./task-copy.ts";
 import { TASKS_FOLDER, type TaskFiles } from "./task.ts";
 
@@ -50,6 +52,9 @@ const TASKS: Readonly<Record<string, PretendTask>> = {
   },
 };
 
+/** How the pretend PM cuts any of them: they are all small. */
+const ONE_TICKET = `\`\`\`json\n${JSON.stringify([{ key: "T1", title: "Change the greeting", body: "What was asked for.\n\n## Acceptance criteria\n\n- [ ] It greets as asked", roles: ["backend"], risk: "low", areas: ["api"], touches: ["*.sh"], blockedBy: [] }])}\n\`\`\``;
+
 /**
  * `run --pretend`: the whole command on a made-up repo and tasks in a temp
  * folder, with pretend agents. Copies, commits and test runs are real, on
@@ -80,6 +85,22 @@ export async function openPretendBenchmark(): Promise<RunnableBenchmark> {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     return TASKS[request.orderId.replace(/^benchmark-/, "")]!.work;
   };
+  const evidence = new InMemoryEvidenceStore();
+  const models = { pm: "pretend-model", implementer: "pretend-model", reviewer: "pretend-model", verifier: "pretend-model", supervisor: "pretend-model" };
+  const inAnOrder = factory({
+    runner: cannedOrderRunner(
+      (targetRepo) => copies.localRepos.clone(targetRepo),
+      (targetRepo) => TASKS[targetRepo.replace(/^local\//, "")]!.work.files ?? {},
+      { ticketRunMs: 500, reviewRunMs: 200, evidenceStore: evidence, ticketsMessage: ONE_TICKET },
+    ),
+    supervisor: new CannedSupervisor(),
+    copies,
+    evidence,
+    // Canned agents never look anything up.
+    brain: { serve() {} },
+    settings: { ...DEFAULT_SETTINGS, models, assessEveryMs: 0 },
+    dataDir,
+  });
   return {
     pretend: true,
     brain,
@@ -88,7 +109,7 @@ export async function openPretendBenchmark(): Promise<RunnableBenchmark> {
     images: new FakeSandboxImages(),
     checked: { isReady: async () => true, record: async () => {} },
     dataDir,
-    sides: [baseline({ runner, model: "pretend-model" })],
+    sides: [baseline({ runner, model: models.implementer }), inAnOrder],
     claude: { ok: true, what: "none, as the agents are pretend" },
     allowSpending() {},
     factoryCommit: "pretend",

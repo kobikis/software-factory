@@ -167,6 +167,6 @@ export function planText({ tasks, sides, capUsd }: BenchmarkPlan, claude: string
     `Sides:  ${sides.map((side) => `${SIDE_TITLES[side.name]}, on ${models(side).join(", ")}`).join("\n        ")}`,
     `Claude: ${claude}`,
     `Runs:   ${count}, one at a time`,
-    `It can spend up to ${usd(count * capUsd)}: ${usd(capUsd)} for each run. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.`,
+    `It can spend up to ${usd(count * capUsd)}: ${usd(capUsd)} for each run. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.${sides.some((side) => side.name !== "baseline") ? " An Order is stopped once a Run's Cost takes it there, so it can go over by about what one Run may cost." : ""}`,
   ].join("\n");
 }

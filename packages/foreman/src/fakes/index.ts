@@ -1770,6 +1770,8 @@ export interface CannedAgentRunnerOptions {
   readonly retroRunMs?: number;
   /** Where each Ticket Run commits its canned work, on its own branch. Without one, Ticket Runs commit nothing. */
   readonly repo?: InMemoryRepo;
+  /** What a one-repo Order's Ticketing PM Run ends with, its Tickets in it. Defaults to CANNED_TICKETS_MESSAGE. */
+  readonly ticketsMessage?: string;
   /** The Question a Ticket Run asks first, by Ticket title. Defaults to CANNED_TICKET_QUESTIONS. */
   readonly ticketQuestions?: Readonly<Record<string, CannedRound>>;
   /** Where a Verifier Run keeps its canned evidence files. Without one, it keeps none. */
@@ -1828,6 +1830,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #retroRunMs: number;
   readonly #repo: InMemoryRepo | undefined;
   readonly #evidenceStore: InMemoryEvidenceStore | undefined;
+  readonly #ticketsMessage: string;
   readonly #ticketQuestions: Readonly<Record<string, CannedRound>>;
   readonly #asked = new Map<string, number>();
   /** The repo each grilling Run proposes in its first round (CANNED_PROPOSE_REPO). */
@@ -1851,6 +1854,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     reviewRunMs = 500,
     verifierRunMs = ticketRunMs,
     retroRunMs = ticketRunMs,
+    ticketsMessage = CANNED_TICKETS_MESSAGE,
     ticketQuestions = CANNED_TICKET_QUESTIONS,
     repo,
     evidenceStore,
@@ -1867,6 +1871,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     this.#reviewRunMs = reviewRunMs;
     this.#verifierRunMs = verifierRunMs;
     this.#retroRunMs = retroRunMs;
+    this.#ticketsMessage = ticketsMessage;
     this.#ticketQuestions = ticketQuestions;
     this.#repo = repo;
   }
@@ -1940,7 +1945,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else if (request.prompt.startsWith("/mattpocock-skills:to-tickets")) {
       // A multi-repo Order's PM Runs see its other repos read-only.
       const repos = [request.targetRepo, ...(request.readOnlyRepos ?? []).map((other) => other.repo)].filter((repo) => repo !== undefined);
-      this.#laterPmTurn(runId, () => this.finish(runId, cannedTicketsMessage(repos)));
+      this.#laterPmTurn(runId, () => this.finish(runId, repos.length < 2 ? this.#ticketsMessage : cannedTicketsMessage(repos)));
     } else if (request.prompt.includes(CANNED_FAILING_PM) && !this.#failedPms.has(request.orderId)) {
       this.#failedPms.add(request.orderId);
       this.#later(runId, () => this.progress(runId, { kind: "text", text: "Reading the repo before the first round." }));

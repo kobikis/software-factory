@@ -19,9 +19,10 @@ const USAGE = [
   `                  ${TASKS_FOLDER}/ unless some are named.`,
   "",
   "  run [task…] [--side <side>]… [--pretend]",
-  "                  Has every side work on each task and scores the results. THIS SPENDS MONEY: it shows",
-  "                  what it can spend, and starts only when you type yes in a terminal. Runs every task",
-  "                  and side unless some are named; a task must have been found ready by check first.",
+  "                  Has every side (baseline, factory) work on each task and scores the results. THIS",
+  "                  SPENDS MONEY: it shows what it can spend, and starts only when you type yes in a",
+  "                  terminal. Runs every task and side unless some are named; a task must have been",
+  "                  found ready by check first.",
   "                  --pretend shows how it works for free, with made-up tasks and pretend agents.",
 ].join("\n");
 
