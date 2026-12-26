@@ -1,7 +1,14 @@
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { BrainStore } from "@software-factory/foreman";
 import { checkTasks, type CheckTools, type TaskCheck } from "./check.ts";
-import { readTask, taskIds, TASKS_FOLDER } from "./task.ts";
+import type { CheckedTasks } from "./checked-tasks.ts";
+import { reportText, resultsFolder } from "./report.ts";
+import { verdictOf } from "./results.ts";
+import { DEFAULT_RUN_CAP_USD, planText, runBenchmark, type RunTools } from "./run.ts";
+import type { Side } from "./sides/side.ts";
+import { readTask, taskIds, TASKS_FOLDER, type BenchmarkTask, type TaskRead } from "./task.ts";
+import type { Terminal } from "./terminal.ts";
 
 const USAGE = [
   "usage: npm run benchmark -- <command>",
@@ -10,74 +17,177 @@ const USAGE = [
   "                  starting commit and pass on the real change, and the repo's own tests must pass on",
   "                  both. Runs no agent and spends no tokens. Checks every task in the Brain's",
   `                  ${TASKS_FOLDER}/ unless some are named.`,
+  "",
+  "  run [task…] [--side <side>]… [--pretend]",
+  "                  Has every side work on each task and scores the results. THIS SPENDS MONEY: it shows",
+  "                  what it can spend, and starts only when you type yes in a terminal. Runs every task",
+  "                  and side unless some are named; a task must have been found ready by check first.",
+  "                  --pretend shows how it works for free, with made-up tasks and pretend agents.",
 ].join("\n");
 
 /** How much of a command's output is shown, from its end. */
 const OUTPUT_LINES = 15;
 
-/** What the commands work with: the real thing (`openBenchmark`), or fakes. */
+/** What the commands work with: the real thing (`openBenchmark`), or fakes. It can start no agent. */
 export interface Benchmark extends CheckTools {
   /** The owner's Brain, where the tasks are. */
   readonly brain: Pick<BrainStore, "list" | "read">;
+  readonly checked: CheckedTasks;
   close(): Promise<void>;
+}
+
+/** What `run` works with (`openRunnableBenchmark`, or `openPretendBenchmark`). */
+export interface RunnableBenchmark extends Benchmark, RunTools {
+  readonly brain: Pick<BrainStore, "list" | "read" | "commit">;
+  readonly runner: RunTools["runner"];
+  /** The sides there are, in the order they run. */
+  readonly sides: readonly Side[];
+  /** The Claude credential its agents would use, in words and never its value, or why there is none. */
+  readonly claude: { readonly ok: true; readonly what: string } | { readonly ok: false; readonly problem: string };
+  /** Called once, after the owner's yes: until then the sides have no Claude credential, so an agent started by mistake is refused. */
+  allowSpending(): void;
 }
 
 export interface CommandIo {
   /** Called once the command line is understood; what it opens is closed however the command ends. */
   readonly open: () => Promise<Benchmark>;
+  /** The same for `run`, with or without pretend agents. */
+  readonly openToRun: (options: { readonly pretend: boolean }) => Promise<RunnableBenchmark>;
+  readonly terminal: Terminal;
   readonly print: (text: string) => void;
 }
 
 /** Runs one Benchmark command and gives its exit code: 0 when all is well, 1 when something isn't, 2 for a command line it doesn't understand. */
 export async function benchmarkCommand(args: readonly string[], io: CommandIo): Promise<number> {
+  const misused = (problem: string) => {
+    io.print(problem === "" ? USAGE : `${problem}\n\n${USAGE}`);
+    return 2;
+  };
   let parsed;
   try {
-    parsed = parseArgs({ args: [...args], options: { help: { type: "boolean", short: "h" } }, allowPositionals: true, strict: true });
+    parsed = parseArgs({
+      args: [...args],
+      options: { help: { type: "boolean", short: "h" }, side: { type: "string", multiple: true }, pretend: { type: "boolean" } },
+      allowPositionals: true,
+      strict: true,
+    });
   } catch (error) {
-    io.print(`${error instanceof Error ? error.message : String(error)}\n\n${USAGE}`);
-    return 2;
+    return misused(error instanceof Error ? error.message : String(error));
   }
-  if (parsed.values.help === true) {
+  const { help, side: sides = [], pretend = false } = parsed.values;
+  if (help === true) {
     io.print(USAGE);
     return 0;
   }
   const [command, ...names] = parsed.positionals;
-  if (command !== "check") {
-    io.print(command === undefined ? USAGE : `There is no command called ${command}.\n\n${USAGE}`);
-    return 2;
+  switch (command) {
+    case undefined:
+      return misused("");
+    case "check": {
+      if (sides.length > 0 || pretend) return misused("check takes only the names of tasks.");
+      return closing(await io.open(), (benchmark) => check(benchmark, names, io.print));
+    }
+    case "run":
+      if (!io.terminal.isTTY) {
+        io.print("Nothing was started: a Benchmark spends money, so it starts only when someone types yes in a terminal.");
+        return 1;
+      }
+      return closing(await io.openToRun({ pretend }), (benchmark) => run(benchmark, { names, sides }, io));
+    default:
+      return misused(`There is no command called ${command}.`);
   }
-  const benchmark = await io.open();
+}
+
+async function closing<T extends Benchmark>(benchmark: T, use: (benchmark: T) => Promise<number>): Promise<number> {
   try {
-    return await check(benchmark, names, io.print);
+    return await use(benchmark);
   } finally {
     await benchmark.close();
   }
 }
 
-async function check(benchmark: Benchmark, names: readonly string[], print: (text: string) => void): Promise<number> {
-  const ids = names.length > 0 ? [...new Set(names)] : await taskIds(benchmark.brain);
+/** A task as the owner wrote it. */
+interface TaskPage {
+  readonly id: string;
+  readonly page: string;
+  readonly read: TaskRead;
+}
+
+/** The named tasks' pages, or every task's, or undefined once it has said why there are none. */
+async function taskPages(brain: Pick<BrainStore, "list" | "read">, names: readonly string[], print: (text: string) => void): Promise<readonly TaskPage[] | undefined> {
+  const ids = names.length > 0 ? [...new Set(names)] : await taskIds(brain);
   if (ids.length === 0) {
     print(`The Brain has no Benchmark tasks: write one page for each in ${TASKS_FOLDER}/, and commit it (docs/reference.md "Benchmark").`);
-    return 1;
+    return undefined;
   }
-  const pages = await Promise.all(ids.map((id) => taskPage(benchmark.brain, id)));
+  const pages = await Promise.all(ids.map((id) => taskPage(brain, id)));
   const unknown = ids.filter((_, index) => pages[index] === undefined);
   if (unknown.length > 0) {
-    print(`There is no task called ${unknown.join(" or ")}. The Brain has: ${(await taskIds(benchmark.brain)).join(", ") || "none"}.`);
-    return 1;
+    print(`There is no task called ${unknown.join(" or ")}. The Brain has: ${(await taskIds(brain)).join(", ") || "none"}.`);
+    return undefined;
   }
+  return ids.map((id, index) => ({ id, page: pages[index]!, read: readTask(id, pages[index]!) }));
+}
+
+async function check(benchmark: Benchmark, names: readonly string[], print: (text: string) => void): Promise<number> {
+  const tasks = await taskPages(benchmark.brain, names, print);
+  if (tasks === undefined) return 1;
   const checked: TaskCheck[] = [];
   await checkTasks(
     benchmark,
-    ids.map((id, index) => readTask(id, pages[index]!)),
+    tasks.map((task) => task.read),
     (result) => {
       checked.push(result);
       print(checkText(result));
     },
   );
+  for (const { id, status } of checked) {
+    // Docker trouble says nothing about the task, so what an earlier check found still holds.
+    if (status !== "not checked") await benchmark.checked.record(id, tasks.find((task) => task.id === id)!.page, status === "ready");
+  }
   const counts = (["ready", "refused", "not checked"] as const).map((status) => [checked.filter((result) => result.status === status).length, status] as const);
   print(`${counts.flatMap(([count, status]) => (count > 0 ? [`${count} ${status}`] : [])).join(", ")}.`);
   return checked.every((result) => result.status === "ready") ? 0 : 1;
+}
+
+/** Everything that can refuse comes before the question, and everything that can spend after it. */
+async function run(benchmark: RunnableBenchmark, chosen: { readonly names: readonly string[]; readonly sides: readonly string[] }, { terminal, print }: CommandIo): Promise<number> {
+  const unknown = chosen.sides.filter((name) => !benchmark.sides.some((side) => side.name === name));
+  if (unknown.length > 0) {
+    print(`There is no side called ${unknown.join(" or ")}. There is: ${benchmark.sides.map((side) => side.name).join(", ")}.`);
+    return 1;
+  }
+  const pages = await taskPages(benchmark.brain, chosen.names, print);
+  if (pages === undefined) return 1;
+  const tasks: BenchmarkTask[] = [];
+  const refusals: string[] = [];
+  for (const { id, page, read } of pages) {
+    if (!read.ok) refusals.push(`${id}: ${read.problems.join(" ")}`);
+    else if (!(await benchmark.checked.isReady(id, page))) refusals.push(`${id}: check hasn't found it ready since its page last changed. Run: npm run benchmark -- check ${id}`);
+    else tasks.push(read.task);
+  }
+  if (refusals.length > 0) {
+    print(`Nothing was started.\n\n${refusals.map((refusal) => `  ${refusal}`).join("\n")}`);
+    return 1;
+  }
+  if (!benchmark.claude.ok) {
+    print(`Nothing was started. ${benchmark.claude.problem}`);
+    return 1;
+  }
+  const plan = { tasks, sides: benchmark.sides.filter((side) => chosen.sides.length === 0 || chosen.sides.includes(side.name)), capUsd: DEFAULT_RUN_CAP_USD };
+  print(`${planText(plan, benchmark.claude.what, benchmark.pretend === true)}\n`);
+  const answer = await terminal.ask("Type yes to start. Anything else spends nothing: ");
+  if (answer.trim().toLowerCase() !== "yes") {
+    print("Nothing was started and nothing was spent.");
+    return 1;
+  }
+
+  benchmark.allowSpending();
+  const { files, inBrain } = await runBenchmark(benchmark, plan, print);
+  const report = join(files.folder, "report.md");
+  print(`\n${reportText(files.benchmark, files.runs)}`);
+  print(benchmark.pretend === true ? `The report and every final diff: ${files.folder}` : `The report: ${report}${inBrain ? `, and in the Brain at ${resultsFolder(files.benchmark.id)}/report.md with every final diff` : ""}`);
+  return inBrain && files.runs.length === files.benchmark.planned.length && files.runs.every((record) => verdictOf(record).solved !== undefined) ? 0 : 1;
 }
 
 /** The task's page, or undefined when there is none by that name. */

@@ -14,6 +14,7 @@
     "@software-factory/brain-git": "*",
     "@software-factory/foreman": "*",
     "@software-factory/repo-git": "*",
+    "@software-factory/secret-store-keychain": "*",
     "@software-factory/service": "*"
   }
 }

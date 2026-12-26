@@ -1393,13 +1393,17 @@ export class ScriptedAgentRunner implements AgentRunner {
   failSandbox(runId: string, reason: string): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, sandbox: true }, "Failed");
   }
+  /** The Run fails with any of the fields a real runner sets, such as `budgetReached`. */
+  failAs(runId: string, failure: Omit<RunEventOf<"RunFailed">, "type" | "runId">): Promise<void> {
+    return this.#emit({ type: "RunFailed", runId, ...failure }, "Failed");
+  }
   /** The Run doesn't start because the locked sandbox network's gateway is down (`gatewayDown: true`). */
   failGatewayDown(runId: string, reason: string): Promise<void> {
     return this.#emit({ type: "RunFailed", runId, reason, gatewayDown: true }, "Failed");
   }
-  /** The working Run reports its Cost so far; it keeps working. */
-  reportCost(runId: string, cost: Cost): Promise<void> {
-    return this.#emit({ type: "RunCostUpdated", runId, cost }, "Running");
+  /** The working Run reports its Cost so far, and the models it used if given; it keeps working. */
+  reportCost(runId: string, cost: Cost, models?: readonly string[]): Promise<void> {
+    return this.#emit({ type: "RunCostUpdated", runId, cost, ...(models !== undefined && { models }) }, "Running");
   }
   /** The working Run proposes a Brain change; it keeps working. */
   propose(runId: string, proposal: BrainProposal): Promise<void> {

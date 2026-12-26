@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { TaskFiles } from "./task.ts";
 
 /** What git runs with here: none of the owner's hooks, no signing, no clean-up in the background. */
-const QUIET = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+const QUIET = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 const IDENTITY = {
   GIT_AUTHOR_NAME: "Software Factory",

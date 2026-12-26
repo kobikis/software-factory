@@ -76,6 +76,7 @@ describe("a Benchmark task's page", () => {
     ["Real change", { fields: `- Target Repo: a/b\n- Starting commit: ${START}\n- Real change: ${START}` }, /Real change.*same commit/],
     ["Real change", { fields: `- Target Repo: a/b\n- Starting commit: ${START}\n- Real change: ${REAL}\n- Real change: ${REAL}` }, /Real change.*twice/],
     ["Request", { request: "" }, /Request.*empty/],
+    ["Request", { request: "/settings should greet" }, /Request starts with a slash/],
     ["Hidden tests", { hidden: "### `a.sh`\n\n```sh\ntrue\n```" }, /Hidden tests.*Command/],
     ["Hidden tests", { hidden: "### Command\n\n```sh\ntrue\n```" }, /Hidden tests.*no test file/],
     ["Hidden tests", { hidden: "### Command\n\n```sh\ntrue\n```\n\n### `a.sh`\n\nTo do." }, /Hidden tests.*a\.sh.*fenced block/],

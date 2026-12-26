@@ -273,6 +273,7 @@ describe("SandcastleAgentRunner", () => {
       expect(await reported("RunCostUpdated")).toEqual({
         type: "RunCostUpdated",
         runId,
+        models: ["claude-haiku-4-5", "claude-opus-5-5"],
         cost: { inputTokens: 1050, outputTokens: 210, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300, estimatedUsd: 0.42 },
       });
     });
