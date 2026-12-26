@@ -216,7 +216,7 @@ describe("opening the real Benchmark for a run", () => {
     const { copies, sides, allowSpending } = benchmark;
     const commits = { startingCommit: /Starting commit: (\w+)/.exec(page)![1]!, realChange: /Real change: (\w+)/.exec(page)![1]! };
     const task = { id: "greet", targetRepo: "acme/example-app", ...commits, request: "Greet.", hiddenTests: { command: { command: "true", timeoutSeconds: 1 }, files: {} }, addedFiles: {} };
-    const run = async (): Promise<SideOutcome> => sides[0]!.run({ task, copy: await copies.make(task, "starting commit"), image: "software-factory-benchmark:0123456789ab", capUsd: 15 });
+    const run = async (): Promise<SideOutcome> => sides[0]!.run({ task, copy: await copies.make(task, "starting commit"), image: "software-factory-benchmark:0123456789ab", capUsd: 15, spent: () => {} });
 
     expect(env.ANTHROPIC_API_KEY).toBeDefined();
     expect(await run()).toEqual({ ending: { kind: "refused by Claude", reason: NO_CLAUDE_CREDENTIAL }, costUsd: 0, costKnown: true, modelsUsed: [] });
@@ -238,6 +238,21 @@ describe("opening the real Benchmark for a run", () => {
     expect(await claude({ env: { ...none, CLAUDE_CODE_OAUTH_TOKEN: OAUTH_TOKEN } })).toEqual({ claude: { ok: true, what: expect.stringMatching(/subscription token.*your plan's limits/) }, reads: [] });
     expect((await claude({ env: none })).claude).toEqual({ ok: false, problem: expect.stringMatching(/no Claude credential.*Claude for the factory/) });
     expect((await claude({ env: none, card: () => Promise.reject(new Error("security exit 51")) })).claude).toEqual({ ok: false, problem: expect.stringMatching(/couldn't be read: security exit 51/) });
+  });
+
+  it("lets no second command work on the same Benchmark, not even while the first one waits for its yes", async () => {
+    const { agents, openRunnable } = await runnable();
+    const command = (ask: () => Promise<string>) =>
+      benchmarkCommand(["run"], { print: () => {}, terminal: { isTTY: true, ask }, open: () => Promise.reject(new Error("no")), openToRun: openRunnable });
+    let second: unknown;
+
+    await command(async () => {
+      second = await command(async () => "yes").catch((error: Error) => error.message);
+      return "no";
+    });
+
+    expect(second).toMatch(/Another Benchmark command is at work/);
+    expect(agents).toEqual([]);
   });
 
   it("lets go of its folder when it can't open", async () => {

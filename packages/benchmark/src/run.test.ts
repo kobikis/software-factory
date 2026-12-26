@@ -5,7 +5,7 @@ import type { RunRequest } from "@software-factory/foreman";
 import { FakeSandboxImages, InMemoryBrainStore } from "@software-factory/foreman/fakes";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { PretendWork } from "./host-runner.ts";
-import { baseline, benchmarkCommand, checkedTasks, countedUsd, openPretendBenchmark, ownersTerminal, taskCopies, type RunnableBenchmark, type RunRecord } from "./index.ts";
+import { baseline, benchmarkCommand, checkedTasks, countedUsd, openPretendBenchmark, ownersTerminal, taskCopies, type RunnableBenchmark, type RunRecord, type SideRequest } from "./index.ts";
 import { ADDED_FILES, exampleRepo, fakeGitHub, git, HIDDEN_TEST, HostRunner, removeTempFolders, taskPage, tempFolder } from "./testing.ts";
 
 // Plenty of git, on a machine that may be busy.
@@ -39,6 +39,8 @@ async function setup({ work = () => ({ files: SOLVES, costUsd: 1.25 }), tasks = 
   for (const id of tasks) await checked.record(id, taskPage(repo), true);
   const said: string[] = [];
   const opened: string[] = [];
+  /** What the owner types when asked, now and in later commands. */
+  const replies = { next: answer };
   let clock = Date.parse("2026-01-31T09:15:00Z");
   runner.works = async (request) => {
     // A session of 4 minutes and 10 seconds, that nothing else adds to.
@@ -71,7 +73,7 @@ async function setup({ work = () => ({ files: SOLVES, costUsd: 1.25 }), tasks = 
         async ask(question) {
           said.push("asked");
           lines.push(question);
-          return answer;
+          return replies.next;
         },
       },
       open: () => Promise.reject(new Error("A run opens a Benchmark that can run")),
@@ -95,7 +97,7 @@ async function setup({ work = () => ({ files: SOLVES, costUsd: 1.25 }), tasks = 
     const names = (await readdir(folder)).filter((name) => name.endsWith(".json")).sort();
     return Promise.all(names.map(async (name) => JSON.parse(await readFile(join(folder, name), "utf8")) as RunRecord));
   };
-  return { root, repo, dataDir, copies, runner, images, brain, checked, benchmark, run, said, opened, report, rows, records };
+  return { root, repo, dataDir, copies, runner, images, brain, checked, benchmark, run, said, opened, replies, report, rows, records };
 }
 
 /** Nothing was started: no agent, no test, no image, no copy, and nothing kept. */
@@ -116,7 +118,7 @@ describe.concurrent("what benchmark run asks first", () => {
     const plan = printed.slice(0, printed.indexOf("Type yes to start"));
     expect(plan).toMatch(/Tasks: +one, two$/m);
     expect(plan).toMatch(/Sides: +Baseline, on claude-sonnet-5-5/);
-    expect(plan).toMatch(/Claude: the API key in the env file/);
+    expect(plan).toMatch(/Claude: +the API key in the env file/);
     expect(plan).toMatch(/up to \$30\.00: \$15\.00 for each run/);
     expect(said).toEqual(["asked", "allowed", "spending", "spending"]);
     expect(opened).toEqual(["opened", "closed"]);
@@ -321,6 +323,18 @@ describe.concurrent("the report", () => {
   });
 
   it.each([
+    ["finished", {}],
+    ["was stopped at its cap", { failure: { reason: "It reached its per-Run budget.", budgetReached: true } }],
+  ] satisfies [string, PretendWork][])("counts a session at its cap when it %s without giving its Cost", async (_how, ending) => {
+    const { run, rows, records } = await setup({ work: () => ({ files: SOLVES, ...ending }) });
+
+    await run();
+
+    expect((await rows())[0]![4]).toBe("unknown, up to $15.00");
+    expect((await records()).map(countedUsd)).toEqual([15]);
+  });
+
+  it.each([
     ["its sandbox didn't start", { reason: "The sandbox failed to start: no space left", sandbox: true }],
     ["the gateway is down", { reason: "The sandbox gateway is down", gatewayDown: true }],
     ["it didn't start as a plain session", { reason: "it loaded the plugin x", retry: false }],
@@ -339,7 +353,7 @@ describe.concurrent("the report", () => {
   it("gives no score when the image can't be built or the tests couldn't run", async () => {
     const image = await setup();
     image.images.built = false;
-    image.images.failNext();
+    for (let n = 0; n < 3; n += 1) image.images.failNext();
     await image.run();
     expect((await image.rows())[0]!.slice(2, 7)).toEqual(["no score", "–", "$0.00", "0s", "not run"]);
     expect(image.runner.runs).toEqual([]);
@@ -424,13 +438,372 @@ describe.concurrent("a Benchmark's results", () => {
     expect(await readFile(join(never.dataDir, "benchmarks", "2026-01-31-0915", "report.md"), "utf8")).toContain("| one ");
   });
 
-  it("are a new Benchmark's each time, even in the same minute", async () => {
-    const { run, dataDir } = await setup();
+  it("are a new Benchmark's with --new, even in the same minute, and otherwise the latest one's", async () => {
+    const { run, dataDir } = await setup({ tasks: ["one", "two"], changes: () => ({ now: () => new Date("2026-01-31T09:15:00Z") }) });
 
-    await run();
-    await run();
+    // Enough of them that the latest isn't the last by its letters.
+    for (let n = 0; n < 11; n += 1) expect(planOf((await run("one", "--new")).printed)).toMatch(/a new one/);
 
-    expect((await readdir(join(dataDir, "benchmarks"))).length).toBe(2);
+    expect(await readdir(join(dataDir, "benchmarks"))).toHaveLength(11);
+    expect(planOf((await run()).printed)).toMatch(/Benchmark: +2026-01-31-0915-11, carried on/);
+    expect(await readdir(join(dataDir, "benchmarks"))).toHaveLength(11);
+  });
+});
+
+/** The part of what a command printed that it showed before asking. */
+const planOf = (printed: string) => printed.slice(0, printed.indexOf("Type yes to start"));
+
+/** Work that never ends: the command is killed while it waits. */
+const forever = () => new Promise<never>(() => {});
+
+/** Starts a command that dies once `reached` says so, and leaves everything as it was at that moment. */
+async function killed(world: Awaited<ReturnType<typeof setup>>, reached: () => boolean, ...args: string[]): Promise<void> {
+  void world.run(...args);
+  await vi.waitFor(() => expect(reached()).toBe(true), { timeout: 30_000 });
+}
+
+describe.concurrent("one stop over all of a Benchmark's spending", () => {
+  it("adds the spend and results of a later command to the earlier ones', and shows what is spent, left and still to do first", async () => {
+    const { run, rows, report, runner, brain } = await setup({ tasks: ["one", "two", "three"], work: () => ({ files: SOLVES, costUsd: 12.5 }) });
+
+    const pilot = await run("one");
+    expect(pilot.code).toBe(0);
+    expect(planOf(pilot.printed)).toMatch(/Benchmark: +a new one/);
+    expect(planOf(pilot.printed)).toMatch(/\$100\.00 .*nothing spent yet/);
+    const { code, printed } = await run();
+
+    expect(code).toBe(0);
+    const plan = planOf(printed);
+    expect(plan).toMatch(/Benchmark: +2026-01-31-0915, carried on/);
+    expect(plan).toMatch(/\$12\.50 spent already, \$87\.50 left of its \$100\.00 stop/);
+    expect(plan).toMatch(/Runs: +2 to do, one at a time\n +three, Baseline\n +two, Baseline\n +1 has its score and won't run again/);
+    expect(plan).toMatch(/up to \$30\.00: \$15\.00 for each run/);
+    // The finished run wasn't repeated.
+    expect(runner.runs.map(({ request }) => request.orderId)).toEqual(["benchmark-one", "benchmark-three", "benchmark-two"]);
+    expect((await rows()).map(([task, , solved]) => [task, solved])).toEqual([["one", "yes"], ["three", "yes"], ["two", "yes"]]);
+    expect(await report()).toMatch(/Spent: \$37\.50 of its \$100\.00 stop/);
+    expect(new Set((await brain.list("benchmark/results")).map((path) => path.split("/")[2]))).toEqual(new Set(["2026-01-31-0915"]));
+  });
+
+  it("starts a run only if its full cap still fits, and lists the ones it didn't start", async () => {
+    const { run, rows, report, runner } = await setup({ tasks: ["a", "b", "c", "d"], work: () => ({ files: SOLVES, costUsd: 5 }) });
+
+    // 5 + 5 + 15 is 25: c's cap fits exactly. After it, 15 spent and 10 left.
+    const { code, printed } = await run("--stop", "25");
+
+    expect(code).toBe(1);
+    expect(planOf(printed)).toMatch(/up to \$25\.00/);
+    expect(runner.runs).toHaveLength(3);
+    expect(await rows()).toHaveLength(3);
+    expect(await report()).toMatch(/Stopped early:\*\* \$10\.00 is left of its \$25\.00 stop, less than the \$15\.00 cap of a run/);
+    expect(await report()).toMatch(/## Not started\n\n- d, Baseline\n/);
+  });
+
+  it("counts what a run really cost when it went over its cap, and says so", async () => {
+    const { run, report, runner } = await setup({ tasks: ["a", "b", "c"], work: () => ({ files: SOLVES, costUsd: 19 }) });
+
+    await run("--stop", "50", "--cap", "15");
+
+    // 38 spent: 12 is left, not 20.
+    expect(runner.runs).toHaveLength(2);
+    expect(await report()).toMatch(/a, Baseline: It went \$4\.00 over its \$15\.00 cap\./);
+
+    const over = await setup({ work: () => ({ files: SOLVES, costUsd: 19 }) });
+    await over.run("--stop", "15");
+    expect(await over.report()).toMatch(/Spent: \$19\.00 of its \$15\.00 stop.*\$4\.00 over/);
+  });
+
+  it("starts nothing when no run fits under what is left, and says how to go on", async () => {
+    const world = await setup({ tasks: ["a", "b"], work: () => ({ files: SOLVES, costUsd: 5 }) });
+    await world.run("a", "--stop", "15");
+    world.said.length = 0;
+
+    const { code, printed } = await world.run();
+
+    expect([code, world.said]).toEqual([1, []]);
+    expect(printed).toMatch(/Nothing was started: \$10\.00 is left of its \$15\.00 stop, less than the \$15\.00 cap of a run.*--stop/);
+    expect(world.runner.runs).toHaveLength(1);
+
+    expect((await world.run("--stop", "20")).code).toBe(0);
+    expect(await world.report()).toMatch(/Spent: \$10\.00 of its \$20\.00 stop/);
+    expect(await world.report()).not.toMatch(/Stopped early/);
+  });
+
+  it("keeps the stop and the cap it was given for later commands, once they were agreed to", async () => {
+    const { run, runner, replies } = await setup({ tasks: ["a", "b", "c"] });
+    await run("a", "--stop", "60", "--cap", "7.5");
+
+    replies.next = "no";
+    const { printed } = await run("b", "--stop", "$80", "--cap", "9");
+    expect(planOf(printed)).toMatch(/left of its \$80\.00 stop/);
+    expect(planOf(printed)).toMatch(/up to \$9\.00/);
+    replies.next = "yes";
+    expect(planOf((await run("b")).printed)).toMatch(/left of its \$60\.00 stop/);
+    await run("c", "--cap", "4");
+
+    expect(runner.runs.map(({ request }) => request.budgetUsd)).toEqual([7.5, 7.5, 4]);
+  });
+
+  it.each([["--stop", "0"], ["--stop", "lots"], ["--stop", ""], ["--cap", "-3"], ["--cap", "Infinity"], ["--cap", "0x10"], ["--cap", "1e3"], ["--stop", "0.001"]])("refuses %s %j before it opens anything", async (option, amount) => {
+    const world = await setup();
+
+    const { code, printed } = await world.run(`${option}=${amount}`);
+
+    expect([code, world.opened]).toEqual([2, []]);
+    expect(printed).toMatch(new RegExp(`${option} takes an amount in dollars`));
+  });
+
+  it("starts nothing when the earlier spend can't be read, unless it is to start a new one", async () => {
+    const world = await setup({ tasks: ["a", "b"] });
+    await world.run("a");
+    const folder = join(world.dataDir, "benchmarks", "2026-01-31-0915");
+    world.said.length = 0;
+
+    for (const file of ["runs/01-a-baseline.json", "benchmark.json"]) {
+      const whole = await readFile(join(folder, file), "utf8");
+      for (const broken of ["{ half", "null", "{}"]) {
+        await writeFile(join(folder, file), broken);
+        await expect(world.run("b")).rejects.toThrow(/can't be read, so what it spent isn't known.*--new/s);
+      }
+      await writeFile(join(folder, file), whole);
+    }
+    expect([world.said, world.runner.runs.length]).toEqual([[], 1]);
+
+    await writeFile(join(folder, "benchmark.json"), "{ half");
+    expect((await world.run("b", "--new")).code).toBe(0);
+  });
+});
+
+describe.concurrent("carrying a Benchmark on", () => {
+  const COST = 6;
+  /** Each point of a run at which the command may die, and what the run then counts for. */
+  const points: [string, (world: Awaited<ReturnType<typeof setup>>) => () => boolean, { counts: number; again: boolean }][] = [
+    [
+      "while its copy was made",
+      ({ benchmark, copies }) => {
+        let making = false;
+        Object.assign(benchmark, { copies: { ...copies, make: () => ((making = true), forever()) } });
+        return () => making;
+      },
+      { counts: 0, again: true },
+    ],
+    [
+      "while its image was built",
+      ({ images }) => {
+        images.built = false;
+        images.holdNext();
+        return () => images.builds === 1;
+      },
+      { counts: 0, again: true },
+    ],
+    [
+      "at work, before it reported any Cost",
+      ({ runner }) => {
+        let working = false;
+        runner.works = () => ((working = true), forever());
+        return () => working;
+      },
+      { counts: 15, again: true },
+    ],
+    [
+      "at work, with less than its cap reported",
+      ({ benchmark }) => {
+        let reported = false;
+        Object.assign(benchmark, { sides: [{ ...benchmark.sides[0]!, run: ({ spent }: SideRequest) => (spent(9), (reported = true), forever()) }] });
+        return () => reported;
+      },
+      { counts: 15, again: true },
+    ],
+    [
+      "at work, with more than its cap reported",
+      ({ benchmark }) => {
+        let reported = false;
+        Object.assign(benchmark, { sides: [{ ...benchmark.sides[0]!, run: ({ spent }: SideRequest) => (spent(16), spent(22.5), (reported = true), forever()) }] });
+        return () => reported;
+      },
+      { counts: 22.5, again: true },
+    ],
+    [
+      "while it was scored",
+      ({ runner }) => {
+        let testing = false;
+        runner.runTests = () => ((testing = true), forever());
+        return () => testing;
+      },
+      { counts: COST, again: true },
+    ],
+    [
+      "while its score went into the Brain",
+      ({ benchmark, brain }) => {
+        let committing = false;
+        Object.assign(benchmark, { brain: { list: (dir: string) => brain.list(dir), read: (path: string) => brain.read(path), commit: () => ((committing = true), forever()) } });
+        return () => committing;
+      },
+      { counts: COST, again: false },
+    ],
+  ];
+
+  it.each(points)("counts a run cut off %s in full, and starts it again only if it has no score", async (_when, dies, { counts, again }) => {
+    const world = await setup({ work: () => ({ files: SOLVES, costUsd: COST }) });
+    const { benchmark, runner } = world;
+    const whole = { ...benchmark };
+    const works = runner.works;
+    await killed(world, dies(world));
+    Object.assign(benchmark, whole);
+    runner.works = works;
+    delete (runner as Partial<HostRunner>).runTests;
+    const before = await world.records().catch(() => []);
+    expect(before.reduce((sum, run) => sum + countedUsd(run), 0)).toBe(counts);
+    const [runs, stops] = [runner.runs.length, runner.leftoverStops];
+
+    const { code, printed } = await world.run();
+
+    expect(code).toBe(0);
+    expect(runner.runs.length - runs).toBe(again ? 1 : 0);
+    if (again) {
+      expect(planOf(printed)).toMatch(counts === 0 ? /nothing spent yet/ : new RegExp(`\\$${counts.toFixed(2)} spent already`));
+      // Its sandbox, which outlives a killed command, was stopped.
+      expect(runner.leftoverStops - stops).toBe(1);
+    }
+    // One row, with its result; what it cost before is still counted.
+    expect((await world.rows()).map((row) => row.slice(0, 5))).toEqual([["one", "Baseline", "yes", "no", "$6.00"]]);
+    expect(await world.report()).toMatch(new RegExp(`Spent: ${again && counts > COST ? "at most " : ""}\\$${((again ? COST : 0) + counts).toFixed(2)} of`));
+    // The first start's record is as the killed command left it.
+    expect((await world.records()).slice(0, before.length)).toEqual(before);
+  });
+
+  it("says on the plan and the report which runs start again, and why", async () => {
+    const world = await setup();
+    let working = false;
+    const works = world.runner.works;
+    world.runner.works = () => ((working = true), forever());
+    await killed(world, () => working);
+    world.runner.works = works;
+
+    const { printed } = await world.run();
+
+    expect(planOf(printed)).toMatch(/one, Baseline, again: cut off/);
+    expect(await world.report()).toMatch(/- one, Baseline: It was started 2 times\. What came before cost at most \$15\.00: cut off\./);
+  });
+
+  it.each([
+    ["Claude's credit ran out", { reason: "Credit balance is too low", account: { kind: "credit", message: "Credit balance is too low" } }],
+    ["the plan's limit was hit", { reason: "You've hit your session limit", planLimit: { message: "You've hit your session limit" } }],
+  ] satisfies [string, PretendWork["failure"]][])("starts a run again that stopped because %s, and those it kept from starting", async (_what, failure) => {
+    let refused = true;
+    const { run, rows, report, runner } = await setup({ tasks: ["one", "three", "two"], work: (request) => (refused && request.orderId === "benchmark-three" ? { costUsd: 0.5, failure } : { files: SOLVES, costUsd: 1 }) });
+    const first = await run();
+    expect(first.code).toBe(1);
+    expect(first.printed).toMatch(/same command again/);
+    expect(await report()).toMatch(/## No score yet\n\n.*again.*\n\n- three, Baseline: refused by Claude\n/);
+
+    refused = false;
+    expect((await run()).code).toBe(0);
+
+    expect(runner.runs.map(({ request }) => request.orderId)).toEqual(["benchmark-one", "benchmark-three", "benchmark-three", "benchmark-two"]);
+    expect((await rows()).map((row) => [row[0], row[2]])).toEqual([["one", "yes"], ["three", "yes"], ["two", "yes"]]);
+    expect(await report()).toMatch(/Spent: \$3\.50 of/);
+    expect(await report()).not.toMatch(/Stopped early|Not started|No score yet/);
+  });
+
+  it("warns that carrying on a new Benchmark takes the same command without --new", async () => {
+    const { run } = await setup({ work: () => ({ failure: { reason: "no credit", account: { kind: "credit", message: "no credit" } } }) });
+
+    expect((await run("--new")).printed).toMatch(/same command again, without --new,/);
+  });
+
+  it("asks and spends nothing when every run has its score, and puts the results in the Brain again", async () => {
+    const world = await setup({ tasks: ["one", "two"] });
+    await world.run("one");
+    world.said.length = 0;
+    const commit = vi.spyOn(world.brain, "commit");
+
+    const { code, printed } = await world.run("one");
+
+    expect([code, world.said, world.runner.runs.length]).toEqual([0, [], 1]);
+    expect(printed).toMatch(/has its score already.*--new/s);
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the runs an earlier command planned on the report, whatever a later one names", async () => {
+    let refused = true;
+    const { run, report } = await setup({ tasks: ["a", "b", "c"], work: () => (refused ? { failure: { reason: "no credit", account: { kind: "credit", message: "no credit" } } } : { files: SOLVES, costUsd: 1 }) });
+    await run("a", "b");
+    refused = false;
+
+    expect((await run("c")).code).toBe(1);
+
+    expect(await report()).toMatch(/## Not started\n\n- b, Baseline\n/);
+    expect(await report()).toMatch(/## No score yet\n\n.*\n\n- a, Baseline: refused by Claude\n/);
+  });
+
+  it("says so when the factory's commit, a side's models or the cap changed between its runs", async () => {
+    const world = await setup({ tasks: ["a", "b", "c"] });
+    await world.run("a");
+    await world.run("b");
+    expect(await world.report()).not.toMatch(/It changed between runs|\(runs? \d/);
+
+    Object.assign(world.benchmark, { factoryCommit: "e".repeat(40), sides: [baseline({ runner: world.runner, model: "claude-opus-5-5" })] });
+    await world.run("c", "--cap", "10");
+
+    const text = await world.report();
+    expect(text).toMatch(/\*\*It changed between runs:\*\* the factory's commit, the Baseline's models and the cap/);
+    expect(text).toContain(`Factory commit: ${"f".repeat(40)} (runs 01, 02), ${"e".repeat(40)} (run 03)`);
+    expect(text).toMatch(/Baseline: claude-sonnet-5-5 \(session\) \(runs 01, 02\), claude-opus-5-5 \(session\) \(run 03\)/);
+  });
+});
+
+describe.concurrent("a run that couldn't start", () => {
+  const noSandbox: PretendWork = { failure: { reason: "The sandbox failed to start: no space left", sandbox: true } };
+
+  it("is tried again, from a fresh copy, and counts for nothing", async () => {
+    let fails = 2;
+    const { run, rows, report, records, said, runner } = await setup({ work: () => (fails-- > 0 ? noSandbox : { files: SOLVES, costUsd: 1 }) });
+
+    const { code, printed } = await run();
+
+    expect(code).toBe(0);
+    expect(printed.match(/Trying again/g)).toHaveLength(2);
+    expect(said.filter((line) => line.startsWith("slept"))).toHaveLength(2);
+    expect(runner.runs).toHaveLength(3);
+    expect(await rows()).toEqual([["one", "Baseline", "yes", "no", "$1.00", "4m 10s", "", "[diff](03-one-baseline.md)"]]);
+    expect((await records()).map(countedUsd)).toEqual([0, 0, 1]);
+    expect(await report()).toMatch(/Spent: \$1\.00 of/);
+  });
+
+  it("is reported as not run after the last try, never as not solved", async () => {
+    const { run, rows, report, runner } = await setup({ tasks: ["one", "two"], work: (request) => (request.orderId === "benchmark-one" ? noSandbox : { files: SOLVES, costUsd: 1 }) });
+
+    expect((await run()).code).toBe(1);
+
+    expect(runner.runs.map(({ request }) => request.orderId)).toEqual(["benchmark-one", "benchmark-one", "benchmark-one", "benchmark-two"]);
+    expect((await rows()).map((row) => [row[0], row[2], row[6]])).toEqual([["one", "no score", "not run"], ["two", "yes", ""]]);
+    expect(await report()).toMatch(/one, Baseline: It couldn't run, which isn't the side's doing: The sandbox failed to start: no space left/);
+  });
+
+  it("isn't tried again by itself once it cost something: that takes the owner's yes", async () => {
+    const { run, runner, replies } = await setup({ work: () => ({ costUsd: 4, ...noSandbox }) });
+    await run();
+    expect(runner.runs).toHaveLength(1);
+
+    const broken = await setup({ changes: ({ sides }) => ({ sides: [{ ...sides[0]!, run: () => Promise.reject(new Error("a bug")) }] }) });
+    await broken.run();
+    expect(await broken.records()).toHaveLength(1);
+
+    replies.next = "no";
+    expect(planOf((await run()).printed)).toMatch(/one, Baseline, again: not run/);
+    expect(runner.runs).toHaveLength(1);
+  });
+
+  it("has its tests run again when they couldn't, rather than the side", async () => {
+    const world = await setup();
+    let fails = 2;
+    world.runner.goes = () => (fails-- > 0 ? { outcome: "failed", error: "Cannot connect to the Docker daemon.", sandbox: true } : undefined);
+
+    expect((await world.run()).code).toBe(0);
+
+    expect(world.runner.runs).toHaveLength(1);
+    expect((await world.rows())[0]!.slice(2, 5)).toEqual(["yes", "no", "$1.25"]);
   });
 });
 
