@@ -1,11 +1,11 @@
 import { errorText } from "@software-factory/foreman";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { git } from "./git.ts";
+import { applyOnto, git, writeDiff } from "./git.ts";
 import type { Score } from "./scoring.ts";
 import { solved } from "./scoring.ts";
 import type { SideName, SideOutcome } from "./sides/side.ts";
-import { writeWhole, writeWholeSync } from "./write-whole.ts";
+import { putWhole, writeWhole, writeWholeSync } from "./write-whole.ts";
 
 /** One Benchmark as `benchmark.json` keeps it: everything about it but its runs. */
 export interface BenchmarkRecord {
@@ -54,6 +54,8 @@ export interface RunRecord {
 export interface RunEnd extends Omit<SideOutcome, "branch"> {
   /** How long the side worked: not the copy, the image or the tests. */
   readonly ms: number;
+  /** The git tree of all the side's work, once its diff is kept: what that diff must give when the work is scored later. */
+  readonly tree?: string;
   /** Undefined when nothing was scored, or its scoring failed (`scoreProblem`). */
   readonly score?: Score;
   readonly scoreProblem?: string;
@@ -73,6 +75,11 @@ export function verdictOf({ ended }: Pick<RunRecord, "ended">): Verdict {
   if (ended.ending.kind !== "finished") return { solved: false, ...brokeTests };
   const isSolved = ended.score === undefined ? undefined : solved(ended.score);
   return { ...(isSolved !== undefined && { solved: isSolved }), ...brokeTests };
+}
+
+/** Whether the run's side is done and its work kept, and only its score is missing: getting that is free. */
+export function awaitsScore(run: RunRecord): boolean {
+  return run.ended?.ending.kind === "finished" && run.ended.tree !== undefined && verdictOf(run).solved === undefined;
 }
 
 /**
@@ -116,14 +123,21 @@ export interface BenchmarkFiles {
   /** Keeps the most a run at work may have cost so far. On disk when it returns. */
   spent(id: string, mostUsd: number): void;
   ended(id: string, end: RunEnd): Promise<RunRecord>;
-  /** Keeps the run's final diff: everything on `branch` since `commit`, binary files too, as `runs/<id>.diff`. */
-  keepDiff(id: string, work: { readonly clone: string; readonly commit: string; readonly branch: string }): Promise<void>;
+  /** Keeps the run's final diff: everything on `branch` since `commit`, binary files too, as `runs/<id>.diff`. Resolves with the branch's git tree. */
+  keepDiff(id: string, work: { readonly clone: string; readonly commit: string; readonly branch: string }): Promise<string>;
+  /** Puts a run's kept work on a branch of a fresh copy, exactly as its side left it, or says why that can't be done. */
+  restoreWork(run: RunRecord, copy: { readonly clone: string; readonly commit: string }): Promise<RestoredWork>;
   /** The kept diff's text, or undefined when the run left none. */
   diff(id: string): Promise<string | undefined>;
   /** A later command goes on with it: its runs join those planned, and its stop and cap are the Benchmark's now. */
   carryOn(plan: Pick<BenchmarkRecord, "planned" | "stopUsd" | "capUsd">): Promise<void>;
   stopped(why: string): Promise<void>;
 }
+
+export type RestoredWork = { readonly ok: true; readonly branch: string } | { readonly ok: false; readonly problem: string };
+
+/** The branch a run's kept work is put on. */
+const KEPT_WORK = "benchmark/kept-work";
 
 /** Starts a new Benchmark's files. */
 export async function newBenchmarkFiles(dataDir: string, now: Date, about: Omit<BenchmarkRecord, "id">): Promise<BenchmarkFiles> {
@@ -196,6 +210,8 @@ const isRun = ({ id, task, side, capUsd, ended }: Partial<RunRecord>) =>
 /** A run's place among the Benchmark's, from its id. */
 const numberOf = (run: Pick<RunRecord, "id">) => Number.parseInt(run.id, 10);
 
+const treeOf = async (clone: string, commit: string) => (await git(clone, ["rev-parse", "--verify", `${commit}^{tree}`])).trim();
+
 function benchmarkFiles(folder: string, about: BenchmarkRecord, earlier: readonly RunRecord[]): BenchmarkFiles & { save(): Promise<void> } {
   let benchmark = about;
   const runs = [...earlier];
@@ -231,7 +247,22 @@ function benchmarkFiles(folder: string, about: BenchmarkRecord, earlier: readonl
       return record;
     },
     async keepDiff(id, { clone, commit, branch }) {
-      await git(clone, ["diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", `--output=${file(id, "diff")}`, commit, `refs/heads/${branch}`]);
+      await writeDiff(clone, commit, `refs/heads/${branch}`, `${file(id, "diff")}.new`);
+      await putWhole(file(id, "diff"));
+      return treeOf(clone, `refs/heads/${branch}`);
+    },
+    async restoreWork({ id, ended }, { clone, commit }) {
+      let made: string;
+      try {
+        made = await applyOnto(clone, commit, file(id, "diff"), "The side's work");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: false, problem: "its diff isn't there" };
+        return { ok: false, problem: `its diff doesn't apply to its starting commit: ${errorText(error)}` };
+      }
+      // A diff that lost its end, or a task that starts from other files now, may apply all the same.
+      if ((await treeOf(clone, made)) !== ended?.tree) return { ok: false, problem: "its diff doesn't give the work as its side left it" };
+      await git(clone, ["update-ref", `refs/heads/${KEPT_WORK}`, made]);
+      return { ok: true, branch: KEPT_WORK };
     },
     diff: (id) =>
       readFile(file(id, "diff"), "utf8").catch((error: NodeJS.ErrnoException) => {

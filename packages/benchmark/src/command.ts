@@ -214,23 +214,25 @@ async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, pri
     capUsd: chosen.capUsd ?? earlier?.benchmark.capUsd ?? DEFAULT_RUN_CAP_USD,
     ...(earlier !== undefined && { earlier }),
   };
-  if (earlier !== undefined && runsToDo(plan).length === 0) {
+  const { score, start } = runsToDo(plan);
+  if (earlier !== undefined && score.length + start.length === 0) {
     // The command that finished the last of them may have been killed before it could write its report.
     const inBrain = await publishResults(benchmark, earlier, print);
     showResults(benchmark, earlier, inBrain, print);
     print(`Nothing was started: every one of these runs has its score already. To run them again, start a new Benchmark with --new.`);
     return inBrain ? 0 : 1;
   }
-  if (!benchmark.claude.ok) {
+  // Neither keeps work that is paid for from its score.
+  if (!benchmark.claude.ok && start.length > 0) {
     print(`Nothing was started. ${benchmark.claude.problem}`);
     return 1;
   }
   const full = noRoom(plan, earlier?.runs ?? []);
-  if (full !== undefined) {
+  if (full !== undefined && score.length === 0) {
     print(`Nothing was started: ${full}. Give it a higher --stop${earlier === undefined ? "" : ", start a new Benchmark with --new,"} or a lower --cap.`);
     return 1;
   }
-  print(`${planText(plan, benchmark.claude.what, benchmark.pretend === true)}\n`);
+  print(`${planText(plan, benchmark.claude.ok ? benchmark.claude.what : "none, and scoring needs none", benchmark.pretend === true)}\n`);
   const answer = await terminal.ask("Type yes to start. Anything else spends nothing: ");
   if (answer.trim().toLowerCase() !== "yes") {
     print("Nothing was started and nothing was spent.");
@@ -242,7 +244,7 @@ async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, pri
   showResults(benchmark, files, inBrain, print);
   const scored = new Set(standing(files.runs).filter((record) => verdictOf(record).solved !== undefined).map(runKey));
   if (files.benchmark.planned.every((planned) => scored.has(runKey(planned)))) return inBrain ? 0 : 1;
-  if (benchmark.pretend !== true) print(`Some runs have no score. The same command again${chosen.startNew ? ", without --new," : ""} carries on: it runs only those.`);
+  if (benchmark.pretend !== true) print(`Some runs have no score. The same command again${chosen.startNew ? ", without --new," : ""} carries on with only those.`);
   return 1;
 }
 

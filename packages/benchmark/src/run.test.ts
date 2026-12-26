@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { DEFAULT_SETTINGS, type RunRequest } from "@software-factory/foreman";
@@ -684,15 +684,6 @@ describe.concurrent("carrying a Benchmark on", () => {
       { counts: 22.5, again: true },
     ],
     [
-      "while it was scored",
-      ({ runner }) => {
-        let testing = false;
-        runner.runTests = () => ((testing = true), forever());
-        return () => testing;
-      },
-      { counts: COST, again: true },
-    ],
-    [
       "while its score went into the Brain",
       ({ benchmark, brain }) => {
         let committing = false;
@@ -810,6 +801,152 @@ describe.concurrent("carrying a Benchmark on", () => {
     expect(text).toMatch(/\*\*It changed between runs:\*\* the factory's commit, the Baseline's models and the cap/);
     expect(text).toContain(`Factory commit: ${"f".repeat(40)} (runs 01, 02), ${"e".repeat(40)} (run 03)`);
     expect(text).toMatch(/Baseline: claude-sonnet-5-5 \(session\) \(runs 01, 02\), claude-opus-5-5 \(session\) \(run 03\)/);
+  });
+});
+
+/** Kills a command while it runs its first test, so the side is done and paid for, with no score. */
+async function killedWhileScoring(world: Awaited<ReturnType<typeof setup>>, ...args: string[]): Promise<void> {
+  let testing = false;
+  world.runner.runTests = () => ((testing = true), forever());
+  await killed(world, () => testing, ...args);
+  delete (world.runner as Partial<HostRunner>).runTests;
+}
+
+const KEPT_DIFF = ["benchmarks", "2026-01-31-0915", "runs", "01-one-baseline.diff"];
+
+describe.concurrent("work that is done but has no score", () => {
+  it("is scored when the Benchmark carries on, for free, without its side", async () => {
+    const world = await setup({ tasks: ["one", "two"] });
+    await killedWhileScoring(world, "one");
+
+    const { code, printed } = await world.run("one");
+
+    expect(code).toBe(0);
+    expect(planOf(printed)).toMatch(/Runs: +0 to do, one at a time, after 1 to score, free\n +one, Baseline, to score, free\n/);
+    expect(planOf(printed)).toMatch(/It spends nothing, unless a kept diff can't be used: then its side works again, for up to \$15\.00/);
+    expect(world.runner.runs).toHaveLength(1);
+    expect(await world.rows()).toEqual([["one", "Baseline", "yes", "no", "$1.25", "4m 10s", "", "[diff](01-one-baseline.md)"]]);
+    expect(await world.report()).toMatch(/Spent: \$1\.25 of/);
+    expect(await world.report()).not.toMatch(/started 2 times|No score yet/);
+  });
+
+  it("is scored on all the side did: binary files, modes, links, renames and deletions, whatever the owner's git shows of a diff", async () => {
+    const world = await setup();
+    const [side] = world.benchmark.sides;
+    let worked = "";
+    Object.assign(world.benchmark, {
+      sides: [
+        {
+          ...side!,
+          run: async ({ copy }: SideRequest) => {
+            const work = join(world.root, "work");
+            await git(world.root, "clone", "--quiet", copy.clone, work);
+            await writeFile(join(work, "greet.sh"), "echo Hello $1\r\n  \n");
+            await writeFile(join(work, "logo.bin"), Buffer.from([0, 255, 1, 13, 10, 0, 200]));
+            await writeFile(join(work, "no newline at the end.txt"), "caf\u00e9");
+            await writeFile(join(work, "empty"), "");
+            await symlink("greet.sh", join(work, "a-link"));
+            await chmod(join(work, "test.sh"), 0o755);
+            await rename(join(work, "README.md"), join(work, "MOVED.md"));
+            await rm(join(work, "docs/agents/agent-map.md"));
+            await git(work, "add", "--all");
+            await git(work, "commit", "--quiet", "-m", "Work");
+            worked = await git(work, "rev-parse", "HEAD^{tree}");
+            await git(copy.clone, "fetch", "--quiet", work, "HEAD:refs/heads/its-work");
+            await git(copy.clone, "config", "diff.noprefix", "true");
+            await git(copy.clone, "config", "diff.context", "0");
+            return { ending: { kind: "finished" }, branch: "its-work", costUsd: 3, costKnown: true, modelsUsed: [] };
+          },
+        },
+      ],
+    });
+    await killedWhileScoring(world);
+    const scored: string[] = [];
+    world.runner.goes = (request) => {
+      scored.push(request.branch);
+      return { outcome: "passed" };
+    };
+    const trees: string[] = [];
+    const { runTests } = world.runner;
+    world.runner.runTests = async function (request, onResult) {
+      trees.push(await git(await world.copies.localRepos.clone(request.targetRepo), "rev-parse", `${request.branch}^{tree}`));
+      return runTests.call(this, request, onResult);
+    };
+
+    expect((await world.run()).code).toBe(0);
+
+    // The hidden tests' run has them added; the Test command's is the side's work as it left it.
+    expect(scored).toHaveLength(2);
+    expect(trees[1]).toBe(worked);
+  });
+
+  it("is scored when the side changed nothing", async () => {
+    const world = await setup({ work: () => ({ costUsd: 1 }) });
+    await killedWhileScoring(world);
+
+    expect((await world.run()).code).toBe(0);
+
+    expect(world.runner.runs).toHaveLength(1);
+    expect((await world.rows())[0]!.slice(2, 5)).toEqual(["no", "no", "$1.00"]);
+  });
+
+  it("is scored again when its tests couldn't run, and its side is never started for that", async () => {
+    const world = await setup();
+    const goes = world.runner.goes;
+    world.runner.goes = () => ({ outcome: "failed", error: "Cannot connect to the Docker daemon.", sandbox: true });
+    expect((await world.run()).printed).toMatch(/same command again/);
+    expect(await world.report()).toMatch(/## No score yet\n\n[^]*- one, Baseline: its work couldn't be scored\. Scoring it again is free/);
+
+    // Still no Docker.
+    expect((await world.run()).code).toBe(1);
+    // Asked for once in a command.
+    world.images.built = false;
+    world.images.failNext();
+    expect((await world.run()).code).toBe(1);
+    expect((await world.rows())[0]!.slice(2, 5)).toEqual(["no score", "–", "$1.25"]);
+    world.runner.goes = goes;
+
+    expect((await world.run()).code).toBe(0);
+    expect(world.runner.runs).toHaveLength(1);
+    expect((await world.rows())[0]!.slice(2, 5)).toEqual(["yes", "no", "$1.25"]);
+  });
+
+  it("is scored even when nothing is left to spend and there is no Claude credential, before a run that doesn't fit", async () => {
+    const world = await setup({ tasks: ["a", "b"] });
+    await killedWhileScoring(world, "b", "--stop", "15");
+
+    const { code, printed } = await world.run("--stop", "15");
+
+    // a comes first, but its cap doesn't fit any more.
+    expect(code).toBe(1);
+    expect(planOf(printed)).toMatch(/It can spend up to \$0\.00/);
+    expect((await world.rows()).map((row) => [row[0], row[2]])).toEqual([["b", "yes"]]);
+    expect(await world.report()).toMatch(/## Not started\n\n- a, Baseline\n/);
+    expect(world.runner.runs).toHaveLength(1);
+
+    const bare = await setup();
+    await killedWhileScoring(bare);
+    Object.assign(bare.benchmark, { claude: { ok: false, problem: "The factory has no Claude credential." } });
+    expect((await bare.run()).code).toBe(0);
+  });
+
+  it.each([
+    ["is missing", (path: string) => rm(path), /its diff isn't there/],
+    ["was cut short", async (path: string) => writeFile(path, (await readFile(path, "utf8")).split("diff --git").slice(0, -1).join("diff --git")), /its diff doesn't give the work/],
+    ["doesn't apply", (path: string) => writeFile(path, "nonsense\n"), /its diff doesn't apply/],
+  ])("has its side start again when the kept diff %s, and says why", async (_how, spoil, why) => {
+    const world = await setup({ work: () => ({ files: { ...SOLVES, "notes.md": "Notes.\n" }, costUsd: 1.25 }) });
+    await killedWhileScoring(world);
+    await spoil(join(world.dataDir, ...KEPT_DIFF));
+
+    const { code, printed } = await world.run();
+
+    expect(code).toBe(0);
+    expect(printed).toMatch(why);
+    expect(world.runner.runs).toHaveLength(2);
+    expect((await world.rows())[0]!.slice(2, 5)).toEqual(["yes", "no", "$1.25"]);
+    expect(await world.report()).toMatch(new RegExp(`It was started 2 times\\. What came before cost \\$1\\.25: its work couldn't be scored \\(.*${why.source}`));
+    expect(await world.report()).toMatch(/Spent: \$2\.50 of/);
   });
 });
 

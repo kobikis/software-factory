@@ -1,5 +1,5 @@
 import { BRAIN_PATHS, listed, usd } from "@software-factory/foreman";
-import { countedUsd, reportedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
+import { awaitsScore, countedUsd, reportedUsd, runKey, spentUsd, standing, verdictOf, type BenchmarkRecord, type RunRecord } from "./results.ts";
 import type { TestsOutcome } from "./scoring.ts";
 import { SIDE_TITLES } from "./sides/side.ts";
 
@@ -144,7 +144,8 @@ function happened(runs: readonly RunRecord[]): string[] {
 
 /** Why a run without a score has none, in a few words. */
 export function noScoreText(run: RunRecord): string {
-  return stoppedText(run) || "its work couldn't be scored";
+  const problem = run.ended?.scoreProblem;
+  return stoppedText(run) || `its work couldn't be scored${problem === undefined ? "" : ` (${oneLine(problem)})`}`;
 }
 
 /** Why a run has no score, or ended before it was finished. */
@@ -171,11 +172,11 @@ function notStarted({ planned }: BenchmarkRecord, runs: readonly RunRecord[]): s
   return missing.length === 0 ? [] : [`## Not started\n\n${missing.map(({ task, side }) => `- ${task}, ${SIDE_TITLES[side]}`).join("\n")}`];
 }
 
-/** The runs that a later command would start again. */
+/** The runs that a later command would start again, or only score. */
 function noScoreYet(runs: readonly RunRecord[]): string[] {
   const again = standing(runs).filter((run) => verdictOf(run).solved === undefined);
   if (again.length === 0) return [];
-  return [`## No score yet\n\nNaming their tasks in \`run\` again starts these again, from a fresh copy.\n\n${again.map((run) => `- ${run.task}, ${SIDE_TITLES[run.side]}: ${noScoreText(run)}`).join("\n")}`];
+  return [`## No score yet\n\nNaming their tasks in \`run\` again goes on with these. A side starts again, from a fresh copy, unless its work only has to be scored.\n\n${again.map((run) => `- ${run.task}, ${SIDE_TITLES[run.side]}: ${noScoreText(run)}${awaitsScore(run) ? ". Scoring it again is free" : ""}`).join("\n")}`];
 }
 
 /** The factory's commit, the models and the cap: when runs differ, every one there was, with its runs. */
