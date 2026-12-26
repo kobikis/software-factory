@@ -49,7 +49,7 @@ All Holdout Scenarios from merged Orders that need a given Target Repo. A scenar
 _Avoid_: Regression suite, test suite
 
 **Benchmark**:
-The same tasks, each a past change to a Target Repo started from the commit before it, worked by every side (the Baseline, the factory, and the factory without Reviewers) and scored by hidden tests that no side sees. Started only by the Owner. Not a Holdout Suite, which judges an Order's result.
+The same tasks, each a past change to a Target Repo started from the commit before it, worked by every side (the Baseline, the factory, and the factory without Reviewers) and scored by hidden tests that no side sees. It has one stop on its spending, however many commands it takes. Started only by the Owner. Not a Holdout Suite, which judges an Order's result.
 _Avoid_: Eval, scorer, experiment
 
 **Baseline**:
