@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { shortFormProblem } from "@software-factory/foreman";
 import { finishCheckHookScript } from "@software-factory/foreman/finish-check-hook-script";
-import { BASE_CONTEXT_HOOK, DockerSandboxImages } from "./sandbox-images.ts";
+import { BASE_CONTEXT_HOOK, BENCHMARK_IMAGE_REPOSITORIES, DockerSandboxImages } from "./sandbox-images.ts";
 
 /** Built at run time, so no secret-shaped literal sits in the source. */
 const PLANTED = {
@@ -690,5 +690,33 @@ describe("DockerSandboxImages, a repo image built warm (the Run Recipe's Warm st
 
     expect(result).toMatchObject({ ok: false, error: "docker build exited with code 1." });
     expect(result.ok ? "" : result.logTail).toContain("#80 step 80");
+  });
+});
+
+describe("DockerSandboxImages with repositories of its own (a Benchmark's)", () => {
+  const LIVE = ["software-factory-sandbox:111111111111", "sandcastle:kobikis-turncall-111111111111", "sandcastle-onboarding:kobikis-turncall-111111111111"];
+
+  it("builds, finds and cleans up its own images, and never the live factory's for the same repo", async () => {
+    const docker = fakeDocker();
+    const { dockerfile, dataDir } = images(docker);
+    for (const image of LIVE) docker.hasImage(image, "live");
+    const adapter = new DockerSandboxImages({ dataDir, dockerfile, docker: docker.command, agentUser: { uid: 501, gid: 20 }, finishCheckHook: () => HOOK, repositories: BENCHMARK_IMAGE_REPOSITORIES });
+
+    const base = await adapter.ensureBase();
+    const request = { targetRepo: "kobikis/turncall", dockerfile: "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", baseImage: base.image };
+    const repo = await adapter.ensureRepo(request);
+    const proof = await adapter.ensureRepo(request, { onboarding: true });
+
+    expect([base, repo, proof].map((built) => [built.ok, built.image.split(":")[0]])).toEqual([
+      [true, "software-factory-benchmark"],
+      [true, "sandcastle-benchmark"],
+      [true, "sandcastle-benchmark-onboarding"],
+    ]);
+    expect(await adapter.builtRepo(request)).toBe(repo.image);
+
+    await adapter.pruneImages({ keep: [] });
+    await adapter.pruneImages({ targetRepo: "kobikis/turncall", keep: [] });
+
+    expect(docker.tags()).toEqual([...LIVE, proof.image].sort());
   });
 });

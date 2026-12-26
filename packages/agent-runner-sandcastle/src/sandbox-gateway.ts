@@ -4,6 +4,7 @@ import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { isMcpConnectionName } from "@software-factory/foreman";
 import { answerMcpMessage, type GatewayMcp } from "./mcp-route.ts";
+import { isClaudeCodeCall, isGitHubHost, looksThingsUp, tlsServerName } from "./sealed-gateway.ts";
 
 /**
  * The hosts a sandbox may reach by default (FACTORY_SANDBOX_EGRESS_ALLOW
@@ -21,6 +22,13 @@ export const DEFAULT_EGRESS_ALLOW: readonly string[] = [
   "pypi.org",
   "files.pythonhosted.org",
 ];
+
+/**
+ * The hosts a Benchmark's sandboxes may reach, whatever
+ * FACTORY_SANDBOX_EGRESS_ALLOW says: Anthropic's API and the npm and PyPI
+ * registries, and nothing of GitHub's. Its gateway is `sealed` too.
+ */
+export const BENCHMARK_EGRESS_ALLOW: readonly string[] = ["api.anthropic.com", "registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "files.pythonhosted.org"];
 
 /** The factory's own credentials, which the gateway adds to requests and no sandbox ever holds. */
 export interface GatewayCredentials {
@@ -174,6 +182,9 @@ const GATEWAY_ITSELF = "(gateway)";
 /** The most of a GraphQL request body the gateway reads to check it holds no mutation. */
 const MAX_INSPECTED_BODY = 1_000_000;
 
+/** Why a sealed gateway refuses GitHub. */
+const GITHUB_BLOCKED = "GitHub is blocked for a Benchmark";
+
 /** One line of the gateway's log: a host name and what happened, never a URL path, header or body. */
 export interface GatewayLogEntry {
   readonly host: string;
@@ -185,6 +196,15 @@ export interface GatewayLogEntry {
 export interface SandboxGatewayOptions {
   /** The egress allowlist: host names (`example.com`) or wildcards (`*.example.com`). */
   readonly allow: readonly string[];
+  /**
+   * A Benchmark's gateway: nothing a sandbox sends can look up the finished
+   * change (sealed-gateway.ts). GitHub is refused by route and by tunnel, even
+   * if `allow` names it; Anthropic's API takes only Claude Code's messages,
+   * token counts and model look-ups, with no web search or any other way for
+   * its servers to reach the web; and a tunnel's TLS must ask for the
+   * tunnel's own host.
+   */
+  readonly sealed?: boolean;
   readonly credentials: GatewayCredentials;
   /**
    * The placeholder sandboxes hold instead of credentials. Requests to a route
@@ -273,6 +293,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
   const log = options.log ?? ((entry: GatewayLogEntry) => entry.outcome === "refused" && console.warn(`[sandbox gateway] refused ${entry.host}: ${entry.reason}`));
   const upstream = options.upstream ?? ((host: string) => `https://${host}`);
   const connect = options.connect ?? ((host: string, port: number) => netConnect(port, host));
+  const sealed = options.sealed === true;
   const routedHosts = new Set(Object.values(ROUTES).map((route) => route.host));
 
   const refuse = (res: ServerResponse, status: number, host: string, reason: string) => {
@@ -332,6 +353,10 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     if (name === MCP_ROUTE && options.mcp !== undefined) return mcpRoute(req, res, options.mcp, rest);
     const route = Object.hasOwn(ROUTES, name) ? ROUTES[name] : undefined;
     if (route === undefined) return refuse(res, 404, GATEWAY_ITSELF, "no such route");
+    if (sealed && isGitHubHost(route.host)) return refuse(res, 403, route.host, GITHUB_BLOCKED);
+    if (sealed && route.credential === "anthropic" && !isClaudeCodeCall(req.method ?? "GET", path)) {
+      return refuse(res, 403, route.host, "only Claude Code's messages, token counts and models are forwarded");
+    }
     if (!allows(options.allow, route.host)) return refuse(res, 403, route.host, "not on the egress allowlist");
     let added: OutgoingHttpHeaders = {};
     if (route.credential !== undefined) {
@@ -351,7 +376,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
       body ??= await readUpTo(req, MAX_INSPECTED_BODY);
       return body === undefined ? undefined : body.toString("utf8");
     };
-    const why = await route.refuses(req.method ?? "GET", path, readBody, json);
+    const why = (sealed ? looksThingsUp(json) : undefined) ?? (await route.refuses(req.method ?? "GET", path, readBody, json));
     if (why !== undefined) return refuse(res, 403, route.host, why);
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
   }
@@ -442,14 +467,34 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     client.on("error", () => client.destroy());
     if (!isAllowlistEntry(host.toLowerCase())) return deny("not a host name");
     if (port !== 443) return deny("only port 443 is tunnelled");
+    if (sealed && isGitHubHost(host)) return deny(GITHUB_BLOCKED);
     if (routedHosts.has(host.toLowerCase())) return deny("reached only through the gateway's route for it");
     if (!allows(options.allow, host)) return deny("not on the egress allowlist");
     const out = connect(host, port);
     out.on("connect", () => {
-      log({ host, outcome: "tunnelled" });
+      const open = (first: Buffer) => {
+        log({ host, outcome: "tunnelled" });
+        if (first.length > 0) out.write(first);
+        out.pipe(client).pipe(out);
+      };
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length > 0) out.write(head);
-      out.pipe(client).pipe(out);
+      if (!sealed) return open(head);
+      // Sealed: nothing goes through until the client's TLS has asked for the tunnel's own host.
+      let first = head;
+      const check = () => {
+        const name = tlsServerName(first);
+        if (name === undefined) return;
+        client.off("data", more);
+        if (name === host.toLowerCase()) return open(first);
+        log({ host, outcome: "refused", reason: "the tunnel's TLS doesn't ask for its host" });
+        client.destroy();
+      };
+      const more = (chunk: Buffer) => {
+        first = Buffer.concat([first, chunk]);
+        check();
+      };
+      client.on("data", more);
+      check();
     });
     out.on("error", () => {
       if (client.writable) client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
