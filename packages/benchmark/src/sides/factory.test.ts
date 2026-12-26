@@ -321,7 +321,7 @@ describe("an Order that ends before its merge Gate", () => {
       // The Run never said what it spent.
       costKnown: false,
       modelsUsed: [],
-      notes: ["1 turn was cut short, by the Supervisor or by a stop, before giving a Cost. $5.00 counts for this run: $0.00 that was reported, and $5.00 for that turn, the whole $5.00 budget of a Run."],
+      notes: ["1 turn was cut short, by the Supervisor or by a stop, before giving a Cost. $5.00 counts for this Benchmark run: $0.00 that was reported, and $5.00 for that turn, the whole $5.00 budget of a Run."],
     });
   });
 
@@ -361,7 +361,7 @@ describe("an Order that ends before its merge Gate", () => {
 
     expect(outcome).toMatchObject({ ending: { kind: "stopped at its cap" }, costUsd: 0.1, costKnown: false });
     expect(agents.taken.runs).toHaveLength(2);
-    expect(outcome.notes).toContain("2 turns were cut short, by the Supervisor or by a stop, before giving a Cost. $10.10 counts for this run: $0.10 that was reported, and $10.00 for those turns, the whole $5.00 budget of a Run for each.");
+    expect(outcome.notes).toContain("2 turns were cut short, by the Supervisor or by a stop, before giving a Cost. $10.10 counts for this Benchmark run: $0.10 that was reported, and $10.00 for those turns, the whole $5.00 budget of a Run for each.");
     expect(spent.at(-1)).toBeCloseTo(10.1, 6);
   });
 

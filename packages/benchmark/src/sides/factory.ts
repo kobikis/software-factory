@@ -7,6 +7,7 @@ import {
   LENSES,
   FileStateStore,
   NO_CODING_HOURS,
+  plural,
   systemClock,
   TICKET_ROLES,
   usd,
@@ -68,7 +69,7 @@ export function factory(options: FactoryOptions): Side {
   const { supervisor, reviewer, ...models } = options.settings.models;
   return {
     name,
-    models: { ...models, ...(options.withoutReviewers !== true && { reviewer }), ...(options.settings.supervisor?.enabled !== false && { supervisor }) },
+    models: { ...models, ...(options.withoutReviewers !== true && { reviewer }), ...(options.settings.supervisor.enabled !== false && { supervisor }) },
     // One Ticket is worked on at a time, and all its Reviewers at once: at most one for each Role and Lens.
     agents: { runBudgetUsd: options.settings.runBudgetUsd, atOnce: options.withoutReviewers === true ? 1 : TICKET_ROLES.length + LENSES.length },
     run: (request) => runOrder(name, options, request),
@@ -89,7 +90,7 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
   const foreman = createForeman(orderPorts(options, leash, brainStore, folder), {
     settings: {
       models: options.settings.models,
-      ...(options.settings.supervisor !== undefined && { supervisor: options.settings.supervisor }),
+      supervisor: options.settings.supervisor,
       runBudgetUsd,
       orderCapUsd: capUsd,
       // Its spend starts at nothing and is only this Order's: the cap is what stops it.
@@ -156,7 +157,7 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
     notes: [
       ...(order === undefined ? [] : costByWork(order)),
       ...cutShortText(leash.unreported, reportedUsd, runBudgetUsd),
-      ...(proposals > 0 ? [`${counted(proposals, "Brain change was", "Brain changes were")} proposed and turned down.`] : []),
+      ...(proposals > 0 ? [`${plural(proposals, "Brain change")} ${proposals === 1 ? "was" : "were"} proposed and turned down.`] : []),
       ...(stopped ? [] : [`Its last agents hadn't stopped after ${durationText(maxStopMs)} and may have gone on spending. Look for their sandboxes with docker ps.`]),
     ],
   };
@@ -202,7 +203,7 @@ function cutShortText(turns: number, reportedUsd: number, runBudgetUsd: number):
   if (turns === 0) return [];
   const [counts, those] = [turns * runBudgetUsd, turns === 1 ? "that turn" : "those turns"];
   return [
-    `${counted(turns, "turn was", "turns were")} cut short, by the Supervisor or by a stop, before giving a Cost. ${usd(reportedUsd + counts)} counts for this run: ${usd(reportedUsd)} that was reported, and ${usd(counts)} for ${those}, the whole ${usd(runBudgetUsd)} budget of a Run${turns === 1 ? "" : " for each"}.`,
+    `${plural(turns, "turn")} ${turns === 1 ? "was" : "were"} cut short, by the Supervisor or by a stop, before giving a Cost. ${usd(reportedUsd + counts)} counts for this Benchmark run: ${usd(reportedUsd)} that was reported, and ${usd(counts)} for ${those}, the whole ${usd(runBudgetUsd)} budget of a Run${turns === 1 ? "" : " for each"}.`,
   ];
 }
 
@@ -303,5 +304,3 @@ async function within<T>(clock: Clock, ms: number, promise: Promise<T>): Promise
     promise.catch(() => {});
   }
 }
-
-const counted = (count: number, one: string, more: string) => `${count} ${count === 1 ? one : more}`;

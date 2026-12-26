@@ -11,7 +11,7 @@ export interface OrderLeashOptions {
   readonly clock: Clock;
   /** What each Run may cost. */
   readonly runBudgetUsd: number;
-  /** What the Order may cost. No turn starts once what counts against it is there. */
+  /** What the Order may cost: the Benchmark run's cap. No turn starts once what counts against it is there. */
   readonly capUsd: number;
   /** Told the most the Order may have cost so far, before anything starts that raises it (`SideRequest.spent`). */
   readonly spent: (mostUsd: number) => void;

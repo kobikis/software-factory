@@ -19,16 +19,16 @@ export interface PretendWork {
 
 /**
  * The scripted agent runner on real clones, without Docker: a plain session
- * leaves what `works` says on its branch, and a test run's command really
+ * leaves what `sessionWork` says on its branch, and a test run's command really
  * runs, with `sh`, on this machine in a throwaway checkout. So it is only for
  * repos and commands made up for it: the tests' and the pretend Benchmark's.
  */
 export class HostRunner extends ScriptedAgentRunner {
   readonly #clone: (targetRepo: string) => Promise<string>;
   /** A plain session's work. Undefined: a test plays the agent itself. */
-  works: (request: RunRequest) => PretendWork | Promise<PretendWork> | undefined = () => undefined;
+  sessionWork: (request: RunRequest) => PretendWork | Promise<PretendWork> | undefined = () => undefined;
   /** A test run's result without running it, as when a sandbox doesn't start; undefined runs it. */
-  goes: (request: TestRunRequest) => TestRunResult | undefined = () => undefined;
+  testResult: (request: TestRunRequest) => TestRunResult | undefined = () => undefined;
 
   constructor(clone: (targetRepo: string) => Promise<string>) {
     super();
@@ -37,7 +37,7 @@ export class HostRunner extends ScriptedAgentRunner {
 
   override async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
     const handle = await super.startRun(request, onEvent);
-    const work = request.plainSession === true ? this.works(request) : undefined;
+    const work = request.plainSession === true ? this.sessionWork(request) : undefined;
     if (work !== undefined) setImmediate(() => void this.#play(handle.runId, request, work));
     return handle;
   }
@@ -54,7 +54,7 @@ export class HostRunner extends ScriptedAgentRunner {
   override async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
     await super.runTests(request, onResult);
     const index = this.testRuns.length - 1;
-    const scripted = this.goes(request);
+    const scripted = this.testResult(request);
     void (scripted === undefined ? this.#run(request) : Promise.resolve(scripted)).then((result) => this.finishTests(result, index));
   }
 
@@ -79,14 +79,14 @@ export class HostRunner extends ScriptedAgentRunner {
 /**
  * The canned agents of an Order, on real clones: they grill, write a spec,
  * cut Tickets, review and verify as in the factory's own demo, and each
- * Ticket's commit is a real one, with what `works` says of its repo in it.
+ * Ticket's commit is a real one, with `filesFor` its repo in it.
  */
-export function cannedOrderRunner(clone: (targetRepo: string) => Promise<string>, works: (targetRepo: string) => TaskFiles, options: Omit<CannedAgentRunnerOptions, "repo"> = {}): OrderRunner & CannedAgentRunner {
+export function cannedOrderRunner(clone: (targetRepo: string) => Promise<string>, filesFor: (targetRepo: string) => TaskFiles, options: Omit<CannedAgentRunnerOptions, "repo"> = {}): OrderRunner & CannedAgentRunner {
   class ClonedRepo extends InMemoryRepo {
     override async commit(targetRepo: string, branch: string, subject: string, files: TaskFiles, base = "main"): Promise<string> {
       const dir = await clone(targetRepo);
       const started = await hasCommit(dir, `refs/heads/${branch}`);
-      const commit = await commitOnto(dir, `refs/heads/${started ? branch : base}`, { ...files, ...works(targetRepo) }, subject);
+      const commit = await commitOnto(dir, `refs/heads/${started ? branch : base}`, { ...files, ...filesFor(targetRepo) }, subject);
       await git(dir, ["update-ref", `refs/heads/${branch}`, commit]);
       return commit;
     }

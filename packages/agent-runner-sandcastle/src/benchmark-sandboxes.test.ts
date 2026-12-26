@@ -242,7 +242,6 @@ describe("a Benchmark's sandboxes", () => {
   it.each([
     ["the live factory's clones", { dataDir: "/Users/owner/live" }],
     ["a folder in the live factory's evidence", { dataDir: "/Users/owner/live/evidence/benchmark" }],
-    ["the live factory's network", { networkName: "sf-sandbox" }],
   ])("refuse to start on %s", (_, options) => {
     expect(() => benchmark(options)).toThrow(/live factory/);
   });

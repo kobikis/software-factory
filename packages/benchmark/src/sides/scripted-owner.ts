@@ -7,7 +7,7 @@ export interface OwnersView {
   readonly order: OrderView;
   /** The Inbox of the run's own Foreman, which has this one Order. */
   readonly inbox: readonly InboxItem[];
-  /** The most the run may cost, which is the Order's cap from its spec Gate on. */
+  /** The most the Benchmark run may cost, which is the Order's cap from its spec Gate on. */
   readonly capUsd: number;
   /** What counts against the cap has reached it, though the Foreman may not know (`OrderLeash.atCap`). */
   readonly atCap: boolean;

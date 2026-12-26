@@ -5,14 +5,14 @@ import type { BenchmarkTask } from "../task.ts";
 export const SIDE_TITLES = { baseline: "Baseline", factory: "Factory", "factory-without-reviewers": "Factory without Reviewers" } as const;
 export type SideName = keyof typeof SIDE_TITLES;
 
-/** What a side gets for one run. Nothing in it tells of the hidden tests or the real change. */
+/** What a side gets for one Benchmark run. Nothing in it tells of the hidden tests or the real change. */
 export interface SideRequest {
   readonly task: Pick<BenchmarkTask, "id" | "request">;
   /** Made afresh for this run. All the side does is in `copy.clone`. */
   readonly copy: TaskCopy;
   /** The sandbox image, the same for every side of a task. */
   readonly image: string;
-  /** The most the run may cost, in Claude Code's estimated dollars. */
+  /** The most the Benchmark run may cost, whatever Runs it takes, in Claude Code's estimated dollars. */
   readonly capUsd: number;
   /**
    * Call it each time this changes: the most the run may have cost so far,

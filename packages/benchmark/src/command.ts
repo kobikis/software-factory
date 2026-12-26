@@ -5,7 +5,7 @@ import { checkTasks, type CheckTools, type TaskCheck } from "./check.ts";
 import type { CheckedTasks } from "./checked-tasks.ts";
 import { reportText, resultsFolder } from "./report.ts";
 import { latestBenchmarkFiles, runKey, standing, verdictOf, type BenchmarkFiles } from "./results.ts";
-import { DEFAULT_RUN_CAP_USD, DEFAULT_STOP_USD, noRoom, planText, publishResults, runBenchmark, runsToDo, type BenchmarkPlan, type RunTools } from "./run.ts";
+import { DEFAULT_BENCHMARK_RUN_CAP_USD, DEFAULT_STOP_USD, noRoom, planText, publishResults, runBenchmark, runsToDo, type BenchmarkPlan, type RunTools } from "./run.ts";
 import { SIDE_TITLES, type Side } from "./sides/side.ts";
 import { readTask, taskIds, TASKS_FOLDER, type BenchmarkTask, type TaskRead } from "./task.ts";
 import type { Terminal } from "./terminal.ts";
@@ -28,7 +28,7 @@ const USAGE = [
   "                  with a score aren't repeated. So the same command again carries on a stopped one.",
   "                  --new starts another Benchmark, with a stop of its own. Leave it out to carry that on.",
   `                  --stop is the most the whole Benchmark may spend, over all its commands (${usd(DEFAULT_STOP_USD)}).`,
-  `                  --cap is the most one run may cost, which is one task on one side (${usd(DEFAULT_RUN_CAP_USD)}).`,
+  `                  --cap is the most one Benchmark run may cost: one task on one side (${usd(DEFAULT_BENCHMARK_RUN_CAP_USD)}).`,
   "                  Both keep what an earlier command of the same Benchmark gave them.",
   "                  --pretend shows how it works for free, with made-up tasks and pretend agents.",
 ].join("\n");
@@ -211,7 +211,7 @@ async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, pri
     tasks,
     sides: benchmark.sides.filter((side) => chosen.sides.length === 0 || chosen.sides.includes(side.name)),
     stopUsd: chosen.stopUsd ?? earlier?.benchmark.stopUsd ?? DEFAULT_STOP_USD,
-    capUsd: chosen.capUsd ?? earlier?.benchmark.capUsd ?? DEFAULT_RUN_CAP_USD,
+    capUsd: chosen.capUsd ?? earlier?.benchmark.capUsd ?? DEFAULT_BENCHMARK_RUN_CAP_USD,
     ...(earlier !== undefined && { earlier }),
   };
   const { score, start } = runsToDo(plan);
@@ -227,9 +227,9 @@ async function run(benchmark: RunnableBenchmark, chosen: Chosen, { terminal, pri
     print(`Nothing was started. ${benchmark.claude.problem}`);
     return 1;
   }
-  const full = noRoom(plan, earlier?.runs ?? []);
-  if (full !== undefined && score.length === 0) {
-    print(`Nothing was started: ${full}. Give it a higher --stop${earlier === undefined ? "" : ", start a new Benchmark with --new,"} or a lower --cap.`);
+  const tooLittle = noRoom(plan, earlier?.runs ?? []);
+  if (tooLittle !== undefined && score.length === 0) {
+    print(`Nothing was started: ${tooLittle}. Give it a higher --stop${earlier === undefined ? "" : ", start a new Benchmark with --new,"} or a lower --cap.`);
     return 1;
   }
   print(`${planText(plan, benchmark.claude.ok ? benchmark.claude.what : "none, and scoring needs none", benchmark.pretend === true)}\n`);

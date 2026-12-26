@@ -1,7 +1,7 @@
 import { errorText } from "@software-factory/foreman";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { applyOnto, git, writeDiff } from "./git.ts";
+import { applyOnto, DiffProblem, git, writeDiff } from "./git.ts";
 import type { Score } from "./scoring.ts";
 import { solved } from "./scoring.ts";
 import type { Ending, SideName, SideOutcome } from "./sides/side.ts";
@@ -15,7 +15,7 @@ export interface BenchmarkRecord {
   readonly planned: readonly PlannedRun[];
   /** The most it may spend, over all its commands. */
   readonly stopUsd: number;
-  /** The cap its latest command gave each run. */
+  /** The cap its latest command gave each Benchmark run. */
   readonly capUsd: number;
   /** Why its latest command stopped before all its runs, if it did. */
   readonly stopped?: string;
@@ -29,16 +29,18 @@ export interface PlannedRun {
 }
 
 /**
- * One start of one side on one task, as `runs/<id>.json` keeps it. It is
+ * One start of a Benchmark run (one side on one task, with any number of
+ * agents' Runs in it), as `runs/<id>.json` keeps it. It is
  * written before the side starts, so a run that was cut off (Ctrl-C, a crash)
  * is there without `ended`. Starting it again makes another record, never
  * changes this one: what it spent stays spent.
  */
-export interface RunRecord {
+export interface BenchmarkRunRecord {
   /** Its place among the Benchmark's runs, its task and its side: `03-greet-by-name-baseline`. */
   readonly id: string;
   readonly task: string;
   readonly side: SideName;
+  /** The most the whole Benchmark run may cost. */
   readonly capUsd: number;
   /** ISO-8601. */
   readonly startedAt: string;
@@ -73,7 +75,7 @@ export function canBeScored({ kind }: Ending): boolean {
   return kind !== "not run" && kind !== "refused by Claude" && kind !== "broke off";
 }
 
-export function verdictOf({ ended }: Pick<RunRecord, "ended">): Verdict {
+export function verdictOf({ ended }: Pick<BenchmarkRunRecord, "ended">): Verdict {
   if (ended === undefined || !canBeScored(ended.ending)) return {};
   const existing = ended.score?.existingTests.outcome;
   const brokeTests = existing === undefined || existing === "not run" ? {} : { brokeTests: existing === "failed" };
@@ -83,32 +85,32 @@ export function verdictOf({ ended }: Pick<RunRecord, "ended">): Verdict {
 }
 
 /** Whether the run's side is done and its work kept, and only its score is missing: getting that is free. */
-export function awaitsScore(run: RunRecord): boolean {
+export function awaitsScore(run: BenchmarkRunRecord): boolean {
   return run.ended?.ending.kind === "finished" && run.ended.tree !== undefined && verdictOf(run).solved === undefined;
 }
 
 /**
- * What a run counts for against the stop: its reported Cost, or when some of
+ * What a Benchmark run counts for against the stop: its reported Cost, or when some of
  * it is unknown (it was cut off, or an agent died before it reported), the
  * most it may be: never less than its whole cap.
  */
-export function countedUsd({ capUsd, mostUsd, ended }: Pick<RunRecord, "capUsd" | "mostUsd" | "ended">): number {
+export function countedUsd({ capUsd, mostUsd, ended }: Pick<BenchmarkRunRecord, "capUsd" | "mostUsd" | "ended">): number {
   if (ended?.costKnown === true && Number.isFinite(ended.costUsd)) return ended.costUsd;
   return Math.max(capUsd, mostUsd || 0, ended?.costUsd || 0);
 }
 
 /** What Claude Code reported a run cost: all of it, or the least it may be when some is unknown. $0 for a run that was cut off with the command. */
-export function reportedUsd({ ended }: Pick<RunRecord, "ended">): number {
+export function reportedUsd({ ended }: Pick<BenchmarkRunRecord, "ended">): number {
   return ended?.costUsd || 0;
 }
 
 /** What all these runs count for together: every start of each, whatever came of it. */
-export function spentUsd(runs: readonly RunRecord[]): number {
+export function spentUsd(runs: readonly BenchmarkRunRecord[]): number {
   return runs.reduce((sum, run) => sum + countedUsd(run), 0);
 }
 
 /** The run that stands for each task and side: its latest start. The earlier ones have no score, but what they cost is spent. */
-export function standing(runs: readonly RunRecord[]): readonly RunRecord[] {
+export function standing(runs: readonly BenchmarkRunRecord[]): readonly BenchmarkRunRecord[] {
   return [...new Map(runs.map((run) => [runKey(run), run])).values()];
 }
 
@@ -122,16 +124,16 @@ export interface BenchmarkFiles {
   readonly folder: string;
   readonly benchmark: BenchmarkRecord;
   /** Every run started, oldest first. */
-  readonly runs: readonly RunRecord[];
+  readonly runs: readonly BenchmarkRunRecord[];
   /** Keeps a run as started. Resolves once it is on disk, so spend can't go unrecorded. */
-  started(run: Omit<RunRecord, "id" | "mostUsd" | "ended">): Promise<RunRecord>;
+  started(run: Omit<BenchmarkRunRecord, "id" | "mostUsd" | "ended">): Promise<BenchmarkRunRecord>;
   /** Keeps the most a run at work may have cost so far. On disk when it returns. */
   spent(id: string, mostUsd: number): void;
-  ended(id: string, end: RunEnd): Promise<RunRecord>;
+  ended(id: string, end: RunEnd): Promise<BenchmarkRunRecord>;
   /** Keeps the run's final diff: everything on `branch` since `commit`, binary files too, as `runs/<id>.diff`. Resolves with the branch's git tree. */
   keepDiff(id: string, work: { readonly clone: string; readonly commit: string; readonly branch: string }): Promise<string>;
-  /** Puts a run's kept work on a branch of a fresh copy, exactly as its side left it, or says why that can't be done. */
-  restoreWork(run: RunRecord, copy: { readonly clone: string; readonly commit: string }): Promise<RestoredWork>;
+  /** Puts a run's kept work on a branch of a fresh copy, exactly as its side left it, or says what is wrong with it. Rejects when something else is in the way. */
+  restoreWork(run: BenchmarkRunRecord, copy: { readonly clone: string; readonly commit: string }): Promise<RestoredWork>;
   /** The kept diff's text, or undefined when the run left none. */
   diff(id: string): Promise<string | undefined>;
   /** A later command goes on with it: its runs join those planned, and its stop and cap are the Benchmark's now. */
@@ -209,15 +211,15 @@ async function readRecord<T>(path: string, is: (record: Partial<T>) => boolean):
 
 /** Whether what its spending is counted from is there. */
 const isBenchmark = ({ id, planned, stopUsd, capUsd }: Partial<BenchmarkRecord>) => typeof id === "string" && Array.isArray(planned) && Number.isFinite(stopUsd) && Number.isFinite(capUsd);
-const isRun = ({ id, task, side, capUsd, ended }: Partial<RunRecord>) =>
+const isRun = ({ id, task, side, capUsd, ended }: Partial<BenchmarkRunRecord>) =>
   /^\d+-/.test(id ?? "") && typeof task === "string" && typeof side === "string" && Number.isFinite(capUsd) && (ended === undefined || typeof ended?.ending?.kind === "string");
 
 /** A run's place among the Benchmark's, from its id. */
-const numberOf = (run: Pick<RunRecord, "id">) => Number.parseInt(run.id, 10);
+const numberOf = (run: Pick<BenchmarkRunRecord, "id">) => Number.parseInt(run.id, 10);
 
 const treeOf = async (clone: string, commit: string) => (await git(clone, ["rev-parse", "--verify", `${commit}^{tree}`])).trim();
 
-function benchmarkFiles(folder: string, about: BenchmarkRecord, earlier: readonly RunRecord[]): BenchmarkFiles & { save(): Promise<void> } {
+function benchmarkFiles(folder: string, about: BenchmarkRecord, earlier: readonly BenchmarkRunRecord[]): BenchmarkFiles & { save(): Promise<void> } {
   let benchmark = about;
   const runs = [...earlier];
   const file = (id: string, kind: "json" | "diff") => join(folder, "runs", `${id}.${kind}`);
@@ -257,12 +259,14 @@ function benchmarkFiles(folder: string, about: BenchmarkRecord, earlier: readonl
       return treeOf(clone, `refs/heads/${branch}`);
     },
     async restoreWork({ id, ended }, { clone, commit }) {
+      if (!(await namesIn(join(folder, "runs"))).includes(`${id}.diff`)) return { ok: false, problem: "its diff isn't there" };
       let made: string;
       try {
         made = await applyOnto(clone, commit, file(id, "diff"), "The side's work");
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ok: false, problem: "its diff isn't there" };
-        return { ok: false, problem: `its diff doesn't apply to its starting commit: ${errorText(error)}` };
+        // Anything else, such as a full disk, says nothing about the diff, and a new start would be paid for.
+        if (!(error instanceof DiffProblem)) throw error;
+        return { ok: false, problem: `its diff doesn't apply to its starting commit: ${error.message}` };
       }
       // A diff that lost its end, or a task that starts from other files now, may apply all the same.
       if ((await treeOf(clone, made)) !== ended?.tree) return { ok: false, problem: "its diff doesn't give the work as its side left it" };

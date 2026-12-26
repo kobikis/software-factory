@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { reportText, runText, type RunEnd, type RunRecord, type SideName } from "./index.ts";
+import { reportText, runText } from "./report.ts";
+import type { RunEnd, BenchmarkRunRecord } from "./results.ts";
+import type { SideName } from "./sides/side.ts";
 
 /** A run that finished and was scored, unless told otherwise. */
-function record(task: string, side: SideName, end: Partial<RunEnd> & { solved?: boolean; broke?: boolean } = {}): RunRecord {
+function record(task: string, side: SideName, end: Partial<RunEnd> & { solved?: boolean; broke?: boolean } = {}): BenchmarkRunRecord {
   const { solved = true, broke = false, ...rest } = end;
   const tests = (passed: boolean) => ({ outcome: passed ? "passed" : "failed", output: "" }) as const;
   return {
@@ -18,7 +20,7 @@ function record(task: string, side: SideName, end: Partial<RunEnd> & { solved?: 
 }
 
 /** The totals' rows, cell by cell, and what is said below them. */
-function totals(...runs: RunRecord[]) {
+function totals(...runs: BenchmarkRunRecord[]) {
   const section = reportText({ id: "b", planned: [], stopUsd: 100, capUsd: 15 }, runs).split("## Totals for each side\n\n")[1]!.split("\n\nSpent")[0]!;
   const [table, ...notes] = section.split("\n\n");
   return { rows: table!.split("\n").slice(2).map((line) => line.slice(2, -2).split(" | ").map((cell) => cell.trim())), notes };

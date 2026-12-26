@@ -694,7 +694,7 @@ describe("DockerSandboxImages, a repo image built warm (the Run Recipe's Warm st
 });
 
 describe("DockerSandboxImages with repositories of its own (a Benchmark's)", () => {
-  const LIVE = ["software-factory-sandbox:111111111111", "sandcastle:kobikis-turncall-111111111111", "sandcastle-onboarding:kobikis-turncall-111111111111"];
+  const LIVE = ["software-factory-sandbox:111111111111", "sandcastle:kobikis-example-app-111111111111", "sandcastle-onboarding:kobikis-example-app-111111111111"];
 
   it("builds, finds and cleans up its own images, and never the live factory's for the same repo", async () => {
     const docker = fakeDocker();
@@ -703,7 +703,7 @@ describe("DockerSandboxImages with repositories of its own (a Benchmark's)", () 
     const adapter = new DockerSandboxImages({ dataDir, dockerfile, docker: docker.command, agentUser: { uid: 501, gid: 20 }, finishCheckHook: () => HOOK, repositories: BENCHMARK_IMAGE_REPOSITORIES });
 
     const base = await adapter.ensureBase();
-    const request = { targetRepo: "kobikis/turncall", dockerfile: "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", baseImage: base.image };
+    const request = { targetRepo: "kobikis/example-app", dockerfile: "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", baseImage: base.image };
     const repo = await adapter.ensureRepo(request);
     const proof = await adapter.ensureRepo(request, { onboarding: true });
 
@@ -715,7 +715,7 @@ describe("DockerSandboxImages with repositories of its own (a Benchmark's)", () 
     expect(await adapter.builtRepo(request)).toBe(repo.image);
 
     await adapter.pruneImages({ keep: [] });
-    await adapter.pruneImages({ targetRepo: "kobikis/turncall", keep: [] });
+    await adapter.pruneImages({ targetRepo: "kobikis/example-app", keep: [] });
 
     expect(docker.tags()).toEqual([...LIVE, proof.image].sort());
   });

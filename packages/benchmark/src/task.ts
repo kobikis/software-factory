@@ -168,7 +168,7 @@ function readFields(head: readonly Line[], problems: string[]): Partial<Record<F
 function requestText(lines: readonly Line[]): string {
   const outside = lines.filter((line) => line.kind === "text" && line.text.trim() !== "");
   const block = outside.length === 0 ? onlyBlock(lines) : undefined;
-  return (typeof block === "object" ? block.text : lines.map((line) => line.text).join("\n")).trim();
+  return (block?.ok === true ? block.text : lines.map((line) => line.text).join("\n")).trim();
 }
 
 /** A section's `###` parts, by heading, a path without its backticks. */
@@ -183,17 +183,17 @@ function subsections(lines: readonly Line[]): { name: string; lines: Line[] }[] 
 }
 
 /** The text of the one fenced block among `lines`, or what is wrong with them. */
-function onlyBlock(lines: readonly Line[]): { readonly text: string } | string {
+function onlyBlock(lines: readonly Line[]): { readonly ok: true; readonly text: string } | { readonly ok: false; readonly problem: string } {
   const opened = lines.filter((line) => line.kind === "open").length;
-  if (opened === 0) return "has no fenced block with its text";
-  if (opened > 1) return "has more than one fenced block: when its text has fences of its own, open and close it with a longer one";
-  if (!lines.some((line) => line.kind === "close")) return "has a fenced block that is never closed";
-  return { text: lines.flatMap((line) => (line.kind === "code" ? [`${line.text}\n`] : [])).join("") };
+  if (opened === 0) return { ok: false, problem: "has no fenced block with its text" };
+  if (opened > 1) return { ok: false, problem: "has more than one fenced block: when its text has fences of its own, open and close it with a longer one" };
+  if (!lines.some((line) => line.kind === "close")) return { ok: false, problem: "has a fenced block that is never closed" };
+  return { ok: true, text: lines.flatMap((line) => (line.kind === "code" ? [`${line.text}\n`] : [])).join("") };
 }
 
 /** The hidden tests' command with its "Time limit: N minutes", read as a Run Recipe's Test section is. */
 function commandOf(lines: readonly Line[]): FinishCheckRequest | undefined {
-  if (typeof onlyBlock(lines) === "string") return undefined;
+  if (!onlyBlock(lines).ok) return undefined;
   return testCommand(`## Test\n\n${lines.map((line) => line.text).join("\n")}`);
 }
 
@@ -204,7 +204,7 @@ function readFiles(section: Section, parts: readonly { readonly name: string; re
     const block = onlyBlock(lines);
     if (!isRepoPath(path)) problems.push(`${section} has ${JSON.stringify(path)}, which isn't a file's path in the repo.`);
     else if (seen.has(path.toLowerCase())) problems.push(`${section} has ${path} twice.`);
-    else if (typeof block === "string") problems.push(`${section}: ${path} ${block}.`);
+    else if (!block.ok) problems.push(`${section}: ${path} ${block.problem}.`);
     else files[path] = block.text;
     seen.add(path.toLowerCase());
   }

@@ -2,7 +2,7 @@ import { errorText, MAX_ATTEMPTS, plural, usd, type AgentRunner, type BrainPage,
 import { join } from "node:path";
 import { copyFitness, type CheckTools } from "./check.ts";
 import { costText, durationText, noScoreText, reportText, resultsFolder, runText, spentText } from "./report.ts";
-import { awaitsScore, canBeScored, newBenchmarkFiles, runKey, spentUsd, standing, verdictOf, type BenchmarkFiles, type PlannedRun, type RunEnd, type RunRecord } from "./results.ts";
+import { awaitsScore, canBeScored, newBenchmarkFiles, runKey, spentUsd, standing, verdictOf, type BenchmarkFiles, type PlannedRun, type RunEnd, type BenchmarkRunRecord } from "./results.ts";
 import { scoreBranch, solved, type ScoreRequest } from "./scoring.ts";
 import { SIDE_TITLES, type Ending, type Side, type SideOutcome } from "./sides/side.ts";
 import { taskImages, type TaskImage } from "./task-image.ts";
@@ -10,8 +10,8 @@ import type { TaskCopy } from "./task-copy.ts";
 import type { BenchmarkTask } from "./task.ts";
 import { writeWhole } from "./write-whole.ts";
 
-/** The most one run may cost: one task on one side. */
-export const DEFAULT_RUN_CAP_USD = 15;
+/** The most one Benchmark run may cost: one task on one side. An agent's Run has a budget of its own, inside it. */
+export const DEFAULT_BENCHMARK_RUN_CAP_USD = 15;
 /** The most a whole Benchmark may spend, over all its commands. */
 export const DEFAULT_STOP_USD = 100;
 
@@ -24,6 +24,7 @@ export interface BenchmarkPlan {
   readonly sides: readonly Side[];
   /** The most the whole Benchmark may spend, with what it spent already. */
   readonly stopUsd: number;
+  /** The most one Benchmark run may cost. */
   readonly capUsd: number;
   /** The Benchmark it carries on. None: a new one. */
   readonly earlier?: BenchmarkFiles;
@@ -33,12 +34,12 @@ interface PlannedStart {
   readonly task: BenchmarkTask;
   readonly side: Side;
   /** Its last start, which left it without a score. */
-  readonly before?: RunRecord;
+  readonly before?: BenchmarkRunRecord;
 }
 
 /** What a command has to do, in order: the work that only needs its score, which is free, then the sides to start. */
 export interface ToDo {
-  readonly score: readonly (PlannedStart & { readonly before: RunRecord })[];
+  readonly score: readonly (PlannedStart & { readonly before: BenchmarkRunRecord })[];
   readonly start: readonly PlannedStart[];
 }
 
@@ -47,7 +48,7 @@ const everyRun = ({ tasks, sides }: BenchmarkPlan) => tasks.flatMap((task) => si
 /** The plan's runs that have no score: never started, to start again, or only to score. */
 export function runsToDo(plan: BenchmarkPlan): ToDo {
   const started = new Map(standing(plan.earlier?.runs ?? []).map((run) => [runKey(run), run]));
-  const score: (PlannedStart & { before: RunRecord })[] = [];
+  const score: (PlannedStart & { before: BenchmarkRunRecord })[] = [];
   const start: PlannedStart[] = [];
   for (const { task, side } of everyRun(plan)) {
     const before = started.get(runKey({ task: task.id, side: side.name }));
@@ -58,12 +59,12 @@ export function runsToDo(plan: BenchmarkPlan): ToDo {
   return { score, start };
 }
 
-/** Why no run may start, or undefined while a run's whole cap fits under what is left of the stop. */
-export function noRoom({ stopUsd, capUsd }: Pick<BenchmarkPlan, "stopUsd" | "capUsd">, runs: readonly RunRecord[]): string | undefined {
+/** Why no Benchmark run may start, or undefined while one's whole cap fits under what is left of the stop. */
+export function noRoom({ stopUsd, capUsd }: Pick<BenchmarkPlan, "stopUsd" | "capUsd">, runs: readonly BenchmarkRunRecord[]): string | undefined {
   const left = stopUsd - spentUsd(runs);
   // A hair of give, for sums such as 0.1 + 0.2.
   if (capUsd <= left + 1e-9) return undefined;
-  return `${usd(Math.max(0, left))} is left of its ${usd(stopUsd)} stop, less than the ${usd(capUsd)} cap of a run`;
+  return `${usd(Math.max(0, left))} is left of its ${usd(stopUsd)} stop, less than the ${usd(capUsd)} cap of a Benchmark run`;
 }
 
 /** What a run works with, once the owner has said yes. */
@@ -103,10 +104,10 @@ export async function runBenchmark(tools: RunTools, plan: BenchmarkPlan, print: 
   }
   const starts = [...again, ...start];
   for (const [index, { task, side }] of starts.entries()) {
-    const full = noRoom(plan, files.runs);
-    if (full !== undefined) {
-      await files.stopped(`${full}, so no other run was started.`);
-      print(`Stopped: ${full}.`);
+    const tooLittle = noRoom(plan, files.runs);
+    if (tooLittle !== undefined) {
+      await files.stopped(`${tooLittle}, so no other run was started.`);
+      print(`Stopped: ${tooLittle}.`);
       inBrain = await publishResults(tools, files, print);
       break;
     }
@@ -125,7 +126,7 @@ export async function runBenchmark(tools: RunTools, plan: BenchmarkPlan, print: 
  * the record says. When it is the copy, the image or the tests that fail, the
  * run stays without a score, to be tried by a later command.
  */
-async function scoreKept(tools: RunTools, { task, run, image, files }: { readonly task: BenchmarkTask; readonly run: RunRecord } & Pick<OneRun, "image" | "files">, print: (text: string) => void): Promise<"kept" | "start again"> {
+async function scoreKept(tools: RunTools, { task, run, image, files }: { readonly task: BenchmarkTask; readonly run: BenchmarkRunRecord } & Pick<OneRun, "image" | "files">, print: (text: string) => void): Promise<"kept" | "start again"> {
   const { score: _score, scoreProblem: _problem, ...worked } = run.ended!;
   const keep = async (found: Pick<RunEnd, "score" | "scoreProblem">) => files.ended(run.id, { ...worked, ...found });
   const showing = async (found: Pick<RunEnd, "score" | "scoreProblem">) => {
@@ -156,8 +157,8 @@ async function scoreKept(tools: RunTools, { task, run, image, files }: { readonl
   }
 }
 
-/** One run, tried again a few times while it can't start. One that cost anything isn't: a new try would cost it again, and that takes the owner's yes. */
-async function startedRun(tools: RunTools, about: OneRun, print: (text: string) => void): Promise<RunRecord> {
+/** One Benchmark run, tried again a few times while it can't start. One that cost anything isn't: a new try would cost it again, and that takes the owner's yes. */
+async function startedRun(tools: RunTools, about: OneRun, print: (text: string) => void): Promise<BenchmarkRunRecord> {
   for (const wait of [...TRY_AGAIN_MS, undefined]) {
     const run = await oneRun(tools, about);
     print(`  ${resultText(run)}`);
@@ -177,7 +178,7 @@ interface OneRun {
 }
 
 /** One side on one task, from a fresh copy to its score. Nothing that goes wrong with it stops the others. */
-async function oneRun(tools: RunTools, { task, side, capUsd, image, files }: OneRun): Promise<RunRecord> {
+async function oneRun(tools: RunTools, { task, side, capUsd, image, files }: OneRun): Promise<BenchmarkRunRecord> {
   const about = { task: task.id, side: side.name, capUsd, startedAt: tools.now().toISOString(), factoryCommit: tools.factoryCommit, models: side.models };
   const notRun = async (reason: string) => files.ended((await files.started(about)).id, { ending: { kind: "not run", reason }, costUsd: 0, costKnown: true, modelsUsed: [], ms: 0 });
 
@@ -226,7 +227,7 @@ async function oneRun(tools: RunTools, { task, side, capUsd, image, files }: One
 }
 
 /** A run that broke off as often as the factory may try a Ticket is over: its side had the same chances. */
-function triedEnough(ending: Ending, run: PlannedRun, runs: readonly RunRecord[]): Ending {
+function triedEnough(ending: Ending, run: PlannedRun, runs: readonly BenchmarkRunRecord[]): Ending {
   if (ending.kind !== "broke off") return ending;
   const times = 1 + runs.filter((other) => runKey(other) === runKey(run) && other.ended?.ending.kind === "broke off").length;
   return times < MAX_ATTEMPTS ? ending : { kind: "ended early", reason: `it broke off ${times} times on this task, the last time with: ${ending.reason}` };
@@ -263,7 +264,7 @@ async function prepared({ copies }: RunTools, task: BenchmarkTask, image: OneRun
 }
 
 /** A run's result in one line. */
-function resultText(run: RunRecord): string {
+function resultText(run: BenchmarkRunRecord): string {
   const { solved, brokeTests } = verdictOf(run);
   const { ending, ms } = run.ended!;
   const reason = "reason" in ending ? `: ${ending.reason}` : "";
@@ -307,8 +308,8 @@ function spendingText(plan: BenchmarkPlan, starts: number, toScore: number): str
   const overall =
     starts === 0
       ? `It spends nothing, unless ${unusable} ${usd(capUsd)}.`
-      : `It can spend up to ${usd(most)}: ${usd(capUsd)} for each run${toScore === 0 ? "" : `. It can spend more only if ${unusable} ${usd(capUsd)} too`}.`;
-  return `${overall} A run starts only if its whole cap is left under the stop. Claude Code stops a session when its estimate reaches the cap, so a run can go over by its last reply.${overByAnOrder(plan)}`;
+      : `It can spend up to ${usd(most)}: ${usd(capUsd)} for each Benchmark run${toScore === 0 ? "" : `. It can spend more only if ${unusable} ${usd(capUsd)} too`}.`;
+  return `${overall} One starts only if its whole cap is left under the stop. Claude Code stops a session when its estimate reaches the cap, so a Benchmark run can go over by its last reply.${overByAnOrder(plan)}`;
 }
 
 /** How far over its cap an Order can go: by what its agents at work may still cost when it gets there. */
@@ -334,12 +335,12 @@ export function planText(plan: BenchmarkPlan, claude: string, pretend: boolean):
     `Tasks:     ${tasks.map((task) => task.id).join(", ")}`,
     `Sides:     ${sides.map((side) => `${SIDE_TITLES[side.name]}, on ${models(side).join(", ")}`).join("\n           ")}`,
     `Claude:    ${claude}`,
-    `Runs:      ${start.length} to do, one at a time${score.length === 0 ? "" : `, after ${score.length} to score, free`}`,
+    `Runs:      ${plural(start.length, "Benchmark run")} to do, one at a time${score.length === 0 ? "" : `, after ${score.length} to score, free`}`,
     ...score.map(({ task, side }) => `             ${task.id}, ${SIDE_TITLES[side.name]}, to score, free`),
     ...start.map(({ task, side, before }) => `             ${task.id}, ${SIDE_TITLES[side.name]}${before === undefined ? "" : `, again: ${noScoreText(before)}`}`),
     ...(finished === 0 ? [] : [`             ${finished} ${finished === 1 ? "has its score and" : "have their scores and"} won't run again`]),
     `Spending:  ${spentUsd(runs) === 0 ? `${usd(stopUsd)} is the stop for the whole Benchmark, nothing spent yet` : `${spentText(runs)} spent already, ${usd(left)} left of its ${usd(stopUsd)} stop`}`,
     spendingText(plan, start.length, score.length),
-    ...(start.length * capUsd > left ? [`If each took its whole cap, there would be room for ${plural(Math.floor((left + 1e-9) / capUsd), "run")}.`] : []),
+    ...(start.length * capUsd > left ? [`If each took its whole cap, there would be room for ${plural(Math.floor((left + 1e-9) / capUsd), "Benchmark run")}.`] : []),
   ].join("\n");
 }
