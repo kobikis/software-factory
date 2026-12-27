@@ -80,13 +80,19 @@ test("approving the spec cuts Tickets, and the Order detail shows them built acr
   // Each Ticket shows the PM's risk and areas, and each Lens that judged it, why, and its verdict.
   await page.getByRole("tab", { name: /^Tickets/ }).click();
   await expect(ticket(page, "Walking skeleton").getByTestId("ticket-rating")).toHaveText("Low risk · api");
-  const skeletonLenses = page.getByRole("list", { name: "Wave 1" }).getByLabel(/^Lenses of Ticket #\d+$/);
-  await expect(skeletonLenses.getByRole("term")).toHaveText(["security Lens"]);
-  await expect(ticket(page, "Walking skeleton").getByTestId("ticket-lens")).toHaveText(["security LensPassedareas: api"]);
-  // "Main screen" changed a dependency manifest its rating didn't predict, so a security Lens was added, saying why.
+  await expect(ticket(page, "Walking skeleton").getByTestId("ticket-lens")).toHaveCount(0);
+  // "Main screen" changed a session file, so a security Lens was added at low risk, saying why.
   await expect(ticket(page, "Main screen").getByTestId("ticket-rating")).toHaveText("Low risk · ui");
-  await expect(ticket(page, "Main screen").getByTestId("ticket-lens")).toHaveText([/^security LensPassedAdded: tickets\/\d+\/package\.json changed \(deps\)$/]);
-  await expect(ticket(page, "Saved settings").getByTestId("ticket-lens")).toHaveText(["privacy LensPassedareas: data"]);
+  await expect(ticket(page, "Main screen").getByTestId("ticket-lens")).toHaveText([/^security LensPassedAdded: tickets\/\d+\/session\.ts changed \(auth\)$/]);
+  // "Saved settings" is high risk and touches data, so all three judged it.
+  await expect(ticket(page, "Saved settings").getByTestId("ticket-rating")).toHaveText("High risk · data");
+  const settingsLenses = ticket(page, "Saved settings").getByLabel(/^Lenses of Ticket #\d+$/);
+  await expect(settingsLenses.getByRole("term")).toHaveText(["security Lens", "privacy Lens", "doubt Lens"]);
+  await expect(ticket(page, "Saved settings").getByTestId("ticket-lens")).toHaveText([
+    "security LensPassedhigh risk",
+    "privacy LensPassedhigh risk; areas: data",
+    "doubt LensPassedhigh risk",
+  ]);
   await expect(ticket(page, "End-to-end test").getByTestId("ticket-lens")).toHaveCount(0);
   await expectAccessibleInBothThemes(page);
   await page.getByRole("tab", { name: "Overview" }).click();

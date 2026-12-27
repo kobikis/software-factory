@@ -159,7 +159,7 @@ A read-only agent that judges an Implementer's work on a Ticket before it lands:
 _Avoid_: QA agent
 
 **Lens**:
-A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
+A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). High risk brings security and doubt, and privacy too when the Ticket touches data. The files a pass actually changed can add one: auth files (sign-in, sessions, permissions, secrets) bring security whatever the risk. A Ticket that isn't high risk otherwise goes to its Role Reviewers without a security, privacy or doubt Lens.
 _Avoid_: Specialist reviewer, audit agent
 
 **Second-vendor Reviewer**:

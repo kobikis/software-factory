@@ -27,9 +27,9 @@ export function reviewerName(role: string): string {
 /** One Lens a Ticket's work goes through, and why. */
 export interface RoutedLens {
   readonly lens: Lens;
-  /** E.g. "high risk", "areas: auth", "package.json changed (deps)". */
+  /** E.g. "high risk", "high risk; areas: data", "src/auth/session.ts changed (auth)". */
   readonly reason: string;
-  /** Set when the PM didn't predict it and the pass's changed files added it. */
+  /** Set when the PM's rating alone didn't bring it and the pass's changed files added it. */
   readonly fromChanges?: true;
 }
 
@@ -104,10 +104,6 @@ export const DEFAULT_AREA_GLOBS: AreaGlobs = {
   ui: ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.css", "**/*.scss", "**/*.html", "**/components/**"],
 };
 
-/** The areas that bring the security Lens: what an attacker could reach. */
-const SECURITY_AREAS: readonly TicketArea[] = ["auth", "api", "infra", "deps"];
-/** The areas that bring the privacy Lens: personal or stored data. */
-const PRIVACY_AREAS: readonly TicketArea[] = ["data"];
 /** The areas that bring the docs Lens, in a repo whose Run Recipe names its docs: what users call or see. */
 const DOCS_AREAS: readonly TicketArea[] = ["api", "ui"];
 /** How many changed files a reason names per area before "and N more". */
@@ -126,11 +122,12 @@ export interface LensRouting {
 
 /**
  * The Lenses a Ticket's work goes through, each with its reason, in LENSES
- * order. security: medium or high risk, or auth, api, infra or deps. privacy:
- * data. doubt: high risk. docs, only when the Run Recipe names the repo's
- * docs: api or ui. Changed paths in an area the PM didn't predict add that
- * area's Lens (never doubt, which is about risk), and changed paths on the
- * recipe's surface add docs, saying which files.
+ * order. security: high risk, or changed files in the auth area whatever the
+ * risk. privacy: high risk in the data area, named by the PM or shown by the
+ * changed files. doubt: high risk. docs, only when the Run Recipe names the
+ * repo's docs: the PM's api or ui areas, or changed files on the recipe's
+ * surface. The auth area the PM names brings nothing by itself: the PM names
+ * it for any endpoint that merely checks a key (ADR-0002).
  */
 export function routeLenses({ risk, areas, changedPaths, areaGlobs, docs }: LensRouting): readonly RoutedLens[] {
   const changedIn = (globs: readonly string[], label: string): string | undefined => {
@@ -139,25 +136,25 @@ export function routeLenses({ risk, areas, changedPaths, areaGlobs, docs }: Lens
     const more = files.length - NAMED_FILES;
     return `${files.slice(0, NAMED_FILES).join(", ")}${more > 0 ? ` and ${more} more` : ""} changed (${label})`;
   };
-  const changed = (wanted: readonly TicketArea[]): string | undefined => {
-    const reasons = wanted.flatMap((area) => changedIn(areaGlobs[area], area) ?? []);
-    return reasons.length === 0 ? undefined : reasons.join("; ");
-  };
   const predicted = (wanted: readonly TicketArea[]) => {
     const named = wanted.filter((area) => areas.includes(area));
     return named.length === 0 ? undefined : `areas: ${named.join(", ")}`;
   };
-  const lens = (name: Lens, reasons: readonly (string | undefined)[], fromChanges: string | undefined): RoutedLens[] => {
-    const given = reasons.filter((reason) => reason !== undefined);
-    if (given.length > 0) return [{ lens: name, reason: given.join("; ") }];
+  /** The Lens for the reason the PM's rating gives, else for the one the changed files give, else none. */
+  const lens = (name: Lens, rated: string | undefined, fromChanges?: string): RoutedLens[] => {
+    if (rated !== undefined) return [{ lens: name, reason: rated }];
     return fromChanges === undefined ? [] : [{ lens: name, reason: fromChanges, fromChanges: true }];
   };
+  const high = risk === "high" ? "high risk" : undefined;
+  /** `high risk; <reason>`, for a Lens that needs both. */
+  const highAnd = (reason: string | undefined) => (high === undefined || reason === undefined ? undefined : `${high}; ${reason}`);
+  const authChanged = changedIn(areaGlobs.auth, "auth");
   const hasDocs = docs !== undefined && docs.docs.length > 0;
   return [
-    ...lens("security", [risk === "low" ? undefined : `${risk} risk`, predicted(SECURITY_AREAS)], changed(SECURITY_AREAS)),
-    ...lens("privacy", [predicted(PRIVACY_AREAS)], changed(PRIVACY_AREAS)),
-    ...lens("doubt", [risk === "high" ? "high risk" : undefined], undefined),
-    ...(hasDocs ? lens("docs", [predicted(DOCS_AREAS)], changedIn(docs.surface, "surface")) : []),
+    ...lens("security", highAnd(authChanged) ?? high, authChanged),
+    ...lens("privacy", highAnd(predicted(["data"])), highAnd(changedIn(areaGlobs.data, "data"))),
+    ...lens("doubt", high),
+    ...(hasDocs ? lens("docs", predicted(DOCS_AREAS), changedIn(docs.surface, "surface")) : []),
   ];
 }
 
