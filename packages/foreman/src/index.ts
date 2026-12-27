@@ -292,6 +292,8 @@ export {
   changeSizeText,
   checksSummary,
   holdoutSummary,
+  outdatedScenariosText,
+  scenarioVerdict,
   mergeGateChangeSize,
   inboxItemSubject,
   isAimedLesson,

@@ -1,17 +1,23 @@
 "use client";
 
 import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
-import { checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, plural, usd } from "@software-factory/foreman/client";
-import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
+import { checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, outdatedScenariosText, plural, scenarioVerdict, usd } from "@software-factory/foreman/client";
+import { CheckCircle2, CircleDashed, History, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { Markdown, webLink } from "@/components/markdown";
-import { GLANCE_TONES, TONE_CLASSES } from "@/lib/tones";
+import { GLANCE_TONES, SCENARIO_VERDICTS, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { evidenceUrl } from "../evidence-files";
 import { InboxWords } from "../inbox-words";
 import { Delivered } from "./delivered-branch";
 
 type MergeGateItem = Extract<InboxItem, { kind: "MergeGate" }>;
+
+const VERDICT_ICONS: Readonly<Record<ReturnType<typeof scenarioVerdict>, ReactNode>> = {
+  passed: <CheckCircle2 aria-hidden className="size-3.5 text-done" />,
+  failed: <XCircle aria-hidden className="size-3.5 text-failed" />,
+  outdated: <History aria-hidden className="size-3.5 text-needs-you" />,
+};
 
 /**
  * A merge Gate: tiles for its Checks, Holdout pass rate and change size, the
@@ -22,6 +28,7 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
   const { delivered } = item.pullRequest;
   const checks = checksSummary(item.checks);
   const holdout = holdoutSummary(item.holdout);
+  const outdated = outdatedScenariosText(item.holdout);
   const size = mergeGateChangeSize(item);
   return (
     <div className="flex flex-col gap-[18px]">
@@ -63,13 +70,18 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
             <Markdown source={item.holdout.boot.evidence} renderLink={webLink} compact className="leading-relaxed" />
           </div>
         )}
+        {outdated !== undefined && (
+          <p className="m-0 text-sm text-needs-you" data-testid="gate-outdated">
+            {outdated}
+          </p>
+        )}
         <EvidenceGrid runId={item.holdout.runId} files={item.holdout.files} />
         <ul aria-label="Holdout evidence" className="m-0 flex list-none flex-col gap-2 p-0">
           {item.holdout.results.map((result) => (
             <li key={result.scenarioId} className="flex flex-col gap-1.5 border-t border-border-subtle pt-2">
               <span className="flex items-center gap-2 text-sm">
-                {result.passed ? <CheckCircle2 aria-hidden className="size-3.5 text-done" /> : <XCircle aria-hidden className="size-3.5 text-failed" />}
-                <strong>{result.scenarioId}</strong> {result.passed ? "Pass" : "Fail"}
+                {VERDICT_ICONS[scenarioVerdict(result)]}
+                <strong>{result.scenarioId}</strong> {SCENARIO_VERDICTS[scenarioVerdict(result)].word}
               </span>
               <Markdown source={result.evidence} renderLink={webLink} compact className="text-sm leading-relaxed text-muted-foreground" />
               <EvidenceGrid runId={item.holdout.runId} files={result.files} />

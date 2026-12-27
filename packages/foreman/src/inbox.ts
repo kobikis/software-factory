@@ -273,7 +273,10 @@ export interface MergeGateItem extends InboxItemBase {
   /** The last Verifying round: how many scenarios passed, and each one's evidence. */
   readonly holdout: {
     readonly passed: number;
+    /** The scenarios that passed or failed, so without the outdated ones. */
     readonly scenarioCount: number;
+    /** How many Holdout Suite scenarios are outdated (`ScenarioResult.outdated`), if any: merging retires them. */
+    readonly outdated?: number;
     readonly results: readonly ScenarioResult[];
     /** The round's Verifier Run, under which the EvidenceStore serves its evidence files. */
     readonly runId?: string;

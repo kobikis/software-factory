@@ -49,7 +49,7 @@ An acceptance scenario written during grilling and kept from implementers, used 
 _Avoid_: Test, acceptance test
 
 **Holdout Suite**:
-All Holdout Scenarios from merged Orders that need a given Target Repo. A scenario needing several repos is kept once and belongs to each of their suites, so a later Order changing any of them re-checks it, with the other repos running from their default branch. It is never stored in a Target Repo.
+All Holdout Scenarios from merged Orders that need a given Target Repo. A scenario needing several repos is kept once and belongs to each of their suites, so a later Order changing any of them re-checks it, with the other repos running from their default branch. A scenario whose behaviour was removed on purpose is outdated: the Verifier says so, it gets no fix Ticket, and the Owner retires it by merging. It is never stored in a Target Repo.
 _Avoid_: Regression suite, test suite
 
 **Benchmark**:

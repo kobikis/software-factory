@@ -335,6 +335,102 @@ describe("The Holdout Suite", () => {
   });
 });
 
+describe("An outdated Holdout Suite scenario", () => {
+  const FOOTER = ["A visitor sees the footer on every page.", "The footer links to the privacy policy.", "The footer shows the year."];
+  const SUITE_PAGE = "holdout/repos/kobikis/example-app.md";
+  const passed = (...ids: string[]) => ids.map((scenario) => ({ scenario, passed: true, evidence: `${scenario} works.` }));
+  const outdated = (scenario: string, evidence = "The dark theme was removed on purpose in commit abc1234.") => ({ scenario, passed: false, outdated: true, evidence });
+  const verdict = (...entries: object[]) => "```json\n" + JSON.stringify(entries) + "\n```";
+
+  /** A closed Order put SCENARIOS in the suite; a second Order's Verifier is at work. */
+  async function verifyingSecond() {
+    const context = factory({ settings: { maxOpenOrdersPerRepo: 5 } });
+    const first = await mergedOrder(context);
+    await context.ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, RETRO);
+    const second = await ticketedOrder(context, "Add a footer", FOOTER);
+    await buildRunningTickets(context, second.orderId);
+    const verifier = lastRunOf(context, second.orderId);
+    return { context, second, verifier, finish: (...entries: object[]) => context.ports.agentRunner.finish(verifier.runId, verdict(...entries)) };
+  }
+
+  const gateOf = (context: Factory, orderId: string) =>
+    context.foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId);
+
+  it("gets no fix Ticket: the Order goes to its merge Gate, which names it", async () => {
+    const { context, second, verifier, finish } = await verifyingSecond();
+    expect(verifier.request.prompt).toContain('"outdated": true');
+
+    await finish(...passed("H1", "H2", "H3", "S1"), outdated("S2"), outdated("S3"));
+
+    expect(second.order().phase).toBe("MergeGate");
+    expect(second.order().tickets).toHaveLength(1);
+    const { holdout } = gateOf(context, second.orderId)!;
+    expect(holdout).toMatchObject({ passed: 4, scenarioCount: 4, outdated: 2 });
+    expect(holdout.results.at(-1)).toMatchObject({ scenarioId: "S3", passed: false, outdated: true, evidence: expect.stringContaining("abc1234") });
+    expect(second.order().conversation.map((message) => message.text)).toContain(
+      "Verifying round 1: all 4 Holdout Scenarios pass. 2 from earlier Orders are outdated: what they check was removed on purpose, the Verifier says.",
+    );
+  });
+
+  it("is retired once the owner merged, and the others keep being checked", async () => {
+    const { context, second, finish } = await verifyingSecond();
+    await finish(...passed("H1", "H2", "H3", "S1", "S3"), outdated("S2"));
+    // Not before: the owner may reject the merge.
+    expect(await context.ports.brainStore.read(SUITE_PAGE)).not.toContain("Retired:");
+
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, second.orderId)!.id, decision: "approve", from: "ui" });
+    await context.ports.agentRunner.finish(lastRunOf(context, second.orderId).runId, RETRO);
+
+    expect(second.order().phase).toBe("Closed");
+    expect(await context.ports.brainStore.read(SUITE_PAGE)).toContain(`Retired: by Order ${second.orderId.slice(0, 8)}, as what it checks was removed on purpose.`);
+    const third = await ticketedOrder(context, "Add a header", ["Header one.", "Header two.", "Header three."]);
+    await buildRunningTickets(context, third.orderId);
+    const { prompt } = lastRunOf(context, third.orderId).request;
+    expect(prompt).not.toContain(SCENARIOS[1]);
+    for (const [id, scenario] of [["S1", SCENARIOS[0]], ["S3", SCENARIOS[2]], ["S4", FOOTER[0]], ["S6", FOOTER[2]]]) expect(prompt).toContain(`${id}: ${scenario}`);
+  });
+
+  it("leaves a round under way with the numbers it started with", async () => {
+    const { context, second, finish } = await verifyingSecond();
+    const third = await ticketedOrder(context, "Add a header", ["Header one.", "Header two.", "Header three."]);
+    await buildRunningTickets(context, third.orderId);
+    const verifier = lastRunOf(context, third.orderId);
+    await finish(...passed("H1", "H2", "H3", "S2", "S3"), outdated("S1"));
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, second.orderId)!.id, decision: "approve", from: "ui" });
+    await context.ports.agentRunner.finish(lastRunOf(context, second.orderId).runId, RETRO);
+
+    await context.ports.agentRunner.finish(
+      verifier.runId,
+      verdict(...passed("H1", "H2", "H3", "S3"), outdated("S1"), { scenario: "S2", passed: false, evidence: "Light on the first visit.", fix: { title: "Respect the system theme" } }),
+    );
+
+    expect(third.order().holdout!.rounds[0]!.results!.map(({ scenarioId, passed }) => [scenarioId, passed])).toEqual([["H1", true], ["H2", true], ["H3", true], ["S2", false], ["S3", true]]);
+    expect(third.order().tickets.at(-1)).toMatchObject({ title: "Respect the system theme" });
+  });
+
+  it.each([
+    ["one of the Order's own", outdated("H2")],
+    ["one the Verifier gives no reason for", outdated("S2", " ")],
+  ])("isn't %s: that fails, and is fixed", async (_, entry) => {
+    const { second, finish } = await verifyingSecond();
+    const rest = passed("H1", "H2", "H3", "S1", "S2", "S3").filter(({ scenario }) => scenario !== entry.scenario);
+
+    await finish(...rest, entry);
+
+    expect(second.order().phase).toBe("Building");
+    expect(second.order().tickets.at(-1)).toMatchObject({ fixesVerifyingRound: 1 });
+    expect(second.order().holdout!.rounds[0]!.results!.find((result) => result.scenarioId === entry.scenario)).not.toHaveProperty("outdated");
+  });
+
+  it("isn't offered to a Verifier whose repo has no suite yet", async () => {
+    const context = factory();
+    const { orderId } = await ticketedOrder(context);
+    await buildRunningTickets(context, orderId);
+
+    expect(lastRunOf(context, orderId).request.prompt).not.toContain("outdated");
+  });
+});
+
 const RECIPE_PATH = "docs/agents/run-recipe.md";
 const TEST_SECTION_LESSON = "Add a Test section to the Run Recipe";
 
