@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, MAX_ATTEMPTS, newRunsStatus, orderStatus, type ForemanOptions } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { orderPhaseSteps, orderWaitingOn } from "./order-page.ts";
+import { summarizeOrder } from "./order-summary.ts";
 
 const MINUTE = 60_000;
 
@@ -203,5 +205,23 @@ describe("an Order's status while its Readiness checks aren't over", () => {
       waitingOnYou: [{ itemId: item.id, kind: "Readiness check", title: item.title, blocks: `Building waits until ${REPO} passes its Readiness check or you go on anyway` }],
       next: [{ blockedOn: `Waits for your choice on the Readiness check of ${REPO}` }, { state: "Blocked" }],
     });
+  });
+
+  it.each(["checking", "failed"] as const)("says nothing of a check that was %s once the Order is abandoned, on any Surface", async (state) => {
+    const { ports, foreman, status } = await heldInBuilding();
+    if (state === "failed") for (const _try of [1, 2]) await ports.agentRunner.finishTests({ outcome: "failed" });
+    const order = () => foreman.orders()[0]!;
+    expect(order().readiness).toMatchObject([{ state }]);
+
+    await foreman.execute({ type: "AbandonOrder", orderId: order().id, from: "ui" });
+
+    // The saved check isn't over: only what the Surfaces show of it is.
+    expect(order().readiness).toMatchObject([{ state }]);
+    expect(status()).toEqual({ now: [], checking: [], waitingOnYou: [], next: [] });
+    expect(orderWaitingOn(order(), foreman.inbox())).toMatchObject({ on: "nobody", reason: "Its Runs are stopped." });
+    expect(orderPhaseSteps(order()).some((step) => step.note !== undefined)).toBe(false);
+    expect(summarizeOrder(order(), foreman.inbox())).toEqual({ order: order(), group: "Done", detail: "Abandoned · 0 of 2 Tickets done", phaseLabel: "Abandoned" });
+    // What Slack's `status?` lists.
+    expect(foreman.status().openOrdersByPhase).toEqual([]);
   });
 });

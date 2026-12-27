@@ -22,6 +22,8 @@ The tests and the app run one after the other, in throwaway sandboxes on throwaw
 
 **Dev secrets only (ADR-0007).** The tests get no credentials, as in a Local repo's `local tests` Check. The app gets the repo's dev secrets, as a Companion does. What the item shows of the output has those values and anything shaped like a credential removed, since it goes to Slack too.
 
+**A restart runs it again; abandoning doesn't stop it midway.** How each repo stands is kept in the checkpoint, but a check's progress isn't: one that hadn't ended starts over after a restart. Running it twice costs minutes and no money, which is less than keeping track of a half-done sandbox, and it lets the factory restart without waiting for a check. An abandoned Order's queued checks are dropped. The one at work ends by itself, within the Run Recipe's time limits, and its result is ignored.
+
 **One sandbox at a time.** The checks of the whole factory take turns. They share the owner's Mac with the Runs, and a check that starts a little later rarely delays anything, since only Building waits for it.
 
 ## Considered Options

@@ -250,6 +250,7 @@ describe("an Order's Readiness checks", () => {
 
   it("say nothing of an Order that is over", () => {
     expect(detail(order({ phase: "Abandoned", readiness: [repo(A, "checking")] }))).toBe("Abandoned");
+    expect(detail(order({ phase: "Closed", readiness: [repo(A, "failed")] }))).toBe("Merged · 0 Tickets");
   });
 });
 
