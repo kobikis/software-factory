@@ -152,7 +152,7 @@ export { DEFAULT_AREA_GLOBS, LENSES, lensAreaGlobs, lensVerdicts, routeLenses, t
 export type { AreaGlobs, Lens, LensRouting, LensVerdict, RoutedLens } from "./lenses.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
 export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
-export type { TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
+export type { ProposedTicket, TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, timeLimitWords, tokenBreakdown, tokenCount, usd } from "./text.ts";

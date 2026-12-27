@@ -612,6 +612,7 @@ export function createVerifying(deps: VerifyingDeps) {
 
   return {
     keepScenarios,
+    scenariosOf,
     startRound,
     dropRound,
     recover,
