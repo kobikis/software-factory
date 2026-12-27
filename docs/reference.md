@@ -501,7 +501,7 @@ Before an Order builds on a Target Repo, the factory shows that the repo still w
 
 - **What it does.** It makes sure that the repo's sandbox image is there, fetches the default branch (`Repo.defaultBranchTip`) and proves two parts on that commit, one after the other, each in a sandbox of its own in the image the repo's Runs use, on a throwaway branch `factory/readiness/<order>-<n>`:
   - **The tests:** the Run Recipe's Test command, as the `local tests` Check runs (see "Local repos"), under the Test section's time limit, with no credentials.
-  - **The app:** the Run Recipe's Boot, then its Seed, then its health check until its time limit (2 minutes unless the section says "within …", 10 at most), as a Companion repo's app is started (see "Starting a repo's app on its own"). It gets the dev values of the repo's Required secrets and no other credential, and is stopped afterwards.
+  - **The app:** the Run Recipe's Boot, then its Seed, then its health check until it passes, for 10 minutes at most whatever the section says (Boot often installs and builds first, and that time counts), as a Companion repo's app is started (see "Starting a repo's app on its own"). It gets the dev values of the repo's Required secrets and no other credential, and is stopped afterwards.
 
   One check at a time has a sandbox, in the whole factory; the others queue.
 - **What waits.** Only Building: the Order's Tickets stay Ready, and no Implementer Run starts until the check passed or you chose to go on. The grilling, the spec Gate and Ticketing carry on.

@@ -8,7 +8,7 @@ import type { OrderView } from "./orders.ts";
 import type { AppStartResult, CompanionBoot, FinishCheckRequest, ForemanPorts, TestRunResult } from "./ports/index.ts";
 import { targetReposFixed } from "./proposed-repo.ts";
 import { readinessFailedTitle, readyToBuild, repoReadiness, type PartProof, type ReadinessPart, type ReadinessProof, type RepoReadiness } from "./readiness-view.ts";
-import { companionBoot } from "./run-recipe-companions.ts";
+import { companionBoot, MAX_COMPANION_HEALTH_SECONDS } from "./run-recipe-companions.ts";
 import { testCommand } from "./run-recipe.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import { redactCredentials, redactValues } from "./secret-shapes.ts";
@@ -17,6 +17,13 @@ import { errorText, listed } from "./text.ts";
 
 /** How many times a repo's tests, or its app, may fail before the owner is asked: one flaky test doesn't stop an Order. */
 export const READINESS_TRIES = 2;
+
+/**
+ * How long the app gets to become healthy, whatever its Run Recipe says: the
+ * time starts with Boot, which often installs and builds first, and only the
+ * owner's Mac decides how long that takes. An app that is up ends the wait.
+ */
+const APP_SECONDS = MAX_COMPANION_HEALTH_SECONDS;
 
 /** The most of why a check couldn't run that its Inbox item keeps: its start. */
 const MAX_ERROR = 1000;
@@ -277,7 +284,7 @@ export function createReadiness(deps: ReadinessDeps) {
     }
     const { values } = secrets;
     await inSandbox(check, ran, (appBranch) =>
-      ports.agentRunner.startApp({ orderId, targetRepo, appBranch, commit, boot, image, ...(Object.keys(values).length > 0 && { secrets: values }) }, (result) =>
+      ports.agentRunner.startApp({ orderId, targetRepo, appBranch, commit, boot: { ...boot, healthCheckSeconds: APP_SECONDS }, image, ...(Object.keys(values).length > 0 && { secrets: values }) }, (result) =>
         ended(check, cameUp(result) && "app", () => started(check, ran, secrets, result)),
       ),
     );

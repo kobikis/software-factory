@@ -115,9 +115,18 @@ export const MAX_TEST_TIME_LIMIT_SECONDS = 15 * 60;
 
 const TIME_LIMIT = /time limit\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i;
 
-/** A section's command: its first code block, else its first inline code, else its first line. Undefined if empty or None. */
+/** "None." opening a section, maybe with more after it: "None. Orders are started from the UI, with a repo such as `you/demo`". */
+const OPENS_WITH_NONE = /^\s*(?:[-*+]\s+)?none\s*(?:[.,;:(–—-]|$)/im;
+
+/**
+ * A section's command: its first code block, else its first inline code, else
+ * its first line. Undefined if empty or None: code named in the words after a
+ * "None." isn't the command.
+ */
 export function sectionCommand(text: string): string | undefined {
-  const command = codeBlock(text) ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
+  const block = codeBlock(text);
+  if (block === undefined && OPENS_WITH_NONE.test(text.trimStart().split("\n", 1)[0]!)) return undefined;
+  const command = block ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
   return saysNone(command) ? undefined : command;
 }
 

@@ -460,7 +460,7 @@ describe("the app of a Readiness check", () => {
         targetRepo: REPO,
         appBranch: `factory/readiness/${order.orderId.slice(0, 8)}-2`,
         commit: tip,
-        boot: { boot: "npm start", seed: "npm run seed", healthCheck: "curl -fsS localhost:3000", healthCheckSeconds: 90 },
+        boot: { boot: "npm start", seed: "npm run seed", healthCheck: "curl -fsS localhost:3000", healthCheckSeconds: 600 },
         image: FAKE_BASE_IMAGE,
         secrets: { DATABASE_URL: devUrl },
       },
