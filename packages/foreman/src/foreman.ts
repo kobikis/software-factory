@@ -151,7 +151,7 @@ import { otherIntegrationBranches, otherTargetRepos, readOnlyReposNote } from ".
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
-import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES, type ProposedTicket } from "./tickets.ts";
 import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { MERGE_ORDER_HEADING, mergeOrderLines, repoDependencies, specMergeOrder } from "./merge-order.ts";
 import { openRepos, repoMerged } from "./repo-gates.ts";
@@ -2039,8 +2039,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * Publishes the Tickets the Ticketing Run proposed, each in its own repo's
-   * tracker, blockers first, then starts building the Order's Frontier.
+   * Publishes the Tickets the Ticketing Run proposed (`publishTickets`).
    * Tickets that can't be read or are refused (a repo outside the Order,
    * repos waiting on each other) send the PM back to re-split them, in the
    * same session, up to MAX_TICKET_RESPLITS times.
@@ -2065,11 +2064,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return;
     }
     resplits.delete(runId);
+    await publishTickets(order, proposal.tickets);
+  }
+
+  /**
+   * Publishes the Order's checked Tickets, each in its own repo's tracker,
+   * blockers first, then moves the Order to Building and starts its Frontier.
+   * When the tracker refuses one, the owner is told and the Order stays in
+   * Ticketing.
+   */
+  async function publishTickets(order: OrderView, planned: readonly ProposedTicket[]): Promise<void> {
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
-    const derived = derivedEdges(proposal.tickets);
+    const derived = derivedEdges(planned);
     try {
-      for (const proposed of proposal.tickets) {
+      for (const proposed of planned) {
         // Each Ticket is created in its own repo's tracker; a blocker in another repo goes to it as owner/name#n.
         const targetRepo = proposed.repo;
         const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
@@ -2104,7 +2113,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const more = current.tickets.length > 0;
     const building = save({ ...current, phase: "Building", tickets: [...current.tickets, ...tickets] });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
-    const repoOrder = mergeOrderLines(repoDependencies(proposal.tickets), order.targetRepos);
+    const repoOrder = mergeOrderLines(repoDependencies(planned), order.targetRepos);
     await post(building, {
       author: "Factory",
       text: [more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`, ...repoOrder].join(" "),
