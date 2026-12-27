@@ -370,6 +370,8 @@ Both Surfaces show that Ticket above the spec, under "Small Order: its one Ticke
 
 **An Order at the spec Gate without its Inbox item** (small or not), because a step broke off, is put right after a restart. Your rejection is saved with its comment before the item closes (`OrderView.specRejection`), and the grilling starts again from it, also when the Order was on hold. Without a saved rejection, the Gate opens again with the spec, and a small Order's Ticket: the PM is never told of a rejection nobody recorded. So an approval or rejection that broke off in a factory from before this is asked for once more.
 
+**Who reviews its work.** The planned Ticket gets no Role Reviewer (`reviewingRoles` in `packages/foreman/src/small-orders.ts`). It lands once its finish check, Diff check and evidence map hold up and any Lens passes: the security Lens for changed sign-in files or changed files that can't be read, the docs Lens in a repo that names its docs. The Verifier checks the whole Order as always. The Order's later Tickets get their Role Reviewers.
+
 A small Order grows like any other: merge Gate feedback gets a Ticketing Run, and a failed Holdout Scenario a fix Ticket. Its first plan is never used again, and an Order sent back to Grilling from its merge Gate is planned in full.
 
 A spec you rejected while new Runs are held (paused, or at a limit) is grilled again once they may start, also after a restart, whatever the Order's size.
@@ -618,7 +620,7 @@ Tickets that edit the same lines conflict when the second one lands, so Tickets 
 
 ### Lenses
 
-Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches. Lenses add Reviewers chosen by risk and by what the change touches, so risky work, or a change to sign-in files, gets eyes of its own.
+Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches. The Ticket a small Order was planned with gets none (see "Small Orders and the spec Gate"). Lenses add Reviewers chosen by risk and by what the change touches, so risky work, or a change to sign-in files, gets eyes of its own.
 
 **Risk and areas.** The to-tickets PM rates each Ticket's `risk` (`low`, `medium`, `high`) and names the `areas` it touches (any of `auth`, `data`, `api`, `infra`, `deps`, `ui`) in its JSON. The prompt says what high risk decides, and that work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high. A Ticket without a rating, such as a Verifier's fix Ticket, is medium risk, touching no named area, so it gets no security, privacy or doubt Lens unless it changes auth files; an unknown value is refused like an unknown Role. Both are kept on the Ticket (`TicketView.risk`, `.areas`) and shown on its card in the Order page's Tickets tab.
 
@@ -641,7 +643,7 @@ Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches.
 
 A line naming an unknown area, or giving no paths, leaves that area at its defaults, and a Ticket comment says so. Routing is one pure function, `routeLenses(risk, areas, changed paths, area globs)`, which returns each Lens with its reason.
 
-**Same flow as Role Reviewers.** Lenses start with the Role Reviewers, in parallel, on the reviewer model, read-only, with the same `<verdict>` format. Any of them requesting changes sends the work back to a new Implementer pass with its findings ("The security Lens's findings"), within the same round limit (`maxReviewRounds`); the work lands only when every Role Reviewer and every Lens passes. A Lens whose sandbox fails to start starts again on its own, like a Reviewer. Each Lens Run is labelled by its Lens (`RunView.lens`): "Ticket #3 · security Lens" in the Runs tab, "The security Lens passed this Ticket" on the Ticket. A Ticket with neither Roles nor Lenses lands without review.
+**Same flow as Role Reviewers.** Lenses start with the Role Reviewers, in parallel, on the reviewer model, read-only, with the same `<verdict>` format. Any of them requesting changes sends the work back to a new Implementer pass with its findings ("The security Lens's findings"), within the same round limit (`maxReviewRounds`); the work lands only when every Role Reviewer and every Lens passes. A Lens whose sandbox fails to start starts again on its own, like a Reviewer. Each Lens Run is labelled by its Lens (`RunView.lens`): "Ticket #3 · security Lens" in the Runs tab, "The security Lens passed this Ticket" on the Ticket. A Ticket with neither Role Reviewers nor Lenses lands without review.
 
 ### Docs and the changelog
 

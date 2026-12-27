@@ -7,6 +7,7 @@ import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunM
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
+import { reviewingRoles } from "./small-orders.ts";
 import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
 import { ticketName } from "./ticket-ids.ts";
 
@@ -103,7 +104,8 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
 
 /**
  * Role Reviewers (ADR-0002): when a Ticket's Implementer finishes, one
- * read-only Reviewer Run per Role on the Ticket, and one per Lens its risk and
+ * read-only Reviewer Run per Role on the Ticket (none for the one a small Order
+ * was planned with, see `reviewingRoles`), and one per Lens its risk and
  * changed files call for, judges the work, before anything lands. When all of
  * them pass, the work lands; when any requests changes, their findings go to
  * a new Implementer pass on the same branch, which is reviewed again, up to
@@ -144,13 +146,13 @@ export function createReviews(deps: ReviewsDeps) {
     }
   }
 
-  /** Starts a review round of the Implementer's finished work: one Reviewer per Role and per Lens. A Ticket with neither, or in a factory without Reviewers, lands at once. */
+  /** Starts a review round of the Implementer's finished work: one Reviewer per reviewing Role and per Lens. A Ticket with neither, or in a factory without Reviewers, lands at once. */
   async function startRound(order: OrderView, ticketId: string, round: number, implementerRunId: string, branch: string | undefined, summary: string) {
     // Without Reviewers no Lens is chosen either: choosing one tells the Ticket it is coming.
     const lenses = deps.withoutReviewers ? [] : await deps.lensesFor(order, ticketId, implementerRunId);
     order = deps.order(order.id);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    if (deps.withoutReviewers || (ticket.roles.length === 0 && lenses.length === 0)) {
+    if (deps.withoutReviewers || (reviewingRoles(order, ticket).length === 0 && lenses.length === 0)) {
       pass.delete(key(order.id, ticketId));
       await deps.land(order, ticketId, implementerRunId, branch, summary);
       return;
@@ -182,7 +184,7 @@ export function createReviews(deps: ReviewsDeps) {
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
     const review: Review = { round, implementerRunId, branch, summary, reviewerRunIds: [] };
     const reviewerRunIds: string[] = [];
-    for (const role of [...ticket.roles, ...lenses]) {
+    for (const role of [...reviewingRoles(order, ticket), ...lenses]) {
       const runId = await startReviewer(orderId, role, tracked, review);
       if (runId === undefined) {
         await failAttempt(deps.order(order.id), ticketId, implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket ${ticketName(order, ticketId)}.`);

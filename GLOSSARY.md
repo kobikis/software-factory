@@ -9,7 +9,7 @@ One request to change one or more Target Repos, followed from intake through gri
 _Avoid_: Build, job, project, request
 
 **Small Order**:
-An Order whose grilling PM also planned it: its last message held a short spec and the Order's one Ticket, and code accepted them. The Owner approves both at the spec Gate, and Building starts with no further PM Run. Only an Order with one Target Repo, on its first plan, whose Ticket isn't high risk can be one; any other is planned in full. It skips Runs, never a Gate or a proof.
+An Order whose grilling PM also planned it: its last message held a short spec and the Order's one Ticket, and code accepted them. The Owner approves both at the spec Gate, and Building starts with no further PM Run. Only an Order with one Target Repo, on its first plan, whose Ticket isn't high risk can be one; any other is planned in full. The Ticket gets no Role Reviewer, only the Lenses its changes call for. It skips Runs, never a Gate, and the Verifier still proves the work.
 _Avoid_: Quick Order, fast path, trivial Order
 
 **Order status**:
@@ -159,11 +159,11 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Role Reviewer, one per Role on the Ticket), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
+A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Role Reviewer, one per Role on the Ticket, but none for the Ticket a small Order was planned with), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
 _Avoid_: QA agent
 
 **Lens**:
-A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). High risk brings security and doubt, and privacy too when the Ticket touches data. The files a pass actually changed can add one: auth files (sign-in, sessions, permissions, secrets) bring security whatever the risk, and so do changed files that can't be read. A Ticket that isn't high risk otherwise goes to its Role Reviewers without a security, privacy or doubt Lens.
+A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). High risk brings security and doubt, and privacy too when the Ticket touches data. The files a pass actually changed can add one: auth files (sign-in, sessions, permissions, secrets) bring security whatever the risk, and so do changed files that can't be read. A Ticket that isn't high risk otherwise goes without a security, privacy or doubt Lens.
 _Avoid_: Specialist reviewer, audit agent
 
 **Second-vendor Reviewer**:

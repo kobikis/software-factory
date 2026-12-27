@@ -8,7 +8,7 @@ Builds on ADR-0001, ADR-0006 and ADR-0019 (spec #301). Every Order got three PM 
 
 - The owner is still grilled about anything unclear.
 - The Order still stops at the spec Gate, which holds the spec and its one Ticket. Approving both is what starts Building.
-- Holdout Scenarios, the Role Reviewers, the finish check, the Diff check, the Verifier and the merge Gate are the same as for any Order.
+- Holdout Scenarios, the finish check, the Diff check, the Verifier and the merge Gate are the same as for any Order.
 - The Ticket is published by the same code as a Ticketing Run's Tickets.
 
 **Code has the last word.** The PM proposes; rules in the Foreman decide. The plan is used only when:
@@ -37,3 +37,5 @@ Any other plan is dropped and the Order is planned in full, with one line in its
 - An Order keeps how it was planned (`OrderView.planning`), so small and full Orders can be compared later.
 - A wrongly small Order isn't stuck: the owner can reject its spec, and feedback at the merge Gate and the Verifier's fix Tickets add Tickets as before.
 - Orders from before this are planned in full.
+
+Amendment (no Role Reviewer for the planned Ticket): at first a small Order's Ticket got its Role Reviewers like any other. They cost a good part of so small an Order, and seldom sent its work back. Now the Ticket the Order was planned with gets none. What still judges its work is the finish check, the Diff check, the evidence map, the Verifier with the Holdout Scenarios, and the owner at the merge Gate. Its Lenses stay: changed sign-in files, or changed files that can't be read, bring the security Lens, and the docs Lens runs where a repo asks for it. A small Order's later Tickets, from a failed Holdout Scenario or merge Gate feedback, get their Role Reviewers, because the first Ticket's work wasn't enough. The price is that no agent reads the planned Ticket's code for quality: a flaw that no test or scenario shows is left for the owner to see. The spec Gate says so before the owner approves.
