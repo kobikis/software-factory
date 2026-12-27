@@ -362,6 +362,16 @@ Otherwise the Order goes on to the to-spec Run, as if there had been no plan, an
 
 Both Surfaces show that Ticket above the spec, under "Small Order: its one Ticket": its title, text, Roles, risk and areas (the words come from `plannedTicketText` in `packages/foreman/src/small-order-view.ts`). The web Inbox shows it whole. Slack fits the Ticket and the spec in one message: the spec is cut first, down to its first 800 characters, then the Ticket's text (and a title over 200 characters), and the message then says to read the Ticket whole in the web Inbox. As for any Order, a cap goes in the web Inbox's field, or in Slack as `cap $45` in the Order's thread before you approve.
 
+**When something goes wrong on the way**, the plan is kept and no PM Run starts for it (`publishPlannedTicket` in `packages/foreman/src/foreman.ts`):
+
+- **A restart.** At the Gate, the plan is still in the item. Your approval is saved before the tracker is asked for the Ticket, so a restart after it publishes the plan rather than open the Gate again. A Ticket the tracker already has (by its `order:` label) is taken up, never published twice, with the risk, areas and touches you approved.
+- **The tracker refuses the Ticket.** The conversation says so once and the Order stays in Ticketing. The Foreman tries again every minute, with its reconcile loop, and after a restart. While the tracker can't say whether it already has the Ticket, none is published.
+- **The tracker refuses the spec.** The Order stays in Grilling with its plan (`OrderView.plannedSpec`, `plannedTicket`), and a restart publishes the spec again and opens the Gate.
+
+A small Order grows like any other: merge Gate feedback gets a Ticketing Run, and a failed Holdout Scenario a fix Ticket. Its first plan is never used again, and an Order sent back to Grilling from its merge Gate is planned in full.
+
+A spec you rejected while new Runs are held (paused, or at a limit) is grilled again once they may start, also after a restart, whatever the Order's size.
+
 **Afterwards**, the Order's page (the Spec card on Overview, also once it is Closed) and its Dossier say "Planned as a small Order: its first spec and Ticket came from one PM Run." An Order planned in full says nothing.
 
 With the canned agents, an Order whose request contains `(the canned PM plans it small)` is planned as a small one (`CANNED_SMALL_ORDER`), so it can be seen end to end. It grills its two rounds first. Any other request is planned in full.
