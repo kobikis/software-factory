@@ -106,6 +106,8 @@ export interface OrderView {
    * published. While it waits at the Gate, only the Gate's Inbox item holds it.
    */
   readonly plannedTicket?: ProposedTicket;
+  /** A small Order's spec, kept with its `plannedTicket` while the tracker refuses the spec, so a restart publishes it again. */
+  readonly plannedSpec?: string;
   /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */

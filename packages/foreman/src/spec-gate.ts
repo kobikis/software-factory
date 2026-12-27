@@ -16,7 +16,7 @@ export interface SpecGateDeps extends ForemanContext {
   /** Starts the Order's Dossier in the Brain once the spec is approved. */
   writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void>;
   /** The approved spec's Tickets: cut by a Ticketing Run, when the Order may start one, or a small Order's `plannedTicket`, published at once. */
-  startTicketing(order: OrderView, spec: SpecView): Promise<void>;
+  startTicketing(order: OrderView): Promise<void>;
   /** What the Order's budget will be, from its Target Repo's closed Orders. */
   estimateCap(order: OrderView): CapEstimate;
   /** The spec was approved, with the owner's ceiling or without: the budget's part (budget.ts `approveSpec`). */
@@ -57,14 +57,16 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       try {
         ({ id: ticketId, url } = await deps.trackerOf(order).createTicket({ title, body, labels: [READY_FOR_AGENT] }));
       } catch (error) {
-        await deps.post(order, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
+        // A small Order's plan is kept, for the restart that tries again.
+        const kept = plannedTicket === undefined ? order : deps.save({ ...order, plannedSpec: body, plannedTicket });
+        await deps.post(kept, { author: "Factory", text: `Couldn't publish the spec to the tracker: ${errorText(error)}` });
         return;
       }
       if (order.spec) await supersede(order, order.spec.ticketId, ticketId);
 
       const spec: SpecView = { ticketId, url, title, body };
       const mergeOrder = order.targetRepos.length > 1 ? specMergeOrder(body, order.targetRepos) : undefined;
-      const current = deps.order(order.id);
+      const { plannedSpec: _spec, plannedTicket: _ticket, ...current } = deps.order(order.id);
       // An Order that was planned as small stays one when a later spec replaces its first, approved one.
       const planning = plannedTicket !== undefined || current.planning === "small" ? "small" : "full";
       const atGate = deps.save({ ...current, phase: "SpecGate", spec, planning });
@@ -87,16 +89,20 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       const order = deps.order(item.orderId);
       if (command.decision === "approve") {
         if (command.capUsd !== undefined && !isPositiveAmount(command.capUsd)) return { ok: false, error: "An Order's cap must be a positive dollar amount." };
+        // Before the item closes: until now it is the only place a small Order's plan is.
+        deps.save({ ...order, phase: "Ticketing", ...(item.plannedTicket !== undefined && { plannedTicket: item.plannedTicket }) });
         const approval = await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
         await deps.approveBudget(deps.order(order.id), item.estimate ?? deps.estimateCap(order), command.capUsd, command.from);
         await deps.writeDossier(deps.order(order.id), item.spec, approval);
-        const ticketing = deps.save({ ...deps.order(order.id), phase: "Ticketing", ...(item.plannedTicket !== undefined && { plannedTicket: item.plannedTicket }) });
+        const ticketing = deps.order(order.id);
         await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: ticketing });
-        await deps.startTicketing(ticketing, item.spec);
+        await deps.startTicketing(ticketing);
         return { ok: true, orderId: order.id };
       }
       if (comment === "") return { ok: false, error: "Rejecting needs a comment saying what to change." };
 
+      // A rejected small plan is gone with its item, and the Order is planned in full from now on.
+      const rejected = item.plannedTicket === undefined ? order : deps.save({ ...order, planning: "full" });
       await deps.closeInboxItem(item, { outcome: "Rejected", from: command.from, comment });
       try {
         await deps.trackerOf(order).removeLabels(item.spec.ticketId, [READY_FOR_AGENT]);
@@ -104,8 +110,6 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       } catch (error) {
         console.error(`Foreman could not mark the spec ${item.spec.ticketId} rejected`, error);
       }
-      // A rejected small plan is gone with its item, and the Order is planned in full from now on.
-      const rejected = item.plannedTicket === undefined ? order : deps.save({ ...order, planning: "full" });
       const commented = await deps.post(rejected, { author: "Owner", text: comment, from: command.from });
       await deps.regrill(commented, { comment, spec: item.spec });
       return { ok: true, orderId: order.id };
