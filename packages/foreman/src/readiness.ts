@@ -13,7 +13,7 @@ import { testCommand } from "./run-recipe.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import { redactCredentials, redactValues } from "./secret-shapes.ts";
 import type { DevSecrets } from "./secrets.ts";
-import { errorText } from "./text.ts";
+import { errorText, listed } from "./text.ts";
 
 /** How many times a repo's tests, or its app, may fail before the owner is asked: one flaky test doesn't stop an Order. */
 export const READINESS_TRIES = 2;
@@ -33,6 +33,14 @@ export interface ReadinessDeps extends ForemanContext {
   later(delayMs: number, task: () => Promise<void>): void;
   /** Dispatches the Tickets that waited for a check. */
   reconcile(): Promise<void>;
+  /** "Fri 4 Dec, 15:45 UTC", in the owner's time zone. */
+  ownerTime(at: string): string;
+}
+
+/** The checks' own part of the factory's checkpoint; how each Order's repos stand is on the Order. */
+export interface ReadinessState {
+  /** What passed last in each Target Repo, by its name, on one commit and image. */
+  readonly passes: readonly (readonly [string, ReadinessProof])[];
 }
 
 /** One of an Order's Target Repos to check. */
@@ -51,6 +59,12 @@ interface RunningCheck extends Check {
   readonly boot?: CompanionBoot;
 }
 
+/** What a proof is about: a commit of the repo's default branch in a sandbox image. */
+export type ProvenOn = Pick<RunningCheck, "targetRepo" | "commit" | "image">;
+
+const testsPassed = (result: TestRunResult) => result.outcome === "passed" && result.error === undefined && result.sandbox !== true;
+const cameUp = (result: AppStartResult) => result.outcome === "healthy" && result.error === undefined && result.sandbox !== true;
+
 /** What a check that failed for good, or couldn't run, tells the owner besides the repo. */
 type Failure = Omit<ReadinessFailedItem, "id" | "kind" | "openedAt" | "title" | "orderId" | "targetRepo">;
 
@@ -63,12 +77,23 @@ type Ran = Pick<Failure, "part" | "command" | "commit">;
 const NO_TESTS = "its Run Recipe has no Test section";
 const NO_APP = "its Run Recipe lacks a Boot or a Health check command";
 
-/** What the conversation says of a check that passed: what each part showed, or why it had nothing to run. */
-function passedText({ targetRepo, test, boot }: RunningCheck): string {
+/**
+ * What the conversation says of a check that passed: what each part showed,
+ * now or before (`PartProof.reused`), or why it had nothing to run.
+ */
+function passedText({ targetRepo, test, boot }: RunningCheck, proof: ReadinessProof, ownerTime: ReadinessDeps["ownerTime"]): string {
   if (test === undefined && boot === undefined) return `${targetRepo}'s Readiness check skipped its tests and its app: ${NO_TESTS}, and ${NO_APP}.`;
-  const showed = [...(test === undefined ? [] : [`its tests (\`${test.command}\`) pass`]), ...(boot === undefined ? [] : ["its app boots healthy"])].join(" and ");
+  const parts = [
+    ...(test === undefined ? [] : [{ proof: proof.tests, now: `its tests (\`${test.command}\`) pass`, before: `its tests (\`${test.command}\`) passed` }]),
+    ...(boot === undefined ? [] : [{ proof: proof.app, now: "its app boots healthy", before: "its app booted healthy" }]),
+  ];
+  const showed = listed(parts.filter((part) => part.proof?.reused !== true).map((part) => part.now));
+  const known = listed(parts.flatMap((part) => (part.proof?.reused === true ? [`${part.before} on ${ownerTime(part.proof.at)}`] : [])));
+  const same = "on the same commit and image, so";
+  const how =
+    known === "" ? `${showed}.` : showed === "" ? `${known}, ${same} nothing ran again.` : `${showed}. ${known[0]!.toUpperCase()}${known.slice(1)}, ${same} that part didn't run again.`;
   const skipped = test === undefined ? ` The check skipped its tests: ${NO_TESTS}.` : boot === undefined ? ` The check skipped its app: ${NO_APP}.` : "";
-  return `${targetRepo} is ready to build on: ${showed}.${skipped}`;
+  return `${targetRepo} is ready to build on: ${how}${skipped}`;
 }
 
 /**
@@ -90,11 +115,19 @@ function passedText({ targetRepo, test, boot }: RunningCheck): string {
  * owner: Check again, or Go on anyway for this Order alone. An image that is
  * still building, or failed and has an item of its own, is waited for.
  *
- * One check at a time has a sandbox, in the whole factory: the others queue.
- * An abandoned Order's queued checks are dropped. One at work isn't stopped
- * midway: it keeps the sandbox until it ends, and its result is ignored.
+ * What passed is the factory's, not the Order's (`passes`): the next check of
+ * the repo on the same commit and image, whichever Order's, takes it over part
+ * by part and runs only the rest. A failure is never taken over, nor is Go on
+ * anyway.
  *
- * Where each check stands is on its Order, so in the checkpoint; the queue,
+ * One check at a time has a sandbox, in the whole factory: the others queue,
+ * so a second Order's finds what the first one's proved. An abandoned Order's
+ * queued checks are dropped. One at work isn't stopped midway: it keeps the
+ * sandbox until it ends, and tells its Order nothing; a pass still counts for
+ * the others.
+ *
+ * Where each check stands is on its Order, so in the checkpoint, and so are
+ * the passes; the queue,
  * the sandbox and the tries are in memory, and `recover` starts an unfinished
  * check afresh after a restart.
  */
@@ -109,6 +142,9 @@ export function createReadiness(deps: ReadinessDeps) {
    * it went so far: each part's failures, and how often in a row it couldn't run.
    */
   const tries = new Map<string, { readonly failed: Readonly<Record<ReadinessPart, number>>; readonly notRun: number }>();
+
+  /** What passed last in each Target Repo, for whichever Order: the factory's own, so it outlives them all. */
+  const passes = new Map<string, ReadinessProof>();
 
   const keyOf = ({ orderId, targetRepo }: Check) => `${orderId} ${targetRepo}`;
   const triesOf = (check: Check) => tries.get(keyOf(check)) ?? NO_TRIES;
@@ -141,6 +177,22 @@ export function createReadiness(deps: ReadinessDeps) {
 
   function prove(check: RunningCheck, part: ReadinessPart, outcome: PartProof["outcome"]): void {
     set(check, { state: "checking", proof: { ...provenOn(check), [part]: { outcome, at: deps.now() } } });
+  }
+
+  /** Keeps that the part passed for the Orders to come. What passed on another commit or image is of no more use. */
+  function remember({ targetRepo, commit, image }: ProvenOn, part: ReadinessPart): void {
+    const known = passes.get(targetRepo);
+    const same = known?.commit === commit && known.image === image ? known : { commit, image };
+    passes.set(targetRepo, { ...same, [part]: { outcome: "passed", at: deps.now() } });
+  }
+
+  /** Takes over each part that passed before on the very commit and image the check is on, and that this Order hasn't shown itself. */
+  function reuse(check: RunningCheck): void {
+    const known = passes.get(check.targetRepo);
+    if (known?.commit !== check.commit || known.image !== check.image) return;
+    const own = provenOn(check);
+    const taken = (part: ReadinessPart) => (own[part] === undefined && known[part] !== undefined ? { [part]: { ...known[part], reused: true } } : {});
+    set(check, { state: "checking", proof: { ...own, ...taken("tests"), ...taken("app") } });
   }
 
   async function begin(check: Check): Promise<void> {
@@ -187,7 +239,9 @@ export function createReadiness(deps: ReadinessDeps) {
     }
     const test = testCommand(recipe);
     const boot = companionBoot(recipe);
-    await goOn({ ...check, commit, image: chosen.image, ...(test !== undefined && { test }), ...(boot !== undefined && { boot }) });
+    const ready: RunningCheck = { ...check, commit, image: chosen.image, ...(test !== undefined && { test }), ...(boot !== undefined && { boot }) };
+    reuse(ready);
+    await goOn(ready);
   }
 
   /** Runs the first part that isn't proven yet on this commit and image. None left: the repo is ready. */
@@ -207,7 +261,7 @@ export function createReadiness(deps: ReadinessDeps) {
     const { orderId, targetRepo, commit, image } = check;
     const ran: Ran = { part: "tests", command: test.command, commit };
     await inSandbox(check, ran, (testBranch) =>
-      ports.agentRunner.runTests({ orderId, targetRepo, branch: commit, testBranch, test, image }, (result) => ended(check, () => tested(check, ran, result))),
+      ports.agentRunner.runTests({ orderId, targetRepo, branch: commit, testBranch, test, image }, (result) => ended(check, testsPassed(result) && "tests", () => tested(check, ran, result))),
     );
   }
 
@@ -224,7 +278,7 @@ export function createReadiness(deps: ReadinessDeps) {
     const { values } = secrets;
     await inSandbox(check, ran, (appBranch) =>
       ports.agentRunner.startApp({ orderId, targetRepo, appBranch, commit, boot, image, ...(Object.keys(values).length > 0 && { secrets: values }) }, (result) =>
-        ended(check, () => started(check, ran, secrets, result)),
+        ended(check, cameUp(result) && "app", () => started(check, ran, secrets, result)),
       ),
     );
   }
@@ -243,10 +297,11 @@ export function createReadiness(deps: ReadinessDeps) {
     }
   }
 
-  /** The sandbox is free again, and what came of it is taken unless nobody waits for it any more. */
-  function ended(check: RunningCheck, take: () => Promise<void>): Promise<void> {
+  /** The sandbox is free again. The part that passed in it, if it did, counts for every Order; the rest is taken unless nobody waits for it any more. */
+  function ended(check: RunningCheck, shown: ReadinessPart | false, take: () => Promise<void>): Promise<void> {
     return deps.serially(async () => {
       running = undefined;
+      if (shown !== false) remember(check, shown);
       if (wanted(check)) await take();
       else tries.delete(keyOf(check));
       await next();
@@ -258,7 +313,7 @@ export function createReadiness(deps: ReadinessDeps) {
     if (result.error !== undefined || result.sandbox === true) {
       return notRun(check, result.sandbox === true ? "the sandbox couldn't start" : "the sandbox couldn't run its tests", result.error ?? "no reason given.", ran);
     }
-    if (result.outcome === "passed") return proved(check, "tests");
+    if (testsPassed(result)) return proved(check, "tests");
     await failed(check, "tests", { problem: result.timedOut === true ? "its tests ran past their time limit" : "its tests fail", ...ran, ...outputEnd(result.output) });
   }
 
@@ -268,7 +323,7 @@ export function createReadiness(deps: ReadinessDeps) {
     if (result.error !== undefined || result.sandbox === true) {
       return notRun(check, result.sandbox === true ? "the sandbox couldn't start" : "the sandbox couldn't start its app", clean(result.error ?? "no reason given."), ran);
     }
-    if (result.outcome === "healthy") return proved(check, "app");
+    if (cameUp(result)) return proved(check, "app");
     await failed(check, "app", {
       problem: "its app didn't come up",
       ...ran,
@@ -310,7 +365,7 @@ export function createReadiness(deps: ReadinessDeps) {
 
   async function passed(check: RunningCheck): Promise<void> {
     tries.delete(keyOf(check));
-    await say(set(check, { state: "passed" }), passedText(check));
+    await say(set(check, { state: "passed" }), passedText(check, provenOn(check), deps.ownerTime));
     await build(check);
   }
 
@@ -336,6 +391,9 @@ export function createReadiness(deps: ReadinessDeps) {
 
   return {
     start,
+
+    /** Onboarding's proof of a repo's tests counts too, for the commit and the image it is about. */
+    remember,
 
     /**
      * First thing after a restart, once the sandboxes a killed factory left
@@ -397,6 +455,15 @@ export function createReadiness(deps: ReadinessDeps) {
       await say(set(check, { state: "allowed" }), `Building goes on without ${targetRepo} passing its Readiness check, as you chose.`, command.from);
       await build(check);
       return { ok: true, orderId };
+    },
+
+    snapshot(): ReadinessState {
+      return { passes: [...passes] };
+    },
+
+    /** Missing from checkpoints saved before the factory kept what passed. */
+    restore(state: ReadinessState | undefined): void {
+      for (const [targetRepo, proof] of state?.passes ?? []) passes.set(targetRepo, proof);
     },
 
     /** The image the check at work uses, which no clean-up may remove. */

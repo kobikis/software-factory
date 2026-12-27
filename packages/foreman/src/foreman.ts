@@ -82,7 +82,7 @@ import { companionsSection } from "./run-recipe-companions.ts";
 import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
-import { createPauses } from "./pauses.ts";
+import { createPauses, ownerTime } from "./pauses.ts";
 import { orderTracker, ticketName } from "./ticket-ids.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -690,6 +690,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       orderBlocked: orderBlocked.snapshot(),
       factoryMcpConnections: mcpConnections.snapshot(),
       mcpTroubleNotices: mcpTroubleNotices.snapshot(),
+      readiness: readiness.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -1319,6 +1320,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startGrilling: (order) =>
       goOnToGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
     sandboxBase: () => sandboxImages.buildBase(),
+    testsPassed: (proven) => readiness.remember(proven, "tests"),
     continueRun: continueFinishedRun,
     failRun: (runId, reason) => failRun(runId, reason),
     later: (delayMs, task) => {
@@ -1509,6 +1511,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
     whenImageReady: (targetRepo, task) => sandboxImages.whenReady(targetRepo, task),
     devSecrets: (targetRepo) => runSecrets.devSecrets(targetRepo),
+    ownerTime: (at) => ownerTime(new Date(at), budget.settings().codingHours.timeZone),
     later: (delayMs, task) => {
       ports.clock.setTimer(delayMs, () => serially(task));
     },
@@ -2528,6 +2531,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
     await mcpConnections.restore(checkpoint.factoryMcpConnections);
     mcpTroubleNotices.restore(checkpoint.mcpTroubleNotices, new Set(orders.keys()));
+    readiness.restore(checkpoint.readiness);
     await readiness.removeLeftovers([...orders.values()]);
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();

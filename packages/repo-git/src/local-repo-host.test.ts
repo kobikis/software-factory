@@ -214,6 +214,16 @@ describe("LocalRepoHost delivering branches", () => {
     expect(await host().isMerged(REPO, number)).toBe(true);
   });
 
+  it("has the default branch at the very commit it delivered after the owner's plain merge, so what was proven on it still holds", async () => {
+    const sha = await work("factory/order-23/integration", { "src/twenty-three.ts": "23\n" });
+    const { delivered } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-23/integration", title: "T", body: "B", deliverAs: "factory/order-23" });
+
+    await git(folder, [...IDENTITY, "-c", "merge.ff=true", ...delivered!.mergeCommand.split(" ").slice(1)]);
+
+    const repo = new GitRepo({ repoDir: (targetRepo) => localRepos.clone(targetRepo) });
+    expect(await repo.defaultBranchTip(REPO)).toBe(sha);
+  });
+
   it("forgets the commit it delivered once the item closes, leaving the merged branch to the owner", async () => {
     await work("factory/order-17/integration", { "src/seventeen.ts": "17\n" });
     const { number } = await host().proposeBranch({ targetRepo: REPO, branch: "factory/order-17/integration", title: "T", body: "B", deliverAs: "factory/order-17" });

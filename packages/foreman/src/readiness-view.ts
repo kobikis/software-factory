@@ -25,8 +25,10 @@ export interface ReadinessProof {
 export interface PartProof {
   /** Skipped: the Run Recipe has no Test section, or no app to boot. */
   readonly outcome: "passed" | "skipped";
-  /** ISO-8601. */
+  /** ISO-8601: when it ran, for this Order or before. */
   readonly at: string;
+  /** It passed on the same commit and image before, for another Order or in the repo's Onboarding, and didn't run again. */
+  readonly reused?: true;
 }
 
 /** How one of an Order's Target Repos stands: whether it was shown to work before the Order builds on it. */

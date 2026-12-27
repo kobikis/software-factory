@@ -352,15 +352,18 @@ export class InMemoryRepo implements Repo {
   /**
    * Lands `branch` on the default branch, as the host does when a pull request
    * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
-   * Run's, which the fake never committed) changes nothing.
+   * Run's, which the fake never committed) changes nothing. With
+   * `fastForward`, main moves to the branch's own tip when it gained nothing
+   * since, as a plain `git merge` does; a host's merge is always a new commit.
    */
-  landOnDefault(targetRepo: string, branch: string): void {
+  landOnDefault(targetRepo: string, branch: string, { fastForward = false }: { readonly fastForward?: boolean } = {}): void {
     const repo = this.#repo(targetRepo);
     const from = repo.branches.get(branch);
     if (from === undefined) return;
     const main = this.#tip(targetRepo, this.defaultBranch);
     if (this.#ancestors(targetRepo, main).has(from)) return;
-    repo.branches.set(this.defaultBranch, this.#add(targetRepo, `Merge ${branch}`, [main, from], {}));
+    const landed = fastForward && this.#ancestors(targetRepo, from).has(main) ? from : this.#add(targetRepo, `Merge ${branch}`, [main, from], {});
+    repo.branches.set(this.defaultBranch, landed);
   }
 
   async #merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
@@ -702,7 +705,7 @@ export class InMemoryRepoHost implements RepoHost {
   ownerMerges(targetRepo: string, number: string): void {
     const pr = this.#require(targetRepo, number);
     pr.state = "merged";
-    this.#repo?.landOnDefault(targetRepo, pr.branch);
+    this.#repo?.landOnDefault(targetRepo, pr.branch, { fastForward: true });
   }
   /** A Local repo's "pull request": the branch pushed into the owner's folder as `factory/<name>`, with its diff. */
   /** Every Delivered branch the factory tried to deliver, by name, in order, refused or not. */

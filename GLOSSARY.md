@@ -81,7 +81,7 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Readiness check**:
-Proof that a Target Repo still works before an Order builds on it: its Run Recipe is readable, its image is available, its tests pass and its app boots healthy on the default branch. Run by code, with no agent, for every Order; Onboarding prepares a repo once, this shows it is still true.
+Proof that a Target Repo still works before an Order builds on it: its Run Recipe is readable, its image is available, its tests pass and its app boots healthy on the default branch. Run by code, with no agent, for every Order; Onboarding prepares a repo once, this shows it is still true. What passed on the same commit and image before isn't run again.
 _Avoid_: Preflight, audit, health check (the Run Recipe's section)
 
 **Companion repo**:

@@ -435,6 +435,8 @@ describe("an abandoned Order", () => {
     expect(agentRunner.appStarts).toHaveLength(1);
     expect(starting.said()).toEqual(said);
 
+    // On a new commit: the tests that passed on the last one wouldn't run again.
+    await context.ports.repo.commit(WEB, "main", "Change something", { "a.ts": "1" });
     const testing = await startOrder(context);
     await testing.abandon();
     await agentRunner.finishTests(PASSED);
