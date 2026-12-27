@@ -25,10 +25,40 @@ export function holdoutSuitePath(targetRepo: string): string {
   return `${HOLDOUT_SUITE_FOLDER}/${brainSegments(targetRepo)}.md`;
 }
 
+/** A suite scenario as its page has it. A retired one keeps its place there, so a round under way counts on, but no later round checks it. */
+type SuiteScenario = HoldoutScenario & { readonly retired: boolean };
+
+/** The line that retires a suite scenario, first in its section (after any `Repos:` line). */
+const RETIRED_LINE = /^Retired: .+$/;
+
 /** Reads a suite page's scenarios back, in order, with the repos each needs if it names them. Where each came from stays out of its text. */
-export function readHoldoutSuite(content: string | undefined): readonly HoldoutScenario[] {
+export function readHoldoutSuite(content: string | undefined): readonly SuiteScenario[] {
   if (content === undefined) return [];
-  return readScenarioSections(content, /^## ([SC]\d+)\b.*$/m);
+  return readScenarioSections(content, /^## ([SC]\d+)\b.*$/m).map((scenario) => {
+    const [first, ...rest] = scenario.text.split("\n");
+    const retired = RETIRED_LINE.test(first!);
+    return { ...scenario, ...(retired && { text: rest.join("\n").trim() }), retired };
+  });
+}
+
+/**
+ * The suite page with each scenario whose text is among `texts` retired by the
+ * Order: what it checks was removed on purpose, and the owner merged knowing
+ * so. It stays on the page, saying which Order retired it.
+ */
+export function withScenariosRetired(content: string, order: Pick<OrderView, "id">, texts: ReadonlySet<string>): { readonly content: string; readonly retired: number } {
+  let retired = 0;
+  // split() with a capture group alternates: text before the first heading, then heading, body, heading, body, …
+  const parts = content.split(/^(## [SC]\d+\b.*)$/m);
+  for (let index = 1; index + 1 < parts.length; index += 2) {
+    const [scenario] = readHoldoutSuite(`${parts[index]!}${parts[index + 1]!}`);
+    if (scenario === undefined || scenario.retired || !texts.has(scenario.text)) continue;
+    const { repos, text } = scenario;
+    const by = `Retired: by Order ${order.id.slice(0, 8)}, as what it checks was removed on purpose.`;
+    parts[index + 1] = `\n\n${scenarioBody({ text: `${by}\n\n${text}`, ...(repos !== undefined && { repos }) })}\n\n`;
+    retired++;
+  }
+  return { content: `${parts.join("").trimEnd()}\n`, retired };
 }
 
 /**
@@ -43,18 +73,20 @@ export type SuiteTaken = Readonly<Record<string, number>>;
  * suite, then the cross-repo scenarios that name any of its repos (#212),
  * numbered S1, S2, … in that order. With `taken`, each page gives only its
  * first scenarios as the round started (the suite may have grown since);
- * without it, all of them, and `taken` says how many that was. A page that
- * can't be read gives none.
+ * without it, all of them, and `taken` says how many that was. A retired
+ * scenario is left out, but counted and numbered, so the others keep their
+ * numbers when one is retired during a round. A page that can't be read gives
+ * none.
  */
 export async function readOrderSuite(
   read: (path: string) => Promise<string | undefined>,
   targetRepos: readonly string[],
   taken?: SuiteTaken,
 ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly taken: SuiteTaken }> {
-  const scenarios: HoldoutScenario[] = [];
+  const scenarios: SuiteScenario[] = [];
   const counts: Record<string, number> = {};
   for (const path of [...targetRepos.map(holdoutSuitePath), CROSS_REPO_SUITE_PATH]) {
-    let page: readonly HoldoutScenario[];
+    let page: readonly SuiteScenario[];
     try {
       page = readHoldoutSuite(await read(path)).slice(0, taken === undefined ? undefined : (taken[path] ?? 0));
     } catch (error) {
@@ -65,7 +97,8 @@ export async function readOrderSuite(
     const ours = path === CROSS_REPO_SUITE_PATH ? page.filter((scenario) => scenario.repos?.some((repo) => targetRepos.includes(repo))) : page;
     scenarios.push(...ours);
   }
-  return { scenarios: scenarios.map((scenario, index) => ({ ...scenario, id: `S${index + 1}` })), taken: counts };
+  const numbered = scenarios.map(({ retired, ...scenario }, index) => ({ retired, scenario: { ...scenario, id: `S${index + 1}` } }));
+  return { scenarios: numbered.filter(({ retired }) => !retired).map(({ scenario }) => scenario), taken: counts };
 }
 
 /**
@@ -125,7 +158,7 @@ function withScenariosOn(
   scenarios: readonly HoldoutScenario[],
 ): { readonly page: BrainPage; readonly added: number } {
   const suite = readHoldoutSuite(existing);
-  const held = new Set(suite.map((scenario) => scenario.text));
+  const held = new Set(suite.filter((scenario) => !scenario.retired).map((scenario) => scenario.text));
   const joining = scenarios.filter((scenario) => !held.has(scenario.text.trim()));
   const page = existing ?? [...header, ""].join("\n");
   const sections = joining.flatMap((scenario, index) => [

@@ -12,8 +12,9 @@ const SCENARIOS = [
 const TICKETS = [{ key: "T1", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], blockedBy: [] }];
 
 /** An Order started from Slack whose every Holdout Scenario passed, so its merge Gate waits in the thread. */
-async function atMergeGate() {
+async function atMergeGate({ suite, verdict = cannedVerdict }: { suite?: string; verdict?: (prompt: string) => string } = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+  if (suite !== undefined) await ports.brainStore.commit({ message: "Seed the suite", pages: [{ path: "holdout/repos/kobikis/example-app.md", content: suite }] });
   ports.repoHost.setCi("kobikis/example-app", [{ name: "test", state: "pending" }]);
   const real = createForeman(ports);
   const commands: ForemanCommand[] = [];
@@ -43,7 +44,7 @@ async function atMergeGate() {
   await ports.agentRunner.finishReviewed(order().tickets[0]!.runId!, "Built it.");
   const verifier = ports.agentRunner.runs.at(-1)!;
   ports.evidenceStore.save(verifier.runId, "H1/after-reload.png", new Uint8Array([137, 80, 78, 71]));
-  await ports.agentRunner.finish(verifier.runId, cannedVerdict(verifier.request.prompt));
+  await ports.agentRunner.finish(verifier.runId, verdict(verifier.request.prompt));
   ports.repoHost.setChecks("kobikis/example-app", "1", [{ name: "test", state: "passed", url: "https://ci.example/1" }]);
   await ports.clock.advance(30_000);
   const item = foreman.inbox().find((candidate) => candidate.kind === "MergeGate")!;
@@ -88,6 +89,22 @@ function rejectSubmission(view: { callback_id: string; private_metadata: string 
 }
 
 describe("The merge Gate in the Order's Slack thread", () => {
+  it("names a scenario from an earlier Order that is outdated, and says that merging retires it", async () => {
+    const { gateMessage } = await atMergeGate({
+      suite: "# Holdout Suite: kobikis/example-app\n\n## S1 (from Order 0a1b2c3d, H1)\n\nThe old banner greets every visitor.\n",
+      verdict: (prompt) => {
+        const [before, after] = cannedVerdict(prompt).split("```json\n") as [string, string];
+        const entries = JSON.parse(after.replace(/\n```$/, "")) as { scenario: string }[];
+        const judged = entries.map((entry) => (entry.scenario === "S1" ? { scenario: "S1", passed: false, outdated: true, evidence: "Commit abc1234 removed the banner." } : entry));
+        return `${before}\`\`\`json\n${JSON.stringify(judged)}\n\`\`\``;
+      },
+    });
+
+    const detail = blocksText(gateMessage()!.blocks);
+    expect(detail).toContain("3 of 3 Holdout Scenarios pass. 1 scenario from earlier Orders checks something the Verifier says was removed on purpose. Merging retires it");
+    expect(detail).toContain("*S1* outdated: Commit abc1234 removed the banner.");
+  });
+
   it("shows the PR, its Checks, its size, the Holdout pass rate and evidence, and the Cost, with Merge and Reject buttons", async () => {
     const { slack, item, gateMessage } = await atMergeGate();
 

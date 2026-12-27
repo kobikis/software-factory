@@ -1,10 +1,11 @@
 import type { ForemanContext } from "./context.ts";
+import { scenarioVerdict, verifyingRoundSummary } from "./inbox-view.ts";
 import { BRAIN_PATHS } from "./brain.ts";
 import { lessonRepo, type BrainChanges } from "./brain-changes.ts";
 import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
 import { lessonBranch, lessonDeliveredBranch } from "./branches.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
-import { holdoutSuitePath, readOrderSuite, withScenariosInCrossSuite, withScenariosInSuite, CROSS_REPO_SUITE_PATH } from "./holdout-suite.ts";
+import { holdoutSuitePath, readOrderSuite, withScenariosInCrossSuite, withScenariosInSuite, withScenariosRetired, CROSS_REPO_SUITE_PATH } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
 import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
@@ -108,8 +109,7 @@ function roundSummaries(order: OrderView): string[] {
   if (rounds.length === 0) return ["None."];
   return rounds.map((round) => {
     if (!round.results) return `- Round ${round.number}: no verdict`;
-    const passed = round.results.filter((result) => result.passed).length;
-    return `- Round ${round.number}: ${passed} of ${round.results.length} Holdout Scenarios passed`;
+    return `- Round ${round.number}: ${verifyingRoundSummary(round)!.text}`;
   });
 }
 
@@ -442,6 +442,7 @@ export function createRetro(deps: RetroDeps) {
     if (order.phase !== "Retro") return;
     const { own, all } = await scenariosOf(order);
     await finishDossier(order, retro, all);
+    await retireOutdated(order);
     const joined = await growSuite(order, own);
     const pullRequest = order.mergeGate?.pullRequest;
     // A multi-repo Order's Dossier lists each repo's PR under this line.
@@ -537,17 +538,47 @@ export function createRetro(deps: RetroDeps) {
     if (rounds.length === 0) return ["None.", ""];
     return rounds.flatMap((round) => {
       if (!round.results) return [`### Round ${round.number}: no verdict`, ""];
-      const passed = round.results.filter((result) => result.passed).length;
       return [
-        `### Round ${round.number}: ${passed} of ${round.results.length} Holdout Scenarios passed`,
+        `### Round ${round.number}: ${verifyingRoundSummary(round)!.text}`,
         "",
         ...round.results.map((result) => {
           const fix = result.fixTicketId === undefined ? "" : ` Fix Ticket ${ticketName(order, result.fixTicketId)}.`;
-          return `- ${result.scenarioId}: ${result.passed ? "passed" : "failed"}. ${withholdScenarioText(result.evidence, scenarios)}${fix}`;
+          return `- ${result.scenarioId}: ${scenarioVerdict(result)}. ${withholdScenarioText(result.evidence, scenarios)}${fix}`;
         }),
         "",
       ];
     });
+  }
+
+  /**
+   * The Holdout Suite scenarios the last Verifying round found outdated are
+   * retired from their pages, in one commit: the owner merged with them named
+   * at the merge Gate.
+   */
+  async function retireOutdated(order: OrderView): Promise<void> {
+    const last = order.holdout?.rounds.findLast((round) => round.results);
+    const outdated = new Set((last?.results ?? []).filter((result) => result.outdated === true).map((result) => result.scenarioId));
+    if (outdated.size === 0) return;
+    try {
+      // Numbered as in that round, whatever joined the suite since.
+      const { scenarios } = await readOrderSuite((path) => brain.read(path), order.targetRepos, last!.suite ?? {});
+      const texts = new Set(scenarios.filter((scenario) => outdated.has(scenario.id)).map((scenario) => scenario.text));
+      const pages = [];
+      let retired = 0;
+      for (const path of [...order.targetRepos.map(holdoutSuitePath), CROSS_REPO_SUITE_PATH]) {
+        const page = await brain.read(path);
+        if (page === undefined) continue;
+        const changed = withScenariosRetired(page, order, texts);
+        if (changed.retired === 0) continue;
+        pages.push({ path, content: changed.content });
+        retired += changed.retired;
+      }
+      if (retired === 0) return;
+      await brain.commit({ message: `Retire ${plural(retired, "outdated Holdout Scenario")} at the close of "${order.request}"`, pages });
+      await deps.post(order, { author: "Factory", text: `Retired ${plural(retired, "outdated Holdout Scenario")} from the Holdout Suite: no later Order is checked against ${retired === 1 ? "it" : "them"}.` });
+    } catch (error) {
+      await deps.post(order, { author: "Factory", text: `Couldn't retire the outdated Holdout Scenarios: ${errorText(error)}` });
+    }
   }
 
   /**

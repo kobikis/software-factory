@@ -6,7 +6,9 @@ import {
   changeSizeText,
   mergeGateChangeSize,
   checksSummary,
+  countScenarios,
   holdoutSummary,
+  outdatedScenariosText,
   inboxItemSubject,
   newestFirst,
   resolutionSummary,
@@ -77,6 +79,18 @@ describe("a merge Gate's Holdout Scenarios at a glance", () => {
   it("counts the passing scenarios", () => {
     expect(holdoutSummary({ passed: 6, scenarioCount: 6 })).toEqual({ text: "6 of 6 Holdout Scenarios passed", state: "passed" });
     expect(holdoutSummary({ passed: 2, scenarioCount: 3 })).toEqual({ text: "2 of 3 Holdout Scenarios passed", state: "failed" });
+    // An outdated scenario is neither: it doesn't fail the round, and the owner reads what merging does with it.
+    const evidence = "…";
+    const counted = countScenarios([
+      { scenarioId: "H1", passed: true, evidence },
+      { scenarioId: "S1", passed: false, outdated: true, evidence },
+    ]);
+    expect(counted).toEqual({ passed: 1, scenarioCount: 1, outdated: 1 });
+    expect(holdoutSummary(counted)).toEqual({ text: "1 of 1 Holdout Scenario passed, 1 outdated", state: "passed" });
+    expect(outdatedScenariosText(counted)).toBe(
+      "1 scenario from earlier Orders checks something the Verifier says was removed on purpose. Merging retires it, so no later Order is checked against it. If it should still hold, reject the merge and say so.",
+    );
+    expect(outdatedScenariosText({})).toBeUndefined();
   });
 });
 
