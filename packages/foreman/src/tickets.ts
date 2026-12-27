@@ -58,19 +58,33 @@ export interface TicketPlanRules {
 }
 
 /**
+ * The last whole ```json block of a PM's message, which holds its Tickets,
+ * and the text before it. A fence inside a JSON string, such as one in a
+ * Ticket's body, doesn't end the block. Undefined when there is none.
+ */
+export function ticketsBlock(text: string): { readonly before: string; readonly json: string } | undefined {
+  for (const opening of [...text.matchAll(/`{3,}json\s*\n/g)].reverse()) {
+    const inside = text.slice(opening.index + opening[0].length);
+    // JSON strings are skipped whole: they never span lines, so a broken one hides nothing after its line.
+    for (const found of inside.matchAll(/"(?:[^"\\\n]|\\.)*"|```/g)) {
+      if (found[0] === "```") return { before: text.slice(0, opening.index), json: inside.slice(0, found.index) };
+    }
+  }
+  return undefined;
+}
+
+/**
  * Reads the Tickets a Ticketing Run ended with: a JSON array, in a ```json
- * block or on its own, blockers first. Blockers may only name earlier Tickets,
- * which also rules out cycles between Tickets. Each Ticket names one of the
+ * block (`ticketsBlock`) or on its own, blockers first. Blockers may only name
+ * earlier Tickets, which also rules out cycles between Tickets. Each Ticket names one of the
  * Order's repos (`rules.targetRepos`; the only one by default), and the
  * blockers between repos must neither make two repos wait on each other nor
  * go against the spec's merge order.
  */
 export function parseProposedTickets(text: string, rules: TicketPlanRules): { tickets: ProposedTicket[] } | { error: string } {
-  const blocks = [...text.matchAll(/```json\s*\n([\s\S]*?)```/g)].map((match) => match[1]!);
-  const source = blocks.at(-1) ?? text;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(source);
+    parsed = JSON.parse(ticketsBlock(text)?.json ?? text);
   } catch {
     return { error: "it didn't end with a JSON array of Tickets." };
   }

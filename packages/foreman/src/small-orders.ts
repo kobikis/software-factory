@@ -1,7 +1,7 @@
-import type { HoldoutScenario } from "./holdout.ts";
-import type { OrderView } from "./orders.ts";
+import type { OrderView, SmallOrderPlan } from "./orders.ts";
 import { takeProposedRepo } from "./proposed-repo.ts";
-import { parseProposedTickets, type ProposedTicket } from "./tickets.ts";
+import { takeTaggedBlock } from "./tagged-block.ts";
+import { parseProposedTickets, ticketsBlock } from "./tickets.ts";
 
 /**
  * Small Orders (ADR-0026): when the grilling PM judges that one Implementer
@@ -9,14 +9,8 @@ import { parseProposedTickets, type ProposedTicket } from "./tickets.ts";
  * and that Ticket. The rules here decide whether the plan is used; one that
  * isn't sends the Order to the to-spec Run, as if no plan had been given.
  */
-export interface SmallOrderPlan {
-  /** Markdown, starting with its title. */
-  readonly spec: string;
-  readonly ticket: ProposedTicket;
-}
 
-const OPEN_TAG = "<small-order>";
-const CLOSE_TAG = "</small-order>";
+const TAG = "small-order";
 
 /** Why the Order can't be planned as small, whatever its plan says; undefined while it can. */
 function ruledOut(order: OrderView): string | undefined {
@@ -41,7 +35,7 @@ export function smallOrderRequest(ticketRules: readonly string[], ticketShape: s
     "Also judge whether this is a small Order: one that one Implementer can finish as one Ticket in one sitting. Several files, or a medium risk, don't rule it out. High-risk work does, and so does a change to another repo.",
     "Being small is no reason to leave a question open: grill the owner first, as you would for any Order.",
     "If it is small, plan it yourself, in the same final message, before the Holdout Scenarios, in one block:",
-    OPEN_TAG,
+    `<${TAG}>`,
     "# Title",
     "",
     "the short spec, in markdown",
@@ -49,7 +43,7 @@ export function smallOrderRequest(ticketRules: readonly string[], ticketShape: s
     "```json",
     "[the one Ticket]",
     "```",
-    CLOSE_TAG,
+    `</${TAG}>`,
     "Keep the spec short, but let it say what changes, the acceptance criteria, what is out of scope, and where the tests go. The Ticket's body holds what its Implementer needs.",
     "Never repeat or hint at a Holdout Scenario in the spec or the Ticket: Implementers read both.",
     ...ticketRules,
@@ -69,27 +63,22 @@ export type WrittenPlan = { readonly text: string } | { readonly problem: string
  * Only the first block counts; any later one is dropped too.
  */
 export function takeSmallOrderPlan(text: string): { readonly rest: string; readonly written?: WrittenPlan } {
-  const start = text.indexOf(OPEN_TAG);
-  const end = text.indexOf(CLOSE_TAG, Math.max(start, 0));
-  if (start === -1 && end === -1) return { rest: text };
-  const before = start === -1 ? "" : text.slice(0, start);
-  const after = end === -1 ? "" : text.slice(end + CLOSE_TAG.length);
-  const rest = takeSmallOrderPlan(`${before}${after}`).rest.trim();
-  if (start === -1) return { rest, written: { problem: "its block has no beginning." } };
-  if (end === -1) return { rest, written: { problem: "its block has no end." } };
-  return { rest, written: { text: text.slice(start + OPEN_TAG.length, end).trim() } };
+  const { rest, block } = takeTaggedBlock(text, TAG);
+  if (block === undefined) return { rest };
+  return { rest, written: block.missing === undefined ? { text: block.body } : { problem: `its block has no ${block.missing}.` } };
 }
 
 /**
  * Reads the plan and checks it against the rules for a small Order. `said` is
- * the PM's whole message without its Holdout Scenarios, and `scenarios` are
- * the Order's. Refused with the reason, a sentence for the owner.
+ * the PM's whole message without its Holdout Scenarios, and `hidden` are the
+ * texts of the Order's, undefined when they can't all be known. Refused with
+ * the reason, a sentence for the owner.
  */
 export function readSmallOrderPlan(
   order: OrderView,
   written: WrittenPlan,
   said: string,
-  scenarios: readonly HoldoutScenario[],
+  hidden: readonly string[] | undefined,
 ): { readonly plan: SmallOrderPlan } | { readonly refused: string } {
   const refused = ruledOut(order);
   if (refused !== undefined) return { refused };
@@ -97,17 +86,17 @@ export function readSmallOrderPlan(
     return { refused: "the PM also proposed another Target Repo, which you haven't answered." };
   }
   if ("problem" in written) return { refused: written.problem };
-  // The Ticket is in the last ```json block, as parseProposedTickets reads it; the spec is what comes before.
-  const ticketsAt = [...written.text.matchAll(/```json\s*\n/g)].at(-1)?.index ?? written.text.length;
-  const spec = written.text.slice(0, ticketsAt).trim();
+  const block = ticketsBlock(written.text);
+  const spec = (block?.before ?? written.text).trim();
   if (spec === "") return { refused: "it has no spec." };
-  const parsed = parseProposedTickets(written.text.slice(ticketsAt), { targetRepos: order.targetRepos });
+  const parsed = parseProposedTickets(block?.json ?? "", { targetRepos: order.targetRepos });
   if ("error" in parsed) return { refused: parsed.error };
   const [ticket, ...more] = parsed.tickets;
   if (ticket === undefined || more.length > 0) return { refused: `it has ${parsed.tickets.length} Tickets, and a small Order has one.` };
   if (ticket.risk === "high") return { refused: "its Ticket is high risk." };
+  if (hidden === undefined) return { refused: "the Holdout Scenarios couldn't be read, so nothing shows that it doesn't repeat one." };
   const implementersRead = plain([spec, ticket.title, ticket.body].join("\n"));
-  if (scenarios.some((scenario) => implementersRead.includes(plain(scenario.text)))) {
+  if (hidden.some((scenario) => implementersRead.includes(plain(scenario)))) {
     return { refused: "it repeats a Holdout Scenario, which Implementers must never see." };
   }
   return { plan: { spec, ticket } };
@@ -119,6 +108,11 @@ function repoLeftUnanswered(order: OrderView): boolean {
   return proposed !== -1 && !order.conversation.slice(proposed + 1).some((message) => message.author === "Owner");
 }
 
+/** Only the letters and digits of `text`, in lower case: a link's address goes too, as markdown marks, punctuation and spacing do. */
 function plain(text: string): string {
-  return text.replace(/\s+/g, " ").trim().toLowerCase();
+  return text
+    .replace(/\]\([^)]*\)/g, "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, "");
 }

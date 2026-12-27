@@ -12,12 +12,14 @@ export function smallOrderText(order: Pick<OrderView, "planning">): string | und
   return order.planning === "small" ? "Planned as a small Order: its first spec and Ticket came from one PM Run." : undefined;
 }
 
-/** A small Order's spec Gate: what approving does, and what the planned Ticket is beside its title and text. */
+/** A small Order's spec Gate: the heading over its Ticket, what approving does, and what the planned Ticket is beside its title and text. */
 export function plannedTicketText({ roles, risk, areas }: Pick<ProposedTicket, "roles" | "risk" | "areas">): {
+  readonly heading: string;
   readonly lead: string;
   readonly facts: readonly { readonly label: string; readonly value: string }[];
 } {
   return {
+    heading: "Small Order: its one Ticket",
     lead: "Approving the spec approves this Ticket too, and building it starts with no further PM Run.",
     facts: [
       { label: "Roles", value: roles.join(", ") },

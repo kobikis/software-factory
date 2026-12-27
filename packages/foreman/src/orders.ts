@@ -59,6 +59,15 @@ export function surfacePlace(surface: Surface): string {
  */
 export type OrderPlanning = "undecided" | "small" | "full";
 
+/** A small Order's plan (ADR-0026): the short spec and the one Ticket its grilling PM wrote. */
+export interface SmallOrderPlan {
+  /** Markdown, starting with its title. */
+  readonly spec: string;
+  readonly ticket: ProposedTicket;
+  /** The tracker refused the approved Ticket and the owner was told: it is tried again without saying so. */
+  readonly refusalTold?: true;
+}
+
 /** What every Surface sees of an Order. Plain JSON so it can cross the wire. */
 export interface OrderView {
   readonly id: string;
@@ -102,12 +111,16 @@ export interface OrderView {
   /** How the Order was planned (ADR-0026). Orders saved before small Orders have none, and are planned in full. */
   readonly planning?: OrderPlanning;
   /**
-   * A small Order's one Ticket, from the spec Gate's approval until it is
-   * published. While it waits at the Gate, only the Gate's Inbox item holds it.
+   * A small Order's plan (ADR-0026), from the moment it is accepted until its
+   * Ticket is on the tracker or the owner rejects its spec. The spec Gate's
+   * Inbox item shows its Ticket.
    */
-  readonly plannedTicket?: ProposedTicket;
-  /** A small Order's spec, kept with its `plannedTicket` while the tracker refuses the spec, so a restart publishes it again. */
-  readonly plannedSpec?: string;
+  readonly smallOrderPlan?: SmallOrderPlan;
+  /**
+   * The owner rejected the spec at its Gate, saying `comment`, and the
+   * grilling that starts from it hasn't yet, e.g. because the Order is held.
+   */
+  readonly specRejection?: { readonly comment: string };
   /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */

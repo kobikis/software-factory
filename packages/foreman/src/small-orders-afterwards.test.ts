@@ -1,63 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
-import { createForeman, type Foreman, type ForemanEvent, type SpecGateItem } from "./index.ts";
+import { cannedVerdict, FakeClock, InMemoryEventLog } from "./fakes/index.ts";
+import type { ForemanEvent } from "./index.ts";
+import { factory, follow, grilling, HOLDOUTS, json, REPO, SMALL, SPEC, TICKET, type Followed } from "./testing/small-orders.ts";
 
 // What happens to a small Order after its first plan (spec #301, ticket #305):
 // a rejected spec, a restart at any point, a tracker that refuses, and growth.
 
-const REPO = "kobikis/example-app";
-const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
-const TICKET = {
-  key: "T1",
-  title: "Header toggle",
-  body: "A toggle in the header.\n\n- [ ] Every page turns dark.",
-  roles: ["frontend"],
-  risk: "medium",
-  areas: ["ui"],
-  touches: ["src/header/**"],
-};
-const SCENARIOS = [
-  "A visitor who switches to dark mode still sees it after reloading the page.",
-  "A visitor whose system prefers dark colours sees the light theme on their first visit.",
-  "Switching themes never loses text typed into an open form.",
-];
-const HOLDOUTS = `<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`;
-const json = (value: unknown) => ["```json", JSON.stringify(value, null, 2), "```"].join("\n");
-const SMALL = ["That's everything I need.", "<small-order>", SPEC, json([TICKET]), "</small-order>", HOLDOUTS].join("\n");
 /** What the owner sees of the published Ticket, whichever way it reached the Order. */
-const PUBLISHED = { title: TICKET.title, roles: ["frontend"], risk: "medium", areas: ["ui"], touches: ["src/header/**"], targetRepo: REPO };
-
-/** A Foreman on these ports, and what a test asks of its one Order. */
-function factory(ports: FakePorts, foreman: Foreman) {
-  const events: ForemanEvent[] = [];
-  foreman.subscribe((event) => events.push(event));
-  const order = () => foreman.orders()[0]!;
-  const gate = () => foreman.inbox().find((item): item is SpecGateItem => item.kind === "SpecGate");
-  const pmPrompts = () => ports.agentRunner.runs.filter((run) => run.request.role === "pm").map((run) => run.request.prompt);
-  const finish = (message: string) => ports.agentRunner.finish(ports.agentRunner.runs.at(-1)!.runId, message);
-  const approve = (capUsd?: number) =>
-    foreman.execute({ type: "ResolveInboxItem", itemId: gate()!.id, decision: "approve", from: "ui", ...(capUsd !== undefined && { capUsd }) });
-  const reject = (comment = "Follow the system too.") => foreman.execute({ type: "ResolveInboxItem", itemId: gate()!.id, decision: "reject", comment, from: "ui" });
-  const said = () => order().conversation.map((message) => `${message.author}: ${message.text}`);
-  /** The Order's Tickets on the tracker, its spec apart. */
-  const published = () => ports.tracker.listTickets({ labels: [`order:${order().id}`] });
-  return { ports, foreman, events, order, gate, pmPrompts, finish, approve, reject, said, published };
-}
-
-type Factory = ReturnType<typeof factory>;
-
-/** A factory with one Order, whose grilling PM is at work. */
-async function grilling(): Promise<Factory> {
-  const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
-  const foreman = createForeman(ports);
-  await foreman.ready();
-  const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: REPO });
-  if (!started.ok) throw new Error(started.error);
-  return factory(ports, foreman);
-}
+const PUBLISHED = { title: "Header toggle", roles: ["frontend", "backend"], risk: "medium", areas: ["ui"], touches: ["src/header/**"], targetRepo: REPO };
 
 /** A small Order whose plan waits at the spec Gate. */
-async function atGate(): Promise<Factory> {
+async function atGate(): Promise<Followed> {
   const context = await grilling();
   await context.finish(SMALL);
   expect(context.gate()!.plannedTicket).toBeDefined();
@@ -68,12 +21,11 @@ async function atGate(): Promise<Factory> {
  * Kills the factory, wherever it is, and starts it again on the last
  * checkpoint and the same tracker, Brain and repo. Working Runs are lost.
  */
-async function restart({ ports }: Factory): Promise<Factory> {
+async function restart({ ports, orderId }: Followed): Promise<Followed> {
   ports.agentRunner.restart();
-  const after: FakePorts = { ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() };
-  const foreman = createForeman(after);
-  await foreman.ready();
-  return factory(after, foreman);
+  const after = factory({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() });
+  await after.foreman.ready();
+  return follow(after, orderId);
 }
 
 /** Lets everything that can go on without the outside world do so. */
@@ -81,9 +33,9 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const never = () => new Promise<never>(() => {});
 
 /** The Order is building its one Ticket as the owner approved it, planned by its one grilling Run, and holds no plan any more. */
-async function expectBuildingOnce(context: Factory): Promise<void> {
+async function expectBuildingOnce(context: Followed): Promise<void> {
   expect(context.order()).toMatchObject({ phase: "Building", planning: "small", tickets: [{ ...PUBLISHED, state: "Running" }] });
-  expect(context.order()).not.toHaveProperty("plannedTicket");
+  expect(context.order()).not.toHaveProperty("smallOrderPlan");
   expect(await context.published()).toHaveLength(1);
   expect(context.pmPrompts()).toHaveLength(1);
   expect(context.ports.agentRunner.runs.at(-1)!.request).toMatchObject({ ticketId: context.order().tickets[0]!.id });
@@ -150,6 +102,38 @@ describe("restarting the factory with a small Order", () => {
     expect(after.said().at(-1)).toBe("Factory: Published the small Order's one Ticket.");
   });
 
+  it("just after its Ticket reached the tracker takes it up by its text when it was retitled meanwhile", async () => {
+    const before = await atGate();
+    const { tracker } = before.ports;
+    const createTicket = tracker.createTicket.bind(tracker);
+    tracker.createTicket = async (ticket) => {
+      await createTicket({ ...ticket, title: "The header's toggle" });
+      return never();
+    };
+    void before.approve();
+    await settle();
+    tracker.createTicket = createTicket;
+
+    await expectBuildingOnce(await restart(before));
+  });
+
+  it("just before its Ticket reaches the tracker publishes it, whatever other issue carries the Order's label", async () => {
+    const before = await atGate();
+    const { tracker } = before.ports;
+    await tracker.createTicket({ title: "Dark mode ideas", body: "Some notes.", labels: [`order:${before.orderId}`] });
+    const createTicket = tracker.createTicket.bind(tracker);
+    tracker.createTicket = never;
+    void before.approve();
+    await settle();
+    tracker.createTicket = createTicket;
+
+    const after = await restart(before);
+
+    expect((await after.published()).map((ticket) => ticket.title)).toEqual(["Dark mode ideas", TICKET.title]);
+    expect(after.order()).toMatchObject({ phase: "Building", tickets: [{ ...PUBLISHED, state: "Running" }] });
+    expect(after.order().tickets).toHaveLength(1);
+  });
+
   it("goes on to Verifying when the owner closed that Ticket by hand meanwhile", async () => {
     const before = await atGate();
     const { tracker } = before.ports;
@@ -197,7 +181,7 @@ describe("a tracker that refuses a small Order's Ticket", () => {
   it("leaves it in Ticketing, telling the owner as for a Ticketing Run", async () => {
     const { context } = await refused();
 
-    expect(context.order()).toMatchObject({ phase: "Ticketing", tickets: [], plannedTicket: { title: TICKET.title } });
+    expect(context.order()).toMatchObject({ phase: "Ticketing", tickets: [], smallOrderPlan: { ticket: { title: TICKET.title } } });
     expect(context.said().at(-1)).toBe(REFUSED);
     expect(context.pmPrompts()).toHaveLength(1);
   });
@@ -219,6 +203,22 @@ describe("a tracker that refuses a small Order's Ticket", () => {
     back();
     await context.ports.clock.advance(60_000);
     await expectBuildingOnce(context);
+  });
+
+  it("has the owner told once, whatever is said in the conversation after that and however often the factory restarts", async () => {
+    let { context } = await refused();
+    for (const text of ["A notice about something else.", "And another."]) {
+      const { stateStore } = context.ports;
+      const saved = JSON.parse(JSON.stringify(await stateStore.load())) as { orders: { conversation: unknown[] }[] };
+      saved.orders[0]!.conversation.push({ id: text, at: "2026-12-04T10:00:00.000Z", author: "Factory", text });
+      await stateStore.save(saved);
+      context = await restart(context);
+      await context.ports.clock.advance(60_000);
+      expect(context.said().at(-1)).toBe(`Factory: ${text}`);
+    }
+
+    expect(context.order().phase).toBe("Ticketing");
+    expect(context.said().filter((line) => line === REFUSED)).toHaveLength(1);
   });
 
   it("isn't asked for a second Ticket when it did publish the first but the call failed", async () => {
@@ -383,6 +383,101 @@ describe("rejecting a spec at the Gate", () => {
   });
 });
 
+describe("an Order at the spec Gate whose item is missing", () => {
+  const REJECTED = "The owner rejected the spec";
+
+  /** The factory breaks off at the first event `at` matches: nothing after it in that step happens. */
+  async function breakOff(context: Followed, at: (event: ForemanEvent) => boolean, step: () => Promise<unknown>) {
+    const { eventLog } = context.ports;
+    const append = eventLog.append.bind(eventLog);
+    eventLog.append = async (event) => {
+      if (at(event)) throw new Error("The disk is full");
+      await append(event);
+    };
+    await step().catch(() => {});
+    eventLog.append = append;
+    expect(context.gate()).toBeUndefined();
+  }
+  const reachesGate = (event: ForemanEvent) => event.type === "OrderPhaseChanged" && event.order.phase === "SpecGate";
+  const closesItem = (event: ForemanEvent) => event.type === "InboxItemResolved";
+
+  /** An Order planned in full, its owner having answered a question on the way, just before its spec is published. */
+  async function writingSpec() {
+    const context = await grilling();
+    await context.ports.agentRunner.ask("run-1", [{ question: "Every page?" }]);
+    await context.foreman.execute({ type: "Answer", orderId: context.orderId, text: "Yes, every page.", from: "ui" });
+    await context.finish(`Done.\n${HOLDOUTS}`);
+    return context;
+  }
+
+  it("gets it back with a small Order's plan when publishing the spec broke off", async () => {
+    const context = await grilling();
+    await breakOff(context, reachesGate, () => context.finish(SMALL));
+
+    const after = await restart(context);
+
+    expect(after.gate()).toMatchObject({ title: "Approve the spec: Dark mode toggle", spec: { body: SPEC }, plannedTicket: { title: TICKET.title, risk: "medium" }, estimate: { orders: 0 } });
+    expect(after.order()).toMatchObject({ phase: "SpecGate", planning: "small" });
+    await after.approve();
+    await expectBuildingOnce(after);
+  });
+
+  it("gets it back for an Order planned in full, whose PM is never told of a rejection", async () => {
+    const context = await writingSpec();
+    await breakOff(context, reachesGate, () => context.finish(SPEC));
+
+    const after = await restart(context);
+
+    expect(after.gate()).toMatchObject({ spec: { body: SPEC } });
+    expect(after.gate()!.plannedTicket).toBeUndefined();
+    expect(after.pmPrompts()).toHaveLength(2);
+    expect(after.pmPrompts().join("\n")).not.toContain(REJECTED);
+    await after.approve();
+    expect(after.pmPrompts().at(-1)).toMatch(/^\/mattpocock-skills:to-tickets /);
+  });
+
+  it("is grilled again when the owner's rejection broke off just after it closed the item, with their comment", async () => {
+    const context = await atGate();
+    await breakOff(context, closesItem, () => context.reject());
+
+    const after = await restart(context);
+
+    expect(after.gate()).toBeUndefined();
+    expect(after.order()).toMatchObject({ phase: "Grilling", planning: "full" });
+    expect(after.pmPrompts().at(-1)).toContain(`${REJECTED} written after the last grilling, saying:\nFollow the system too.`);
+  });
+
+  it("isn't taken for rejected because an earlier spec was", async () => {
+    const context = await writingSpec();
+    await context.finish(SPEC);
+    await context.reject();
+    await context.finish("Nothing more to ask.");
+    await breakOff(context, reachesGate, () => context.finish("# Dark mode, again\n\nFollows the system."));
+
+    const after = await restart(context);
+
+    expect(after.gate()).toMatchObject({ title: "Approve the spec: Dark mode, again" });
+    expect(after.pmPrompts()).toHaveLength(4);
+  });
+
+  it("gets it back in a checkpoint an older factory saved after an approval or a rejection broke off", async () => {
+    const context = await writingSpec();
+    await context.finish(SPEC);
+    // As it was saved: the item closed, and nothing says how. The Order had no `planning` yet.
+    const saved = JSON.parse(JSON.stringify(await context.ports.stateStore.load())) as { orders: { planning?: string }[]; inbox: unknown[] };
+    for (const order of saved.orders) delete order.planning;
+    saved.inbox = [];
+    await context.ports.stateStore.save(saved);
+
+    const after = await restart(context);
+
+    expect(after.gate()).toMatchObject({ spec: { body: SPEC } });
+    expect(after.pmPrompts()).toHaveLength(2);
+    await after.approve();
+    expect(after.order().phase).toBe("Ticketing");
+  });
+});
+
 describe("a small Order's plan whose spec the tracker refused", () => {
   it("goes to the Gate after a restart, without a to-spec Run", async () => {
     const context = await grilling();
@@ -399,8 +494,6 @@ describe("a small Order's plan whose spec the tracker refused", () => {
     const after = await restart(context);
 
     expect(after.order()).toMatchObject({ phase: "SpecGate", planning: "small", spec: { body: SPEC } });
-    expect(after.order()).not.toHaveProperty("plannedTicket");
-    expect(after.order()).not.toHaveProperty("plannedSpec");
     await after.approve();
     await expectBuildingOnce(after);
   });
@@ -408,7 +501,7 @@ describe("a small Order's plan whose spec the tracker refused", () => {
 
 describe("a grilling that was cut off", () => {
   const cutOff = {
-    "the plan's usage limit": async (context: Factory) => {
+    "the plan's usage limit": async (context: Followed) => {
       const resetsAt = "2026-12-04T12:00:00.000Z";
       await context.ports.agentRunner.fail("run-1", "You've hit your limit", { message: "You've hit your limit", resetsAt });
       await context.ports.clock.advance(2 * 60 * 60_000);
@@ -432,7 +525,7 @@ describe("a grilling that was cut off", () => {
 
 describe("a small Order that grows", () => {
   /** Builds the Order's Running Ticket and gets it through its Reviewers. */
-  async function buildTicket({ ports, order }: Factory) {
+  async function buildTicket({ ports, order }: Followed) {
     const ticket = order().tickets.find((candidate) => candidate.state === "Running")!;
     const branch = `factory/order-${order().id.slice(0, 8)}/ticket-${ticket.id}`;
     const sha = await ports.repo.commit(REPO, branch, ticket.title, { [`src/ticket-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
@@ -447,7 +540,7 @@ describe("a small Order that grows", () => {
     return context;
   }
 
-  const pass = (context: Factory) => context.finish(cannedVerdict(context.ports.agentRunner.runs.at(-1)!.request.prompt));
+  const pass = (context: Followed) => context.finish(cannedVerdict(context.ports.agentRunner.runs.at(-1)!.request.prompt));
 
   async function atMergeGate() {
     const context = await verifying();
@@ -456,7 +549,7 @@ describe("a small Order that grows", () => {
     return context;
   }
 
-  const rejectMerge = ({ foreman }: Factory, backTo: "Building" | "Grilling") =>
+  const rejectMerge = ({ foreman }: Followed, backTo: "Building" | "Grilling") =>
     foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox().find((item) => item.kind === "MergeGate")!.id, decision: "reject", comment: "Remember the choice.", backTo, from: "ui" });
 
   it("from feedback at its merge Gate gets a Ticketing Run, and the first plan is never published again", async () => {

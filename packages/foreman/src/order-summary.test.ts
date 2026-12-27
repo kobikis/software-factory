@@ -145,6 +145,10 @@ describe("what's happening, phase by phase", () => {
   it("says the spec waits at the Spec Gate, and Tickets are being cut", () => {
     expect(detail(order({ phase: "SpecGate" }))).toBe("Spec Gate · spec ready to approve");
     expect(detail(order({ phase: "Ticketing" }))).toBe("PM cutting Tickets");
+    const planned = { key: "T1", repo: "kobikis/turncall", title: "The toggle", body: "A toggle.", roles: ["frontend"], risk: "low", areas: [], touches: [], blockedBy: [] } as const;
+    expect(detail(order({ phase: "Ticketing", planning: "small", smallOrderPlan: { spec: "# Toggle", ticket: planned } }))).toBe("Small Order · its one Ticket waits for the tracker");
+    // Feedback at its merge Gate is cut by the PM, as for any Order.
+    expect(detail(order({ phase: "Ticketing", planning: "small" }))).toBe("PM cutting Tickets");
   });
 
   it("names the one Run working on a Ticket while Building", () => {

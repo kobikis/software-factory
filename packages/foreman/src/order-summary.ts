@@ -145,7 +145,7 @@ function phaseActivity(order: OrderView): string {
     case "SpecGate":
       return "Spec Gate · spec ready to approve";
     case "Ticketing":
-      return "PM cutting Tickets";
+      return order.smallOrderPlan === undefined ? "PM cutting Tickets" : "Small Order · its one Ticket waits for the tracker";
     case "Building":
       return buildingActivity(order);
     case "Paused":

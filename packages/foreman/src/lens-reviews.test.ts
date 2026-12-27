@@ -197,6 +197,20 @@ describe("Lenses", () => {
     expect(await comments()).toContainEqual(expect.stringContaining("Couldn't read what this work changed"));
   });
 
+  it("bring security at any risk when the changed files can't be read, saying why on the Ticket", async () => {
+    const { ports, ticket, implement, reviewers, comments } = await building({ risk: "low" });
+    ports.repo.changedFiles = async () => {
+      throw new Error("fatal: bad object");
+    };
+
+    await implement("Added a form library.", { "package.json": "{}" });
+
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "security"]);
+    expect(ticket().lenses).toEqual([{ lens: "security", reason: "the changed files couldn't be read, so they may be auth files", fromChanges: true }]);
+    expect(await comments()).toContain("security Lens added: the changed files couldn't be read, so they may be auth files");
+    expect(await comments()).toContain("Couldn't read what this work changed, so the security Lens runs whatever the risk, and the others come from its risk and areas alone: fatal: bad object");
+  });
+
   it("a Lens whose sandbox fails to start starts again as the same Lens, and the work lands once it passes", async () => {
     const { ports, order, ticket, implement, reviewers } = await building({ risk: "high" });
     await implement("Added the form.", { "src/form.ts": "form" });

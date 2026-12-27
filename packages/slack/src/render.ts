@@ -509,10 +509,10 @@ function inboxDetail(item: InboxItem): string {
 
 /** A small Order's spec Gate in at most `limit` characters: its one Ticket, whole if it fits, then as much of the spec as does. */
 function smallOrderDetail(ticket: ProposedTicket, spec: string, limit: number): string {
-  const { lead, facts } = plannedTicketText(ticket);
+  const { heading, lead, facts } = plannedTicketText(ticket);
   const title = truncate(ticket.title, PLANNED_TITLE_LIMIT);
   const head = [
-    "*Small Order: its one Ticket*",
+    `*${escapeMrkdwn(heading)}*`,
     `_${escapeMrkdwn(lead)}_`,
     `*${escapeMrkdwn(title)}*`,
     escapeMrkdwn(facts.map(({ label, value }) => `${label}: ${value}`).join(" · ")),

@@ -192,8 +192,7 @@ interface Feedback {
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
   // Once the spec is approved, the Order's Target Repos are fixed, so the PM isn't asked for more.
   const requests = targetReposFixed(order) ? [holdoutRequest(order)] : [holdoutRequest(order), PROPOSED_REPO_REQUEST];
-  // The last line of the format is a Ticket's shape, and the one before says how a Ticketing Run ends.
-  if (mayBeSmall(order)) requests.push(smallOrderRequest(TICKET_FORMAT.slice(0, -2), TICKET_FORMAT.at(-1)!));
+  if (mayBeSmall(order)) requests.push(smallOrderRequest(TICKET_RULES, ticketShape(false)));
   const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${requests.join("\n\n")}`;
   if (!rejection) return prompt;
   return [
@@ -249,29 +248,33 @@ function mergeOrderRequest(order: OrderView): string[] {
   ];
 }
 
-/** How a Ticketing Run gives its Tickets: Roles, risk and areas for each, as JSON. */
-function ticketFormat(order: OrderView): readonly string[] {
-  if (order.targetRepos.length === 1) return TICKET_FORMAT;
-  return [
-    ...TICKET_FORMAT.slice(0, -1),
-    '{"key": "T1", "repo": "owner/name", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.',
-    `This Order changes several repos: ${order.targetRepos.join(", ")}. Give each Ticket the one repo it changes in "repo"; a Ticket never changes two repos, so split work that spans them. ` +
-      "Touches are paths in the Ticket's own repo. A Ticket may be blocked by a Ticket in another repo, which makes that repo merge first: " +
-      `keep blockers between repos to the spec's ${MERGE_ORDER_HEADING}, all pointing one way, so no two repos wait on each other.`,
-  ];
-}
-
-/** `ticketFormat` for a one-repo Order, whose Tickets need no repo. */
-const TICKET_FORMAT: readonly string[] = [
+/** What a PM is told of the Tickets it writes, whichever Run it writes them in: Roles, risk, areas and touches. */
+const TICKET_RULES: readonly string[] = [
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
   `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. High risk brings the security and doubt Lenses, and the privacy Lens when the Ticket touches data; other Tickets normally go to their Role Reviewers alone. So rate with that in mind: work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high.`,
   `Name the areas each Ticket touches, any of: ${TICKET_AREAS.join(", ")}. At high risk, data brings the privacy Lens, and in a repo whose Run Recipe names its docs, api and ui bring the docs Lens at any risk.`,
   "Name the paths each Ticket will touch in \"touches\": repo-relative paths or globs (* stays within a folder, ** crosses folders). " +
     "Tickets whose touches overlap are built one after another, in the order you list them, so they never conflict when they land; Tickets that touch nothing in common run side by side. " +
     `Always list these shared files when a Ticket edits them: ${SHARED_FILES.join(", ")}.`,
-  "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is",
-  '{"key": "T1", "title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.',
 ];
+
+/** One Ticket as JSON; a multi-repo Order's also names its repo. */
+function ticketShape(multiRepo: boolean): string {
+  return `{"key": "T1", ${multiRepo ? '"repo": "owner/name", ' : ""}"title": "…", "body": "markdown: what to build and acceptance criteria", "roles": ["backend"], "risk": "low|medium|high", "areas": ["api"], "touches": ["src/cart/**", "CLAUDE.md"], "blockedBy": ["keys of earlier Tickets"]}.`;
+}
+
+/** How a Ticketing Run ends: with its Tickets, as JSON. */
+function ticketFormat(order: OrderView): readonly string[] {
+  const multiRepo = order.targetRepos.length > 1;
+  const format = [...TICKET_RULES, "End with the Tickets as your final message: a JSON array in a ```json block, blockers first, where each Ticket is", ticketShape(multiRepo)];
+  if (!multiRepo) return format;
+  return [
+    ...format,
+    `This Order changes several repos: ${order.targetRepos.join(", ")}. Give each Ticket the one repo it changes in "repo"; a Ticket never changes two repos, so split work that spans them. ` +
+      "Touches are paths in the Ticket's own repo. A Ticket may be blocked by a Ticket in another repo, which makes that repo merge first: " +
+      `keep blockers between repos to the spec's ${MERGE_ORDER_HEADING}, all pointing one way, so no two repos wait on each other.`,
+  ];
+}
 
 /** How often a Ticketing Run whose Tickets were refused is sent back to re-split them, before the Order is left in Ticketing for the owner. */
 export const MAX_TICKET_RESPLITS = 2;
@@ -995,7 +998,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   async function startGrilling(order: OrderView, prompt: string): Promise<void> {
     const started = await startPmRun(order, "grilling", prompt);
     if (!started) return;
-    const grilling = save({ ...started, phase: "Grilling" });
+    const { specRejection: _, ...rest } = started;
+    const grilling = save({ ...rest, phase: "Grilling" });
     const at = now();
     await emit({ type: "OrderPhaseChanged", at, order: grilling });
     await emit({ type: "RunStarted", at, order: grilling, runId: grilling.runs.at(-1)!.id });
@@ -1007,12 +1011,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * the spec Gate; without one, a to-spec Run writes the spec.
    */
   async function finishGrilling(order: OrderView, runId: string, summary: string): Promise<void> {
+    const hidden = await holdout.scenariosToHide(order, summary);
     const { order: kept, rest: said } = await holdout.keepScenarios(order, summary);
     const { rest, written } = takeSmallOrderPlan(said);
     const finished = rest === "" ? kept : await post(kept, { author: "PM", text: rest });
     await emit({ type: "RunFinished", at: now(), order: finished, runId });
     if (written !== undefined) {
-      const read = readSmallOrderPlan(finished, written, said, await holdout.scenariosOf(finished));
+      const read = readSmallOrderPlan(finished, written, said, hidden);
       if ("plan" in read) {
         await specGate.publish(finished, read.plan.spec, read.plan.ticket);
         return;
@@ -1040,14 +1045,16 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * spec is cut by a PM Run, once the Order may start Runs.
    */
   async function ticketApprovedSpec(order: OrderView): Promise<void> {
-    if (order.plannedTicket !== undefined) return publishPlannedTicket(order.id);
+    if (order.smallOrderPlan !== undefined) return publishPlannedTicket(order.id);
     const { spec } = order;
     if (spec !== undefined) await budget.startWhenAllowed(order, () => startTicketing(orders.get(order.id)!, spec));
   }
 
   /** The owner rejected the spec at its Gate: grilling carries on from their comment, once the Order may start Runs. */
-  async function regrillRejected(order: OrderView, rejection: { comment: string; spec: SpecView }): Promise<void> {
-    await budget.startWhenAllowed(order, () => startGrilling(orders.get(order.id)!, grillingPrompt(order, rejection)));
+  async function regrillRejected(order: OrderView): Promise<void> {
+    const { spec, specRejection } = order;
+    if (spec === undefined || specRejection === undefined) return;
+    await budget.startWhenAllowed(order, () => startGrilling(orders.get(order.id)!, grillingPrompt(order, { comment: specRejection.comment, spec })));
   }
 
   const specGate = createSpecGate({
@@ -1057,7 +1064,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startTicketing: (order) => ticketApprovedSpec(order),
     estimateCap: (order) => orderCapEstimate(orders.values(), order.targetRepos, budget.settings().orderCapUsd),
     approveBudget: (order, estimate, capUsd, from) => budget.approveSpec(order, estimate, capUsd, from),
-    regrill: (order, rejection) => regrillRejected(order, rejection),
+    regrill: (order) => regrillRejected(order),
   });
 
   async function openInboxItem(fields: NewInboxItem): Promise<void> {
@@ -2079,7 +2086,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * Publishes the Tickets the Ticketing Run proposed (`publishTickets`).
+   * Reads the Tickets the Ticketing Run proposed and publishes them (`publishTickets`).
    * Tickets that can't be read or are refused (a repo outside the Order,
    * repos waiting on each other) send the PM back to re-split them, in the
    * same session, up to MAX_TICKET_RESPLITS times.
@@ -2114,24 +2121,39 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function publishPlannedTicket(orderId: string): Promise<void> {
     const order = orders.get(orderId)!;
-    if (order.phase !== "Ticketing" || order.plannedTicket === undefined) return;
+    const plan = order.smallOrderPlan;
+    if (order.phase !== "Ticketing" || plan === undefined) return;
     // The approval is on disk before the tracker hears of the Ticket: a restart then never finds the Gate open
     // again with its Ticket already published.
     await checkpoint();
-    await publishTickets(order, [order.plannedTicket]);
+    let ticket: TicketView;
+    try {
+      ticket = (await alreadyPublished(order, plan.ticket)) ?? (await publishTicket(order, plan.ticket, []));
+    } catch (error) {
+      if (plan.refusalTold) return;
+      await post(save({ ...order, smallOrderPlan: { ...plan, refusalTold: true } }), { author: "Factory", text: unpublishedText(error) });
+      return;
+    }
+    const { smallOrderPlan: _, ...current } = orders.get(orderId)!;
+    await startBuilding(current, [ticket], "Published the small Order's one Ticket.");
     // The owner may have closed the Ticket by hand before the factory took it up.
     await verifyIfAllDone(orderId);
   }
 
   /**
-   * A small Order's Ticket when the tracker already has it: published just
-   * before the factory went down, or by a call that failed all the same. The
-   * tracker says which it is and whether it's open; the rest is as approved.
+   * A small Order's Ticket when the tracker already has it, by its title or
+   * its text: published just before the factory went down, or by a call that
+   * failed all the same. The tracker says whether it's open; the rest is as
+   * approved.
    */
   async function alreadyPublished(order: OrderView, planned: ProposedTicket): Promise<TicketView | undefined> {
     const onTracker = await repoTracker(order, planned.repo).listTickets({ labels: [orderLabel(order.id)], state: "all" });
     const candidates = onTracker.filter((ticket) => ticket.id !== order.spec?.ticketId);
-    const ticket = candidates.find((candidate) => candidate.title === planned.title) ?? candidates[0];
+    // A tracker may keep a text with other line ends, or none after the last line.
+    const text = (body: string) => body.replaceAll("\r\n", "\n").trim();
+    const ticket =
+      candidates.find((candidate) => candidate.title === planned.title) ??
+      candidates.find((candidate) => text(planned.body) !== "" && text(candidate.body) === text(planned.body));
     return ticket && { ...ticketView(planned, ticket.id, [...ticket.blockedBy]), state: ticket.state === "closed" ? "Done" : "Blocked" };
   }
 
@@ -2150,54 +2172,53 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     };
   }
 
+  /** Creates the Ticket in its own repo's tracker; a blocker in another repo goes to it as owner/name#n. */
+  async function publishTicket(order: OrderView, proposed: ProposedTicket, blockedBy: readonly string[]): Promise<TicketView> {
+    const { id } = await repoTracker(order, proposed.repo).createTicket({
+      title: proposed.title,
+      body: proposed.body,
+      labels: [READY_FOR_AGENT, orderLabel(order.id), ...proposed.roles.map(roleLabel)],
+      blockedBy,
+    });
+    return ticketView(proposed, id, blockedBy);
+  }
+
+  function unpublishedText(error: unknown): string {
+    return `Couldn't publish the Tickets to the tracker: ${errorText(error)}`;
+  }
+
   /**
-   * Publishes the Order's checked Tickets, each in its own repo's tracker,
-   * blockers first, then moves the Order to Building and starts its Frontier.
-   * When the tracker refuses one, the owner is told and the Order stays in
-   * Ticketing.
+   * Publishes the Tickets a Ticketing Run cut, each in its own repo's
+   * tracker, blockers first, then starts building them. When the tracker
+   * refuses one, the owner is told and the Order stays in Ticketing.
    */
   async function publishTickets(order: OrderView, planned: readonly ProposedTicket[]): Promise<void> {
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
     const derived = derivedEdges(planned);
     try {
-      const published = order.plannedTicket && (await alreadyPublished(order, order.plannedTicket));
-      if (published) tickets.push(published);
-      for (const proposed of published ? [] : planned) {
-        // Each Ticket is created in its own repo's tracker; a blocker in another repo goes to it as owner/name#n.
-        const targetRepo = proposed.repo;
+      for (const proposed of planned) {
         const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
-        const blockedBy = [...proposed.blockedBy.map((key) => ids.get(key)!), ...sequencedAfter.map((edge) => edge.ticketId)];
-        const ticket = await repoTracker(order, targetRepo).createTicket({
-          title: proposed.title,
-          body: proposed.body,
-          labels: [READY_FOR_AGENT, orderLabel(order.id), ...proposed.roles.map(roleLabel)],
-          blockedBy,
-        });
+        const ticket = await publishTicket(order, proposed, [...proposed.blockedBy.map((key) => ids.get(key)!), ...sequencedAfter.map((edge) => edge.ticketId)]);
         ids.set(proposed.key, ticket.id);
-        tickets.push({ ...ticketView(proposed, ticket.id, blockedBy), ...(sequencedAfter.length > 0 ? { sequencedAfter } : {}) });
+        tickets.push({ ...ticket, ...(sequencedAfter.length > 0 ? { sequencedAfter } : {}) });
       }
     } catch (error) {
-      const trouble = "Couldn't publish the Tickets to the tracker: ";
-      // A small Order's Ticket is tried again and again, and the owner told once.
-      const told = order.plannedTicket !== undefined && order.conversation.at(-1)?.text.startsWith(trouble);
-      if (!told) await post(order, { author: "Factory", text: `${trouble}${errorText(error)}` });
+      await post(order, { author: "Factory", text: unpublishedText(error) });
       return;
     }
-    const { plannedTicket, ...current } = orders.get(order.id)!;
+    const current = orders.get(order.id)!;
     // A rejected merge Gate cuts more Tickets; the ones already built stay.
-    const more = current.tickets.length > 0;
-    const building = save({ ...current, phase: "Building", tickets: [...current.tickets, ...tickets] });
+    const cut = current.tickets.length > 0 ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`;
+    await startBuilding(current, tickets, [cut, ...mergeOrderLines(repoDependencies(planned), order.targetRepos)].join(" "));
+  }
+
+  /** The Order's Tickets are on the tracker: it moves to Building with them, `said` in its conversation, and its Frontier starts. */
+  async function startBuilding(order: OrderView, published: readonly TicketView[], said: string): Promise<void> {
+    const building = save({ ...order, phase: "Building", tickets: [...order.tickets, ...published] });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
-    const repoOrder = mergeOrderLines(repoDependencies(planned), order.targetRepos);
-    await post(building, {
-      author: "Factory",
-      text:
-        plannedTicket !== undefined && !more
-          ? "Published the small Order's one Ticket."
-          : [more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`, ...repoOrder].join(" "),
-    });
-    await budget.ticketsCut(order.id, tickets);
+    await post(building, { author: "Factory", text: said });
+    await budget.ticketsCut(order.id, published);
     await reconcile();
   }
 
@@ -2540,7 +2561,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    */
   async function syncTickets(orderId: string): Promise<void> {
     const order = orders.get(orderId)!;
-    if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase) || order.plannedTicket !== undefined) return;
+    if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase) || order.smallOrderPlan !== undefined) return;
     // Each Target Repo's tracker has that repo's Tickets.
     let tickets = order.tickets;
     let changed = false;
@@ -2686,8 +2707,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "Grilling": {
         if (hasActiveRun(order) || order.awaitingAnswer) return;
         // A small Order's spec the tracker refused: its plan is still good.
-        if (order.plannedTicket !== undefined && order.plannedSpec !== undefined) {
-          await specGate.publish(order, order.plannedSpec, order.plannedTicket);
+        if (order.smallOrderPlan !== undefined) {
+          await specGate.publish(order, order.smallOrderPlan.spec, order.smallOrderPlan.ticket);
           return;
         }
         const last = order.runs.filter((run) => run.role === PM_ROLE).at(-1);
@@ -2699,9 +2720,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       }
       case "SpecGate": {
-        // Its Gate is closed: the owner rejected the spec, last of all they said, and the new grilling was still held.
-        const comment = order.conversation.findLast((message) => message.author === "Owner")?.text;
-        if (order.spec && comment !== undefined) await regrillRejected(order, { comment, spec: order.spec });
+        // Its Gate has no item. A recorded rejection is grilled again. Without one, nobody knows that the owner decided
+        // anything (publishing the spec broke off, or an older factory's approval or rejection did), so they are asked.
+        if (order.specRejection !== undefined) await regrillRejected(order);
+        else await specGate.open(order);
         return;
       }
       case "Ticketing": {

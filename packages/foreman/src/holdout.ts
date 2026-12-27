@@ -6,6 +6,7 @@ import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { BootSteps } from "./run-recipe.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
 import { readOnlyRepoPath } from "./read-only-repos.ts";
+import { takeTaggedBlock } from "./tagged-block.ts";
 import { isTicketRole, TICKET_ROLES, type TicketRole } from "./tickets.ts";
 
 /**
@@ -44,14 +45,13 @@ export function holdoutPath(order: OrderView): string {
   return `${HOLDOUT_FOLDER}/${dossierPath(order).split("/").at(-1)}`;
 }
 
-const OPEN_TAG = "<holdout-scenarios>";
-const CLOSE_TAG = "</holdout-scenarios>";
+const TAG = "holdout-scenarios";
 
 /** What the grilling PM is asked for on top of grilling. */
 export const HOLDOUT_REQUEST = [
   `When grilling is done, write ${MIN_SCENARIOS} to ${MAX_SCENARIOS} plain-language Holdout Scenarios: concrete things a person could try against the finished work to judge whether it does what the owner asked.`,
   "Implementers never see them, so don't mention them in your questions or anywhere else.",
-  `End your final message with them as a JSON array of strings in one block: ${OPEN_TAG}["…", "…", "…"]${CLOSE_TAG}`,
+  `End your final message with them as a JSON array of strings in one block: <${TAG}>["…", "…", "…"]</${TAG}>`,
 ].join("\n");
 
 /**
@@ -69,9 +69,9 @@ export function holdoutRequest(order: Pick<OrderView, "targetRepos">): string {
 /**
  * Takes the Holdout Scenarios out of the grilling PM's last words. The rest is
  * what the owner sees. Whatever was in the block never reaches `rest`, even
- * when it isn't usable or one of its tags is missing. Of a multi-repo Order
- * (`targetRepos`), each scenario names the repos it needs running, all of
- * them unless the PM named some.
+ * when it isn't usable or one of its tags is missing (`takeTaggedBlock`). Of a
+ * multi-repo Order (`targetRepos`), each scenario names the repos it needs
+ * running, all of them unless the PM named some.
  */
 export function takeHoldoutScenarios(
   text: string,
@@ -81,23 +81,15 @@ export function takeHoldoutScenarios(
   readonly scenarios?: readonly WrittenScenario[];
   readonly problem?: string;
 } {
-  const start = text.indexOf(OPEN_TAG);
-  if (start === -1) {
-    // A block that lost its beginning could have started anywhere, so everything before its end goes.
-    const strayEnd = text.lastIndexOf(CLOSE_TAG);
-    if (strayEnd === -1) return { rest: text };
-    return { rest: text.slice(strayEnd + CLOSE_TAG.length).trim(), problem: "their block had no beginning." };
-  }
-  const end = text.indexOf(CLOSE_TAG, start);
-  const body = text.slice(start + OPEN_TAG.length, end === -1 ? undefined : end);
-  const after = end === -1 ? "" : text.slice(end + CLOSE_TAG.length);
-  // Only the first block counts; any later one is dropped too.
-  const rest = takeHoldoutScenarios(`${text.slice(0, start)}${after}`).rest.trim();
+  const { rest, block } = takeTaggedBlock(text, TAG);
+  if (block === undefined) return { rest };
+  // A block that lost its beginning could have started anywhere, so everything before its end is gone.
+  if (block.missing === "beginning") return { rest, problem: "their block had no beginning." };
   const multiRepo = targetRepos.length > 1;
   const notArray = { rest, problem: multiRepo ? 'they weren\'t a JSON array of strings or {"text", "repos"} objects.' : "they weren't a JSON array of strings." };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(body.trim());
+    parsed = JSON.parse(block.body);
   } catch {
     return notArray;
   }

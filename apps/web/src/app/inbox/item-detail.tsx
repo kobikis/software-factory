@@ -128,11 +128,11 @@ function When({ at, testId }: { at: string; testId?: string }) {
 
 /** A small Order's one Ticket at its spec Gate, whole: exactly what approving builds. */
 function PlannedTicket({ ticket, headingId }: { ticket: ProposedTicket; headingId: string }) {
-  const { lead, facts } = plannedTicketText(ticket);
+  const { heading, lead, facts } = plannedTicketText(ticket);
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-card p-4">
       <h3 id={headingId} className="m-0 text-sm font-medium text-muted-foreground">
-        Small Order: its one Ticket
+        {heading}
       </h3>
       <Para>{lead}</Para>
       <strong className="font-semibold">{ticket.title}</strong>

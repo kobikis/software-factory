@@ -83,6 +83,36 @@ describe("Holdout Scenarios", () => {
   });
 });
 
+describe("a block of Holdout Scenarios with stray or odd tags", () => {
+  const block = `<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`;
+  const LEFTOVER = "Pressing the toggle twice brings back the first theme.";
+
+  /** What the conversation holds after a grilling that ended with `message`, and how many scenarios were kept. */
+  async function endedWith(message: string) {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const foreman = createForeman(ports);
+    await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
+    await ports.agentRunner.finish("run-1", message);
+    const order = foreman.orders()[0]!;
+    for (const scenario of [...SCENARIOS, LEFTOVER]) expect(JSON.stringify(order.conversation)).not.toContain(scenario);
+    return { said: order.conversation.filter((message) => message.author === "PM").map((message) => message.text), kept: order.holdout?.scenarioCount };
+  }
+
+  it.each([
+    ["a second closing tag right after the block", `Before.\n${block}</holdout-scenarios>`, ["Before."]],
+    ["a stray closing tag further on, with what it closes", `Before.\n${block}\n${LEFTOVER}\n</holdout-scenarios>\nAfter.`, ["Before.\n\nAfter."]],
+    ["two blocks, with the words between them", `Before.\n${block}\nBetween.\n${block}\nAfter.`, ["Before.\n\nBetween.\n\nAfter."]],
+    ["a stray closing tag before the block", `${LEFTOVER}\n</holdout-scenarios>Before.\n${block}`, ["Before."]],
+    ["tags in another letter case", `Before.\n<Holdout-Scenarios>${JSON.stringify(SCENARIOS)}</HOLDOUT-SCENARIOS>\nAfter.`, ["Before.\n\nAfter."]],
+  ])("reads %s", async (_, message, said) => {
+    expect(await endedWith(message)).toEqual({ said, kept: 3 });
+  });
+
+  it("drops everything before a closing tag when no opening tag says where the block began", async () => {
+    expect(await endedWith(`Before.\n${JSON.stringify(SCENARIOS)}</holdout-scenarios>\nAfter.`)).toEqual({ said: ["After."], kept: undefined });
+  });
+});
+
 /** An Order whose two Tickets are both built, so it has just moved to Verifying. */
 async function builtOrder(scenarios: readonly string[] = SCENARIOS) {
   const context = await grilledOrder(scenarios);

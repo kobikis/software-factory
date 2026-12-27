@@ -87,6 +87,29 @@ describe("routing from the changed files", () => {
     ]);
   });
 
+  it.each([
+    // The names of story 18 of #301: sign-in, session, permission and secret files.
+    ...["src/permissions.ts", "src/permission/check.ts", "src/signin/page.tsx", "src/sign-in.ts", "src/app/(auth)/page.tsx"],
+    ...["src/authorization.ts", "src/session-store.ts", "src/authMiddleware.ts"],
+    // The same names in other casings and with other separators.
+    ...["src/Permissions.ts", "src/user-permissions.ts", "src/user_permission.py", "src/userPermissions.ts", "src/permissionCheck/index.ts"],
+    ...["src/SignIn.tsx", "src/signIn.ts", "src/sign_in.py", "src/sign-in/page.tsx", "src/(sign-in)/page.tsx", "src/signin.go", "src/SignInForm.tsx"],
+    ...["src/(login)/page.tsx", "src/LoginForm.tsx", "src/login-form.tsx", "src/loginForm.tsx", "src/user_login.rb", "src/LogIn.tsx"],
+    ...["src/Authorization.java", "src/user-authorization.ts", "src/authenticate.ts", "src/requireAuthentication.ts", "src/oauth2/callback.ts", "src/OAuthClient.ts"],
+    ...["src/SessionStore.ts", "src/sessionStore.ts", "src/session_store.py", "src/useSession.ts", "src/user-session/index.ts"],
+    ...["src/AuthMiddleware.ts", "src/auth-middleware.ts", "src/auth_middleware.py", "src/useAuthToken.ts", "src/authHelpers/index.ts", "src/user.auth.ts", "bin/auth"],
+    ...["config/secrets/prod.yml", "src/SecretStore.ts", "src/credentials/load.ts", "src/PasswordField.tsx", ".env.production"],
+  ])("count %s as auth", (path) => {
+    expect(route("low", [], [path])).toEqual([{ lens: "security", reason: `${path} changed (auth)`, fromChanges: true }]);
+  });
+
+  it.each([
+    ...["src/author.ts", "src/authors/list.ts", "src/Author.tsx", "src/coAuthors.ts", "src/co-author.ts", "src/authoring/index.ts", "src/authority.ts"],
+    ...["src/design-in.ts", "src/designIn.ts", "src/signing.ts", "src/signing/keys.ts", "src/obsession.ts", "src/Obsession.tsx", "src/loginfo.ts", "src/logInfo.ts", "src/submission.ts"],
+  ])("don't count %s as auth", (path) => {
+    expect(route("low", [], [path])).toEqual([]);
+  });
+
   it("uses the area paths it is given in place of the defaults", () => {
     const areaGlobs = { ...DEFAULT_AREA_GLOBS, auth: ["server/guard/**"] };
 
@@ -94,6 +117,18 @@ describe("routing from the changed files", () => {
     expect(route("low", [], ["server/guard/keys.ts"], areaGlobs)).toEqual([
       { lens: "security", reason: "server/guard/keys.ts changed (auth)", fromChanges: true },
     ]);
+  });
+});
+
+describe("routing when the changed files can't be read", () => {
+  const unread = (risk: TicketRisk, areas: readonly TicketArea[] = []) => routeLenses({ risk, areas, changedPaths: undefined, areaGlobs: DEFAULT_AREA_GLOBS });
+
+  it.each<TicketRisk>(["low", "medium"])("brings security at %s risk, since they may be auth files", (risk) => {
+    expect(unread(risk, ["data"])).toEqual([{ lens: "security", reason: "the changed files couldn't be read, so they may be auth files", fromChanges: true }]);
+  });
+
+  it("changes nothing at high risk", () => {
+    expect(unread("high", ["data"])).toEqual(route("high", ["data"]));
   });
 });
 
