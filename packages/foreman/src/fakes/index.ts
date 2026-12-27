@@ -1342,18 +1342,36 @@ export class ScriptedAgentRunner implements AgentRunner {
   async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
     if (!this.holdsReadinessTests && isReadinessBranch(request.testBranch)) {
       // Not waited for: the Foreman handles it after the step that asked.
-      void onResult({ outcome: "passed", output: CANNED_TEST_OUTPUT });
+      this.#atOnce(onResult({ outcome: "passed", output: CANNED_TEST_OUTPUT }));
       return;
     }
     this.testRuns.push({ request, ended: false, onResult });
   }
-  /** The test run (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
+  /**
+   * The test run (the latest, by default) ends with `result`; resolves once the
+   * Foreman has handled it, and an app that got healthy at once after it.
+   */
   finishTests(result: TestRunResult, index = this.testRuns.length - 1): Promise<void> {
     const run = this.testRuns[index];
     if (run === undefined) throw new Error(`No test run ${index}`);
     if (run.ended) throw new Error(`Test run ${index} already ended`);
     run.ended = true;
-    return run.onResult(result);
+    return this.#betweenAtOnce(() => run.onResult(result));
+  }
+  /** Results reported at once (a Readiness check's tests, an app's start) that the Foreman hasn't handled yet. */
+  readonly #reporting = new Set<Promise<void>>();
+  #atOnce(handled: Promise<void>): void {
+    const report = handled.catch((error: unknown) => console.error("A fake result failed to report", error)).finally(() => this.#reporting.delete(report));
+    this.#reporting.add(report);
+  }
+  /**
+   * Has the Foreman take what was reported at once before and after `report`:
+   * a Readiness check takes several steps, and no other test need know.
+   */
+  async #betweenAtOnce(report: () => Promise<void>): Promise<void> {
+    while (this.#reporting.size > 0) await Promise.all(this.#reporting);
+    await report();
+    while (this.#reporting.size > 0) await Promise.all(this.#reporting);
   }
   /** Every app start asked for, in order. */
   readonly appStarts: { readonly request: AppStartRequest; ended: boolean; readonly onResult: (result: AppStartResult) => Promise<void> }[] = [];
@@ -1363,9 +1381,7 @@ export class ScriptedAgentRunner implements AgentRunner {
     const index = this.appStarts.push({ request, ended: false, onResult }) - 1;
     if (this.holdsAppStarts) return;
     // After this call, as the real runner reports: the Foreman may still be in the step that asked.
-    queueMicrotask(() => {
-      this.finishAppStart({ outcome: "healthy" }, index).catch((error: unknown) => console.error("A fake app start failed to report", error));
-    });
+    this.#atOnce(Promise.resolve().then(() => this.finishAppStart({ outcome: "healthy" }, index)));
   }
   /** The app start (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
   finishAppStart(result: AppStartResult, index = this.appStarts.length - 1): Promise<void> {
@@ -1460,7 +1476,7 @@ export class ScriptedAgentRunner implements AgentRunner {
     const run = this.#require(event.runId);
     if (run.state !== "Running") throw new Error(`Run ${event.runId} is ${run.state} and can't report ${event.type}`);
     run.state = next;
-    return run.onEvent(event);
+    return this.#betweenAtOnce(() => run.onEvent(event));
   }
   #require(runId: string) {
     const run = this.#runs.get(runId);

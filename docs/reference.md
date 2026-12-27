@@ -497,14 +497,15 @@ A multi-repo Order gets one `CreateRepo` item per missing repo, and starts once 
 
 ### Readiness check
 
-Before an Order builds on a Target Repo, the factory shows that the repo still works (`packages/foreman/src/readiness.ts`, spec #290). It is plain code: no agent and no tokens. It starts when the Order goes on to grilling (after Onboarding, when the repo needed it) and runs beside it, so you answer questions meanwhile. Coding Hours, a pause and the cost caps don't stop it, since none of its work is a Run.
+Before an Order builds on a Target Repo, the factory shows that the repo still works (`packages/foreman/src/readiness.ts`, spec #290). It is plain code: no agent and no tokens. It starts when the Order goes on to grilling (after Onboarding, when the repo needed it) and runs beside it, so you answer questions meanwhile. A Local repo is checked like a GitHub repo. Coding Hours, a pause and the cost caps don't stop it, since none of its work is a Run.
 
 - **What it does.** It makes sure that the repo's sandbox image is there, fetches the default branch (`Repo.defaultBranchTip`) and proves two parts on that commit, one after the other, each in a sandbox of its own in the image the repo's Runs use, on a throwaway branch `factory/readiness/<order>-<n>`:
   - **The tests:** the Run Recipe's Test command, as the `local tests` Check runs (see "Local repos"), under the Test section's time limit, with no credentials.
   - **The app:** the Run Recipe's Boot, then its Seed, then its health check until its time limit (2 minutes unless the section says "within …", 10 at most), as a Companion repo's app is started (see "Starting a repo's app on its own"). It gets the dev values of the repo's Required secrets and no other credential, and is stopped afterwards.
 
   One check at a time has a sandbox, in the whole factory; the others queue.
-- **What waits.** Only Building: the Order's Tickets stay Ready, and no Implementer Run starts until the check passed or you chose to go on. The grilling, the spec Gate and Ticketing carry on. An Order from before the check has none, and nothing holds it.
+- **What waits.** Only Building: the Order's Tickets stay Ready, and no Implementer Run starts until the check passed or you chose to go on. The grilling, the spec Gate and Ticketing carry on.
+- **Several Target Repos.** Each is checked on its own and has its own Inbox item, and Building waits for all of them. A repo you add during grilling is checked too, once it is onboarded; those already checked aren't again.
 - **What it says.** The conversation has a line when the check starts, passes (with the Test command) or fails for good. A part with nothing to run counts as passed, and the line says so: "The check skipped its tests: its Run Recipe has no Test section." or "The check skipped its app: its Run Recipe lacks a Boot or a Health check command." A section that says None counts as missing.
 - **A part that fails is tried once more** by itself, on the default branch as it is then, so one flaky test doesn't stop you. While the commit and the image are the same, only the part that failed runs again: tests that passed don't run a second time because the app didn't come up. When either changed, both run.
 - **A check that couldn't run isn't the repo's failure:** a sandbox couldn't start or its gateway is down, the default branch couldn't be fetched, or the Run Recipe or the dev secrets couldn't be read. It is tried again after 30 seconds, up to three times in a row.
@@ -513,9 +514,15 @@ Before an Order builds on a Target Repo, the factory shows that the repo still w
 After the second failure, or the third time it couldn't run, a **Readiness check** Inbox item opens (`ReadinessFailed`): "owner/name isn't ready to build on: its tests fail" (or "ran past their time limit"), "its app didn't come up", or "owner/name couldn't be checked: the sandbox couldn't start". It shows the command (the Test command, or the app's Boot), the commit and the last 4,000 characters of the output, with the dev secrets the app got (`redactValues`) and anything that looks like a credential (`redactCredentials`) replaced by "[redacted]". For an app it also says how it went wrong ("its Seed failed (exit 1)") and names each Required secret that the secret store has no dev value for. Its choices:
 
 - **Check again** checks the default branch afresh, with its two tries: push your fix first. With nothing pushed, only the part that failed runs again.
-- **Go on anyway** lets this Order build on the repo as it is, such as an Order that is there to fix the tests. The next Order is checked again. It takes no comment.
+- **Go on anyway** lets this Order build on the repo as it is, such as an Order that is there to fix the tests. It covers the repo it was chosen for, so another repo of the Order that failed still waits for you. The next Order is checked again. It takes no comment.
 
-How each repo stands is on the Order (`OrderView.readiness`), so it is in the checkpoint. Its `proof` is what passed last, whatever the state: the commit, the image, and for each part (`tests`, `app`) whether it passed or was skipped, and when. With canned agents every check passes at once, except in a Target Repo named `readiness-fails…` (e.g. `you/readiness-fails-demo`), whose tests fail.
+**Restarts.** How each repo stands is on the Order (`OrderView.readiness`), so it is in the checkpoint: a pass, an open item and a **Go on anyway** are kept. A check that hadn't ended (queued, waiting for an image or a backoff, or at work) runs again, with its two tries and without the parts that passed on the same commit and image, and the conversation doesn't repeat that it started. The throwaway branches such checks left in the factory's clones are removed at the start, just after the leftover sandboxes are stopped; one that can't be removed is a warning in the log. A drain doesn't wait for a check, since the restart runs it again. An Order saved by a factory from before the check: one still in its first grilling is checked, and one past that builds without a check.
+
+**What it proved.** The Order's `proof` for each repo is what passed last, whatever the state: the commit, the image, and for each part (`tests`, `app`) whether it passed or was skipped, and when.
+
+**Abandoned Orders.** Abandoning an Order withdraws its items and drops its queued checks. A check whose sandbox is at work isn't stopped midway: it ends by itself, at the latest at the Test section's time limit, or its Seed's (10 minutes) and its health check's, and its result is ignored, so it opens no item and posts nothing. Until then the next check, such as another Order's of the same repo, waits for the sandbox. The same goes for an Order you delete meanwhile.
+
+With canned agents every check passes at once, except in a Target Repo named `readiness-fails…` (e.g. `you/readiness-fails-demo`), whose tests fail.
 
 ### Finish check
 

@@ -1515,7 +1515,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     reconcile: () => reconcile(),
   });
 
-  /** The Order's Target Repos are onboarded: their Readiness checks start now, whatever holds its Runs, and grilling as soon as it may. */
+  /** The Order's Target Repos are onboarded: those not checked for it yet are now, whatever holds its Runs, and grilling as soon as it may. */
   async function goOnToGrilling(order: OrderView, prompt: string): Promise<void> {
     await readiness.start(order.id);
     await budget.startWhenAllowed(order, () => startGrilling(orders.get(order.id)!, prompt));
@@ -2528,6 +2528,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
     await mcpConnections.restore(checkpoint.factoryMcpConnections);
     mcpTroubleNotices.restore(checkpoint.mcpTroubleNotices, new Set(orders.keys()));
+    await readiness.removeLeftovers([...orders.values()]);
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 
@@ -2555,6 +2556,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     for (const orderId of [...orders.keys()]) await withdrawForDoneTickets(orderId);
     await pauses.restore(checkpoint.pauses);
     await repoQueue.releaseAll();
+    // Now that every Run was taken up again: a check that ends at once may start the Order's Building.
+    await readiness.recover(open());
     await reconcile();
   }
 
@@ -2947,9 +2950,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const added = save({ ...answered, targetRepos: [...answered.targetRepos, targetRepo] });
     await emit({ type: "TargetRepoAdded", at: now(), order: added, targetRepo, from });
     const told = await post(added, { author: "Factory", text: `Added ${targetRepo} as a Target Repo.`, from });
-    if (!(await onboarding.admit(told))) {
-      await budget.startWhenAllowed(told, () => startGrilling(orders.get(told.id)!, grillingWithAddedRepoPrompt(orders.get(told.id)!, targetRepo)));
-    }
+    if (!(await onboarding.admit(told))) await goOnToGrilling(told, grillingWithAddedRepoPrompt(told, targetRepo));
     return { ok: true, orderId: order.id };
   }
 

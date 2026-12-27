@@ -22,12 +22,6 @@ function factory(settings: SettingsChange = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   ports.agentRunner.holdsReadinessTests = true;
   const foreman = createForeman(ports, { settings });
-  // Tests that pass go on to the app: this resolves once the Foreman took that too.
-  const finishTests = ports.agentRunner.finishTests.bind(ports.agentRunner);
-  ports.agentRunner.finishTests = async (...ended) => {
-    await finishTests(...ended);
-    await settled(foreman);
-  };
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   return { ports, foreman, events };

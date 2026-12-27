@@ -87,7 +87,7 @@ describe("approving the spec Gate writes the Order's Dossier", () => {
         "",
         "### 2. Factory, 2026-12-04T10:00:00.000Z",
         "",
-        "kobikis/example-app is ready to build on: its tests (`npm ci && npm test`) pass.",
+        "kobikis/example-app is ready to build on: its tests (`npm ci && npm test`) pass and its app boots healthy.",
         "",
         "### 3. PM, 2026-12-04T10:00:00.000Z",
         "",

@@ -8,7 +8,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** What the conversation says of the Readiness check that starts with the grilling, and passes. */
 const CHECKED = [
   expect.objectContaining({ id: "1", author: "Factory", text: expect.stringMatching(/^Checking in the background/) }),
-  expect.objectContaining({ id: "2", author: "Factory", text: expect.stringMatching(/is ready to build on: its tests .* pass\.$/) }),
+  expect.objectContaining({ id: "2", author: "Factory", text: expect.stringMatching(/is ready to build on: its tests .* pass and its app boots healthy\.$/) }),
 ];
 
 async function grillingOrder() {
