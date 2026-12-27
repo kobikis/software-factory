@@ -1,3 +1,5 @@
+import { COMPLETE } from "./reply.ts";
+
 /** A shell command that runs tests, by the usual runners' names. */
 const TEST_COMMAND = /\b(test|tests|vitest|jest|pytest|mocha|rspec|playwright|phpunit|go test|cargo test|mvn test|gradle test)\b/;
 
@@ -15,6 +17,7 @@ export const TEST_OUTPUT_CHARACTERS = 20_000;
 export class WorkLog {
   #tail = "";
   #testOutput: string | undefined;
+  #saidDone = false;
   /** Tool calls that ran tests, by tool_use id, until their result arrives. */
   readonly #testCalls = new Set<string>();
 
@@ -24,6 +27,11 @@ export class WorkLog {
 
   get testOutput(): string | undefined {
     return this.#testOutput;
+  }
+
+  /** Whether the agent's latest words end its work, so that only the finish check is still at work. Working on takes it back. */
+  get saidDone(): boolean {
+    return this.#saidDone;
   }
 
   read(rawLine: string): void {
@@ -37,6 +45,9 @@ export class WorkLog {
     }
     const content = (message.message as { content?: unknown } | undefined)?.content;
     if (!Array.isArray(content)) return;
+    // A subagent's words end its own work only.
+    const own = message.type === "assistant" && (message.parent_tool_use_id ?? null) === null;
+    if (own) this.#saidDone = (content as Record<string, unknown>[]).some((part) => part.type === "text" && typeof part.text === "string" && part.text.includes(COMPLETE));
     for (const part of content as Record<string, unknown>[]) {
       if (message.type === "assistant" && part.type === "text" && typeof part.text === "string") this.#add(part.text);
       if (message.type === "assistant" && part.type === "tool_use") {

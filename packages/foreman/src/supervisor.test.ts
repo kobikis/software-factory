@@ -247,6 +247,54 @@ describe("the Supervisor's policy, carried out", () => {
     expect(run().status).toBe("Running");
   });
 
+  it("quotes what the agent said last in its Question, without Holdout Scenarios, secrets or the factory's own blocks", async () => {
+    const { ports, foreman, order } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "text", text: "Reading the Ticket." });
+    await ports.agentRunner.progress("run-4", {
+      kind: "text",
+      text: `There is nothing to fix.\nThe tokens exist: ${SCENARIOS[0]}\n\n<brain-proposal>\n{"kind": "lesson"}\n</brain-proposal>`,
+    });
+    await ports.agentRunner.progress("run-4", { kind: "toolCall", name: "Bash", args: "ls" });
+    ports.supervisor.script({ scores: { needs_human: 0.93 } });
+
+    await ports.clock.advance(EVERY);
+
+    const { preamble } = foreman.inbox().find((item) => item.kind === "Question")!;
+    expect(preamble).toContain("The last it said:\n\n> There is nothing to fix.\n> The tokens exist: [withheld]");
+    expect(preamble).not.toMatch(/Reading the Ticket|brain-proposal|lesson/);
+    const comments = await ports.tracker.listComments(order().tickets[0]!.id);
+    expect(comments.at(-1)!.body).toContain("> There is nothing to fix.");
+    expect(JSON.stringify(comments)).not.toContain(SCENARIOS[0]);
+  });
+
+  it("shortens long last words", async () => {
+    const { ports, foreman } = await building();
+    await ports.agentRunner.progress("run-4", { kind: "text", text: `Start. ${"word ".repeat(2_000)}End.` });
+    ports.supervisor.script({ scores: { needs_human: 0.93 } });
+
+    await ports.clock.advance(EVERY);
+
+    const { preamble } = foreman.inbox().find((item) => item.kind === "Question")!;
+    expect(preamble!.length).toBeLessThan(1_800);
+    expect(preamble).toMatch(/> Start\.[\s\S]*End\.$/);
+  });
+
+  it("leaves a Run alone while only its finish check is at work, and assesses it again once the agent goes on", async () => {
+    const { ports, run, assessed } = await building();
+    ports.agentRunner.setWork("run-4", { finishing: true });
+
+    await ports.clock.advance(EVERY);
+
+    expect(ports.supervisor.requests).toHaveLength(0);
+    expect(assessed().at(-1)!.assessment).toMatchObject({ outcome: "skipped", reason: expect.stringContaining("finish check is at work") });
+    expect(run().status).toBe("Running");
+
+    ports.agentRunner.setWork("run-4", {});
+    ports.supervisor.script({ scores: { needs_human: 0.93 } });
+    await ports.clock.advance(EVERY);
+    expect(ports.agentRunner.held).toEqual(["run-4"]);
+  });
+
   it("asks at most once per Run", async () => {
     const { ports, foreman } = await building();
     ports.supervisor.script({ scores: { needs_human: 0.93 } }, { scores: { needs_human: 0.95 } });

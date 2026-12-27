@@ -147,6 +147,8 @@ export interface WorkInProgress {
   readonly testOutput?: string;
   /** The end of what the agent said and saw lately. */
   readonly outputTail?: string;
+  /** The agent said it's done: only the finish check is still at work, in silence. */
+  readonly finishing?: true;
 }
 
 /** What became of a Run across a restart of the factory. */

@@ -30,7 +30,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
@@ -434,7 +434,8 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
     const tail = run.work?.tail;
     const testOutput = run.work?.testOutput;
-    return { ...branch, ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
+    const finishing = run.work?.saidDone === true;
+    return { ...branch, ...(finishing && { finishing }), ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
   }
 
   /**
@@ -482,6 +483,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     prompt: string,
     resumeSession: string | undefined,
     env: Readonly<Record<string, string>> | undefined,
+    { startsOver = false }: { readonly startsOver?: boolean } = {},
   ): Promise<void> {
     const transcript = new Transcript();
     const controller = new AbortController();
@@ -536,18 +538,24 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
-        ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
+        ...(resumeSession === undefined && !startsOver && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
         // A Verifier's Companion repos come up again for each of its turns.
         ...(run.request.companions !== undefined && { companions: run.request.companions }),
         ...(run.request.readOnlyRepos !== undefined && { readOnlyRepos: run.request.readOnlyRepos }),
         ...(run.request.mcpConnections !== undefined && run.request.mcpConnections.length > 0 && { mcpConnections: run.request.mcpConnections }),
         signal: controller.signal,
+        ...(run.request.plainSession !== true && { keepSession: () => run.interruption !== undefined }),
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });
     } catch (error) {
       failure = error;
     }
     if (run.state !== "Running") return;
+    if (failure instanceof SessionLost && run.interruption === undefined) {
+      this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "text", text: SESSION_LOST_NOTE } });
+      delete run.sessionId;
+      return this.#play(run, startOverPrompt(run.request.prompt, run.work?.tail, prompt), undefined, env, { startsOver: true });
+    }
     if (failure instanceof SandboxGatewayDown) {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, gatewayDown: true });
       return;
@@ -845,6 +853,27 @@ function costUnknown(transcript: Transcript): Pick<Extract<RunEvent, { type: "Ru
 /** Whether Claude Code lists `name` as the plugin `plugin`, with or without its marketplace. */
 function isPlugin(name: string, plugin: string): boolean {
   return name === plugin || name.startsWith(`${plugin}@`);
+}
+
+/** Shown in the Run's activity when it goes on in a new session. */
+const SESSION_LOST_NOTE = "(The factory: this Run's session was lost, so it goes on in a new one, with its task, the last it said and the reply it was waiting for.)";
+/** How much of what the lost session said and saw last the new one is told. */
+const LOST_TAIL_CHARACTERS = 4_000;
+
+/** The prompt of a new session in a lost one's place: the Run's own prompt (first, as it may start with a slash command), then where it was. */
+function startOverPrompt(prompt: string, tail: string | undefined, reply: string): string {
+  return [
+    prompt,
+    "",
+    "---",
+    "",
+    "You already started on this, but that session was lost. What it committed is on this branch, and what it hadn't committed may still be in the checkout: look at both first, and go on from there.",
+    ...(tail === undefined ? [] : ["", "The last it said and saw:", "", "````text", tail.slice(-LOST_TAIL_CHARACTERS), "````"]),
+    "",
+    "It was then waiting for this reply, which is for you now:",
+    "",
+    reply,
+  ].join("\n");
 }
 
 /** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */

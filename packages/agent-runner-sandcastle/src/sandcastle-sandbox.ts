@@ -9,6 +9,7 @@ import {
   createSandbox as sandcastleCreateSandbox,
   run as sandcastleRun,
   type AgentProvider,
+  type BindMountSandboxHandle,
   type CreateSandboxOptions,
   type RunOptions,
   type RunResult,
@@ -57,6 +58,7 @@ import {
   CompanionDown,
   SandboxRefused,
   SandboxStartFailed,
+  SessionLost,
   WorkNotKept,
   type BranchWork,
   type Sandbox,
@@ -105,6 +107,8 @@ export interface SandcastleSandboxOptions {
   readonly idleTimeoutSeconds?: number;
   /** Sandcastle's `run()`; tests stand in a recording one. */
   readonly run?: (options: RunOptions) => Promise<RunResult>;
+  /** Where Claude Code's sessions are kept on the host and copied from a sandbox; tests stand in their own. Default: Sandcastle's. */
+  readonly sessions?: Pick<NonNullable<AgentProvider["sessionStorage"]>, "existsOnHost" | "captureToHost">;
   /** Sandcastle's Docker provider; tests stand in a recording one. */
   readonly docker?: (options: DockerOptions) => SandboxProvider;
   /** The files these commits changed in the host clone at `cwd`. Default: `git diff-tree` per commit. */
@@ -708,6 +712,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
               ...(options.extraArgs ?? []),
             ],
     });
+    const sessions = options.sessions ?? claude.sessionStorage;
+    // Told apart from a sandbox that fails to start, which would lose what the turn is resumed with.
+    if (invocation.resumeSession !== undefined && sessions !== undefined && !(await sessions.existsOnHost(cwd, invocation.resumeSession))) {
+      throw new SessionLost(`Claude Code's session ${invocation.resumeSession} isn't on the host.`);
+    }
     // The clone's lock is held from the start of run() until the Run's worktree is registered (the sandbox starts on
     // it), and again from the sandbox's close until run() is over, which covers the worktree's removal.
     const lock = cloneLock(locks, cwd, () => invocation.signal.aborted);
@@ -727,7 +736,18 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         notKept = new WorkNotKept(`What the session did couldn't be put on its branch: ${errorText(error)}`, { cause: error });
       }
     };
-    const provider = invocation.plain === true ? keepingWork(sandbox.provider, keep) : sandbox.provider;
+    /** The session its agent works in, once it said. */
+    let working = invocation.resumeSession;
+    /** Sandcastle copies a session out only after a turn that ends by itself: an interrupted one's would go with its sandbox. */
+    const captureInterrupted = async (handle: BindMountSandboxHandle) => {
+      if (!agentStarted || working === undefined || sessions === undefined || !invocation.signal.aborted || invocation.keepSession?.() !== true) return;
+      try {
+        await sessions.captureToHost({ hostCwd: cwd, sandboxCwd: handle.worktreePath, sessionId: working, handle });
+      } catch (error) {
+        console.error(`The session ${working} of an interrupted turn on ${invocation.branch} couldn't be copied out of its sandbox`, error);
+      }
+    };
+    const provider = beforeClosing(invocation.plain === true ? keepingWork(sandbox.provider, keep) : sandbox.provider, captureInterrupted);
     try {
       result = await run({
         agent,
@@ -757,6 +777,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
               case "toolCall":
                 return invocation.onStreamEvent({ type: "toolCall", name: event.name, formattedArgs: event.formattedArgs });
               case "raw":
+                working = startedSession(event.line) ?? working;
                 return invocation.onStreamEvent({ type: "raw", line: event.line });
             }
           },
@@ -1068,6 +1089,39 @@ function keepingWork(provider: SandboxProvider, keep: (worktree: string) => Prom
     },
   };
   return wrapped as unknown as SandboxProvider;
+}
+
+/** The provider, doing `first` with each sandbox before it closes, while its files can still be copied out. */
+function beforeClosing(provider: SandboxProvider, first: (handle: BindMountSandboxHandle) => Promise<void>): SandboxProvider {
+  const inner = provider as unknown as { create(options: unknown): Promise<BindMountSandboxHandle> };
+  const wrapped = {
+    ...provider,
+    async create(createOptions: unknown): Promise<BindMountSandboxHandle> {
+      const handle = await inner.create(createOptions);
+      return {
+        ...handle,
+        async close() {
+          try {
+            await first(handle);
+          } finally {
+            await handle.close();
+          }
+        },
+      };
+    },
+  };
+  return wrapped as unknown as SandboxProvider;
+}
+
+/** The session a stream-json line says Claude Code started or resumed, if it is that line. */
+function startedSession(line: string): string | undefined {
+  if (!line.includes('"init"')) return undefined;
+  try {
+    const { type, subtype, session_id } = JSON.parse(line) as Record<string, unknown>;
+    return type === "system" && subtype === "init" && typeof session_id === "string" ? session_id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
