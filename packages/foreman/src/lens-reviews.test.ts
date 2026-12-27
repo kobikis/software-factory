@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, SANDBOX_RETRY_BACKOFF_MS } from "./index.ts";
-import { createFakePorts } from "./fakes/index.ts";
+import { createFakePorts, FakeClock } from "./fakes/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 
 const TARGET_REPO = "kobikis/example-app";
@@ -60,7 +60,7 @@ describe("Lenses", () => {
     expect(started.doubt!.request.prompt).toContain("Added the form.");
     expect(ticket().lenses).toEqual([
       { lens: "security", reason: "high risk" },
-      { lens: "privacy", reason: "areas: data" },
+      { lens: "privacy", reason: "high risk; areas: data" },
       { lens: "doubt", reason: "high risk" },
     ]);
   });
@@ -75,11 +75,26 @@ describe("Lenses", () => {
     expect(ticket()).toMatchObject({ state: "Done", lenses: [] });
   });
 
+  it.each([
+    ["medium-risk", { risk: "medium", areas: ["api", "auth", "data"] }],
+    ["unrated", {}],
+  ])("a %s Ticket gets none either, and lands after its Role Reviewers alone", async (_, rating) => {
+    const { ports, order, ticket, implement, reviewers } = await building(rating);
+
+    await implement("Added the form.", { "src/api/form.ts": "form", "package.json": "{}", "db/migrations/0002.sql": "alter" });
+
+    expect(Object.keys(reviewers())).toEqual(["backend"]);
+    await ports.agentRunner.finish(reviewers().backend!.runId, PASS);
+    expect(ticket()).toMatchObject({ state: "Done", lenses: [] });
+    expect(order().runs.filter((run) => run.lens !== undefined)).toEqual([]);
+  });
+
   it("a Lens that requests changes sends the work back to a new Implementer pass, with its findings, and every Lens reviews again", async () => {
-    const { ports, ticket, implement, reviewers, comments } = await building({ risk: "medium" });
+    const { ports, ticket, implement, reviewers, comments } = await building({ risk: "high" });
     await implement("Added the form.", { "src/form.ts": "form" });
     const first = ticket().runId!;
     await ports.agentRunner.finish(reviewers().backend!.runId, PASS);
+    await ports.agentRunner.finish(reviewers().doubt!.runId, PASS);
 
     await ports.agentRunner.finish(reviewers().security!.runId, CHANGES("The password is logged in plain text."));
 
@@ -91,66 +106,99 @@ describe("Lenses", () => {
     expect(await comments()).toContainEqual(expect.stringMatching(/^The security Lens requested changes:/));
 
     await implement("Stopped logging it.", { "src/form.ts": "form v2" });
-    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "security"]);
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "doubt", "security"]);
     await ports.agentRunner.passReviews(ticket().id);
     expect(ticket().state).toBe("Done");
     expect(await comments()).toContainEqual(expect.stringMatching(/^The security Lens passed this Ticket/));
   });
 
   it("share the round limit with the Role Reviewers", async () => {
-    const { ports, order, ticket, implement, reviewers } = await building({ risk: "medium" }, { maxReviewRounds: 2 });
+    const { ports, order, ticket, implement, reviewers } = await building({ risk: "high" }, { maxReviewRounds: 2 });
     await implement("Added the form.", { "src/form.ts": "form" });
     await ports.agentRunner.finish(reviewers().backend!.runId, PASS);
+    await ports.agentRunner.finish(reviewers().doubt!.runId, PASS);
     await ports.agentRunner.finish(reviewers().security!.runId, CHANGES("The password is logged."));
 
     await implement("Stopped logging it.", { "src/form.ts": "form v2" });
     await ports.agentRunner.finish(reviewers().security!.runId, PASS);
+    await ports.agentRunner.finish(reviewers().doubt!.runId, PASS);
     await ports.agentRunner.finish(reviewers().backend!.runId, CHANGES("The error isn't shown."));
 
     expect(ticket()).toMatchObject({ state: "Retrying", failures: 1 });
     expect(order().runs.filter((run) => run.status === "Failed").at(-1)?.failure).toBe("Its Reviewers still request changes after 2 review rounds.");
   });
 
-  it("are added from the changed files when the PM didn't predict them, saying why on the Ticket", async () => {
+  it("security is added to a low-risk Ticket that changes auth files, naming them on the Ticket", async () => {
     const { ticket, implement, reviewers, comments } = await building({ risk: "low", areas: ["ui"] });
 
-    await implement("Added a form library.", { "src/form.tsx": "<form/>", "package.json": "{}" });
+    await implement("Kept the session.", { "src/form.tsx": "<form/>", "src/auth/session.ts": "session" });
 
     expect(Object.keys(reviewers()).sort()).toEqual(["backend", "security"]);
-    expect(ticket().lenses).toEqual([{ lens: "security", reason: "package.json changed (deps)", fromChanges: true }]);
-    expect(await comments()).toContain("security Lens added: package.json changed (deps)");
+    expect(ticket().lenses).toEqual([{ lens: "security", reason: "src/auth/session.ts changed (auth)", fromChanges: true }]);
+    expect(await comments()).toContain("security Lens added: src/auth/session.ts changed (auth)");
   });
 
-  it("keep a Lens added in an earlier round, and add one a later pass's files call for", async () => {
+  it("privacy is added to a high-risk Ticket whose changed files are in the data area, though the PM didn't name it", async () => {
+    const { implement, reviewers, comments } = await building({ risk: "high", areas: ["ui"] });
+
+    await implement("Saved the email.", { "db/migrations/0002.sql": "alter" });
+
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "doubt", "privacy", "security"]);
+    expect(await comments()).toContain("privacy Lens added: high risk; db/migrations/0002.sql changed (data)");
+  });
+
+  it("keep a Lens for the later rounds, telling the Ticket of it once, and add one a later pass's files call for", async () => {
     const { ports, ticket, implement, reviewers, comments } = await building({ risk: "low" });
-    await implement("Added a form library.", { "package.json": "{}" });
-    await ports.agentRunner.finish(reviewers().security!.runId, CHANGES("Pin the version."));
+    await implement("Added the form.", { "src/form.ts": "form" });
+    expect(ticket().lenses).toEqual([]);
+    await ports.agentRunner.finish(reviewers().backend!.runId, CHANGES("Keep the owner signed in."));
+
+    await implement("Kept the session.", { "src/auth/session.ts": "session" });
+    await ports.agentRunner.finish(reviewers().security!.runId, CHANGES("Expire it."));
     await ports.agentRunner.finish(reviewers().backend!.runId, PASS);
+    await implement("Expired it.", { "src/auth/expiry.ts": "expiry" });
 
-    await implement("Pinned it, and saved the email.", { "package.json": "{\"x\":\"1.0.0\"}", "db/migrations/0002.sql": "alter" });
-
-    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "privacy", "security"]);
-    expect(ticket().lenses).toEqual([
-      { lens: "security", reason: "package.json changed (deps)", fromChanges: true },
-      { lens: "privacy", reason: "db/migrations/0002.sql changed (data)", fromChanges: true },
-    ]);
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "security"]);
+    expect(ticket().lenses).toEqual([{ lens: "security", reason: "src/auth/session.ts changed (auth)", fromChanges: true }]);
     expect((await comments()).filter((body) => body.startsWith("security Lens added"))).toHaveLength(1);
   });
 
+  it("chosen before an upgrade by the old rule stay for the Ticket's later rounds", async () => {
+    const { ports, ticket, implement, reviewers } = await building({ risk: "medium", areas: ["data"] });
+    await implement("Added the form.", { "src/form.ts": "form" });
+    await ports.agentRunner.finish(reviewers().backend!.runId, CHANGES("Show the error."));
+    expect(ticket().state).toBe("Running");
+    // The checkpoint as a factory from before the rule left it: medium risk had brought security, and the data area privacy.
+    const old = [
+      { lens: "security", reason: "medium risk" },
+      { lens: "privacy", reason: "areas: data" },
+    ];
+    const saved = (await ports.stateStore.load()) as { orders: { tickets: { lenses?: unknown }[] }[] };
+    saved.orders[0]!.tickets[0]!.lenses = old;
+    await ports.stateStore.save(saved);
+    const upgraded = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()) });
+    await upgraded.ready();
+
+    await implement("Showed the error.", { "src/form.ts": "form v2" });
+
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "privacy", "security"]);
+    expect(upgraded.orders()[0]!.tickets[0]!.lenses).toEqual(old);
+  });
+
   it("come from the risk and areas alone when the changed files can't be read, saying so on the Ticket", async () => {
-    const { ports, implement, reviewers, comments } = await building({ risk: "low", areas: ["data"] });
+    const { ports, implement, reviewers, comments } = await building({ risk: "high", areas: ["data"] });
     ports.repo.changedFiles = async () => {
       throw new Error("fatal: bad object");
     };
 
     await implement("Added a form library.", { "package.json": "{}" });
 
-    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "privacy"]);
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "doubt", "privacy", "security"]);
     expect(await comments()).toContainEqual(expect.stringContaining("Couldn't read what this work changed"));
   });
 
   it("a Lens whose sandbox fails to start starts again as the same Lens, and the work lands once it passes", async () => {
-    const { ports, order, ticket, implement, reviewers } = await building({ risk: "medium" });
+    const { ports, order, ticket, implement, reviewers } = await building({ risk: "high" });
     await implement("Added the form.", { "src/form.ts": "form" });
     const failed = reviewers().security!.runId;
 
@@ -193,13 +241,13 @@ describe("Lenses", () => {
     ports.repoHost.writeFile(
       TARGET_REPO,
       ONBOARDING_FILES.runRecipe,
-      `${recipe}\n\n## Diff check\n\n- area deps: vendor/manifest.txt\n- area billing: billing/**\n`,
+      `${recipe}\n\n## Diff check\n\n- area auth: server/guard/**\n- area billing: billing/**\n`,
     );
 
-    await implement("Added a form library.", { "package.json": "{}", "vendor/manifest.txt": "form-lib" });
+    await implement("Guarded the form.", { "src/auth/form.ts": "form", "server/guard/keys.ts": "keys" });
 
     expect(Object.keys(reviewers()).sort()).toEqual(["backend", "security"]);
-    expect(await comments()).toContain("security Lens added: vendor/manifest.txt changed (deps)");
+    expect(await comments()).toContain("security Lens added: server/guard/keys.ts changed (auth)");
     expect(await comments()).toContainEqual(expect.stringContaining("names an unknown area, billing"));
   });
 
@@ -214,8 +262,7 @@ describe("Lenses", () => {
 
     await implement("Added noise suppression.", { "src/turncall/api/v1/schemas/agents.py": "noise_suppression: bool" });
 
-    // An API file is the api area's too, so the security Lens comes with it.
-    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "docs", "security"]);
+    expect(Object.keys(reviewers()).sort()).toEqual(["backend", "docs"]);
     const docs = reviewers().docs!;
     expect(docs.request).toMatchObject({ role: "docs", readOnly: true });
     expect(docs.request.prompt).toContain("You are the docs Lens of Ticket");

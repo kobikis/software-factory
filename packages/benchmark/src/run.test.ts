@@ -308,17 +308,17 @@ describe("the three sides", () => {
     expect(printed).toMatch(/An Order starts no turn once its Cost, with \$5\.00 for each turn cut short, reaches the cap\. .* over by up to \$5\.00, or up to \$40\.00 while 8 Reviewers work at once\./);
     expect((await world.rows()).map((row) => [...row.slice(0, 5), ...row.slice(6)])).toEqual([
       ["one", "Baseline", "yes", "no", "$1.25", "", "[diff](01-one-baseline.md)"],
-      ["one", "Factory", "yes", "no", "$1.60", "", "[diff](02-one-factory.md)"],
+      ["one", "Factory", "yes", "no", "$1.65", "", "[diff](02-one-factory.md)"],
       ["one", "Factory without Reviewers", "yes", "no", "$1.20", "", "[diff](03-one-factory-without-reviewers.md)"],
     ]);
     const text = await world.report();
     const totals = text.split("## Totals for each side\n\n")[1]!.split("\n\n")[0]!.split("\n").slice(2);
     expect(totals.map((line) => line.split("|").slice(1, 5).map((cell) => cell.trim()))).toEqual([
       ["Baseline", "1 of 1", "0", "$1.25"],
-      ["Factory", "1 of 1", "0", "$1.60"],
+      ["Factory", "1 of 1", "0", "$1.65"],
       ["Factory without Reviewers", "1 of 1", "0", "$1.20"],
     ]);
-    expect(text).toContain("Spent: $4.05 of its $100.00 stop");
+    expect(text).toContain("Spent: $4.10 of its $100.00 stop");
     expect(text).toMatch(/one, Factory: Its Cost: PM \$0\.10, Implementers \$1\.00.*Reviewers/);
     expect(text).toMatch(/one, Factory without Reviewers: Its Cost: PM \$0\.10, Implementers \$1\.00, Verifier \$0\.10\./);
     // What was scored is each Integration Branch: every Ticket's work.
