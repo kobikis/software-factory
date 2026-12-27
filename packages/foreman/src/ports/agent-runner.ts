@@ -449,7 +449,7 @@ export interface FinishCheckRequest {
   readonly lint?: FinishCheckLint;
 }
 
-/** The Run Recipe's Lint command and its own time limit (2 minutes by default, 5 at most). */
+/** The Run Recipe's Lint command and its own time limit (2 minutes by default, 3 at most). */
 export interface FinishCheckLint {
   /** A shell command, run from the repo's root inside the sandbox; it should only check, never fix files. */
   readonly command: string;
