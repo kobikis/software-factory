@@ -75,8 +75,8 @@ export function ticketsBlock(text: string): { readonly before: string; readonly 
 
 /**
  * Reads the Tickets a Ticketing Run ended with: a JSON array, in a ```json
- * block (`ticketsBlock`) or on its own, blockers first. Blockers may only name earlier Tickets,
- * which also rules out cycles between Tickets. Each Ticket names one of the
+ * block (`ticketsBlock`) or on its own, blockers first. Blockers may only name
+ * earlier Tickets, which also rules out cycles between Tickets. Each Ticket names one of the
  * Order's repos (`rules.targetRepos`; the only one by default), and the
  * blockers between repos must neither make two repos wait on each other nor
  * go against the spec's merge order.

@@ -69,9 +69,9 @@ export function holdoutRequest(order: Pick<OrderView, "targetRepos">): string {
 /**
  * Takes the Holdout Scenarios out of the grilling PM's last words. The rest is
  * what the owner sees. Whatever was in the block never reaches `rest`, even
- * when it isn't usable or one of its tags is missing (takeTaggedBlock). Of a multi-repo Order
- * (`targetRepos`), each scenario names the repos it needs running, all of
- * them unless the PM named some.
+ * when it isn't usable or one of its tags is missing (`takeTaggedBlock`). Of a
+ * multi-repo Order (`targetRepos`), each scenario names the repos it needs
+ * running, all of them unless the PM named some.
  */
 export function takeHoldoutScenarios(
   text: string,

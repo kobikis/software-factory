@@ -134,8 +134,9 @@ export interface LensRouting {
 /**
  * The Lenses a Ticket's work goes through, each with its reason, in LENSES
  * order. security: high risk, or changed files in the auth area whatever the
- * risk, or changed files that couldn't be read, since they may be in it. privacy: high risk in the data area, named by the PM or shown by the
- * changed files. doubt: high risk. docs, only when the Run Recipe names the
+ * risk, or changed files that couldn't be read, since they may be in it.
+ * privacy: high risk in the data area, named by the PM or shown by the changed
+ * files. doubt: high risk. docs, only when the Run Recipe names the
  * repo's docs: the PM's api or ui areas, or changed files on the recipe's
  * surface. The auth area the PM names brings nothing by itself: the PM names
  * it for any endpoint that merely checks a key (ADR-0002).

@@ -112,8 +112,8 @@ export function createVerifying(deps: VerifyingDeps) {
   async function scenariosToHide(order: OrderView, summary: string): Promise<readonly string[] | undefined> {
     const { scenarios = [], problem } = takeHoldoutScenarios(summary, order.targetRepos);
     if (problem !== undefined) return undefined;
-    const kept = order.holdout === undefined ? [] : await scenariosOf(order);
-    if (order.holdout !== undefined && kept.length === 0) return undefined;
+    const kept = await scenariosOf(order);
+    if (kept.length < (order.holdout?.scenarioCount ?? 0)) return undefined;
     return [...scenarios, ...kept].map((scenario) => scenario.text);
   }
 
