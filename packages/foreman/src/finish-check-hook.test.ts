@@ -23,6 +23,7 @@ import {
   parseFinishCheckReport,
 } from "./finish-check-hook.ts";
 import { finishCheckHookScript } from "./finish-check-hook-script.ts";
+import { MAX_LINT_TIME_LIMIT_SECONDS, MAX_TEST_TIME_LIMIT_SECONDS } from "./run-recipe.ts";
 
 const HOOK = finishCheckHookScript();
 
@@ -240,7 +241,7 @@ describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
 
     expect(hook.type).toBe("command");
     expect(hook.command).toMatch(/^node \/\S+finish-check\.mjs$/);
-    expect(hook.timeout).toBeGreaterThan(5 * 60 + 15 * 60);
+    expect(hook.timeout).toBeGreaterThan(MAX_LINT_TIME_LIMIT_SECONDS + MAX_TEST_TIME_LIMIT_SECONDS);
   });
 });
 

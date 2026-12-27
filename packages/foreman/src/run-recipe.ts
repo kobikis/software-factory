@@ -153,13 +153,17 @@ export function testCommand(recipe: string): FinishCheckRequest | undefined {
 
 /** The time limit when the Lint section names none. */
 export const DEFAULT_LINT_TIME_LIMIT_SECONDS = 2 * 60;
-/** The longest Lint time limit honoured: with the tests' longest, it fits in the hook's own timeout. */
-export const MAX_LINT_TIME_LIMIT_SECONDS = 5 * 60;
+/**
+ * The longest Lint time limit honoured. The hook says nothing until its end, so
+ * Lint and the tests at their longest must both end before the 20-minute stall
+ * (`STALL_TIMEOUT_MS`), with time to spare for the cheap checks.
+ */
+export const MAX_LINT_TIME_LIMIT_SECONDS = 3 * 60;
 
 /**
  * The Run Recipe's Lint command, read like the Test section's: its `## Lint`
  * section's first code block, else its first inline code, else its first
- * line; with the section's own "Time limit:", 2 minutes by default and 5 at
+ * line; with the section's own "Time limit:", 2 minutes by default and 3 at
  * most. Undefined when the recipe has no Lint section, or it says None. The
  * finish check runs it before the tests, and a failure stops them.
  */

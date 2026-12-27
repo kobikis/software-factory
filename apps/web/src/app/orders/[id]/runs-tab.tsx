@@ -153,6 +153,16 @@ function RunLog({ summary, order }: { summary: RunSummary; order: OrderView }) {
 
 const FINISH_CHECK_TONES: Readonly<Record<FinishCheck["outcome"], Tone>> = { passed: "done", failed: "failed", skipped: "needsYou" };
 
+/** The end of what a failing Lint or test command said, folded. */
+function CheckOutput({ of, output }: { of: "Lint" | "Test"; output: string }) {
+  return (
+    <details>
+      <summary className="cursor-pointer text-muted-foreground">{of} output (the end)</summary>
+      <pre className="mt-1 max-h-72 overflow-auto font-mono text-xs whitespace-pre-wrap">{output}</pre>
+    </details>
+  );
+}
+
 /** The Run's latest finish check, with the end of a failing run's output. */
 function FinishCheckResult({ check }: { check: FinishCheck }) {
   return (
@@ -160,12 +170,8 @@ function FinishCheckResult({ check }: { check: FinishCheck }) {
       <p data-testid="run-finish-check" className="m-0">
         {finishCheckText(check)}
       </p>
-      {check.output && (
-        <details>
-          <summary className="cursor-pointer text-muted-foreground">Test output (the end)</summary>
-          <pre className="mt-1 max-h-72 overflow-auto font-mono text-xs whitespace-pre-wrap">{check.output}</pre>
-        </details>
-      )}
+      {check.lint?.output && <CheckOutput of="Lint" output={check.lint.output} />}
+      {check.output && <CheckOutput of="Test" output={check.output} />}
     </div>
   );
 }

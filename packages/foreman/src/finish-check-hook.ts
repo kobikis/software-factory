@@ -70,7 +70,7 @@ export const FINISH_CHECK_REPORT_PREFIX = "FACTORY_FINISH_CHECK ";
 
 /**
  * The hook's entry in Claude Code's settings. Its own timeout (25 minutes)
- * outlasts the longest Lint time limit (5 minutes) and the longest test time
+ * outlasts the longest Lint time limit (3 minutes) and the longest test time
  * limit (15 minutes) together, with time for the cheap checks.
  */
 export const FINISH_CHECK_SETTINGS = `${JSON.stringify(
