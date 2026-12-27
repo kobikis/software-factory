@@ -308,6 +308,7 @@ export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export { ORDER_BLOCKED_DELAY_MS, orderBlockedNotice } from "./order-blocked.ts";
 export type { OrderBlockedNotice } from "./order-blocked.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";
+export { plannedTicketText, smallOrderText } from "./small-order-view.ts";
 export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, orderCapEstimate, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
 export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";

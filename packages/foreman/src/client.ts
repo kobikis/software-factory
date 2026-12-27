@@ -155,6 +155,7 @@ export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, 
 export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
 export { ticketSequence } from "./touches.ts";
+export { plannedTicketText, smallOrderText } from "./small-order-view.ts";
 export { capEstimateText } from "./cap-estimate.ts";
 export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";

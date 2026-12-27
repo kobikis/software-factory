@@ -89,6 +89,7 @@ test("the spec Gate approved in the UI Inbox is resolved in the Slack thread too
 
   // The Order detail shows the published spec and points to the Inbox.
   await expect(page.getByRole("region", { name: "Spec" })).toContainText(/Canned spec.*Spec #\d+ on the tracker/);
+  await expect(page.getByTestId("small-order")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Waiting on" })).toContainText("Approve the spec: Canned spec");
   await expect(page.getByRole("region", { name: "Waiting on" }).getByRole("link", { name: "Open in the Inbox" })).toBeVisible();
 
@@ -200,4 +201,47 @@ test("the spec Gate shows the budget estimate and takes a cap, which becomes the
 
   await page.goto(orderUrl);
   await expect(page.getByTestId("order-cap")).toHaveText("$45.00");
+});
+
+test("a small Order's spec Gate shows its one Ticket; approving it starts Building, and its page says so once closed", async ({ page, request: api }) => {
+  // It goes from the request to the merged Order.
+  test.setTimeout(60_000);
+  // The canned PM plans an Order whose request says so as a small one (CANNED_SMALL_ORDER).
+  const request = `Rename the toggle ${randomUUID()} (the canned PM plans it small)`;
+  await page.goto("/");
+  await startOrderFromDialog(page, request, `kobikis/small-${randomUUID().slice(0, 8)}`);
+  await grillToSpecGate(page);
+  const orderUrl = page.url();
+  const planned = page.getByTestId("small-order");
+  await expect(planned).toHaveText("Planned as a small Order: its first spec and Ticket came from one PM Run.");
+
+  // Slack: the same Ticket, in the Order's thread.
+  const gate = await gateMessage(api, request);
+  const inSlack = JSON.stringify(gate.blocks);
+  for (const words of ["Small Order", "The whole change", "Everything the owner asked for.", "Risk: low"]) expect(inSlack).toContain(words);
+
+  // UI: the Ticket whole, with the spec. Approving with a cap publishes it and starts it, with no Ticketing Run.
+  await page.goto("/inbox");
+  const item = await openInboxItem(page, request);
+  const ticket = item.getByRole("region", { name: "Small Order: its one Ticket" });
+  await expect(ticket).toContainText("The whole change");
+  await expect(ticket).toContainText("Everything the owner asked for.");
+  await expect(ticket.getByRole("definition")).toHaveText(["frontend", "low", "ui"]);
+  await expect(item).toContainText("Out of scope");
+  await item.getByLabel("Cap (optional)").fill("$45");
+  await item.getByRole("button", { name: "Approve" }).click();
+  await expect(inboxRows(page, request)).toHaveCount(0);
+
+  await page.goto(orderUrl);
+  await expect(conversation(page).filter({ hasText: "Published the small Order's one Ticket." })).toHaveCount(1);
+  await expect(page.getByTestId("order-cap")).toHaveText("$45.00");
+  await expect(planned).toBeVisible();
+  await expect(page.getByTestId("order-phase")).toHaveText(/Building|Verifying|Merge Gate/);
+
+  await page.goto("/inbox");
+  await (await openInboxItem(page, request, { kind: "Merge Gate", timeout: 20_000 })).getByRole("button", { name: "Merge" }).click();
+  await expect(inboxRows(page, request, "Merge Gate")).toHaveCount(0);
+  await page.goto(orderUrl);
+  await expect(page.getByTestId("order-phase")).toHaveAttribute("data-phase", "Closed", { timeout: 15_000 });
+  await expect(planned).toBeVisible();
 });

@@ -10,6 +10,7 @@ import {
   orderWaitingOn,
   proposedRepoOf,
   pullRequestName,
+  smallOrderText,
   specSummary,
 } from "@software-factory/foreman/client";
 import { useId, useState, type FormEvent } from "react";
@@ -44,6 +45,7 @@ export function OverviewTab({ order }: { order: OrderView }) {
 
 function SpecCard({ order, spec }: { order: OrderView; spec: NonNullable<OrderView["spec"]> }) {
   const summary = specSummary(spec.body);
+  const small = smallOrderText(order);
   return (
     <Card className="flex flex-col gap-2.5 px-[18px] py-4">
       <section aria-labelledby="spec-heading" className="flex flex-col gap-2.5">
@@ -51,6 +53,11 @@ function SpecCard({ order, spec }: { order: OrderView; spec: NonNullable<OrderVi
           Spec
         </h2>
         <p className="m-0 font-medium">{spec.title}</p>
+        {small !== undefined && (
+          <p data-testid="small-order" className="m-0 text-xs text-muted-foreground">
+            {small}
+          </p>
+        )}
         {summary !== "" && <Markdown source={summary} renderLink={webLink} compact className="leading-relaxed text-foreground/85" />}
         <a href={spec.url} target="_blank" rel="noreferrer" className="w-fit text-xs text-link">
           Spec #{spec.ticketId} on the tracker

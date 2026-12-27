@@ -1732,6 +1732,44 @@ export const CANNED_FAILING_PM = "(the canned PM fails once)";
  */
 export const CANNED_PROPOSE_REPO = /\bpropose-repo:(\S+)/;
 
+/**
+ * Words in an Order's request that make the canned PM plan it as a small
+ * Order (ADR-0026) whenever its prompt offers that: its grilling ends with
+ * CANNED_SMALL_ORDER_PLAN. Any other Order is planned in full.
+ */
+export const CANNED_SMALL_ORDER = "(the canned PM plans it small)";
+
+/** The short spec and the one Ticket the canned PM plans a small Order with. */
+export const CANNED_SMALL_ORDER_PLAN = [
+  "<small-order>",
+  "# Canned short spec",
+  "",
+  "What the owner asked for, as agreed during grilling.",
+  "",
+  "## Out of scope",
+  "",
+  "Anything else.",
+  "",
+  "```json",
+  JSON.stringify(
+    [
+      {
+        key: "T1",
+        title: "The whole change",
+        body: cannedTicketBody("Everything the owner asked for.", "The owner sees the change"),
+        roles: ["frontend"],
+        risk: "low",
+        areas: ["ui"],
+        touches: ["src/screens/main/**"],
+      },
+    ],
+    null,
+    2,
+  ),
+  "```",
+  "</small-order>",
+].join("\n");
+
 /** Why that canned grilling Run fails. */
 export const CANNED_PM_FAILURE = "claude-code exited with code 1: the canned PM failed on purpose";
 
@@ -1806,7 +1844,8 @@ export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>>
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets (for a multi-repo Order, with a merge order and spread over its repos). Grilling ends with canned Holdout Scenarios. Every
+ * canned Tickets (for a multi-repo Order, with a merge order and spread over its repos). Grilling ends with canned Holdout Scenarios, and with a
+ * small Order's plan when the request asks for one (CANNED_SMALL_ORDER). Every
  * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
  * a canned Question then asks it; an Onboarding Run finishes with one commit
  * on its own branch; every Implementer Run commits one change on its own
@@ -1835,6 +1874,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #asked = new Map<string, number>();
   /** The repo each grilling Run proposes in its first round (CANNED_PROPOSE_REPO). */
   readonly #proposing = new Map<string, string>();
+  /** Grilling Runs that end by planning their Order as a small one (CANNED_SMALL_ORDER). */
+  readonly #planningSmall = new Set<string>();
   readonly #pmTurns = new Map<string, number>();
   /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
   readonly #failedPms = new Set<string>();
@@ -1953,6 +1994,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else {
       const proposing = CANNED_PROPOSE_REPO.exec(request.prompt)?.[1];
       if (proposing !== undefined) this.#proposing.set(runId, proposing);
+      if (request.prompt.includes(CANNED_SMALL_ORDER) && request.prompt.includes("<small-order>")) this.#planningSmall.add(runId);
       this.#next(runId);
     }
     return handle;
@@ -2025,7 +2067,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     this.#laterPmTurn(runId, () =>
       round
         ? this.ask(runId, round.questions, preamble)
-        : this.finish(runId, CANNED_GRILLING_END),
+        : this.finish(runId, this.#planningSmall.has(runId) ? `${CANNED_SMALL_ORDER_PLAN}\n\n${CANNED_GRILLING_END}` : CANNED_GRILLING_END),
     );
   }
   /** Ends a PM turn: the Run reports its Cost so far, then speaks unless that stopped it. */

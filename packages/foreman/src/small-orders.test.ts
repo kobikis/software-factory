@@ -122,6 +122,21 @@ describe("a small Order", () => {
     expect(dossier).toContain("That's everything I need.");
   });
 
+  it("is said to be one in its Dossier; an Order planned in full isn't", async () => {
+    const small = await grilling();
+    await small.finish(ending(plan(), HOLDOUTS));
+    await small.approve();
+    const full = await grilling();
+    await full.finish(ending(HOLDOUTS));
+    await full.finish(SPEC);
+    await full.approve();
+
+    const dossier = async ({ ports, order }: typeof small) => (await ports.brainStore.read(order().dossier!))!;
+    expect(await dossier(small)).toContain("\n- Planned as a small Order: its first spec and Ticket came from one PM Run.\n\n## Grilling transcript\n");
+    expect(await dossier(full)).not.toMatch(/small Order/i);
+    expect(await dossier(full)).toMatch(/approved .* via UI\n\n## Grilling transcript\n/);
+  });
+
   it("approved without a cap gets one from the repo's history, for its one Ticket", async () => {
     const context = factory();
     const first = await grilling([REPO], context);

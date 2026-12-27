@@ -787,6 +787,94 @@ describe("the spec Gate in the Order's Slack thread", () => {
     expect(detail.indexOf("*Merge order*")).toBeLessThan(detail.indexOf("A toggle in the header."));
   });
 
+  describe("of a small Order", () => {
+    const TICKET = {
+      key: "T1",
+      title: "Header toggle",
+      body: "A toggle & a <menu> in the header.\n\n## Acceptance criteria\n\n- [ ] Every page turns dark.",
+      roles: ["frontend", "backend"],
+      risk: "medium",
+      areas: ["ui", "api"],
+    };
+
+    /** An Order started from a Slack mention whose PM planned it as a small one, at its spec Gate. */
+    async function atSmallGate({ spec = SPEC, ticket = {} }: { spec?: string; ticket?: Partial<typeof TICKET> } = {}) {
+      const context = setup();
+      const payload = mention(context.slack.botUserId, "Add a dark mode toggle repo:kobikis/example-app");
+      await context.slack.receive(payload);
+      const thread = { channel: "CWORK", threadTs: payload.event.ts as string };
+      const tickets = JSON.stringify([{ ...TICKET, ...ticket }]);
+      await context.ports.agentRunner.finish("run-1", `<small-order>\n${spec}\n\n\`\`\`json\n${tickets}\n\`\`\`\n</small-order>`);
+      const item = context.foreman.inbox()[0]!;
+      const gateMessage = () => context.slack.messages().find((message) => !isPlainMessage(message));
+      await vi.waitFor(() => expect(gateMessage()).toBeDefined());
+      const detail = () => richTexts(gateMessage()!.blocks).find((text) => text.includes("Small Order"))!;
+      const order = () => context.foreman.orders()[0]!;
+      return { ...context, thread, item, gateMessage, detail, order };
+    }
+
+    it("says the Order is small and shows its Ticket's title, text, Roles, risk and areas, above the spec", async () => {
+      const { detail } = await atSmallGate();
+
+      expect(detail()).toContain("*Small Order: its one Ticket*");
+      expect(detail()).toContain("starts with no further PM Run");
+      expect(detail()).toContain("*Header toggle*\nRoles: frontend, backend · Risk: medium · Areas: ui, api");
+      expect(detail()).toContain("A toggle &amp; a &lt;menu&gt; in the header.");
+      expect(detail()).toContain("Every page turns dark.");
+      expect(detail()).not.toContain("cut short");
+      expect(detail().indexOf("Every page turns dark.")).toBeLessThan(detail().indexOf("*Spec*"));
+      expect(detail().indexOf("*Spec*")).toBeLessThan(detail().indexOf("A toggle in the header."));
+    });
+
+    it("keeps within Slack's length limit when the Ticket and the spec are long, saying where the Ticket is whole", async () => {
+      const { detail } = await atSmallGate({
+        spec: `# Dark mode toggle\n\nThe spec starts. ${"More spec. ".repeat(600)}`,
+        ticket: { title: `Header toggle ${"x".repeat(5000)}`, body: `The Ticket starts. ${"More Ticket. ".repeat(600)}` },
+      });
+
+      expect(detail().length).toBeLessThanOrEqual(3000);
+      expect(detail()).toContain("*Header toggle xxx");
+      expect(detail()).toContain("Risk: medium");
+      expect(detail()).toContain("The Ticket starts.");
+      expect(detail()).toContain("_The Ticket is cut short here: read it whole in the web Inbox before you decide._");
+      expect(detail()).toContain("The spec starts.");
+    });
+
+    it("shows the whole of a long Ticket when the spec leaves it room", async () => {
+      const { detail } = await atSmallGate({ ticket: { body: `${"Some text. ".repeat(150)}The end.` } });
+
+      expect(detail()).toContain("The end.");
+      expect(detail()).not.toContain("cut short");
+      expect(detail()).toContain("A toggle in the header.");
+    });
+
+    it("starts Building when the owner clicks Approve, with the cap given in the thread", async () => {
+      const { slack, thread, item, gateMessage, order } = await atSmallGate();
+      await slack.receive(mention(slack.botUserId, "cap $45", { channel: thread.channel, thread_ts: thread.threadTs }));
+
+      await slack.receive(buttonClick("inbox_approve", item.id, thread, gateMessage()!.ts));
+
+      expect(order()).toMatchObject({ phase: "Building", costCapUsd: 45, tickets: [{ title: "Header toggle" }] });
+      await vi.waitFor(() => expect(gateMessage()?.text).toContain("*Approved* via Slack"));
+    });
+
+    it("goes back to grilling when the owner rejects it", async () => {
+      const { slack, thread, item, gateMessage, order } = await atSmallGate();
+
+      await slack.receive(buttonClick("inbox_reject", item.id, thread, gateMessage()!.ts));
+      await slack.receive(viewSubmission(slack.modals()[0]!.view as never, "Follow the OS setting too."));
+
+      expect(order()).toMatchObject({ phase: "Grilling", tickets: [] });
+      await vi.waitFor(() => expect(gateMessage()?.text).toContain("*Rejected* via Slack: Follow the OS setting too."));
+    });
+  });
+
+  it("doesn't call an Order planned in full small", async () => {
+    const { gateMessage } = await atSpecGate();
+
+    expect(blocksText(gateMessage()!.blocks)).not.toMatch(/small Order|Roles:|\*Spec\*/i);
+  });
+
   it("approves the spec when the owner clicks Approve, and replaces the buttons with the outcome", async () => {
     const { commands, foreman, slack, thread, item, gateMessage } = await atSpecGate();
 

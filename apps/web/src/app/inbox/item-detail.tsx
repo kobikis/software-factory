@@ -1,6 +1,6 @@
 "use client";
 
-import type { InboxItem, OrderView } from "@software-factory/foreman";
+import type { InboxItem, OrderView, ProposedTicket } from "@software-factory/foreman";
 import {
   capEstimateText,
   brainChangeDestination,
@@ -15,6 +15,7 @@ import {
   lessonChangeNote,
   lessonTags,
   lessonTagsText,
+  plannedTicketText,
   plural,
   repeatedFailureText,
   resolutionSummary,
@@ -125,6 +126,29 @@ function When({ at, testId }: { at: string; testId?: string }) {
   );
 }
 
+/** A small Order's one Ticket at its spec Gate, whole: exactly what approving builds. */
+function PlannedTicket({ ticket, headingId }: { ticket: ProposedTicket; headingId: string }) {
+  const { lead, facts } = plannedTicketText(ticket);
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-card p-4">
+      <h3 id={headingId} className="m-0 text-sm font-medium text-muted-foreground">
+        Small Order: its one Ticket
+      </h3>
+      <Para>{lead}</Para>
+      <strong className="font-semibold">{ticket.title}</strong>
+      <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+        {facts.map(({ label, value }) => (
+          <div key={label} className="contents">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="m-0">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <Prose source={ticket.body} />
+    </section>
+  );
+}
+
 function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undefined }) {
   switch (item.kind) {
     case "SpecGate":
@@ -144,6 +168,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             </div>
           )}
           {item.estimate && <Para testId="spec-gate-estimate">{capEstimateText(item.estimate)}</Para>}
+          {item.plannedTicket && <PlannedTicket ticket={item.plannedTicket} headingId={`planned-ticket-${item.id}`} />}
           <div className="max-h-[560px] overflow-auto rounded-xl border border-border-subtle bg-card p-4">
             <Markdown source={item.spec.body} renderLink={webLink} />
           </div>
