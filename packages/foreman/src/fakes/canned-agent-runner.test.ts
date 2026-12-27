@@ -6,6 +6,7 @@ import {
   CANNED_HOLDOUT_SCENARIOS,
   CANNED_REFUSALS,
   CANNED_RETRO_LESSONS,
+  CANNED_SMALL_ORDER,
   CANNED_TICKETS,
   CannedAgentRunner,
   createFakePorts,
@@ -172,6 +173,32 @@ describe("the canned agent runner", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
 
     await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+  });
+
+  it("plans an Order that asks for it as a small one, and in full once its spec is rejected", async () => {
+    const agentRunner = new CannedAgentRunner({ ticketRunMs: 60_000 });
+    const ports = createFakePorts({ agentRunner });
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: `Rename the toggle ${CANNED_SMALL_ORDER}`, targetRepo: "kobikis/app" });
+    if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
+    const grill = async () => {
+      for (const answer of ["1 yes, 2 yes", "1 an e2e test"]) {
+        await vi.waitFor(() => expect(order().awaitingAnswer).toBe(true));
+        await foreman.execute({ type: "Answer", orderId: order().id, text: answer, from: "ui" });
+      }
+      await vi.waitFor(() => expect(order().phase).toBe("SpecGate"));
+    };
+
+    await grill();
+    expect(order().planning).toBe("small");
+    expect(foreman.inbox()).toEqual([expect.objectContaining({ kind: "SpecGate", plannedTicket: expect.objectContaining({ title: "The whole change" }) })]);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "reject", comment: "Plan it in full.", from: "ui" });
+    await grill();
+
+    expect(order().planning).toBe("full");
+    expect(order().conversation.map((message) => message.text).join("\n")).not.toContain("can't be used");
   });
 
   it("onboards a new repo with a one-commit branch, so its Onboarding PR waits in the Inbox", async () => {

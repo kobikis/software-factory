@@ -31,7 +31,9 @@ export function TicketsTab({ order }: { order: OrderView }) {
   if (order.tickets.length === 0) {
     return (
       <Card className="px-4 py-3.5 leading-normal text-muted-foreground">
-        No Tickets yet. The PM cuts them from the spec once you approve it at the Spec Gate; they appear here in waves, with their state live.
+        {order.planning === "small"
+          ? "No Tickets yet. The small Order's one Ticket is published once you approve it with the spec at the Spec Gate; it appears here, with its state live."
+          : "No Tickets yet. The PM cuts them from the spec once you approve it at the Spec Gate; they appear here in waves, with their state live."}
       </Card>
     );
   }

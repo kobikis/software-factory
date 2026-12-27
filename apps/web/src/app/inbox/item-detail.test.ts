@@ -25,13 +25,25 @@ const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cac
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
 const SAMPLES: Readonly<
   Record<
-    InboxItemKind | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
+    InboxItemKind | "SpecGate (a small Order)" | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
     { item: InboxItem; shows: string[]; controls: string[] }
   >
 > = {
   SpecGate: {
     item: { ...base, id: "i1", kind: "SpecGate", title: "Approve the spec: Dark mode", spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Acceptance criteria" } },
     shows: ["Spec (Ticket #7)", "Acceptance criteria"],
+    controls: ["Approve", "Reject…"],
+  },
+  "SpecGate (a small Order)": {
+    item: {
+      ...base,
+      id: "i1s",
+      kind: "SpecGate",
+      title: "Approve the spec: Dark mode",
+      spec: { ticketId: "7", url: "https://example.com/7", title: "Dark mode", body: "## Out of scope" },
+      plannedTicket: { key: "T1", repo: "kobikis/turncall", title: "Header toggle", body: "A toggle in the header.\n\n- Every page turns **dark**.", roles: ["frontend", "backend"], risk: "medium", areas: ["ui", "api"], touches: [], blockedBy: [] },
+    },
+    shows: ["Small Order", "starts with no further PM Run", "Header toggle", "A toggle in the header.", "Roles", "frontend, backend", "Risk", "medium", "Areas", "ui, api", "Out of scope"],
     controls: ["Approve", "Reject…"],
   },
   Question: {
@@ -377,6 +389,19 @@ describe("agent prose in the Inbox's detail pane", () => {
     });
     expect(page).toMatch(/<strong[^>]*>toggle<\/strong>/);
     expect(page).toMatch(/<code[^>]*>npm start<\/code>/);
+    expectSafe(page);
+  });
+
+  it("says an Order is small only at the Gate of one that is", () => {
+    expect(html(SAMPLES.SpecGate.item)).not.toMatch(/small Order|Roles|Risk/i);
+  });
+
+  it("shows a small Order's Ticket as safely as its spec, and says when it names no areas", () => {
+    const gate = SAMPLES["SpecGate (a small Order)"].item as Extract<InboxItem, { kind: "SpecGate" }>;
+    const page = html({ ...gate, plannedTicket: { ...gate.plannedTicket!, body: `[the RFC](https://example.com/rfc) ${HOSTILE}`, areas: [] } });
+    expect(page).toContain('<a href="https://example.com/rfc" target="_blank" rel="noopener noreferrer"');
+    expect(page).toContain("none named");
+    expect(html(gate)).toMatch(/turns <strong[^>]*>dark<\/strong>/);
     expectSafe(page);
   });
 
