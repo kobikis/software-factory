@@ -521,6 +521,18 @@ uv run pytest -q --last-failed
 ```
 ````
 
+**Lint (optional).** A `## Lint` section, read the same way as the Test section, names one command that lints the repo: it should only check, never fix files (`npm run lint`, `ruff check .`, not `ruff check --fix`). It has its own `Time limit: <n> minutes` line: 2 minutes by default, 5 at most. A missing section, or one that says None, means no Lint, and the finish check is exactly as before. The Foreman passes it as `RunRequest.finishCheck.lint` (`{ command, timeoutSeconds }`), never joined into the Test command, and the runner as `FACTORY_FINISH_CHECK_LINT_COMMAND` and `FACTORY_FINISH_CHECK_LINT_TIMEOUT_SECONDS`. The hook runs Lint after the cheap checks and before the tests, at every stop, even when the tests won't run again on an unchanged tree. A failing Lint (or one past its time limit) blocks the stop with its command and the end of its output, **and the tests don't run**; it uses one of the turn's 2 continuations. If Lint still fails when they're spent, the turn ends and the runner fails the Run with "Lint still failing after 2 continuations" and Lint's output. Once Lint passes, the tests run as before. The report records Lint apart from the tests (`FinishCheck.lint`: outcome, command, and a failure's output, `timedOut` and `timeLimitSeconds`); when Lint failed, there is no test result. The Runs tab says "Finish check failed: Lint fails (`npm run lint`), so the tests didn't run." or "Finish check passed: Lint and the tests pass (…)", and the Ticket comment, the Reviewers' prompt and the failure reason name the step that failed:
+
+````md
+## Lint
+
+```sh
+npm run lint
+```
+
+Time limit: 3 minutes
+````
+
 The Foreman reads the section from the Target Repo's default branch for every Implementer Run (each later pass after review findings too) and passes it as `RunRequest.finishCheck`. A Ticket's own branch can't change or switch off its check. Reviewer, Verifier, PM and Onboarding Runs are never checked. A repo whose Run Recipe has no Test section (or one that says None) skips the check: the Order page's Runs tab and a Ticket comment say so.
 
 **Generated docs.** When the Run Recipe has a `## Docs` section with `generated` commands (see "Docs and the changelog"), the finish check runs them after the tests, each only once everything before it passed: the command becomes `<test> && <generated> && …`, with a part that isn't one simple command (a multi-line script, `;`, a pipe, a comment) in its own subshell. A stale generated doc (an `openapi.json` not regenerated, say) then fails the check with its command's output, and the agent regenerates it before it stops. The Test section's time limit covers them all; a recipe with `generated` commands and no Test section runs those alone, within the default limit. Only the finish check runs them: the merge Gate's local tests run the Test command alone. `finishCheckCommand()` in `packages/foreman/src/run-recipe-docs.ts` builds the command, so the hook itself is unchanged.
@@ -531,6 +543,7 @@ The Foreman reads the section from the Target Repo's default branch for every Im
 
 - Passing tests let the turn end normally.
 - Failing tests block the stop and hand the agent the last 4,000 characters of the output, so it keeps working. A test command past its time limit counts as failing, and the agent is told so.
+- With a `## Lint` section, Lint runs first, and a failing Lint blocks the stop the same way, without running the tests (see "Lint" above).
 - At most 2 such continuations per turn. The hook counts them, starting again whenever Claude Code's `stop_hook_active` is false, and never blocks a continuation it can't count, so it can't loop. If the tests still fail after that, the turn ends and the runner fails the Run with "Tests still failing after 2 continuations" and the output's tail. That is a failed attempt, retried like any other (3 attempts, then a Failed Ticket in the Inbox), except that the same failing tests twice in a row stop the Ticket at once (see "Failure signatures").
 
 The hook runs entirely inside the sandbox. It needs no access to the host, the UI server or the network beyond the Run's own, sees only the Run's dev secrets, never commits, and keeps its count and its record of passing trees in a temp folder outside the repo.
@@ -553,7 +566,7 @@ A check the hook can't make (the Integration Branch isn't there, rules it can't 
 
 **How the hook is built.** The hook's source is `packages/foreman/src/finish-check-stop-hook.ts`. `finishCheckHookScript()` (`packages/foreman/src/finish-check-hook-script.ts`, the package's `./finish-check-hook-script` export, not in its index because it reads the source from disk) bundles it with every module it imports from `packages/foreman` (the Diff check, its pattern worker, the evidence-map parser and what they use) into one plain-Node file: each module's types stripped with Node's `stripTypeScriptTypes`, each in its own scope, in dependency order. No copy is checked in: each time the factory builds its Base image, the docker adapter bundles the hook into the build context as `finish-check.mjs` (`BASE_CONTEXT_HOOK`), and the Base image's Dockerfile copies it to `/opt/factory/finish-check.mjs` (`COPY --chmod=644`). The hook's SHA-256 is part of the Base image's tag, beside its Dockerfile and the agent's uid and gid, so a change to the hook, the Diff check or the evidence-map parser builds a new Base image on the factory's next start (and with it every repo's image), and nothing else does. The factory's last stage checks a repo image's hook against that Base image's as before.
 
-**Recording.** Each check (passed, failed with the output's tail, found before the tests, or skipped) is Run activity (`RunProgressed` with a `finishCheck` activity) and the Run's latest `RunView.finishCheck`, shown in the Order page's Runs tab. The turn's last check is commented on the Ticket and included in its Reviewers' prompt.
+**Recording.** Each check (passed, failed with the output's tail, failed on Lint, found before the tests, or skipped) is Run activity (`RunProgressed` with a `finishCheck` activity) and the Run's latest `RunView.finishCheck`, shown in the Order page's Runs tab. The turn's last check is commented on the Ticket and included in its Reviewers' prompt.
 
 **The sandbox image carries the hook.** The factory builds its Base image itself, with the hook and the managed settings, and every Repo image on it; the factory's last stage fails a repo's build that changes either (see "Sandbox images"), so a repo's `.sandcastle/Dockerfile` never copies them. The opt-in contract test runs the hook in a built image, with Docker but no tokens:
 

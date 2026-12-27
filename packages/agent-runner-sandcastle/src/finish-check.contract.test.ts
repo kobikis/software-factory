@@ -13,8 +13,8 @@ import { FINISH_CHECK_HOOK_PATH, FINISH_CHECK_SETTINGS, FINISH_CHECK_SETTINGS_PA
  */
 const image = process.env.SF_FINISH_CHECK_IMAGE;
 
-/** Runs the hook in a fresh container of the image as its agent user, with this test command and Stop input. */
-function stopInImage(command: string, stopHookActive = false) {
+/** Runs the hook in a fresh container of the image as its agent user, with this test command (and Lint command) and Stop input. */
+function stopInImage(command: string, stopHookActive = false, lint?: string) {
   const input = JSON.stringify({
     session_id: "contract",
     cwd: "/tmp",
@@ -24,7 +24,20 @@ function stopInImage(command: string, stopHookActive = false) {
   });
   const result = spawnSync(
     "docker",
-    ["run", "--rm", "-i", "-e", `FACTORY_FINISH_CHECK_COMMAND=${command}`, "-e", "FACTORY_FINISH_CHECK_TIMEOUT_SECONDS=60", "--entrypoint", "node", image!, FINISH_CHECK_HOOK_PATH],
+    [
+      "run",
+      "--rm",
+      "-i",
+      "-e",
+      `FACTORY_FINISH_CHECK_COMMAND=${command}`,
+      "-e",
+      "FACTORY_FINISH_CHECK_TIMEOUT_SECONDS=60",
+      ...(lint === undefined ? [] : ["-e", `FACTORY_FINISH_CHECK_LINT_COMMAND=${lint}`, "-e", "FACTORY_FINISH_CHECK_LINT_TIMEOUT_SECONDS=60"]),
+      "--entrypoint",
+      "node",
+      image!,
+      FINISH_CHECK_HOOK_PATH,
+    ],
     { input, encoding: "utf8", timeout: 120_000 },
   );
   return { status: result.status, stdout: result.stdout, report: parseFinishCheckReport(result.stderr) };
@@ -52,6 +65,17 @@ if (!image) {
       expect(failing.status).toBe(0);
       expect(JSON.parse(failing.stdout)).toMatchObject({ decision: "block", reason: expect.stringContaining("FAIL one.test.js") });
       expect(failing.report).toMatchObject({ outcome: "failed", continuation: 1 });
+    });
+
+    it("runs Lint before the tests: a failing Lint blocks with its output and the tests don't run", () => {
+      const passing = stopInImage("echo ok", false, "echo linted");
+      const failing = stopInImage("echo 'tests ran'", false, "echo 'src/a.js:1:1 no-unused-vars'; exit 1");
+
+      expect(passing).toMatchObject({ status: 0, stdout: "", report: { outcome: "passed", lint: { outcome: "passed", command: "echo linted" } } });
+      expect(failing.status).toBe(0);
+      expect(JSON.parse(failing.stdout)).toMatchObject({ decision: "block", reason: expect.stringContaining("src/a.js:1:1 no-unused-vars") });
+      expect(failing.stdout).not.toContain("tests ran");
+      expect(failing.report).toMatchObject({ outcome: "failed", continuation: 1, lint: { outcome: "failed" } });
     });
   });
 }

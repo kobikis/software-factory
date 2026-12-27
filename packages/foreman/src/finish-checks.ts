@@ -33,7 +33,8 @@ export function describeFinishCheck(check: FinishCheck): string {
     case "passed": {
       const unchanged =
         check.unchangedSince === undefined ? "" : `, unchanged since they passed at ${clockTime(check.unchangedSince, { timeZone: "UTC" })} UTC, so they didn't run again`;
-      return `Finish check passed: the repo's tests (\`${check.command ?? "the test command"}\`) pass${unchanged}.`;
+      const lint = check.lint === undefined ? "" : `Lint (\`${check.lint.command}\`) and `;
+      return `Finish check passed: ${lint}the repo's tests (\`${check.command ?? "the test command"}\`) pass${unchanged}.`;
     }
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
@@ -41,9 +42,16 @@ export function describeFinishCheck(check: FinishCheck): string {
       if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
         return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems before the tests, which didn't run:\n\n${check.output ?? ""}`.trimEnd();
       }
+      if (check.lint?.outcome === "failed") {
+        const lint = check.lint;
+        const how = lint.timedOut === true ? `runs past its time limit${timeLimit(lint.timeLimitSeconds)}` : "fails";
+        const output = lint.output === undefined || lint.output === "" ? "" : `\n\nThe end of Lint's output:\n\n\`\`\`\n${lint.output}\n\`\`\``;
+        return `Finish check failed: Lint (\`${lint.command}\`) still ${how}, so the tests didn't run.${output}`;
+      }
       const how = check.timedOut === true ? `run past their time limit${timeLimit(check.timeLimitSeconds)}` : "fail";
       const output = check.output === undefined || check.output === "" ? "" : `\n\nThe end of the test output:\n\n\`\`\`\n${check.output}\n\`\`\``;
-      return `Finish check failed: the repo's tests (\`${check.command ?? "the test command"}\`) still ${how}.${output}`;
+      const lintPassed = check.lint === undefined ? "" : "Lint passed, but ";
+      return `Finish check failed: ${lintPassed}the repo's tests (\`${check.command ?? "the test command"}\`) still ${how}.${output}`;
     }
   }
 }

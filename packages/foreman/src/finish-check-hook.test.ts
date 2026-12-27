@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,6 +13,8 @@ import {
   FINISH_CHECK_CRITERIA_VAR,
   FINISH_CHECK_DIFF_RULES_VAR,
   FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_LINT_COMMAND_VAR,
+  FINISH_CHECK_LINT_TIMEOUT_VAR,
   FINISH_CHECK_PASSED_AT_VAR,
   FINISH_CHECK_PASSED_COMMAND_VAR,
   FINISH_CHECK_PASSED_TREE_VAR,
@@ -59,6 +61,8 @@ interface StopOptions {
   criteria?: number;
   /** The Run Recipe's `## Test (failed first)` command. */
   failedFirst?: string;
+  /** The Run Recipe's Lint command and its time limit. */
+  lint?: { command: string; timeoutSeconds?: number };
   /** The tree an earlier pass's tests passed on, as the runner hands it over from the Foreman. */
   passed?: { tree: string; command: string; at: string };
 }
@@ -84,6 +88,10 @@ function stop(options: StopOptions = {}) {
   if (options.rules !== undefined) env[FINISH_CHECK_DIFF_RULES_VAR] = JSON.stringify(options.rules);
   if (options.criteria !== undefined) env[FINISH_CHECK_CRITERIA_VAR] = String(options.criteria);
   if (options.failedFirst !== undefined) env[FINISH_CHECK_FAILED_FIRST_VAR] = options.failedFirst;
+  if (options.lint !== undefined) {
+    env[FINISH_CHECK_LINT_COMMAND_VAR] = options.lint.command;
+    if (options.lint.timeoutSeconds !== undefined) env[FINISH_CHECK_LINT_TIMEOUT_VAR] = String(options.lint.timeoutSeconds);
+  }
   if (options.passed !== undefined) {
     env[FINISH_CHECK_PASSED_TREE_VAR] = options.passed.tree;
     env[FINISH_CHECK_PASSED_COMMAND_VAR] = options.passed.command;
@@ -99,6 +107,20 @@ function stop(options: StopOptions = {}) {
   expect(durationMs).toBeGreaterThanOrEqual(0);
   return { status: result.status, decision, report: report as FinishCheck, durationMs: durationMs! };
 }
+
+describe("the finish-check hook's report line", () => {
+  it("carries Lint's result apart from the tests'", () => {
+    const check = { outcome: "failed", continuation: 1, lint: { outcome: "failed", command: "npm run lint", output: "1 problem" } };
+
+    expect(parseFinishCheckReport(`noise\nFACTORY_FINISH_CHECK ${JSON.stringify(check)}\n`)).toEqual(check);
+  });
+
+  it("still parses a report from a hook built before Lint, as it was", () => {
+    const check = { outcome: "failed", command: "npm test", output: "1 failed", continuation: 1 };
+
+    expect(parseFinishCheckReport(`FACTORY_FINISH_CHECK ${JSON.stringify(check)}\n`)).toEqual(check);
+  });
+});
 
 describe("the finish-check hook's bundle", () => {
   it("holds only the modules its checks need: nothing of the Surfaces or the Foreman's state", () => {
@@ -210,7 +232,7 @@ describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
     expect(outcome.report).toBeUndefined();
   });
 
-  it("is installed as a Stop hook whose own timeout outlasts the longest test time limit", () => {
+  it("is installed as a Stop hook whose own timeout outlasts the longest Lint and test time limits together", () => {
     const settings = JSON.parse(FINISH_CHECK_SETTINGS) as {
       hooks: { Stop: { hooks: { type: string; command: string; timeout: number }[] }[] };
     };
@@ -218,7 +240,7 @@ describe("the finish-check Stop hook", { timeout: 30_000 }, () => {
 
     expect(hook.type).toBe("command");
     expect(hook.command).toMatch(/^node \/\S+finish-check\.mjs$/);
-    expect(hook.timeout).toBeGreaterThan(15 * 60);
+    expect(hook.timeout).toBeGreaterThan(5 * 60 + 15 * 60);
   });
 });
 
@@ -447,6 +469,103 @@ const runs = () => {
   const result = spawnSync("cat", [join(repo, RAN)], { encoding: "utf8" });
   return result.status === 0 ? result.stdout.split("\n").filter(Boolean).length : 0;
 };
+
+describe("the finish-check hook's Lint, before the tests", { timeout: 30_000 }, () => {
+  const LINT = "echo linted >> lint-ran.txt";
+  const linted = () => spawnSync("test", ["-f", join(repo, "lint-ran.txt")]).status === 0;
+
+  it("runs Lint, then the tests, and records both passes apart", () => {
+    const outcome = stop({ command: TESTS, lint: { command: LINT } });
+
+    expect(outcome.decision).toBeUndefined();
+    expect(linted()).toBe(true);
+    expect(ran()).toBe(true);
+    expect(outcome.report).toEqual({ outcome: "passed", command: TESTS, lint: { outcome: "passed", command: LINT } });
+  });
+
+  it("blocks the stop when Lint fails, handing the agent its command and output, and doesn't run the tests", () => {
+    const outcome = stop({ command: TESTS, lint: { command: "echo 'src/app.ts:3:1 no-unused-vars'; exit 1" } });
+
+    expect(ran()).toBe(false);
+    expect(outcome.decision?.decision).toBe("block");
+    expect(outcome.decision?.reason).toContain("Lint");
+    expect(outcome.decision?.reason).toContain(JSON.stringify("echo 'src/app.ts:3:1 no-unused-vars'; exit 1"));
+    expect(outcome.decision?.reason).toContain("src/app.ts:3:1 no-unused-vars");
+    expect(outcome.decision?.reason).toContain("the tests didn't run");
+    expect(outcome.decision?.reason).toContain("continuation 1 of 2");
+    expect(outcome.report).toEqual({
+      outcome: "failed",
+      continuation: 1,
+      lint: { outcome: "failed", command: "echo 'src/app.ts:3:1 no-unused-vars'; exit 1", output: "src/app.ts:3:1 no-unused-vars" },
+    });
+  });
+
+  it("hands over only the bounded tail of Lint's output", () => {
+    const outcome = stop({ command: TESTS, lint: { command: "for i in $(seq 1 3000); do echo warning $i; done; exit 1" } });
+
+    expect(outcome.decision?.reason).toContain("warning 3000");
+    expect(outcome.decision?.reason).not.toContain("warning 1\n");
+    expect(outcome.decision!.reason!.length).toBeLessThan(5000);
+  });
+
+  it("counts Lint past its own time limit as failing, and says so, without running the tests", () => {
+    const started = Date.now();
+    const outcome = stop({ command: TESTS, timeoutSeconds: 600, lint: { command: "echo linting; sleep 30", timeoutSeconds: 1 } });
+
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(ran()).toBe(false);
+    expect(outcome.decision?.reason).toMatch(/Lint .* ran past its time limit of 1 second/);
+    expect(outcome.report).toMatchObject({ outcome: "failed", continuation: 1, lint: { outcome: "failed", timedOut: true, timeLimitSeconds: 1 } });
+  });
+
+  it("lets the turn end on the last continuation with Lint still failing, as its last check, without running the tests", () => {
+    const failing = { command: TESTS, lint: { command: "echo 'lint: 2 problems'; exit 1" } };
+
+    const first = stop(failing);
+    const second = stop({ ...failing, active: true });
+    const third = stop({ ...failing, active: true });
+
+    expect([first, second].map((outcome) => outcome.report?.continuation)).toEqual([1, 2]);
+    expect(third.decision).toBeUndefined();
+    expect(third.report).toEqual({ outcome: "failed", lint: { outcome: "failed", command: failing.lint.command, output: "lint: 2 problems" } });
+    expect(ran()).toBe(false);
+  });
+
+  it("runs the tests after Lint passes on a later stop", () => {
+    stop({ command: TESTS, lint: { command: "test -f fixed.txt" } });
+    writeFileSync(join(repo, "fixed.txt"), "");
+
+    const outcome = stop({ command: TESTS, lint: { command: "test -f fixed.txt" }, active: true });
+
+    expect(ran()).toBe(true);
+    expect(outcome.report).toEqual({ outcome: "passed", command: TESTS, lint: { outcome: "passed", command: "test -f fixed.txt" } });
+  });
+
+  it("runs Lint at every stop, even when the tests needn't run again on an unchanged tree", () => {
+    ticketBranch();
+    commit({ "app/main.py": "print('hi')\n" });
+    const count = join(dir, "lint-count.txt");
+    const lint = { command: `echo linted >> ${count}` };
+
+    stop({ command: TESTS, lint });
+    const second = stop({ command: TESTS, lint });
+
+    expect(runs()).toBe(1);
+    expect(readFileSync(count, "utf8").trim().split("\n")).toHaveLength(2);
+    expect(second.report).toMatchObject({ outcome: "passed", unchangedSince: expect.any(String), lint: { outcome: "passed", command: lint.command } });
+  });
+
+  it("runs after the cheap checks: a finding continues the turn before Lint runs", () => {
+    ticketBranch();
+    commit({ "app/main.py": "print('hi')\n" });
+
+    const outcome = checked({ criteria: 1, message: done(undefined), lint: { command: LINT } });
+
+    expect(outcome.report?.foundBeforeTests).toEqual(["evidenceMap"]);
+    expect(linted()).toBe(false);
+    expect(outcome.report?.lint).toBeUndefined();
+  });
+});
 
 describe("the finish-check hook on a tree it already tested", { timeout: 30_000 }, () => {
   it("runs no tests at a second stop with no file changed, and reports the earlier pass", () => {
