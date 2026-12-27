@@ -103,7 +103,7 @@ describe("the owner's answer to a proposed Target Repo", () => {
     expect(result).toEqual({ ok: true, orderId });
     expect(order(orderId)).toMatchObject({ targetRepo: WEB, targetRepos: [WEB, API], phase: "Grilling" });
     expect(events.filter((event) => event.type === "TargetRepoAdded")).toMatchObject([{ targetRepo: API, from: "ui", order: { targetRepos: [WEB, API] } }]);
-    expect(order(orderId).conversation.slice(-2)).toMatchObject([
+    expect(order(orderId).conversation.filter(({ text }) => !isReadinessLine(text)).slice(-2)).toMatchObject([
       { author: "Owner", text: "1 no" },
       { author: "Factory", text: `Added ${API} as a Target Repo.` },
     ]);
