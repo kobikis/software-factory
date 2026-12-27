@@ -110,6 +110,25 @@ describe("routing from the changed files", () => {
     expect(route("low", [], [path])).toEqual([]);
   });
 
+  it.each([
+    ...["tests/unit/test_authorization.py", "src/auth/session.test.ts", "src/permissions.spec.ts", "pkg/auth/login_test.go"],
+    ...["src/auth/__tests__/session.ts", "test/auth/helpers.rb", "e2e/sign-in.ts"],
+  ])("don't count the test file %s as auth", (path) => {
+    expect(route("low", [], [path])).toEqual([]);
+  });
+
+  it("names only the auth files that aren't tests when both changed", () => {
+    expect(route("low", [], ["src/auth/session.test.ts", "src/auth/session.ts"])).toEqual([
+      { lens: "security", reason: "src/auth/session.ts changed (auth)", fromChanges: true },
+    ]);
+  });
+
+  it("counts a test file that the auth paths it is given name", () => {
+    expect(route("low", [], ["tests/guard/keys.ts"], { ...DEFAULT_AREA_GLOBS, auth: ["tests/guard/**"] })).toEqual([
+      { lens: "security", reason: "tests/guard/keys.ts changed (auth)", fromChanges: true },
+    ]);
+  });
+
   it("uses the area paths it is given in place of the defaults", () => {
     const areaGlobs = { ...DEFAULT_AREA_GLOBS, auth: ["server/guard/**"] };
 
