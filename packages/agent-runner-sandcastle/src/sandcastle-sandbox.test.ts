@@ -219,6 +219,20 @@ describe("sandcastleSandbox", () => {
     });
   });
 
+  it("hands the hook the Run Recipe's Lint command and its own time limit, apart from the test command", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+
+    await sandbox.invoke(invocation({ finishCheck: { command: "npm test", timeoutSeconds: 600, lint: { command: "npm run lint", timeoutSeconds: 120 } } }));
+
+    expect(calls[0]!.agent.env).toEqual({
+      FACTORY_FINISH_CHECK_COMMAND: "npm test",
+      FACTORY_FINISH_CHECK_TIMEOUT_SECONDS: "600",
+      FACTORY_FINISH_CHECK_LINT_COMMAND: "npm run lint",
+      FACTORY_FINISH_CHECK_LINT_TIMEOUT_SECONDS: "120",
+    });
+  });
+
   it("hands the hook the tree an earlier pass of the Ticket passed its tests on, with its command and time", async () => {
     const { run, calls } = fakeRun();
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });

@@ -849,6 +849,13 @@ function isPlugin(name: string, plugin: string): boolean {
 
 /** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */
 function stillFailing(check: FinishCheck): string {
+  if (check.lint?.outcome === "failed") {
+    const lint = check.lint;
+    const how =
+      lint.timedOut === true ? `ran past its time limit${lint.timeLimitSeconds === undefined ? "" : ` of ${timeLimitWords(lint.timeLimitSeconds)}`}` : "fails";
+    const output = lint.output === undefined || lint.output === "" ? "" : `\n\nThe end of Lint's output:\n\n${lint.output}`;
+    return `Lint still failing after ${MAX_FINISH_CHECK_CONTINUATIONS} continuations: Lint (\`${lint.command}\`) ${how}, so the tests didn't run.${output}`;
+  }
   const limit = check.timeLimitSeconds;
   const how =
     check.timedOut === true

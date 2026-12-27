@@ -103,6 +103,32 @@ describe("the runner's finish check", () => {
     expect(end.type === "RunFailed" && end.reason).toMatch(/^Tests still failing.*ran past their time limit of 10 minutes/s);
   });
 
+  it("fails the attempt as Lint still failing, with Lint's output, when the turn ends with Lint failing", async () => {
+    const { sandbox, runner, onEvent, ended } = harness();
+    await runner.startRun({ ...IMPLEMENTER, finishCheck: { command: "npm test", timeoutSeconds: 600, lint: { command: "npm run lint", timeoutSeconds: 120 } } }, onEvent);
+    const lintFailing: FinishCheck = { outcome: "failed", lint: { outcome: "failed", command: "npm run lint", output: "src/a.ts:1:1 no-unused-vars" } };
+
+    (await sandbox.next()).stream(line.init("session-1"), line.stopHook(report(lintFailing)), line.result({ text: DONE })).exit();
+
+    const end = await ended();
+    expect(end.type === "RunFailed" && end.reason).toBe(
+      "Lint still failing after 2 continuations: Lint (`npm run lint`) fails, so the tests didn't run.\n\nThe end of Lint's output:\n\nsrc/a.ts:1:1 no-unused-vars",
+    );
+  });
+
+  it("says a timeout is why Lint still fails", async () => {
+    const { sandbox, runner, onEvent, ended } = harness();
+    await runner.startRun(IMPLEMENTER, onEvent);
+    const timedOut: FinishCheck = { outcome: "failed", lint: { outcome: "failed", command: "npm run lint", timedOut: true, timeLimitSeconds: 300 } };
+
+    (await sandbox.next()).stream(line.init("session-1"), line.stopHook(report(timedOut)), line.result({ text: DONE })).exit();
+
+    const end = await ended();
+    expect(end.type === "RunFailed" && end.reason).toBe(
+      "Lint still failing after 2 continuations: Lint (`npm run lint`) ran past its time limit of 5 minutes, so the tests didn't run.",
+    );
+  });
+
   it("ignores other hooks' output and a Stop hook that reported nothing", async () => {
     const { sandbox, runner, onEvent, ended, checks } = harness();
     await runner.startRun(IMPLEMENTER, onEvent);

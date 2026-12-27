@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type FinishCheck, type ForemanEvent } from "./index.ts";
+import { describeFinishCheck } from "./finish-checks.ts";
 import { createFakePorts } from "./fakes/index.ts";
 
 const REPO = "kobikis/example-app";
@@ -60,6 +61,12 @@ describe("the finish check", () => {
     const { request } = await building(`${WITH_TESTS}\n\n## Test (failed first)\n\n\`npm test -- --only-failures\``);
 
     expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720, failedFirstCommand: "npm test -- --only-failures" });
+  });
+
+  it("gives an Implementer Run the Run Recipe's Lint command, from the default branch, apart from the test command", async () => {
+    const { request } = await building(`${WITH_TESTS}\n\n## Lint\n\n\`npm run lint\`\n`);
+
+    expect(request("run-4").finishCheck).toEqual({ command: "npm ci && npm test", timeoutSeconds: 720, lint: { command: "npm run lint", timeoutSeconds: 120 } });
   });
 
   it("runs the Run Recipe's generated-doc checks after the tests, so a stale generated doc keeps the Implementer working", async () => {
@@ -227,5 +234,40 @@ describe("replay of Order 0f3a6976: a `# noqa` found in the turn", () => {
     expect(run("run-4").activity?.filter((entry) => entry.kind === "finishCheck")).toHaveLength(2);
     // Only the turn's last check goes on the Ticket.
     expect((await comments()).filter((body) => body.startsWith("Finish check"))).toEqual([expect.stringMatching(/^Finish check passed/)]);
+  });
+});
+
+describe("how a finish check with Lint reads on the Ticket and to the Reviewers", () => {
+  it("says Lint and the tests passed", () => {
+    expect(describeFinishCheck({ outcome: "passed", command: "npm test", lint: { outcome: "passed", command: "npm run lint" } })).toBe(
+      "Finish check passed: Lint (`npm run lint`) and the repo's tests (`npm test`) pass.",
+    );
+  });
+
+  it("names Lint as what failed, with its output, and says the tests didn't run", () => {
+    const text = describeFinishCheck({ outcome: "failed", lint: { outcome: "failed", command: "npm run lint", output: "src/a.ts:1:1 no-unused-vars" } });
+
+    expect(text).toBe(
+      "Finish check failed: Lint (`npm run lint`) still fails, so the tests didn't run.\n\nThe end of Lint's output:\n\n```\nsrc/a.ts:1:1 no-unused-vars\n```",
+    );
+  });
+
+  it("says when Lint ran past its time limit", () => {
+    expect(describeFinishCheck({ outcome: "failed", lint: { outcome: "failed", command: "npm run lint", timedOut: true, timeLimitSeconds: 120 } })).toBe(
+      "Finish check failed: Lint (`npm run lint`) still runs past its time limit of 2 minutes, so the tests didn't run.",
+    );
+  });
+
+  it("names the tests as what failed after Lint passed", () => {
+    expect(describeFinishCheck({ outcome: "failed", command: "npm test", output: "1 failed", lint: { outcome: "passed", command: "npm run lint" } })).toMatch(
+      /^Finish check failed: Lint passed, but the repo's tests \(`npm test`\) still fail\./,
+    );
+  });
+
+  it("reads a check without Lint, as older hooks report it, as before", () => {
+    expect(describeFinishCheck({ outcome: "passed", command: "npm test" })).toBe("Finish check passed: the repo's tests (`npm test`) pass.");
+    expect(describeFinishCheck({ outcome: "failed", command: "npm test", output: "1 failed" })).toBe(
+      "Finish check failed: the repo's tests (`npm test`) still fail.\n\nThe end of the test output:\n\n```\n1 failed\n```",
+    );
   });
 });

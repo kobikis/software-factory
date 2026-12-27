@@ -74,3 +74,29 @@ describe("a Run Recipe's Test section", () => {
     expect(testCommand(withTestSection("## Test\n\nNone.\n\n## Boot\n\n`npm start`\n", section))).toEqual({ command: "make test", timeoutSeconds: 600 });
   });
 });
+
+describe("a Run Recipe's Lint section", () => {
+  const test = "## Test\n\n```sh\nnpm test\n```\n\n";
+
+  it("gives the finish check a Lint command beside the tests, with a 2-minute time limit by default", () => {
+    expect(testCommand(`${test}## Lint\n\n\`\`\`sh\nnpm run lint\n\`\`\`\n`)).toEqual({ command: "npm test", timeoutSeconds: 600, lint: { command: "npm run lint", timeoutSeconds: 120 } });
+  });
+
+  it("takes its own Time limit line, at most 5 minutes", () => {
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 3 minutes\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 180 });
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 20 minutes\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 300 });
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 45 seconds\n`)?.lint?.timeoutSeconds).toBe(45);
+  });
+
+  it("doesn't take the Test section's time limit, nor give the tests its own", () => {
+    const recipe = "## Test\n\n`npm test`\n\nTime limit: 12 minutes\n\n## Lint\n\n`npm run lint`\n";
+
+    expect(testCommand(recipe)).toEqual({ command: "npm test", timeoutSeconds: 720, lint: { command: "npm run lint", timeoutSeconds: 120 } });
+  });
+
+  it("means no Lint when missing, empty or None", () => {
+    expect(testCommand(test)).toEqual({ command: "npm test", timeoutSeconds: 600 });
+    expect(testCommand(`${test}## Lint\n\nNone.\n`)).toEqual({ command: "npm test", timeoutSeconds: 600 });
+    expect(testCommand(`${test}## Lint\n\n`)).toEqual({ command: "npm test", timeoutSeconds: 600 });
+  });
+});

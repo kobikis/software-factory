@@ -14,6 +14,8 @@ import {
   FINISH_CHECK_CRITERIA_VAR,
   FINISH_CHECK_DIFF_RULES_VAR,
   FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_LINT_COMMAND_VAR,
+  FINISH_CHECK_LINT_TIMEOUT_VAR,
   FINISH_CHECK_PASSED_AT_VAR,
   FINISH_CHECK_PASSED_COMMAND_VAR,
   FINISH_CHECK_PASSED_TREE_VAR,
@@ -23,7 +25,7 @@ import {
   MAX_FINISH_CHECK_CONTINUATIONS,
 } from "./finish-check-hook.ts";
 import { passDiffArgs, passHistoryArgs } from "./pass-diff.ts";
-import type { FinishCheck, FinishCheckStage } from "./ports/agent-runner.ts";
+import type { FinishCheck, FinishCheckLint, FinishCheckLintResult, FinishCheckStage } from "./ports/agent-runner.ts";
 import { timeLimitWords } from "./text.ts";
 
 /**
@@ -35,7 +37,13 @@ import { timeLimitWords } from "./text.ts";
  *    Integration Branch, and the evidence map in the agent's final message
  *    against the Ticket's criteria count. A failing finding continues the
  *    turn with what was found, and the tests don't run.
- * 2. The tests, when the Run has a test command: passing tests let the turn
+ * 2. Lint, when the Run Recipe has a `## Lint` section: at every stop, under
+ *    its own time limit, even when the tests won't run again on an unchanged
+ *    tree. Failing Lint (or Lint past its time limit) continues the turn with
+ *    the bounded tail of its output, and the tests don't run; with no
+ *    continuation left, it's the turn's last check. Its result is reported
+ *    apart from the tests', as `lint`.
+ * 3. The tests, when the Run has a test command: passing tests let the turn
  *    end; failing tests (or tests past their time limit) continue it with the
  *    bounded tail of their output. Tests that already passed on the same tree
  *    (the worktree's tracked files and its untracked ones that aren't
@@ -51,7 +59,7 @@ import { timeLimitWords } from "./text.ts";
  * isn't already a continuation (`stop_hook_active`). Once it's spent, the
  * cheap checks no longer block (the Foreman makes them again after the Run,
  * and its result is the one that counts) and the tests run as before; a turn
- * that ends with them failing fails the Run in the runner.
+ * that ends with Lint or the tests failing fails the Run in the runner.
  *
  * Anything the hook can't do (read git, parse the rules) lets that step pass:
  * the hook never blocks on its own trouble.
@@ -326,6 +334,13 @@ async function cheapChecks(cwd: string, message: string): Promise<Found | undefi
   return stages.length === 0 ? undefined : { stages, text: texts.join("\n\n") };
 }
 
+/** The Run Recipe's Lint command and its time limit, as the runner passes them; undefined without one. */
+function lintToRun(): FinishCheckLint | undefined {
+  const command = process.env[FINISH_CHECK_LINT_COMMAND_VAR];
+  if (!command) return undefined;
+  return { command, timeoutSeconds: Number(process.env[FINISH_CHECK_LINT_TIMEOUT_VAR]) || 120 };
+}
+
 /** Runs the command in its own process group, which is killed whole past the time limit. */
 function runTests(command: string, cwd: string, timeoutSeconds: number): Promise<{ passed: boolean; timedOut: boolean; output: string }> {
   return new Promise((resolve) => {
@@ -419,12 +434,56 @@ async function main(): Promise<void> {
   }
   if (!command) return;
 
-  // 2. The tests, unless they already passed on this very tree.
+  // 2. Lint, at every stop: a failure continues the turn, and the tests wait for the next stop.
+  const lint = lintToRun();
+  let linted: { lint: FinishCheckLintResult } | Record<string, never> = {};
+  if (lint !== undefined) {
+    const result = await runTests(lint.command, cwd, lint.timeoutSeconds);
+    if (result.passed) {
+      linted = { lint: { outcome: "passed", command: lint.command } };
+    } else {
+      const output = tail(result.output);
+      const failedLint: FinishCheckLintResult = {
+        outcome: "failed",
+        command: lint.command,
+        ...(output !== "" && { output }),
+        ...(result.timedOut && { timedOut: true, timeLimitSeconds: lint.timeoutSeconds }),
+      };
+      const continuation = takeContinuation(turn);
+      if (continuation === undefined) {
+        report({ outcome: "failed", lint: failedLint });
+        return;
+      }
+      report({ outcome: "failed", continuation, lint: failedLint });
+      const why = result.timedOut ? "ran past its time limit of " + timeLimitWords(lint.timeoutSeconds) + ", which counts as failing" : "fails";
+      block(
+        [
+          "Finish check: Lint (" +
+            JSON.stringify(lint.command) +
+            ") " +
+            why +
+            ", so you can't finish yet and the tests didn't run (continuation " +
+            continuation +
+            " of " +
+            MAX_FINISH_CHECK_CONTINUATIONS +
+            ").",
+          "Fix what it finds, commit, and end with " + COMPLETE + " again. The tests run once Lint passes. If Lint still fails after this, the attempt fails as 'Lint still failing'.",
+          "",
+          "The end of Lint's output:",
+          "",
+          output || "(no output)",
+        ].join("\n"),
+      );
+      return;
+    }
+  }
+
+  // 3. The tests, unless they already passed on this very tree.
   const tests = tested(cwd, command);
   const before = tests === undefined ? undefined : worktreeTree(tests);
   const unchangedSince = before === undefined ? undefined : passedOn(before, command, tests?.record);
   if (before !== undefined && unchangedSince !== undefined) {
-    report({ outcome: "passed", command, tree: before, unchangedSince });
+    report({ outcome: "passed", command, tree: before, unchangedSince, ...linted });
     return;
   }
   const timeoutSeconds = Number(process.env[FINISH_CHECK_TIMEOUT_VAR]) || 600;
@@ -434,12 +493,12 @@ async function main(): Promise<void> {
     const after = tests === undefined ? undefined : worktreeTree(tests);
     const trees = [...new Set([before, after].filter((tree): tree is string => tree !== undefined))];
     if (tests !== undefined && trees.length > 0) writeRecord(tests, { passed: { trees, at: new Date().toISOString() } });
-    report({ outcome: "passed", command, ...(before !== undefined && { tree: before }) });
+    report({ outcome: "passed", command, ...(before !== undefined && { tree: before }), ...linted });
     return;
   }
   if (tests !== undefined) writeRecord(tests, { failed: true });
   const output = tail(result.output);
-  const failed: FinishCheck = { outcome: "failed", command: ran, output, ...(result.timedOut && { timedOut: true, timeLimitSeconds: timeoutSeconds }) };
+  const failed: FinishCheck = { outcome: "failed", command: ran, output, ...(result.timedOut && { timedOut: true, timeLimitSeconds: timeoutSeconds }), ...linted };
   const continuation = takeContinuation(turn);
   if (continuation === undefined) {
     report(failed);
