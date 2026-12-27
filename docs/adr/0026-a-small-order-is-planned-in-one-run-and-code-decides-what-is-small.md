@@ -17,11 +17,11 @@ Builds on ADR-0001, ADR-0006 and ADR-0019 (spec #301). Every Order got three PM 
 - it is the Order's first plan: no spec of it was rejected, or approved, before;
 - it holds a spec and exactly one Ticket, which passes the checks a Ticketing Run's Tickets pass;
 - that Ticket isn't high risk;
-- neither the spec nor the Ticket repeats a Holdout Scenario.
+- neither the spec nor the Ticket repeats a Holdout Scenario, and the scenarios are known, so that this can be checked.
 
 Any other plan is dropped and the Order is planned in full, with one line in its conversation saying why. The PM isn't asked again: the full path always works, and costs only what it always did.
 
-**Holdout Scenarios stay hidden.** One Run now writes the scenarios and the text its Implementers read, so ADR-0006 needs more care here. The scenarios are taken out of the whole message first, and only then is the plan read, so a scenario block inside the plan goes too. A block that lost its beginning or its end takes with it everything it could have held. The last rule above catches a scenario the PM copied into its plan.
+**Holdout Scenarios stay hidden.** One Run now writes the scenarios and the text its Implementers read, so ADR-0006 needs more care here. The scenarios are taken out of the whole message first, and only then is the plan read, so a scenario block inside the plan goes too. A block that lost its beginning or its end takes with it everything it could have held. The last rule above catches a scenario the PM copied into its plan, also with other punctuation, casing or markdown.
 
 **How this fits ADR-0019.** The pipeline stays in code. That ADR rejected a file that could "skip Grilling, add a gate", because each switch is a guarantee to prove again, and left room for single changes with a spec of their own. This is one. No repo, file or Setting turns it on, no prompt can widen it, and the phases are the same: a small Order passes through Ticketing without a Run.
 

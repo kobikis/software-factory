@@ -1,57 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent, type SpecGateItem } from "./index.ts";
-import { cannedCost, cannedVerdict, createFakePorts } from "./fakes/index.ts";
+import { createForeman } from "./index.ts";
+import { cannedCost, cannedVerdict } from "./fakes/index.ts";
+import { ending, factory, grilling, HOLDOUTS, holdouts, json, plan, REPO, SCENARIOS, SMALL, SPEC, TICKET, type Followed } from "./testing/small-orders.ts";
 
 // A small Order is planned in one PM Run (spec #301, ADR-0026): the grilling
 // ends with a short spec and its one Ticket, and approving them starts Building.
 
-const REPO = "kobikis/example-app";
-const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.\n\n## Out of scope\n\nFollowing the system's setting.";
-const TICKET = {
-  key: "T1",
-  title: "Header toggle",
-  body: "A toggle in the header.\n\n- [ ] Every page turns dark.",
-  roles: ["frontend", "backend"],
-  risk: "medium",
-  areas: ["ui"],
-  touches: ["src/header/**"],
-};
-const SCENARIOS = [
-  "A visitor who switches to dark mode still sees it after reloading the page.",
-  "A visitor whose system prefers dark colours sees the light theme on their first visit.",
-  "Switching themes never loses text typed into an open form.",
-];
-const HOLDOUTS = `<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`;
-
-const json = (value: unknown) => ["```json", JSON.stringify(value, null, 2), "```"].join("\n");
-const plan = (spec = SPEC, tickets: unknown = [TICKET]) => ["<small-order>", spec, "", json(tickets), "</small-order>"].join("\n");
-const ending = (...parts: string[]) => ["That's everything I need.", "", ...parts].join("\n");
-
-function factory(ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") })) {
-  const foreman = createForeman(ports);
-  const events: ForemanEvent[] = [];
-  foreman.subscribe((event) => events.push(event));
-  return { ports, foreman, events };
-}
-
-/** An Order whose grilling PM is at work. */
-async function grilling(targetRepos: readonly string[] = [REPO], context = factory()) {
-  const { ports, foreman } = context;
-  const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepos });
-  if (!started.ok) throw new Error(started.error);
-  const { orderId } = started;
-  const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
-  const gate = () => foreman.inbox().find((item): item is SpecGateItem => item.kind === "SpecGate" && item.orderId === orderId);
-  const pmPrompts = () => ports.agentRunner.runs.filter((run) => run.request.role === "pm").map((run) => run.request.prompt);
-  const finish = (message: string) => ports.agentRunner.finish(ports.agentRunner.runs.at(-1)!.runId, message);
-  const approve = (capUsd?: number) =>
-    foreman.execute({ type: "ResolveInboxItem", itemId: gate()!.id, decision: "approve", from: "ui", ...(capUsd !== undefined && { capUsd }) });
-  const said = () => order().conversation.map((message) => `${message.author}: ${message.text}`);
-  return { ...context, orderId, order, gate, pmPrompts, finish, approve, said };
-}
-
 /** Takes a building Order of one Ticket to Closed, its Implementer Run having spent `usd`. */
-async function closeOrder({ ports, foreman, order, orderId }: Awaited<ReturnType<typeof grilling>>, usd: number) {
+async function closeOrder({ ports, foreman, order, orderId }: Followed, usd: number) {
   const lastRunId = () => ports.agentRunner.runs.at(-1)!.runId;
   const ticket = order().tickets[0]!;
   const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
@@ -69,7 +25,7 @@ describe("a small Order", () => {
   it("goes from its request to Building in one PM Run, stopping at the spec Gate", async () => {
     const { ports, finish, gate, order, orderId, approve, pmPrompts } = await grilling();
 
-    await finish(ending(plan(), HOLDOUTS));
+    await finish(SMALL);
 
     expect(order()).toMatchObject({ phase: "SpecGate", planning: "small", spec: { title: "Dark mode toggle", body: SPEC }, holdout: { scenarioCount: 3 } });
     expect(await ports.tracker.listTickets()).toEqual([expect.objectContaining({ title: "Dark mode toggle", body: SPEC, labels: ["ready-for-agent"] })]);
@@ -87,7 +43,7 @@ describe("a small Order", () => {
 
   it("publishes its Ticket just as a Ticketing Run's would be", async () => {
     const small = await grilling();
-    await small.finish(ending(plan(), HOLDOUTS));
+    await small.finish(SMALL);
     await small.approve();
     const full = await grilling();
     await full.finish(ending(HOLDOUTS));
@@ -95,13 +51,13 @@ describe("a small Order", () => {
     await full.approve();
     await full.finish(json([TICKET]));
 
-    const published = async ({ ports, orderId }: typeof small) =>
+    const published = async ({ ports, orderId }: Followed) =>
       (await ports.tracker.listTickets({ labels: [`order:${orderId}`] })).map((ticket) => ({ ...ticket, labels: ticket.labels.map((label) => label.replace(orderId, "id")) }));
     expect(await published(small)).toEqual(await published(full));
     expect(await published(small)).toEqual([
       expect.objectContaining({ title: TICKET.title, body: TICKET.body, labels: ["ready-for-agent", "order:id", "role:frontend", "role:backend"] }),
     ]);
-    const ticket = ({ order }: typeof small) => {
+    const ticket = ({ order }: Followed) => {
       const { title, roles, risk, areas, touches, blockedBy, targetRepo, state } = order().tickets[0]!;
       return { title, roles, risk, areas, touches, blockedBy, targetRepo, state };
     };
@@ -110,9 +66,28 @@ describe("a small Order", () => {
     expect([small.order().planning, full.order().planning]).toEqual(["small", "full"]);
   });
 
+  it("is read whatever the letter case of its block's tags, and a stray closing tag doesn't lose the PM's words", async () => {
+    const { finish, gate, said } = await grilling();
+
+    await finish(ending(plan().replace("<small-order>", "<Small-Order>").replace("</small-order>", "</SMALL-ORDER>"), "</small-order>", HOLDOUTS));
+
+    expect(gate()!.plannedTicket).toMatchObject({ title: TICKET.title });
+    expect(said()).toEqual(["PM: That's everything I need."]);
+  });
+
+  it("may have code blocks in its spec and its Ticket, JSON ones among them", async () => {
+    const code = '```json\n{"theme": "dark"}\n```\n\nThen:\n\n```ts\nsetTheme("dark");\n```';
+    const { finish, gate, order } = await grilling();
+
+    await finish(ending(plan(`${SPEC}\n\n${code}`, [{ ...TICKET, body: `Accept this:\n${code}` }]), HOLDOUTS));
+
+    expect(order().spec!.body).toBe(`${SPEC}\n\n${code}`);
+    expect(gate()!.plannedTicket!.body).toBe(`Accept this:\n${code}`);
+  });
+
   it("starts its Dossier when approved, and takes a cap from the owner", async () => {
     const { ports, finish, approve, order } = await grilling();
-    await finish(ending(plan(), HOLDOUTS));
+    await finish(SMALL);
 
     await approve(45);
 
@@ -124,14 +99,14 @@ describe("a small Order", () => {
 
   it("is said to be one in its Dossier; an Order planned in full isn't", async () => {
     const small = await grilling();
-    await small.finish(ending(plan(), HOLDOUTS));
+    await small.finish(SMALL);
     await small.approve();
     const full = await grilling();
     await full.finish(ending(HOLDOUTS));
     await full.finish(SPEC);
     await full.approve();
 
-    const dossier = async ({ ports, order }: typeof small) => (await ports.brainStore.read(order().dossier!))!;
+    const dossier = async ({ ports, order }: Followed) => (await ports.brainStore.read(order().dossier!))!;
     expect(await dossier(small)).toContain("\n- Planned as a small Order: its first spec and Ticket came from one PM Run.\n\n## Grilling transcript\n");
     expect(await dossier(full)).not.toMatch(/small Order/i);
     expect(await dossier(full)).toMatch(/approved .* via UI\n\n## Grilling transcript\n/);
@@ -140,12 +115,12 @@ describe("a small Order", () => {
   it("approved without a cap gets one from the repo's history, for its one Ticket", async () => {
     const context = factory();
     const first = await grilling([REPO], context);
-    await first.finish(ending(plan(), HOLDOUTS));
+    await first.finish(SMALL);
     await first.approve(100);
     await closeOrder(first, 4);
 
     const second = await grilling([REPO], context);
-    await second.finish(ending(plan(), HOLDOUTS));
+    await second.finish(SMALL);
     expect(second.gate()!.estimate).toMatchObject({ perLandedTicketUsd: 4, orders: 1 });
     await second.approve();
 
@@ -154,7 +129,7 @@ describe("a small Order", () => {
 
   it("keeps its plan in the checkpoint while it waits at the Gate", async () => {
     const { ports, finish, orderId } = await grilling();
-    await finish(ending(plan(), HOLDOUTS));
+    await finish(SMALL);
 
     const foreman = createForeman({ ...ports });
     await foreman.ready();
@@ -164,9 +139,9 @@ describe("a small Order", () => {
   });
 
   it("isn't left at the Gate without its plan when the owner rejects it: the plan is dropped and the Order planned in full", async () => {
-    const { ports, foreman, finish, gate, approve, order, pmPrompts } = await grilling();
-    await finish(ending(plan(), HOLDOUTS));
-    await foreman.execute({ type: "ResolveInboxItem", itemId: gate()!.id, decision: "reject", comment: "Follow the system too.", from: "ui" });
+    const { finish, gate, approve, reject, order, pmPrompts } = await grilling();
+    await finish(SMALL);
+    await reject();
 
     await finish(ending(HOLDOUTS));
     await finish("# Dark mode, again\n\nFollows the system.");
@@ -234,7 +209,7 @@ describe("a small Order's plan that can't be used", () => {
     const foreman = createForeman({ ...ports });
     await foreman.ready();
 
-    await agentRunner.finish(agentRunner.runs[1]!.runId, ending(plan(), HOLDOUTS));
+    await agentRunner.finish(agentRunner.runs[1]!.runId, SMALL);
 
     const order = foreman.orders().find((candidate) => candidate.id === orderId)!;
     expect(order).toMatchObject({ phase: "Grilling", targetRepos: [REPO] });
@@ -269,7 +244,7 @@ describe("a small Order's plan that can't be used", () => {
 
 describe("a small Order's Holdout Scenarios", () => {
   /** Everything an Implementer, the tracker or the conversation gets. */
-  async function everythingSeen({ ports, order, foreman }: Awaited<ReturnType<typeof grilling>>): Promise<string> {
+  async function everythingSeen({ ports, order, foreman }: Followed): Promise<string> {
     const { holdout: _, ...shown } = order();
     return JSON.stringify([shown, foreman.inbox(), await ports.tracker.listTickets(), ports.agentRunner.runs.map((run) => run.request.prompt)]);
   }
@@ -280,7 +255,7 @@ describe("a small Order's Holdout Scenarios", () => {
     ["inside the plan's spec", plan(`${SPEC}\n\n${HOLDOUTS}`), "SpecGate"],
     ["around the plan", `<holdout-scenarios>${JSON.stringify(SCENARIOS)}\n${plan()}</holdout-scenarios>`, "Grilling"],
     ["crossing the plan's beginning", `<holdout-scenarios>${JSON.stringify(SCENARIOS)}\n<small-order>\n</holdout-scenarios>\n${SPEC}\n</small-order>`, "Grilling"],
-    ["as text that isn't JSON", `${plan()}\n<holdout-scenarios>\n- ${SCENARIOS.join("\n- ")}\n</holdout-scenarios>`, "SpecGate"],
+    ["as text that isn't JSON", `${plan()}\n<holdout-scenarios>\n- ${SCENARIOS.join("\n- ")}\n</holdout-scenarios>`, "Grilling"],
     ["without an end, after the plan", `${plan()}\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}`, "SpecGate"],
     ["without an end, inside the plan", plan(`${SPEC}\n\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}`), "Grilling"],
     ["without a beginning, after the plan", `${plan()}\n${JSON.stringify(SCENARIOS)}</holdout-scenarios>`, "Grilling"],
@@ -299,6 +274,91 @@ describe("a small Order's Holdout Scenarios", () => {
     const seen = await everythingSeen(context);
     for (const scenario of SCENARIOS) expect(seen).not.toContain(scenario);
     expect(context.said().join("\n")).not.toContain("Every page turns dark");
+  });
+});
+
+describe("a small Order's plan compared with the Holdout Scenarios", () => {
+  const REPEATS = "The PM planned this as a small Order, but its plan can't be used: it repeats a Holdout Scenario, which Implementers must never see.";
+  const UNKNOWN = "The PM planned this as a small Order, but its plan can't be used: the Holdout Scenarios couldn't be read, so nothing shows that it doesn't repeat one.";
+
+  async function expectRefused({ order, gate, said, pmPrompts }: Followed, why: string) {
+    expect(gate()).toBeUndefined();
+    expect(order().phase).toBe("Grilling");
+    expect(said().join("\n")).toContain(why);
+    expect(pmPrompts().at(-1)).toMatch(/^\/mattpocock-skills:to-spec /);
+  }
+
+  it.each([
+    ["in other letters, spacing and punctuation", "a visitor, who switches to DARK-MODE, still\n  sees it after re-loading the page"],
+    ["with markdown marks in it", "> A **visitor** who switches to `dark mode`\n> *still* sees it after [reloading](https://example.com/reload) the page"],
+  ])("is refused when it repeats one %s", async (_, copy) => {
+    const inSpec = await grilling();
+    await inSpec.finish(ending(plan(`${SPEC}\n\n${copy}`), HOLDOUTS));
+    await expectRefused(inSpec, REPEATS);
+
+    const inTicket = await grilling();
+    await inTicket.finish(ending(plan(SPEC, [{ ...TICKET, body: `Done when:\n${copy}` }]), HOLDOUTS));
+    await expectRefused(inTicket, REPEATS);
+  });
+
+  it("is refused when it repeats one the Brain couldn't keep", async () => {
+    const context = await grilling();
+    context.ports.brainStore.commit = async () => {
+      throw new Error("The disk is full");
+    };
+
+    await context.finish(ending(plan(`${SPEC}\n\n${SCENARIOS[0]}`), HOLDOUTS));
+
+    await expectRefused(context, REPEATS);
+  });
+
+  it("is refused when it repeats one the PM wrote earlier in the grilling, also when its last message brings others", async () => {
+    const others = ["The toggle is on every page.", "The toggle can be reached with the keyboard.", "The toggle says which theme is on."];
+    for (const last of ["", holdouts(others)]) {
+      const context = await grilling();
+      await context.ports.agentRunner.ask("run-1", [{ question: "Every page?" }], `One question.\n${HOLDOUTS}`);
+      await context.foreman.execute({ type: "Answer", orderId: context.orderId, text: "Yes", from: "ui" });
+
+      await context.finish(ending(plan(`${SPEC}\n\n${SCENARIOS[2]}`), last));
+
+      await expectRefused(context, REPEATS);
+    }
+  });
+
+  it("is refused when the Brain can't give back the ones the PM wrote earlier, whatever its last message holds", async () => {
+    const failures: readonly (() => Promise<string | undefined>)[] = [
+      async () => {
+        throw new Error("The disk is gone");
+      },
+      async () => undefined,
+    ];
+    for (const read of failures) {
+      for (const last of ["", HOLDOUTS]) {
+        const context = await grilling();
+        await context.ports.agentRunner.ask("run-1", [{ question: "Every page?" }], `One question.\n${HOLDOUTS}`);
+        await context.foreman.execute({ type: "Answer", orderId: context.orderId, text: "Yes", from: "ui" });
+        const { path } = context.order().holdout!;
+        const { brainStore } = context.ports;
+        const readPage = brainStore.read.bind(brainStore);
+        brainStore.read = async (page) => (page === path ? read() : readPage(page));
+
+        await context.finish(ending(plan(), last));
+
+        await expectRefused(context, UNKNOWN);
+      }
+    }
+  });
+
+  it.each([
+    ["too few of them", holdouts(SCENARIOS.slice(0, 2))],
+    ["no array", holdouts({ first: SCENARIOS[0] })],
+    ["no opening tag", `</holdout-scenarios>\n${plan()}`],
+  ])("is refused when the PM's block of them was: it has %s", async (_, block) => {
+    const context = await grilling();
+
+    await context.finish(ending(plan(), block));
+
+    await expectRefused(context, UNKNOWN);
   });
 });
 
@@ -333,7 +393,7 @@ describe("an Order from before small Orders", () => {
     expect(resumed.request.prompt).toMatch(/^\/mattpocock-skills:grill-with-docs /);
     expect(resumed.request.prompt).not.toContain("small-order");
 
-    await ports.agentRunner.finish(resumed.runId, ending(plan(), HOLDOUTS));
+    await ports.agentRunner.finish(resumed.runId, SMALL);
 
     expect(foreman.orders()[0]).toMatchObject({ phase: "Grilling" });
     expect(ports.agentRunner.runs.at(-1)!.request.prompt).toMatch(/^\/mattpocock-skills:to-spec /);

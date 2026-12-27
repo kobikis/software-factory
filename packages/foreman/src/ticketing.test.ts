@@ -102,6 +102,30 @@ describe("cutting Tickets", () => {
     expect(order().conversation.at(-1)).toMatchObject({ author: "Factory", text: "Cut 3 Tickets from the spec." });
     expect(events.map((event) => event.type)).toContain("OrderPhaseChanged");
   });
+
+  it("reads Tickets whose text holds code blocks, JSON ones among them, from a block or on their own", async () => {
+    const body = ['Accept this:', '```json', '{"theme": "dark"}', '```', 'and call it with:', '```ts', 'setTheme("dark");', '```'].join("\n");
+    const tickets = [{ ...THREE_TICKETS[0]!, body }, THREE_TICKETS[1]!];
+    for (const message of [ticketsMessage(tickets), "```json\n" + JSON.stringify(tickets) + "```", JSON.stringify(tickets)]) {
+      const { ports, orderId, order } = await orderInTicketing();
+
+      await ports.agentRunner.finish("run-3", message);
+
+      expect(order()).toMatchObject({ phase: "Building", tickets: [{ title: "Theme tokens" }, { title: "Persist the choice" }] });
+      expect((await ports.tracker.listTickets({ labels: [`order:${orderId}`] }))[0]!.body).toBe(body);
+    }
+  });
+
+  it("reads the last whole JSON block of the message", async () => {
+    const example = '```json\n{"an example": "of the API\'s \\"answer\\""}\n```';
+    for (const message of [`${example}\n${ticketsMessage(THREE_TICKETS)}`, `${ticketsMessage(THREE_TICKETS)}\n\`\`\`json\n{"cut":`]) {
+      const { ports, order } = await orderInTicketing();
+
+      await ports.agentRunner.finish("run-3", message);
+
+      expect(order().tickets).toHaveLength(3);
+    }
+  });
 });
 
 describe("each Ticket's risk and areas", () => {

@@ -103,6 +103,20 @@ export function createVerifying(deps: VerifyingDeps) {
     return { order: kept, rest };
   }
 
+  /**
+   * The texts a small Order's plan may not repeat: the Holdout Scenarios in
+   * the grilling PM's words, and those the Order kept before. Ask before
+   * `keepScenarios`, which replaces the kept ones. Undefined when they can't
+   * all be known: the PM's block was refused, or the Brain can't be read.
+   */
+  async function scenariosToHide(order: OrderView, summary: string): Promise<readonly string[] | undefined> {
+    const { scenarios = [], problem } = takeHoldoutScenarios(summary, order.targetRepos);
+    if (problem !== undefined) return undefined;
+    const kept = order.holdout === undefined ? [] : await scenariosOf(order);
+    if (order.holdout !== undefined && kept.length === 0) return undefined;
+    return [...scenarios, ...kept].map((scenario) => scenario.text);
+  }
+
   /** The Order's Holdout Scenarios, read from the Brain. Empty if it has none or they can't be read. */
   async function scenariosOf(order: OrderView): Promise<readonly HoldoutScenario[]> {
     if (order.holdout === undefined) return [];
@@ -612,7 +626,7 @@ export function createVerifying(deps: VerifyingDeps) {
 
   return {
     keepScenarios,
-    scenariosOf,
+    scenariosToHide,
     startRound,
     dropRound,
     recover,
