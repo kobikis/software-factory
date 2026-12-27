@@ -1033,16 +1033,30 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
   }
 
+  /**
+   * The approved spec becomes Tickets. A small Order's one Ticket was approved
+   * with it: publishing that starts no Run, so nothing holds it. Any other
+   * spec is cut by a PM Run, once the Order may start Runs.
+   */
+  async function ticketApprovedSpec(order: OrderView): Promise<void> {
+    if (order.plannedTicket !== undefined) return publishPlannedTicket(order.id);
+    const { spec } = order;
+    if (spec !== undefined) await budget.startWhenAllowed(order, () => startTicketing(orders.get(order.id)!, spec));
+  }
+
+  /** The owner rejected the spec at its Gate: grilling carries on from their comment, once the Order may start Runs. */
+  async function regrillRejected(order: OrderView, rejection: { comment: string; spec: SpecView }): Promise<void> {
+    await budget.startWhenAllowed(order, () => startGrilling(orders.get(order.id)!, grillingPrompt(order, rejection)));
+  }
+
   const specGate = createSpecGate({
     ...context,
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
-    // A small Order's Ticket is already cut and approved: publishing it starts no Run, so nothing holds it.
-    startTicketing: (order, spec) =>
-      order.plannedTicket === undefined ? budget.startWhenAllowed(order, () => startTicketing(order, spec)) : publishTickets(order, [order.plannedTicket]),
+    startTicketing: (order) => ticketApprovedSpec(order),
     estimateCap: (order) => orderCapEstimate(orders.values(), order.targetRepos, budget.settings().orderCapUsd),
     approveBudget: (order, estimate, capUsd, from) => budget.approveSpec(order, estimate, capUsd, from),
-    regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
+    regrill: (order, rejection) => regrillRejected(order, rejection),
   });
 
   async function openInboxItem(fields: NewInboxItem): Promise<void> {
@@ -1760,10 +1774,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (step === "spec") await budget.startWhenAllowed(current, () => startSpec(orders.get(orderId)!));
     if (step === "tickets" && given !== undefined) {
       await budget.startWhenAllowed(current, () => startFeedbackTicketing(orders.get(orderId)!, given.comment, given.targetRepo));
-    } else if (step === "tickets" && current.spec) {
-      const spec = current.spec;
-      await budget.startWhenAllowed(current, () => startTicketing(orders.get(orderId)!, spec));
-    }
+    } else if (step === "tickets") await ticketApprovedSpec(current);
   }
 
   /** A working Run said nothing for too long: it is stopped and fails, which counts as a failed attempt. */
@@ -2096,6 +2107,49 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
+   * Publishes a small Order's approved Ticket, exactly once however often it
+   * is asked to: at the approval, after a restart, and again on the Foreman's
+   * timer while the tracker refuses it. Any other Order has none to publish.
+   */
+  async function publishPlannedTicket(orderId: string): Promise<void> {
+    const order = orders.get(orderId)!;
+    if (order.phase !== "Ticketing" || order.plannedTicket === undefined) return;
+    // The approval is on disk before the tracker hears of the Ticket: a restart then never finds the Gate open
+    // again with its Ticket already published.
+    await checkpoint();
+    await publishTickets(order, [order.plannedTicket]);
+    // The owner may have closed the Ticket by hand before the factory took it up.
+    await verifyIfAllDone(orderId);
+  }
+
+  /**
+   * A small Order's Ticket when the tracker already has it: published just
+   * before the factory went down, or by a call that failed all the same. The
+   * tracker says which it is and whether it's open; the rest is as approved.
+   */
+  async function alreadyPublished(order: OrderView, planned: ProposedTicket): Promise<TicketView | undefined> {
+    const onTracker = await repoTracker(order, planned.repo).listTickets({ labels: [orderLabel(order.id)], state: "all" });
+    const candidates = onTracker.filter((ticket) => ticket.id !== order.spec?.ticketId);
+    const ticket = candidates.find((candidate) => candidate.title === planned.title) ?? candidates[0];
+    return ticket && { ...ticketView(planned, ticket.id, [...ticket.blockedBy]), state: ticket.state === "closed" ? "Done" : "Blocked" };
+  }
+
+  /** A Ticket just published. Whether it is Ready is the tracker's Frontier's call, made when the Order is reconciled. */
+  function ticketView(proposed: ProposedTicket, id: string, blockedBy: readonly string[]): TicketView {
+    return {
+      id,
+      targetRepo: proposed.repo,
+      title: proposed.title,
+      roles: proposed.roles,
+      risk: proposed.risk,
+      areas: proposed.areas,
+      ...(proposed.touches.length > 0 ? { touches: proposed.touches } : {}),
+      blockedBy,
+      state: "Blocked",
+    };
+  }
+
+  /**
    * Publishes the Order's checked Tickets, each in its own repo's tracker,
    * blockers first, then moves the Order to Building and starts its Frontier.
    * When the tracker refuses one, the owner is told and the Order stays in
@@ -2106,7 +2160,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const tickets: TicketView[] = [];
     const derived = derivedEdges(planned);
     try {
-      for (const proposed of planned) {
+      const published = order.plannedTicket && (await alreadyPublished(order, order.plannedTicket));
+      if (published) tickets.push(published);
+      for (const proposed of published ? [] : planned) {
         // Each Ticket is created in its own repo's tracker; a blocker in another repo goes to it as owner/name#n.
         const targetRepo = proposed.repo;
         const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
@@ -2118,22 +2174,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           blockedBy,
         });
         ids.set(proposed.key, ticket.id);
-        // Whether a Ticket is Ready is the tracker's Frontier's call, made when the Order is reconciled.
-        tickets.push({
-          id: ticket.id,
-          targetRepo,
-          title: proposed.title,
-          roles: proposed.roles,
-          risk: proposed.risk,
-          areas: proposed.areas,
-          ...(proposed.touches.length > 0 ? { touches: proposed.touches } : {}),
-          blockedBy,
-          ...(sequencedAfter.length > 0 ? { sequencedAfter } : {}),
-          state: "Blocked",
-        });
+        tickets.push({ ...ticketView(proposed, ticket.id, blockedBy), ...(sequencedAfter.length > 0 ? { sequencedAfter } : {}) });
       }
     } catch (error) {
-      await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });
+      const trouble = "Couldn't publish the Tickets to the tracker: ";
+      // A small Order's Ticket is tried again and again, and the owner told once.
+      const told = order.plannedTicket !== undefined && order.conversation.at(-1)?.text.startsWith(trouble);
+      if (!told) await post(order, { author: "Factory", text: `${trouble}${errorText(error)}` });
       return;
     }
     const { plannedTicket, ...current } = orders.get(order.id)!;
@@ -2487,11 +2534,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * with it (see `ticketsFromTracker`). A Ticket whose Run is gone goes back
    * to Ready, a Retrying one waits out what is left of its backoff, and an
    * Order whose Tickets were all published before the factory went down
-   * moves on to Building.
+   * moves on to Building. A small Order's one Ticket isn't adopted here:
+   * `publishPlannedTicket` takes it up with what the owner approved.
    */
   async function syncTickets(orderId: string): Promise<void> {
     const order = orders.get(orderId)!;
-    if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase)) return;
+    if (!["Ticketing", "Building", "Paused", "Verifying", "MergeGate"].includes(order.phase) || order.plannedTicket !== undefined) return;
     // Each Target Repo's tracker has that repo's Tickets.
     let tickets = order.tickets;
     let changed = false;
@@ -2636,6 +2684,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         return;
       case "Grilling": {
         if (hasActiveRun(order) || order.awaitingAnswer) return;
+        // A small Order's spec the tracker refused: its plan is still good.
+        if (order.plannedTicket !== undefined && order.plannedSpec !== undefined) {
+          await specGate.publish(order, order.plannedSpec, order.plannedTicket);
+          return;
+        }
         const last = order.runs.filter((run) => run.role === PM_ROLE).at(-1);
         const step = last === undefined ? undefined : pmSteps.get(last.id);
         // A finished grilling goes on to the spec; a spec Run cut off (the plan limit, Claude's account) writes it afresh.
@@ -2644,15 +2697,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         else await budget.startWhenAllowed(order, () => startGrilling(orders.get(orderId)!, resumedGrillingPrompt(order)));
         return;
       }
+      case "SpecGate": {
+        // Its Gate is closed: the owner rejected the spec, last of all they said, and the new grilling was still held.
+        const comment = order.conversation.findLast((message) => message.author === "Owner")?.text;
+        if (order.spec && comment !== undefined) await regrillRejected(order, { comment, spec: order.spec });
+        return;
+      }
       case "Ticketing": {
         if (hasActiveRun(order)) return;
         const last = order.runs.filter((run) => pmSteps.get(run.id) === "tickets").at(-1);
         const given = last === undefined ? undefined : feedback.get(last.id);
         if (given !== undefined) await budget.startWhenAllowed(order, () => startFeedbackTicketing(orders.get(orderId)!, given.comment, given.targetRepo));
-        else if (order.spec) {
-          const spec = order.spec;
-          await budget.startWhenAllowed(order, () => startTicketing(orders.get(orderId)!, spec));
-        }
+        else await ticketApprovedSpec(order);
         return;
       }
       case "Verifying":
@@ -2674,7 +2730,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * The reconcile loop also runs on its own every `reconcileEveryMs`, not
    * only after events, so changes made on the tracker by hand (a blocker
    * closed, a Ticket reopened) and Ticket Runs that couldn't start are picked
-   * up without waiting for the next event.
+   * up without waiting for the next event. A small Order's Ticket the tracker
+   * refused is published again first.
    */
   function armReconcileTick(): void {
     const every = options.reconcileEveryMs ?? DEFAULT_RECONCILE_EVERY_MS;
@@ -2682,6 +2739,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ports.clock.setTimer(every, () =>
       serially(async () => {
         armReconcileTick();
+        for (const orderId of [...orders.keys()]) await publishPlannedTicket(orderId);
         await reconcile();
         await mergeDetection.detect();
         await mergeGate.retryDeliveries();

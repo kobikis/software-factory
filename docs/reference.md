@@ -360,6 +360,16 @@ Otherwise the Order goes on to the to-spec Run, as if there had been no plan, an
 
 **At the Gate**, the Inbox item carries the Ticket too (`SpecGateItem.plannedTicket`: its title, body, Roles, risk, areas and touches). Approving publishes it at once, through the same code as a Ticketing Run's Tickets (`publishTickets`), and the Order goes through Ticketing to Building without a Run. Until it is published, the Order holds it (`OrderView.plannedTicket`). Rejecting drops the plan, and the Order is planned in full from then on.
 
+**When something goes wrong on the way**, the plan is kept and no PM Run starts for it (`publishPlannedTicket` in `packages/foreman/src/foreman.ts`):
+
+- **A restart.** At the Gate, the plan is still in the item. Your approval is saved before the tracker is asked for the Ticket, so a restart after it publishes the plan rather than open the Gate again. A Ticket the tracker already has (by its `order:` label) is taken up, never published twice, with the risk, areas and touches you approved.
+- **The tracker refuses the Ticket.** The conversation says so once and the Order stays in Ticketing. The Foreman tries again every minute, with its reconcile loop, and after a restart. While the tracker can't say whether it already has the Ticket, none is published.
+- **The tracker refuses the spec.** The Order stays in Grilling with its plan (`OrderView.plannedSpec`, `plannedTicket`), and a restart publishes the spec again and opens the Gate.
+
+A small Order grows like any other: merge Gate feedback gets a Ticketing Run, and a failed Holdout Scenario a fix Ticket. Its first plan is never used again, and an Order sent back to Grilling from its merge Gate is planned in full.
+
+A spec you rejected while new Runs are held (paused, or at a limit) is grilled again once they may start, also after a restart, whatever the Order's size.
+
 ### Multi-repo Orders
 
 An Order can change several Target Repos (ADR-0020), such as an api and the web app that calls it. This part places the Order, takes it through the spec Gate, cuts its Tickets, builds and verifies them, and merges each repo at its own merge Gate.

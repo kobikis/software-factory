@@ -151,6 +151,40 @@ describe("an Order of the factory side", () => {
     ]);
   });
 
+  it("works a small Order the same way: its owner answers, approves the plan with the run's cap, and there is one PM Run", async () => {
+    const { copy, agents, run, saved } = await setup();
+    const ticket = { key: "T1", title: "Greet by name", body: "Greet the visitor by name.\n\n- [ ] It greets by name", roles: ["backend"], risk: "low", areas: ["api"], touches: ["greet.sh"], blockedBy: [] };
+    const scenarios = ["A visitor who gives a name is greeted by it.", "A visitor who gives no name is still greeted.", "A name of two words is greeted in full."];
+    const plan = [
+      "That's all I need.",
+      "<small-order>",
+      "# Greet a visitor by name",
+      "",
+      "`greet.sh` greets the visitor by the name they give.",
+      `\`\`\`json\n${JSON.stringify([ticket])}\n\`\`\``,
+      "</small-order>",
+      `<holdout-scenarios>${JSON.stringify(scenarios)}</holdout-scenarios>`,
+    ].join("\n");
+    agents.takes = isStep("grill-with-docs");
+    agents.started = (runId, request) =>
+      void (isStep("grill-with-docs")(request) && setTimeout(() => agents.taken.ask(runId, [{ question: "Is a name required?", recommendedAnswer: "No." }]), 10));
+    const { resumeRun } = agents.runner;
+    agents.runner.resumeRun = async (runId, ...rest) => {
+      await resumeRun(runId, ...rest);
+      if (runId.startsWith("taken")) setTimeout(() => agents.taken.finish(runId, plan), 10);
+    };
+
+    const outcome = await run();
+
+    expect(outcome.ending).toEqual({ kind: "finished" });
+    expect(await git(copy.clone, "show", `${outcome.branch}:greet.sh`)).toBe("echo Hello $1");
+    expect(agents.taken.replies.map(({ reply }) => reply)).toEqual(["1. No."]);
+    expect(agents.requests.filter(isRole("pm"))).toHaveLength(1);
+    expect(agents.requests.at(-1)!.role).toBe("verifier");
+    const order = await saved();
+    expect(order).toMatchObject({ phase: "MergeGate", planning: "small", costCapUsd: 15, capSetByOwner: true, tickets: [{ title: ticket.title, state: "Done" }] });
+  });
+
   it("works the same without Reviewers, but for its Reviewers and Lenses", async () => {
     const withThem = await setup();
     const without = await setup({ withoutReviewers: true });
