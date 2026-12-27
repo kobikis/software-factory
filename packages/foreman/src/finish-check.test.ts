@@ -156,9 +156,16 @@ describe("the finish check", () => {
     const { request, run, comments } = await building(recipe());
 
     expect(request("run-4").finishCheck).toBeUndefined();
-    expect(run("run-4").finishCheck).toMatchObject({ outcome: "skipped", reason: expect.stringContaining("no Test section") });
+    expect(run("run-4").finishCheck).toMatchObject({ outcome: "skipped", reason: expect.not.stringContaining("Lint") });
     expect(run("run-4").activity?.at(-1)).toMatchObject({ kind: "finishCheck", check: { outcome: "skipped" } });
     expect(await comments()).toContainEqual(expect.stringMatching(/Finish check skipped.*no Test section/s));
+  });
+
+  it("says that a Lint section didn't run either when there are no tests for it to run before", async () => {
+    const { request, run } = await building(`${recipe()}\n\n## Lint\n\n\`npm run lint\`\n`);
+
+    expect(request("run-4").finishCheck).toBeUndefined();
+    expect(run("run-4").finishCheck?.reason).toMatch(/no Test section.*Its Lint section didn't run either/s);
   });
 
   it("records each result the runner reports as Run activity, and comments the turn's last on the Ticket", async () => {

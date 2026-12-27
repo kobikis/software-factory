@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { STALL_TIMEOUT_MS } from "./retries.ts";
 import { requiredSecrets, testCommand, testSection, withTestSection } from "./run-recipe.ts";
 
 const RECIPE = [
@@ -82,10 +83,17 @@ describe("a Run Recipe's Lint section", () => {
     expect(testCommand(`${test}## Lint\n\n\`\`\`sh\nnpm run lint\n\`\`\`\n`)).toEqual({ command: "npm test", timeoutSeconds: 600, lint: { command: "npm run lint", timeoutSeconds: 120 } });
   });
 
-  it("takes its own Time limit line, at most 5 minutes", () => {
-    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 3 minutes\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 180 });
-    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 20 minutes\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 300 });
+  it("takes its own Time limit line, at most 3 minutes", () => {
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 1 minute\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 60 });
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 20 minutes\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 180 });
     expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 45 seconds\n`)?.lint?.timeoutSeconds).toBe(45);
+  });
+
+  it("ends before the 20-minute stall together with the tests, with both at their longest", () => {
+    const longest = testCommand("## Test\n\n`npm test`\n\nTime limit: 60 minutes\n\n## Lint\n\n`npm run lint`\n\nTime limit: 60 minutes\n")!;
+
+    // The hook reports only at its end, so the Run says nothing while they run.
+    expect((longest.timeoutSeconds + longest.lint!.timeoutSeconds) * 1000).toBeLessThanOrEqual(STALL_TIMEOUT_MS - 2 * 60_000);
   });
 
   it("doesn't take the Test section's time limit, nor give the tests its own", () => {

@@ -4,7 +4,7 @@ import { ONBOARDING_FILES } from "./onboarding.ts";
 import { ticketRepo, type OrderView, type RunView } from "./orders.ts";
 import type { FinishCheck, FinishCheckRequest, ForemanPorts, PassedTree, RepoHost, Tracker } from "./ports/index.ts";
 import { withActivity } from "./retries.ts";
-import { testCommand } from "./run-recipe.ts";
+import { lintCommand, testCommand } from "./run-recipe.ts";
 import { finishCheckCommand } from "./run-recipe-docs.ts";
 import { clockTime, errorText, timeLimitWords } from "./text.ts";
 
@@ -20,6 +20,8 @@ export type FinishCheckPlan =
   | { readonly request?: undefined; readonly skipped: FinishCheck };
 
 const NO_TEST_SECTION = `The Run Recipe (${ONBOARDING_FILES.runRecipe}) on the default branch has no Test section, so nothing checks the tests before the Implementer finishes. Add one (see the README's "Finish check").`;
+/** Said after NO_TEST_SECTION when the recipe has a Lint section all the same. */
+const LINT_ALONE = " Its Lint section didn't run either: Lint only runs before the tests or the generated-doc checks.";
 
 /** " of 10 minutes", or nothing without a time limit. */
 export function timeLimit(seconds: number | undefined): string {
@@ -65,7 +67,8 @@ function passedTreeOf(check: FinishCheck, at: string): { passedTree: PassedTree 
 /** The Target Repo's test command, or why there is none: its Run Recipe couldn't be read, or has no runnable Test section. */
 export type TestCommand =
   | { readonly request: FinishCheckRequest; readonly unreadable?: undefined }
-  | { readonly request?: undefined; readonly unreadable?: string };
+  /** `lintAlone`: the recipe has a Lint command, but nothing for it to run ahead of. */
+  | { readonly request?: undefined; readonly unreadable?: string; readonly lintAlone?: true };
 
 /**
  * The Target Repo's test command, from the Run Recipe's Test section on its
@@ -84,7 +87,8 @@ export async function readTestCommand(
     return { unreadable: errorText(error) };
   }
   const request = recipe === undefined ? undefined : read(recipe);
-  return request ? { request } : {};
+  if (request) return { request };
+  return recipe !== undefined && lintCommand(recipe) !== undefined ? { lintAlone: true } : {};
 }
 
 /**
@@ -116,7 +120,7 @@ export function createFinishChecks(context: FinishChecksContext) {
         const passedTree = ticketId === undefined ? undefined : order.runs.findLast((run) => run.ticketId === ticketId && run.passedTree !== undefined)?.passedTree;
         return { request: { ...test.request, ...(passedTree !== undefined && { passedTree }) } };
       }
-      const reason = test.unreadable === undefined ? NO_TEST_SECTION : `The Run Recipe couldn't be read: ${test.unreadable}`;
+      const reason = test.unreadable === undefined ? `${NO_TEST_SECTION}${test.lintAlone ? LINT_ALONE : ""}` : `The Run Recipe couldn't be read: ${test.unreadable}`;
       return { skipped: { outcome: "skipped", reason } };
     },
 
