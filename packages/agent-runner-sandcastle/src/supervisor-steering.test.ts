@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RunEvent, RunRequest } from "@software-factory/foreman";
 import { SandcastleAgentRunner } from "./index.ts";
+import { SessionLost } from "./sandbox.ts";
 import { inspectBranch } from "./sandcastle-sandbox.ts";
 import { line, ScriptedSandbox } from "./scripted-sandbox.ts";
 
@@ -101,6 +102,48 @@ describe("the Supervisor's interruptions", () => {
     expect((await reported("RunFailed")).reason).toMatch(/session was not captured/);
   });
 
+  it("asks the sandbox to keep the session of a turn it interrupted, not of one that was stopped", async () => {
+    const { sandbox, runner, onEvent } = harness();
+    const held = await runner.startRun(TICKET_REQUEST, onEvent);
+    const first = await sandbox.next();
+    const stopped = await runner.startRun(TICKET_REQUEST, onEvent);
+    const second = await sandbox.next();
+    expect(first.invocation.keepSession!()).toBe(false);
+
+    await runner.holdRun(held.runId);
+    await runner.stopRun(stopped.runId);
+
+    expect(first.invocation.keepSession!()).toBe(true);
+    expect(second.invocation.keepSession!()).toBe(false);
+  });
+
+  it("goes on in a new session when the held one was lost, with its task, the last it said and the owner's answer", async () => {
+    const { sandbox, runner, onEvent, events, reported } = harness();
+    const { runId } = await runner.startRun({ ...TICKET_REQUEST, mergeAtStart: "factory/order-0c9e4f7a/integration" }, onEvent);
+    const first = await sandbox.next();
+    expect(first.invocation.mergeAtStart).toBeDefined();
+    first.stream(line.init("session-8"), line.text("Which palette is the brand's?"));
+    await runner.holdRun(runId);
+    first.crash(new Error("killed"));
+    await settle();
+
+    await runner.resumeRun(runId, "Use the one in brand.css.");
+    (await sandbox.next()).crash(new SessionLost("Claude Code's session session-8 isn't on the host."));
+
+    const { invocation, ...again } = await sandbox.next().then((turn) => ({ invocation: turn.invocation, turn }));
+    expect(invocation.resumeSession).toBeUndefined();
+    expect(invocation.branch).toBe(first.invocation.branch);
+    // The merge it started with is done, or in progress in the checkout.
+    expect(invocation.mergeAtStart).toBeUndefined();
+    expect(invocation.prompt.startsWith(TICKET_REQUEST.prompt)).toBe(true);
+    expect(invocation.prompt).toContain("Which palette is the brand's?");
+    expect(invocation.prompt.endsWith("Use the one in brand.css.")).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({ type: "RunProgressed", activity: { kind: "text", text: expect.stringContaining("session was lost") } }));
+
+    again.turn.stream(line.init("session-9"), line.result({ text: "Tokens added.\n<promise>COMPLETE</promise>", sessionId: "session-9" })).exit();
+    expect(await reported("RunFinished")).toMatchObject({ runId, summary: "Tokens added." });
+  });
+
   it("refuses to interrupt a Run that isn't working", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(TICKET_REQUEST, onEvent);
@@ -112,6 +155,22 @@ describe("the Supervisor's interruptions", () => {
 });
 
 describe("a Run's work in progress", () => {
+  it("says that the agent is done, with only the finish check at work, until the agent goes on", async () => {
+    const { sandbox, runner, onEvent } = harness();
+    const { runId } = await runner.startRun(TICKET_REQUEST, onEvent);
+    const turn = await sandbox.next();
+    const finishing = async () => (await runner.workInProgress(runId)).finishing;
+    turn.stream(line.init("s"), line.text("Writing the tokens."));
+    expect(await finishing()).toBeUndefined();
+
+    turn.stream(line.text("Tokens added.\n<promise>COMPLETE</promise>"));
+    expect(await finishing()).toBe(true);
+
+    // The finish check failed and sent it back to work.
+    turn.stream(line.text("One test fails; fixing it."));
+    expect(await finishing()).toBeUndefined();
+  });
+
   it("reports its branch's changes, its output tail and its latest test output", async () => {
     const { sandbox, runner, onEvent } = harness();
     const { runId } = await runner.startRun(TICKET_REQUEST, onEvent);

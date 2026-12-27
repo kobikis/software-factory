@@ -126,6 +126,7 @@ function recorded(options: Partial<SandcastleSandboxOptions> = {}) {
       } as unknown as SandcastleSandboxHandle;
     },
     discardBranch: async () => {},
+    sessions: { existsOnHost: async () => true, captureToHost: async () => {} },
     brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
     brainMcpToken: "brain-token",
     ...options,

@@ -188,6 +188,12 @@ export interface SandboxInvocation {
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
   readonly signal: AbortSignal;
+  /**
+   * Asked once an aborted turn's agent is gone: whether its session is resumed
+   * later, so it must be copied out before the sandbox closes. A turn that
+   * ends by itself always keeps its session.
+   */
+  readonly keepSession?: () => boolean;
   /** Every stream event, as Sandcastle's `onAgentStreamEvent` delivers them. */
   readonly onStreamEvent: (event: AgentStreamEvent) => void;
 }
@@ -236,6 +242,15 @@ export class SandboxGatewayDown extends Error {
  */
 export class SandboxStartFailed extends Error {
   override readonly name = "SandboxStartFailed";
+}
+
+/**
+ * The session a turn should resume isn't on the host, so its agent wasn't
+ * started: copying it out of its last sandbox failed. The runner goes on in a
+ * new session, told what the lost one was about.
+ */
+export class SessionLost extends Error {
+  override readonly name = "SessionLost";
 }
 
 /**

@@ -304,7 +304,8 @@ describe("sandcastleSandbox", () => {
 
   it("builds a Claude Code command with the model, the reply protocol and the prompt on stdin", async () => {
     const { run, calls } = fakeRun();
-    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run });
+    const sessions = { existsOnHost: async () => true, captureToHost: async () => {} };
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, sessions });
 
     await sandbox.invoke(invocation({ resumeSession: "session-1" }));
 
