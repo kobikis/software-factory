@@ -143,6 +143,7 @@ import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
 import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
+import { mayBeSmall, readSmallOrderPlan, smallOrderRequest, takeSmallOrderPlan } from "./small-orders.ts";
 import { orderCapEstimate } from "./cap-estimate.ts";
 import type { ForemanContext } from "./context.ts";
 import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./search.ts";
@@ -151,7 +152,7 @@ import { otherIntegrationBranches, otherTargetRepos, readOnlyReposNote } from ".
 import { readyLocalRepo } from "./local-repos.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
-import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
+import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES, type ProposedTicket } from "./tickets.ts";
 import { derivedEdges, SHARED_FILES } from "./touches.ts";
 import { MERGE_ORDER_HEADING, mergeOrderLines, repoDependencies, specMergeOrder } from "./merge-order.ts";
 import { openRepos, repoMerged } from "./repo-gates.ts";
@@ -191,6 +192,8 @@ interface Feedback {
 function grillingPrompt(order: OrderView, rejection?: { comment: string; spec: SpecView }): string {
   // Once the spec is approved, the Order's Target Repos are fixed, so the PM isn't asked for more.
   const requests = targetReposFixed(order) ? [holdoutRequest(order)] : [holdoutRequest(order), PROPOSED_REPO_REQUEST];
+  // The last line of the format is a Ticket's shape, and the one before says how a Ticketing Run ends.
+  if (mayBeSmall(order)) requests.push(smallOrderRequest(TICKET_FORMAT.slice(0, -2), TICKET_FORMAT.at(-1)!));
   const prompt = `${skillPrompt("grill-with-docs", order.request)}\n\n${requests.join("\n\n")}`;
   if (!rejection) return prompt;
   return [
@@ -998,7 +1001,28 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     await emit({ type: "RunStarted", at, order: grilling, runId: grilling.runs.at(-1)!.id });
   }
 
-  /** Grilling is over: a PM Run writes the spec from its transcript. */
+  /**
+   * Grilling is over. Its Holdout Scenarios are kept, then a small Order's
+   * plan is taken out: neither is ever said. A plan that can be used goes to
+   * the spec Gate; without one, a to-spec Run writes the spec.
+   */
+  async function finishGrilling(order: OrderView, runId: string, summary: string): Promise<void> {
+    const { order: kept, rest: said } = await holdout.keepScenarios(order, summary);
+    const { rest, written } = takeSmallOrderPlan(said);
+    const finished = rest === "" ? kept : await post(kept, { author: "PM", text: rest });
+    await emit({ type: "RunFinished", at: now(), order: finished, runId });
+    if (written !== undefined) {
+      const read = readSmallOrderPlan(finished, written, said, await holdout.scenariosOf(finished));
+      if ("plan" in read) {
+        await specGate.publish(finished, read.plan.spec, read.plan.ticket);
+        return;
+      }
+      await post(finished, { author: "Factory", text: `The PM planned this as a small Order, but its plan can't be used: ${read.refused} The Order is planned in full instead.` });
+    }
+    await budget.startWhenAllowed(orders.get(order.id)!, () => startSpec(orders.get(order.id)!));
+  }
+
+  /** Grilling is over without a small Order's plan: a PM Run writes the spec from its transcript. */
   async function startSpec(order: OrderView): Promise<void> {
     const started = await startPmRun(order, "spec", specPrompt(order));
     if (started) await emit({ type: "RunStarted", at: now(), order: started, runId: started.runs.at(-1)!.id });
@@ -1014,7 +1038,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ...context,
     trackerOf: (order) => trackerOf(order),
     writeDossier: (order, spec, approval) => writeDossier(order, spec, approval),
-    startTicketing: (order, spec) => budget.startWhenAllowed(order, () => startTicketing(order, spec)),
+    // A small Order's Ticket is already cut and approved: publishing it starts no Run, so nothing holds it.
+    startTicketing: (order, spec) =>
+      order.plannedTicket === undefined ? budget.startWhenAllowed(order, () => startTicketing(order, spec)) : publishTickets(order, [order.plannedTicket]),
     estimateCap: (order) => orderCapEstimate(orders.values(), order.targetRepos, budget.settings().orderCapUsd),
     approveBudget: (order, estimate, capUsd, from) => budget.approveSpec(order, estimate, capUsd, from),
     regrill: (order, rejection) => budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order, rejection))),
@@ -1527,7 +1553,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         }
         // Holdout Scenarios written early are kept all the same, and never said.
         const { order: kept, rest: said } = await holdout.keepScenarios(order, event.preamble ?? "");
-        const { rest: preamble, proposed } = takeProposedRepo(said);
+        // A small Order's plan counts only in the PM's last message; one written early isn't shown either.
+        const { rest: preamble, proposed } = takeProposedRepo(takeSmallOrderPlan(said).rest);
         const { order: asking, proposedRepo } = await checkProposedRepo(kept, proposed);
         const rounds = asking.conversation.filter((message) => message.round).length;
         await post(withRun({ ...asking, awaitingAnswer: true }, run.id, { status: "WaitingOnOwner" }), {
@@ -1593,11 +1620,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           await cutTickets(finished, summary, run.id);
           return;
         }
-        let said = summary;
-        if (pmSteps.get(run.id) === "grilling") ({ order: finished, rest: said } = await holdout.keepScenarios(finished, summary));
-        if (said !== "") finished = await post(finished, { author: "PM", text: said });
+        if (pmSteps.get(run.id) === "grilling") {
+          await finishGrilling(finished, run.id, summary);
+          return;
+        }
+        if (summary !== "") finished = await post(finished, { author: "PM", text: summary });
         await emit({ type: "RunFinished", at: now(), order: finished, runId: run.id });
-        if (pmSteps.get(run.id) === "grilling") await budget.startWhenAllowed(finished, () => startSpec(finished));
         return;
       }
       case "RunRequestedCredentials":
@@ -2040,8 +2068,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   }
 
   /**
-   * Publishes the Tickets the Ticketing Run proposed, each in its own repo's
-   * tracker, blockers first, then starts building the Order's Frontier.
+   * Publishes the Tickets the Ticketing Run proposed (`publishTickets`).
    * Tickets that can't be read or are refused (a repo outside the Order,
    * repos waiting on each other) send the PM back to re-split them, in the
    * same session, up to MAX_TICKET_RESPLITS times.
@@ -2066,11 +2093,21 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       return;
     }
     resplits.delete(runId);
+    await publishTickets(order, proposal.tickets);
+  }
+
+  /**
+   * Publishes the Order's checked Tickets, each in its own repo's tracker,
+   * blockers first, then moves the Order to Building and starts its Frontier.
+   * When the tracker refuses one, the owner is told and the Order stays in
+   * Ticketing.
+   */
+  async function publishTickets(order: OrderView, planned: readonly ProposedTicket[]): Promise<void> {
     const ids = new Map<string, string>();
     const tickets: TicketView[] = [];
-    const derived = derivedEdges(proposal.tickets);
+    const derived = derivedEdges(planned);
     try {
-      for (const proposed of proposal.tickets) {
+      for (const proposed of planned) {
         // Each Ticket is created in its own repo's tracker; a blocker in another repo goes to it as owner/name#n.
         const targetRepo = proposed.repo;
         const sequencedAfter = derived.get(proposed.key)!.map((edge) => ({ ticketId: ids.get(edge.after)!, reason: edge.reason }));
@@ -2100,15 +2137,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await post(order, { author: "Factory", text: `Couldn't publish the Tickets to the tracker: ${errorText(error)}` });
       return;
     }
-    const current = orders.get(order.id)!;
+    const { plannedTicket, ...current } = orders.get(order.id)!;
     // A rejected merge Gate cuts more Tickets; the ones already built stay.
     const more = current.tickets.length > 0;
     const building = save({ ...current, phase: "Building", tickets: [...current.tickets, ...tickets] });
     await emit({ type: "OrderPhaseChanged", at: now(), order: building });
-    const repoOrder = mergeOrderLines(repoDependencies(proposal.tickets), order.targetRepos);
+    const repoOrder = mergeOrderLines(repoDependencies(planned), order.targetRepos);
     await post(building, {
       author: "Factory",
-      text: [more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`, ...repoOrder].join(" "),
+      text:
+        plannedTicket !== undefined && !more
+          ? "Published the small Order's one Ticket."
+          : [more ? `Cut ${tickets.length} more Tickets from your comment.` : `Cut ${tickets.length} Tickets from the spec.`, ...repoOrder].join(" "),
     });
     await budget.ticketsCut(order.id, tickets);
     await reconcile();
@@ -2698,6 +2738,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       awaitingAnswer: false,
       runs: [],
       tickets: [],
+      planning: "undecided",
       cost: { total: NO_COST, byRole: [] },
       costCapUsd: budget.settings().orderCapUsd,
     });

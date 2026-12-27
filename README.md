@@ -104,6 +104,8 @@ You start an **Order**: a request plus the repo it's for (the **Target Repo**). 
 
 Each **Order's page** shows what is happening **now**, what is **waiting on you**, and what comes **next**. If something holds an Order up for more than a minute, the Slack bot tells you in a DM.
 
+When a request is small enough for one Ticket, the PM writes a short spec and that Ticket at the end of the grilling, and you approve both at once. Everything after that is the same.
+
 For Orders on several repos, each repo gets its own branch and its own pull request, and a repo that depends on another merges only after that one does. The details are in [docs/reference.md](docs/reference.md).
 
 ### Words you'll see

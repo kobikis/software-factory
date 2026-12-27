@@ -69,8 +69,9 @@ export function holdoutRequest(order: Pick<OrderView, "targetRepos">): string {
 /**
  * Takes the Holdout Scenarios out of the grilling PM's last words. The rest is
  * what the owner sees. Whatever was in the block never reaches `rest`, even
- * when it isn't usable. Of a multi-repo Order (`targetRepos`), each scenario
- * names the repos it needs running, all of them unless the PM named some.
+ * when it isn't usable or one of its tags is missing. Of a multi-repo Order
+ * (`targetRepos`), each scenario names the repos it needs running, all of
+ * them unless the PM named some.
  */
 export function takeHoldoutScenarios(
   text: string,
@@ -81,7 +82,12 @@ export function takeHoldoutScenarios(
   readonly problem?: string;
 } {
   const start = text.indexOf(OPEN_TAG);
-  if (start === -1) return { rest: text };
+  if (start === -1) {
+    // A block that lost its beginning could have started anywhere, so everything before its end goes.
+    const strayEnd = text.lastIndexOf(CLOSE_TAG);
+    if (strayEnd === -1) return { rest: text };
+    return { rest: text.slice(strayEnd + CLOSE_TAG.length).trim(), problem: "their block had no beginning." };
+  }
   const end = text.indexOf(CLOSE_TAG, start);
   const body = text.slice(start + OPEN_TAG.length, end === -1 ? undefined : end);
   const after = end === -1 ? "" : text.slice(end + CLOSE_TAG.length);
