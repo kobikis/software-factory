@@ -8,6 +8,10 @@ A personal system that turns a request into merged code. A request gets grilled 
 One request to change one or more Target Repos, followed from intake through grilling, spec, tickets and building to merged code. It is grilled, specified, capped and verified once, however many Target Repos it changes. Its status is what the UI shows.
 _Avoid_: Build, job, project, request
 
+**Small Order**:
+An Order whose grilling PM also planned it: its last message held a short spec and the Order's one Ticket, and code accepted them. The Owner approves both at the spec Gate, and Building starts with no further PM Run. Only an Order with one Target Repo, on its first plan, whose Ticket isn't high risk can be one; any other is planned in full. It skips Runs, never a Gate or a proof.
+_Avoid_: Quick Order, fast path, trivial Order
+
 **Order status**:
 An open Order at a glance, as its page shows it under the phase stepper: Now (the Runs at work), Waiting on you (the Order's open Inbox items and an unanswered grilling round) and Next (the Tickets still to start, each with what it waits for, and a Ticket whose conflict pass is due). Read-only; not the Order's phase, which is one step of it.
 _Avoid_: Dashboard, progress, Order summary

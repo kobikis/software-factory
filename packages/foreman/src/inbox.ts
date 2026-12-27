@@ -4,6 +4,7 @@ import type { RepeatedFailure } from "./failure-signatures.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { ProposedTicket } from "./tickets.ts";
 import type {
   AgentQuestion,
   BrainProposal,
@@ -124,6 +125,8 @@ export interface SpecGateItem extends InboxItemBase {
    * repo's change is safe on its own in that order. None when the spec has no such section.
    */
   readonly mergeOrder?: string;
+  /** A small Order's one Ticket, which approving the spec publishes and builds (ADR-0026). None for an Order planned in full. */
+  readonly plannedTicket?: ProposedTicket;
 }
 
 /**

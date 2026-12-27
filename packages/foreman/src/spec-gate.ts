@@ -6,6 +6,7 @@ import { specMergeOrder } from "./merge-order.ts";
 import type { OrderView, SpecView } from "./orders.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
 import { isPositiveAmount } from "./settings.ts";
+import type { ProposedTicket } from "./tickets.ts";
 import type { Tracker } from "./ports/index.ts";
 import { errorText } from "./text.ts";
 
@@ -14,7 +15,7 @@ export interface SpecGateDeps extends ForemanContext {
   trackerOf(order: OrderView): Tracker;
   /** Starts the Order's Dossier in the Brain once the spec is approved. */
   writeDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): Promise<void>;
-  /** The approved spec goes to Ticketing, when the Order may start a Run. */
+  /** The approved spec's Tickets: cut by a Ticketing Run, when the Order may start one, or a small Order's `plannedTicket`, published at once. */
   startTicketing(order: OrderView, spec: SpecView): Promise<void>;
   /** What the Order's budget will be, from its Target Repo's closed Orders. */
   estimateCap(order: OrderView): CapEstimate;
@@ -25,8 +26,8 @@ export interface SpecGateDeps extends ForemanContext {
 }
 
 export interface SpecGate {
-  /** Publishes the spec to the tracker and stops the Order at the spec Gate. */
-  publish(order: OrderView, body: string): Promise<void>;
+  /** Publishes the spec to the tracker and stops the Order at the spec Gate, with its one Ticket if it was planned as a small Order. */
+  publish(order: OrderView, body: string, plannedTicket?: ProposedTicket): Promise<void>;
   /** The owner approved the spec (on to Ticketing) or rejected it with a comment (back to grilling). */
   resolve(item: SpecGateItem, command: ResolveInboxItem, comment: string): Promise<CommandResult<ResolveInboxItem>>;
 }
@@ -49,7 +50,7 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
   }
 
   return {
-    async publish(order, body) {
+    async publish(order, body, plannedTicket) {
       const title = specTitle(body, order);
       let ticketId: string;
       let url: string;
@@ -63,7 +64,10 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
 
       const spec: SpecView = { ticketId, url, title, body };
       const mergeOrder = order.targetRepos.length > 1 ? specMergeOrder(body, order.targetRepos) : undefined;
-      const atGate = deps.save({ ...deps.order(order.id), phase: "SpecGate", spec });
+      const current = deps.order(order.id);
+      // An Order that was planned as small stays one when a later spec replaces its first, approved one.
+      const planning = plannedTicket !== undefined || current.planning === "small" ? "small" : "full";
+      const atGate = deps.save({ ...current, phase: "SpecGate", spec, planning });
       await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
       await deps.openInboxItem({
         kind: "SpecGate",
@@ -75,6 +79,7 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
         ...(atGate.targetRepos.length > 1 && { targetRepos: atGate.targetRepos }),
         // ...and the order they merge in, with why each is safe on its own in it.
         ...(mergeOrder !== undefined && { mergeOrder: mergeOrder.text }),
+        ...(plannedTicket !== undefined && { plannedTicket }),
       });
     },
 
@@ -85,7 +90,7 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
         const approval = await deps.closeInboxItem(item, { outcome: "Approved", from: command.from });
         await deps.approveBudget(deps.order(order.id), item.estimate ?? deps.estimateCap(order), command.capUsd, command.from);
         await deps.writeDossier(deps.order(order.id), item.spec, approval);
-        const ticketing = deps.save({ ...deps.order(order.id), phase: "Ticketing" });
+        const ticketing = deps.save({ ...deps.order(order.id), phase: "Ticketing", ...(item.plannedTicket !== undefined && { plannedTicket: item.plannedTicket }) });
         await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: ticketing });
         await deps.startTicketing(ticketing, item.spec);
         return { ok: true, orderId: order.id };
@@ -99,7 +104,9 @@ export function createSpecGate(deps: SpecGateDeps): SpecGate {
       } catch (error) {
         console.error(`Foreman could not mark the spec ${item.spec.ticketId} rejected`, error);
       }
-      const commented = await deps.post(order, { author: "Owner", text: comment, from: command.from });
+      // A rejected small plan is gone with its item, and the Order is planned in full from now on.
+      const rejected = item.plannedTicket === undefined ? order : deps.save({ ...order, planning: "full" });
+      const commented = await deps.post(rejected, { author: "Owner", text: comment, from: command.from });
       await deps.regrill(commented, { comment, spec: item.spec });
       return { ok: true, orderId: order.id };
     },
