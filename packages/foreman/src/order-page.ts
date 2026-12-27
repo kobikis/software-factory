@@ -287,18 +287,28 @@ const FINISH_CHECK_TONES = { passed: "done", failed: "failed", skipped: "warning
 export function finishCheckText(check: FinishCheck): string {
   const command = check.command === undefined ? "" : ` (${check.command})`;
   switch (check.outcome) {
-    case "passed":
-      return `Finish check passed: the tests pass${command}${check.unchangedSince === undefined ? "" : `, unchanged since ${clockTime(check.unchangedSince)}`}.`;
+    case "passed": {
+      const unchanged = check.unchangedSince === undefined ? "" : `, unchanged since ${clockTime(check.unchangedSince)}`;
+      if (check.lint !== undefined) return `Finish check passed: Lint and the tests pass (${check.lint.command}${command === "" ? "" : `, ${check.command}`})${unchanged}.`;
+      return `Finish check passed: the tests pass${command}${unchanged}.`;
+    }
     case "skipped":
       return `Finish check skipped: ${check.reason ?? "no test command."}`;
     case "failed": {
+      const lintFailed = check.lint?.outcome === "failed";
       const next =
-        check.continuation === undefined ? "The tests are still failing." : `The agent keeps working (continuation ${check.continuation} of 2).`;
+        check.continuation === undefined
+          ? `${lintFailed ? "Lint is" : "The tests are"} still failing.`
+          : `The agent keeps working (continuation ${check.continuation} of 2).`;
+      if (lintFailed) {
+        const lintHow = check.lint!.timedOut === true ? "ran past its time limit" : "fails";
+        return `Finish check failed: Lint ${lintHow} (\`${check.lint!.command}\`), so the tests didn't run. ${next}`;
+      }
       if (check.foundBeforeTests !== undefined && check.foundBeforeTests.length > 0) {
         return `Finish check: ${foundBeforeTestsText(check.foundBeforeTests)} found problems, so the tests didn't run. ${next}`;
       }
       const how = check.timedOut === true ? "ran past their time limit" : "fail";
-      return `Finish check failed: the tests ${how}${command}. ${next}`;
+      return `Finish check failed: ${check.lint === undefined ? "" : "Lint passes, but "}the tests ${how}${command}. ${next}`;
     }
   }
 }

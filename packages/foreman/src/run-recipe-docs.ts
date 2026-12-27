@@ -1,6 +1,6 @@
 import { diffCheckLine, globs } from "./diff-check-settings.ts";
 import type { FinishCheckRequest } from "./ports/index.ts";
-import { DEFAULT_TEST_TIME_LIMIT_SECONDS, section, testCommand, warmInputPath } from "./run-recipe.ts";
+import { DEFAULT_TEST_TIME_LIMIT_SECONDS, lintPart, section, testCommand, warmInputPath } from "./run-recipe.ts";
 
 /**
  * Where a Target Repo keeps its docs (#196), from its Run Recipe's optional
@@ -122,7 +122,8 @@ function simpleCommand(command: string): boolean {
  * its command's output and the agent regenerates it before it stops. A part
  * that isn't one simple command runs in its own subshell. The Test section's
  * time limit (or the default) covers them all, and its `## Test (failed
- * first)` command is kept. Undefined with neither a Test command nor a
+ * first)` command and its Lint command (which runs on its own, before
+ * them) are kept. Undefined with neither a Test command nor a
  * generated one.
  */
 export function finishCheckCommand(recipe: string): FinishCheckRequest | undefined {
@@ -131,5 +132,5 @@ export function finishCheckCommand(recipe: string): FinishCheckRequest | undefin
   if (generated.length === 0) return test;
   const parts = [...(test === undefined ? [] : [test.command]), ...generated];
   const command = parts.length === 1 ? parts[0]! : parts.map((part) => (simpleCommand(part) ? part : `(\n${part}\n)`)).join(" && ");
-  return { ...(test ?? { timeoutSeconds: DEFAULT_TEST_TIME_LIMIT_SECONDS }), command };
+  return { ...(test ?? { timeoutSeconds: DEFAULT_TEST_TIME_LIMIT_SECONDS, ...lintPart(recipe) }), command };
 }

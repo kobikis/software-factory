@@ -197,6 +197,27 @@ describe("a Run's log", () => {
     );
   });
 
+  it("names Lint as the failing step, so the tests didn't run, on a continuation and on the last check", () => {
+    const lint = { outcome: "failed" as const, command: "npm run lint", output: "1 problem" };
+
+    expect(finishCheckText({ outcome: "failed", lint, continuation: 1 })).toBe(
+      "Finish check failed: Lint fails (`npm run lint`), so the tests didn't run. The agent keeps working (continuation 1 of 2).",
+    );
+    expect(finishCheckText({ outcome: "failed", lint })).toBe("Finish check failed: Lint fails (`npm run lint`), so the tests didn't run. Lint is still failing.");
+    expect(finishCheckText({ outcome: "failed", lint: { ...lint, timedOut: true, timeLimitSeconds: 120 }, continuation: 2 })).toBe(
+      "Finish check failed: Lint ran past its time limit (`npm run lint`), so the tests didn't run. The agent keeps working (continuation 2 of 2).",
+    );
+  });
+
+  it("says Lint and the tests pass, and that the tests failed after Lint passed", () => {
+    const lint = { outcome: "passed" as const, command: "npm run lint" };
+
+    expect(finishCheckText({ outcome: "passed", command: "npm test", lint })).toBe("Finish check passed: Lint and the tests pass (npm run lint, npm test).");
+    expect(finishCheckText({ outcome: "failed", command: "npm test", lint, continuation: 1 })).toBe(
+      "Finish check failed: Lint passes, but the tests fail (npm test). The agent keeps working (continuation 1 of 2).",
+    );
+  });
+
   it("says when the Diff check or the evidence map stopped the agent before the tests ran", () => {
     const found = (foundBeforeTests: readonly ("diffCheck" | "evidenceMap")[]) =>
       runLog(
