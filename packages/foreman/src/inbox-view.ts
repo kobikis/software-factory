@@ -7,7 +7,7 @@ import {
   type InboxItem,
   type MergeGateItem,
 } from "./inbox.ts";
-import { surfacePlace, type OrderView, type VerifyingRound } from "./orders.ts";
+import { surfacePlace, type OrderView, type ScenarioResult, type VerifyingRound } from "./orders.ts";
 import type { ChangeSize, Check } from "./ports/index.ts";
 
 export type { ChangeSize };
@@ -88,15 +88,35 @@ export function checksSummary(checks: readonly Check[]): GlanceSummary {
   return { text: passedText(passed, checks.length, "Check"), state };
 }
 
-/** A merge Gate's last Verifying round: how many Holdout Scenarios pass. */
-export function holdoutSummary({ passed, scenarioCount }: Pick<MergeGateItem["holdout"], "passed" | "scenarioCount">): GlanceSummary {
-  return { text: passedText(passed, scenarioCount, "Holdout Scenario"), state: passed === scenarioCount ? "passed" : "failed" };
+/** A Verifying round's results, counted: an outdated scenario is neither passed nor failed, so `scenarioCount` leaves it out. */
+export function countScenarios(results: readonly ScenarioResult[]): Pick<MergeGateItem["holdout"], "passed" | "scenarioCount" | "outdated"> {
+  const outdated = results.filter((result) => result.outdated === true).length;
+  return { passed: results.filter((result) => result.passed).length, scenarioCount: results.length - outdated, ...(outdated > 0 && { outdated }) };
+}
+
+/** How one scenario went, in a word. */
+export function scenarioVerdict(result: Pick<ScenarioResult, "passed" | "outdated">): "passed" | "failed" | "outdated" {
+  if (result.passed) return "passed";
+  return result.outdated === true ? "outdated" : "failed";
+}
+
+/** A merge Gate's last Verifying round: how many Holdout Scenarios pass, and how many are outdated. */
+export function holdoutSummary({ passed, scenarioCount, outdated }: Pick<MergeGateItem["holdout"], "passed" | "scenarioCount" | "outdated">): GlanceSummary {
+  const text = passedText(passed, scenarioCount, "Holdout Scenario");
+  return { text: outdated === undefined ? text : `${text}, ${outdated} outdated`, state: passed === scenarioCount ? "passed" : "failed" };
+}
+
+/** What the owner decides about a merge Gate's outdated scenarios; undefined when it has none. */
+export function outdatedScenariosText({ outdated }: Pick<MergeGateItem["holdout"], "outdated">): string | undefined {
+  if (outdated === undefined) return undefined;
+  const [check, them, these] = outdated === 1 ? ["checks", "it", "it"] : ["check", "them", "one"];
+  return `${plural(outdated, "scenario")} from earlier Orders ${check} something the Verifier says was removed on purpose. Merging retires ${them}, so no later Order is checked against ${them}. If ${these} should still hold, reject the merge and say so.`;
 }
 
 /** A Verifying round's Holdout Scenarios: how many pass, once the Verifier judged it; none before. */
 export function verifyingRoundSummary(round: Pick<VerifyingRound, "results">): GlanceSummary | undefined {
   if (round.results === undefined) return undefined;
-  return holdoutSummary({ passed: round.results.filter((result) => result.passed).length, scenarioCount: round.results.length });
+  return holdoutSummary(countScenarios(round.results));
 }
 
 /** "3 of 3 Checks passed": the one wording for how many of something passed. */

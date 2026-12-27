@@ -310,6 +310,13 @@ export interface ScenarioResult {
   readonly passed: boolean;
   /** What the Verifier did and saw. */
   readonly evidence: string;
+  /**
+   * Set for a Holdout Suite scenario that didn't pass because what it checks
+   * was removed on purpose, as `evidence` says. It counts neither as passed
+   * nor as failed and gets no fix Ticket: the owner sees it at the merge Gate,
+   * and merging retires it from the suite.
+   */
+  readonly outdated?: true;
   /** The fix Ticket filed for a failed scenario. */
   readonly fixTicketId?: string;
   /** The evidence files the Verifier kept for this scenario (its `H1/…` folder), served from the EvidenceStore under the round's Run. */

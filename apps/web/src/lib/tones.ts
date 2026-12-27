@@ -8,6 +8,7 @@ import type {
   RunStatus,
   TicketProgress,
   TicketRisk,
+  scenarioVerdict,
 } from "@software-factory/foreman";
 
 /**
@@ -119,6 +120,13 @@ export const GLANCE_TONES: Readonly<Record<GlanceSummary["state"], Tone>> = {
   failed: "failed",
   pending: "working",
   none: "muted",
+};
+
+/** How a Holdout Scenario went: an outdated one is the owner's to decide on. */
+export const SCENARIO_VERDICTS: Readonly<Record<ReturnType<typeof scenarioVerdict>, { readonly word: string; readonly tone: Tone }>> = {
+  passed: { word: "Pass", tone: "done" },
+  failed: { word: "Fail", tone: "failed" },
+  outdated: { word: "Outdated", tone: "needsYou" },
 };
 
 /**

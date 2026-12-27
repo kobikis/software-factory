@@ -48,6 +48,8 @@ import {
   rejectionPrompt,
   changeSizeText,
   mergeGateChangeSize,
+  outdatedScenariosText,
+  scenarioVerdict,
   INBOX_DECISION_LABELS,
   type DecisionItemKind,
   usd,
@@ -553,6 +555,7 @@ function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
   const size = mergeGateChangeSize(item);
+  const outdated = outdatedScenariosText(holdout);
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
@@ -562,13 +565,13 @@ function mergeGateDetail(item: MergeGateItem): string {
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
     ...checks.flatMap((check) => (check.reason ? [`_${escapeMrkdwn(check.name)}:_ ${escapeMrkdwn(check.reason)}`] : [])),
-    `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
+    `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.${outdated === undefined ? "" : ` ${outdated}`}`,
     ...(holdout.boot
       ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
       : []),
     ...holdout.results.map(
       (result) =>
-        `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
+        `• *${escapeMrkdwn(result.scenarioId)}* ${scenarioVerdict(result)}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
     ),
     ...(hasEvidenceFiles(holdout) ? ["Evidence files open from the merge Gate in the factory's Inbox."] : []),
     `*Cost:* ${usd(cost.estimatedUsd)} estimated.`,
