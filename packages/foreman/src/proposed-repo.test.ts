@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions } from "./index.ts";
 import { cannedVerdict, createFakePorts, InMemoryTracker } from "./fakes/index.ts";
 import { takeProposedRepo } from "./proposed-repo.ts";
+import { isReadinessLine } from "./testing/readiness.ts";
 
 const API = "kobikis/turncall-builder-api";
 const WEB = "kobikis/turncall-builder-web";
@@ -194,8 +195,9 @@ describe("a proposed Target Repo the Order can't take", () => {
     const context = factory();
     const { orderId } = await proposedInGrilling(context, `<proposed-repo>${WEB}</proposed-repo>`);
 
-    expect(context.order(orderId).conversation.map((message) => message.author)).toEqual(["PM"]);
-    expect(context.order(orderId).conversation[0]!.round?.proposedRepo).toBeUndefined();
+    const said = context.order(orderId).conversation.filter(({ text }) => !isReadinessLine(text));
+    expect(said.map((message) => message.author)).toEqual(["PM"]);
+    expect(said[0]!.round?.proposedRepo).toBeUndefined();
   });
 });
 

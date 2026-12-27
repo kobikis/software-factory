@@ -1,4 +1,5 @@
 import { createFakePorts, type FakePorts } from "../fakes/index.ts";
+import { isReadinessLine } from "./readiness.ts";
 import { createForeman, type Foreman, type ForemanEvent, type SpecGateItem } from "../index.ts";
 
 /**
@@ -56,7 +57,7 @@ export function follow(context: Factory, orderId: string) {
   const approve = (capUsd?: number) =>
     foreman.execute({ type: "ResolveInboxItem", itemId: gate()!.id, decision: "approve", from: "ui", ...(capUsd !== undefined && { capUsd }) });
   const reject = (comment = "Follow the system too.") => foreman.execute({ type: "ResolveInboxItem", itemId: gate()!.id, decision: "reject", comment, from: "ui" });
-  const said = () => order().conversation.map((message) => `${message.author}: ${message.text}`);
+  const said = () => order().conversation.filter((message) => !isReadinessLine(message.text)).map((message) => `${message.author}: ${message.text}`);
   /** The Order's Tickets on the tracker, its spec apart. */
   const published = () => ports.tracker.listTickets({ labels: [`order:${orderId}`] });
   return { ...context, orderId, order, gate, pmPrompts, finish, approve, reject, said, published };

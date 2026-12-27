@@ -9,6 +9,7 @@ import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
+import type { RepoReadiness } from "./readiness-view.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { ProposedTicket, TicketArea, TicketRisk } from "./tickets.ts";
 import { ticketRef } from "./ticket-ids.ts";
@@ -180,6 +181,12 @@ export interface OrderView {
    * a one-repo Order.
    */
   readonly mergeGates?: readonly RepoMergeGateView[];
+  /**
+   * The Readiness check of each Target Repo, from when the Order goes on to
+   * grilling: no Implementer Run starts before each passed or was let through.
+   * Orders already past grilling when the check came have none.
+   */
+  readonly readiness?: readonly RepoReadiness[];
   /**
    * Set while a new Order waits in Intake because its Target Repo already has
    * as many open Orders as the Settings allow. It starts, oldest first, when

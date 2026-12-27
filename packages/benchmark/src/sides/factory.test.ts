@@ -1,7 +1,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GitBrainStore } from "@software-factory/brain-git";
-import { DEFAULT_SETTINGS, systemClock, type AssessmentReply, type Clock, type OrderView, type RunRequest, type SupervisorModel } from "@software-factory/foreman";
+import { DEFAULT_SETTINGS, isReadinessBranch, systemClock, type AssessmentReply, type Clock, type OrderView, type RunRequest, type SupervisorModel } from "@software-factory/foreman";
 import { CANNED_RETRO_LESSONS, cannedCost, CannedSupervisor, InMemoryEvidenceStore, ScriptedAgentRunner } from "@software-factory/foreman/fakes";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { startBrainServer } from "../brain-server.ts";
@@ -33,6 +33,11 @@ class OrderAgents {
   /** Called with each Run once it started, before the Foreman hears of it. */
   started: (runId: string, request: RunRequest) => void | Promise<void> = () => {};
   atWork: Promise<void> = Promise.resolve();
+  /** The Order's Readiness check, which passes at once. The Benchmark's score runs every other test. */
+  runTests: OrderRunner["runTests"] = async (request, onResult) => {
+    if (!isReadinessBranch(request.testBranch)) throw new Error("Only the Benchmark's score runs tests");
+    void onResult({ outcome: "passed" });
+  };
   readonly runner: OrderRunner;
 
   constructor(clone: (targetRepo: string) => Promise<string>, evidenceStore: InMemoryEvidenceStore) {
@@ -56,7 +61,7 @@ class OrderAgents {
       workInProgress: (runId) => of(runId).workInProgress(runId),
       reattach: () => Promise.reject(new Error("Nothing is handed back to a new Foreman")),
       stopLeftoverSandboxes: () => Promise.reject(new Error("The Benchmark stops them itself, once")),
-      runTests: () => Promise.reject(new Error("Only the Benchmark's score runs tests")),
+      runTests: (request, onResult) => this.runTests(request, onResult),
       startApp: (request, onResult) => canned.startApp(request, onResult),
       whenIdle: () => this.atWork,
     };
@@ -184,6 +189,22 @@ describe("an Order of the factory side", () => {
     expect(agents.requests.at(-1)!.role).toBe("verifier");
     const order = await saved();
     expect(order).toMatchObject({ phase: "MergeGate", planning: "small", costCapUsd: 15, capSetByOwner: true, tickets: [{ title: ticket.title, state: "Done" }] });
+  });
+
+  it("builds all the same when its Readiness check fails, and waits for a slow one", async () => {
+    const { copy, agents, run, saved } = await setup();
+    const tested: string[] = [];
+    agents.runTests = async (request, onResult) => {
+      tested.push(request.branch);
+      // Longer than the canned grilling and Ticketing take.
+      setTimeout(() => void onResult({ outcome: "failed", output: "1 failed" }), tested.length === 1 ? 1_500 : 10);
+    };
+
+    const outcome = await run();
+
+    expect(outcome).toMatchObject({ ending: { kind: "finished" }, costKnown: true });
+    expect(tested).toEqual([copy.commit, copy.commit]);
+    expect((await saved()).conversation.map((message) => message.text)).toContain("Building goes on without local/one passing its Readiness check, as you chose.");
   });
 
   it("works the same without Reviewers, but for its Reviewers and Lenses", async () => {

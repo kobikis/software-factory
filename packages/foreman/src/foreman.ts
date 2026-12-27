@@ -151,6 +151,7 @@ import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./sea
 import { chooseTargetRepo, chooseTargetRepos, type TargetRepoChoice } from "./target-repos.ts";
 import { otherIntegrationBranches, otherTargetRepos, readOnlyReposNote } from "./read-only-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
+import { createReadiness } from "./readiness.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES, type ProposedTicket } from "./tickets.ts";
@@ -622,6 +623,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         order.runs.flatMap((run) => ((run.status === "Running" || run.status === "WaitingOnOwner") && run.image !== undefined ? [run.image] : [])),
       ),
       ...mergeGate.imagesInUse(),
+      ...readiness.imagesInUse(),
     ],
   });
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
@@ -1315,9 +1317,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     // An Order onboarding a repo the owner added during grilling carries on its grilling from the transcript.
     startGrilling: (order) =>
-      budget.startWhenAllowed(order, () =>
-        startGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
-      ),
+      goOnToGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
     sandboxBase: () => sandboxImages.buildBase(),
     continueRun: continueFinishedRun,
     failRun: (runId, reason) => failRun(runId, reason),
@@ -1502,6 +1502,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
   });
 
+  /** Before an Order builds on a Target Repo: proof that it still works, by code, while the owner is grilled (spec #290). */
+  const readiness = createReadiness({
+    ...context,
+    ports,
+    testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
+    whenImageReady: (targetRepo, task) => sandboxImages.whenReady(targetRepo, task),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
+    reconcile: () => reconcile(),
+  });
+
+  /** The Order's Target Repos are onboarded: their Readiness checks start now, whatever holds its Runs, and grilling as soon as it may. */
+  async function goOnToGrilling(order: OrderView, prompt: string): Promise<void> {
+    await readiness.start(order.id);
+    await budget.startWhenAllowed(order, () => startGrilling(orders.get(order.id)!, prompt));
+  }
+
   /** New Orders wait in Intake while their Target Repo has as many open Orders as the Settings allow. */
   const repoQueue = createRepoQueue({
     orders: () => [...orders.values()],
@@ -1524,7 +1542,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a new Order: Onboarding first if its repo needs it, else grilling. */
   async function admit(order: OrderView): Promise<void> {
-    if (!(await onboarding.admit(order))) await budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order)));
+    if (!(await onboarding.admit(order))) await goOnToGrilling(order, grillingPrompt(order));
   }
 
   /** The owner rejected the merge Gate back to Building: a PM Run cuts their comment into more Tickets. */
@@ -2367,8 +2385,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       if (readyTickets.length > 0 && activeTicketRuns() < budget.settings().maxConcurrentRuns) {
         for (const targetRepo of new Set(readyTickets.map((ticket) => ticket.targetRepo))) await sandboxImages.prepare(targetRepo);
       }
-      // While a cap holds the Order's new Runs, its Tickets stay Ready.
-      const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
+      // While a cap holds the Order's new Runs, or a Readiness check its Building, its Tickets stay Ready.
+      const ready = budget.mayStartRuns(id) && readiness.mayBuild(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
       for (const ticket of ready) {
         if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) break;
         const published = onFrontier(ticket);
@@ -3079,6 +3097,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     PostMergeChecks: (item, command) => mergeGate.resolvePostMergeChecks(item, command),
+    ReadinessFailed: (item, command) => readiness.resolve(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
     SandboxBuildFailed: (item, command) => sandboxImages.resolve(item, command),
     SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),

@@ -1,5 +1,6 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
+import { isReadinessLine } from "@software-factory/foreman/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack, isPlainMessage } from "./fakes.ts";
 
@@ -32,7 +33,9 @@ function setup(options: { owner?: string | undefined | (() => string | undefined
   };
   const slack = createFakeSlack({ foreman: recording, factoryChannel: FACTORY_CHANNEL, ownerUserId: owner, ...(uiUrl !== undefined && { uiUrl }) });
   const unknownSenders = () => foreman.inbox().filter((item) => item.kind === "UnknownSender");
-  return { foreman, ports, commands, slack, unknownSenders };
+  // Less what each Order's thread says of its Readiness check, which the fakes pass at once.
+  const messages = () => slack.messages().filter((message) => !isReadinessLine(message.text));
+  return { foreman, ports, commands, slack: { ...slack, messages }, unknownSenders };
 }
 
 let nextTs = 1_700_200_000;

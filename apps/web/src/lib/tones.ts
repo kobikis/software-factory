@@ -153,6 +153,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   CreateRepo: "needsYou",
   DeliveryRefused: "failed",
   PostMergeChecks: "failed",
+  ReadinessFailed: "failed",
   SandboxGatewayDown: "failed",
   SandboxBuildFailed: "failed",
   SandboxDockerfileOldForm: "needsYou",

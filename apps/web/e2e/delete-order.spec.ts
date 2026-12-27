@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
+import { READINESS_LINE } from "./readiness-lines";
 
 // Deleting a finished or abandoned Order (ticket #109): from the Order page
 // or a row on the Orders page, behind one confirmation. Every test shares one
@@ -19,7 +20,7 @@ function orderRow(page: Page, request: string) {
 }
 
 function conversation(page: Page) {
-  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author"), hasNotText: READINESS_LINE });
 }
 
 function deleteDialog(page: Page) {

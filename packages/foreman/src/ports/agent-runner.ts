@@ -93,7 +93,7 @@ export interface AgentRunner {
    * is committed to `branch`. Returns once the run has started; `onResult`
    * gets its outcome, failed if the sandbox itself couldn't run it, and
    * resolves once the Foreman has handled it. A Local repo's merge Gate
-   * check runs this way.
+   * check runs this way, and a Readiness check's tests.
    */
   runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void>;
   /**
@@ -122,7 +122,7 @@ export interface TestRunRequest {
   readonly orderId: string;
   /** As `owner/name`, or `local/<path>`. */
   readonly targetRepo: string;
-  /** The branch whose tip is tested, e.g. the Order's Integration Branch. */
+  /** The branch whose tip is tested, e.g. the Order's Integration Branch; or the commit, for a Readiness check. */
   readonly branch: string;
   /** The throwaway branch the tests run on, cut from `branch` and removed after: a new name each run. */
   readonly testBranch: string;
@@ -143,7 +143,7 @@ export interface TestRunResult {
   readonly error?: string;
   /**
    * Set with `error` when the sandbox failed to start, before the command
-   * ran: not the tests' doing, so the Foreman runs them again after a backoff.
+   * ran, or its gateway is down: not the tests' doing, so the Foreman runs them again after a backoff.
    */
   readonly sandbox?: true;
 }

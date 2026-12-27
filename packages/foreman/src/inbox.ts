@@ -1,6 +1,7 @@
 import type { CapEstimate } from "./cap-estimate.ts";
 import type { DiffLine } from "./line-diff.ts";
 import type { RepeatedFailure } from "./failure-signatures.ts";
+import type { ReadinessPart } from "./readiness-view.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
@@ -27,6 +28,7 @@ import type {
  * pauses, Claude's account refusing the work, the merge Gate, a
  * GitHub Target Repo that doesn't exist yet, a Local repo's branch the owner's folder refused,
  * someone other than the owner trying to use a chat channel,
+ * a Target Repo that failed its Readiness check,
  * a Run the sandbox gateway kept from starting, a failed PM or Onboarding Run, a sandbox image
  * that failed to build, and a Run's call to an MCP connection's Ask tool.
  */
@@ -50,6 +52,7 @@ export type InboxItem =
   | CreateRepoItem
   | DeliveryRefusedItem
   | PostMergeChecksItem
+  | ReadinessFailedItem
   | SandboxGatewayDownItem
   | SandboxBuildFailedItem
   | SandboxDockerfileOldFormItem
@@ -78,6 +81,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   CreateRepo: "New repo",
   DeliveryRefused: "Delivery refused",
   PostMergeChecks: "Checks after merge",
+  ReadinessFailed: "Readiness check",
   SandboxGatewayDown: "Sandbox gateway down",
   SandboxBuildFailed: "Sandbox image failed",
   SandboxDockerfileOldForm: "Sandbox Dockerfile needs converting",
@@ -574,6 +578,34 @@ export interface PostMergeChecksItem extends InboxItemBase {
 }
 
 /**
+ * A Target Repo's Readiness check failed for good (spec #290): its tests
+ * failed twice on its default branch, or the check couldn't run several times
+ * in a row (`notRun`), which isn't the repo's doing. Building waits; the
+ * grilling, the spec Gate and Ticketing don't. Approving (Check again) checks
+ * the default branch afresh; rejecting (Go on anyway) lets this Order build,
+ * and only this one. Surfaces show `readinessFailedText` and `output`.
+ */
+export interface ReadinessFailedItem extends InboxItemBase {
+  readonly kind: "ReadinessFailed";
+  readonly orderId: string;
+  readonly targetRepo: string;
+  /** The part of the check that failed. */
+  readonly part: ReadinessPart;
+  /** What is wrong, in a few words: "its tests fail", "the sandbox couldn't start". */
+  readonly problem: string;
+  /** Set when the check couldn't run: nothing is known of the repo. */
+  readonly notRun?: true;
+  /** What ran, from the Run Recipe; none when the check didn't get that far. */
+  readonly command?: string;
+  /** The default branch's commit it ran on. */
+  readonly commit?: string;
+  /** Why it couldn't run, credentials redacted. */
+  readonly error?: string;
+  /** The end of what it printed (MAX_CHECK_OUTPUT at most), credentials redacted. */
+  readonly output?: string;
+}
+
+/**
  * A Run didn't start because the sandbox network is locked and the sandbox
  * gateway, a sandbox's only way out, is down (ADR-0012): the factory fails
  * closed. It isn't a failed attempt and isn't retried by itself. Approving
@@ -741,6 +773,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   CreateRepo: { approve: "Create", reject: "Cancel" },
   DeliveryRefused: { approve: "Try now", reject: "Stop" },
   PostMergeChecks: { approve: "Go on", reject: "Stop" },
+  ReadinessFailed: { approve: "Check again", reject: "Go on anyway" },
   SandboxGatewayDown: { approve: "Retry", reject: "Stop" },
   // A repo's: Retry or Use the base image. The Base image's has Retry only (isBaseImageBuildItem): no Surface offers its reject.
   SandboxBuildFailed: { approve: "Retry", reject: "Use the base image" },
@@ -777,6 +810,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   CreateRepo: "choose",
   DeliveryRefused: "choose",
   PostMergeChecks: "choose",
+  ReadinessFailed: "choose",
   SandboxGatewayDown: "choose",
   // A repo's has its two choices; the Base image's Retry only (isBaseImageBuildItem).
   SandboxBuildFailed: "choose",
@@ -806,6 +840,8 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   DeliveryRefused: "Try now delivers the branch again at once; Stop abandons the Order.",
   PostMergeChecks:
     "Go on opens the merge Gates that wait for this repo, once you have fixed it forward on main; Stop abandons the Order, and what already merged stays merged.",
+  ReadinessFailed:
+    "Check again reads the default branch afresh, once you have pushed a fix; Go on anyway lets this Order build on the repo as it is, and the next Order is checked again.",
   SandboxGatewayDown: "Retry starts the Run again once you have fixed the gateway; Stop fails the Run as a failed attempt would.",
   SandboxBuildFailed: "Retry builds the base image again, once you have fixed what stopped it; Runs start once it's built.",
   SandboxDockerfileOldForm:
@@ -932,10 +968,11 @@ export function offersReject(item: InboxItem): boolean {
 /**
  * Whether this item's reject is a way on rather than a refusal, so every
  * Surface shows it plainly, not as a danger: Use the base image on a repo's
- * failed image build or its Dockerfile not in the short form.
+ * failed image build or its Dockerfile not in the short form, and Go on
+ * anyway on a failed Readiness check.
  */
 export function rejectIsAWayOn(item: InboxItem): boolean {
-  return (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) || item.kind === "SandboxDockerfileOldForm";
+  return (item.kind === "SandboxBuildFailed" && !isBaseImageBuildItem(item)) || item.kind === "SandboxDockerfileOldForm" || item.kind === "ReadinessFailed";
 }
 
 /** What each choice on this item does, in the words every Surface shows next to its controls. */
@@ -1022,6 +1059,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   CreateRepo: { Approved: "Created", Rejected: "Cancelled" },
   DeliveryRefused: { Approved: "Tried now", Rejected: "Stopped" },
   PostMergeChecks: { Approved: "Went on", Rejected: "Stopped" },
+  ReadinessFailed: { Approved: "Checked again", Rejected: "Went on anyway" },
   SandboxGatewayDown: { Approved: "Retried", Rejected: "Stopped" },
   SandboxBuildFailed: { Approved: "Retried", Rejected: "Using the base image" },
   SandboxDockerfileOldForm: { Approved: "Checked again", Rejected: "Using the base image" },

@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
 import { createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
+import { settled } from "./testing/readiness.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** What the conversation says of the Readiness check that starts with the grilling, and passes. */
+const CHECKED = [
+  expect.objectContaining({ id: "1", author: "Factory", text: expect.stringMatching(/^Checking in the background/) }),
+  expect.objectContaining({ id: "2", author: "Factory", text: expect.stringMatching(/is ready to build on: its tests .* pass\.$/) }),
+];
 
 async function grillingOrder() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
@@ -15,6 +22,8 @@ async function grillingOrder() {
     targetRepo: "kobikis/example-app",
   });
   if (!started.ok) throw new Error(started.error);
+  // The Readiness check the fakes pass at once has been taken, so what follows is the grilling's.
+  await settled(foreman);
   const order = () => foreman.orders().find((candidate) => candidate.id === started.orderId)!;
   return { foreman, ports, events, orderId: started.orderId, order };
 }
@@ -40,10 +49,10 @@ describe("grilling", () => {
     expect(order()).toMatchObject({
       phase: "Grilling",
       awaitingAnswer: false,
-      conversation: [],
+      conversation: CHECKED,
       runs: [{ id: "run-1", role: "pm", status: "Running" }],
     });
-    expect(events.map((event) => event.type)).toEqual(["OrderCreated", "OrderPhaseChanged", "RunStarted"]);
+    expect(events.map((event) => event.type)).toEqual(["OrderCreated", "MessagePosted", "OrderPhaseChanged", "RunStarted", "MessagePosted"]);
   });
 
   it("posts the PM's questions to the conversation as a numbered round and waits for the owner", async () => {
@@ -60,7 +69,7 @@ describe("grilling", () => {
     );
 
     const round = {
-      id: "1",
+      id: "3",
       at: "2026-12-04T10:00:05.000Z",
       author: "PM",
       text: "A few questions first.",
@@ -75,7 +84,7 @@ describe("grilling", () => {
     expect(order()).toMatchObject({
       phase: "Grilling",
       awaitingAnswer: true,
-      conversation: [round],
+      conversation: [...CHECKED, round],
       runs: [{ id: "run-1", status: "WaitingOnOwner" }],
     });
     expect(events.at(-1)).toEqual({
@@ -93,10 +102,10 @@ describe("grilling", () => {
     const result = await foreman.execute({ type: "Answer", orderId, text: "  1 yes  ", from });
 
     expect(result).toEqual({ ok: true, orderId });
-    const answer = { id: "2", at: "2026-12-04T10:00:00.000Z", author: "Owner", text: "1 yes", from };
+    const answer = { id: "4", at: "2026-12-04T10:00:00.000Z", author: "Owner", text: "1 yes", from };
     expect(order()).toMatchObject({
       awaitingAnswer: false,
-      conversation: [expect.objectContaining({ author: "PM" }), answer],
+      conversation: [...CHECKED, expect.objectContaining({ author: "PM" }), answer],
       runs: [{ id: "run-1", status: "Running" }],
     });
     expect(events.at(-1)).toEqual({ type: "MessagePosted", at: answer.at, order: order(), message: answer });
@@ -111,7 +120,7 @@ describe("grilling", () => {
 
     await ports.agentRunner.ask("run-1", [{ question: "How will we know it works?" }]);
 
-    expect(order().conversation.map((message) => message.round?.number)).toEqual([1, undefined, 2]);
+    expect(order().conversation.slice(CHECKED.length).map((message) => message.round?.number)).toEqual([1, undefined, 2]);
     expect(order().awaitingAnswer).toBe(true);
   });
 
@@ -172,7 +181,7 @@ describe("grilling", () => {
     expect(order()).toMatchObject({
       phase: "Grilling",
       awaitingAnswer: false,
-      conversation: [{ author: "PM", text: "That's everything I need." }],
+      conversation: [...CHECKED, { author: "PM", text: "That's everything I need." }],
       runs: [{ id: "run-1", status: "Finished" }, { id: "run-2" }],
     });
     expect(events.slice(-3).map((event) => event.type)).toEqual(["MessagePosted", "RunFinished", "RunStarted"]);
@@ -185,7 +194,7 @@ describe("grilling", () => {
 
     expect(order()).toMatchObject({
       runs: [{ id: "run-1", status: "Failed" }],
-      conversation: [{ author: "Factory", text: expect.stringContaining("sandbox crashed") }],
+      conversation: [...CHECKED, { author: "Factory", text: expect.stringContaining("sandbox crashed") }],
     });
     expect(events.slice(-3)).toEqual([
       expect.objectContaining({ type: "RunFailed", runId: "run-1", reason: "sandbox crashed" }),
@@ -211,7 +220,7 @@ describe("abandoning an Order", () => {
       runs: [{ id: "run-1", status: "Stopped" }],
     });
     expect(order().conversation.at(-1)).toEqual({
-      id: "2",
+      id: "4",
       at: "2026-12-04T10:00:00.000Z",
       author: "Factory",
       text: "Order abandoned.",

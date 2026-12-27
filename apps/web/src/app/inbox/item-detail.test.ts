@@ -25,7 +25,7 @@ const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cac
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
 const SAMPLES: Readonly<
   Record<
-    InboxItemKind | "SpecGate (a small Order)" | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
+    InboxItemKind | "SpecGate (a small Order)" | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "ReadinessFailed (it couldn't run)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
     { item: InboxItem; shows: string[]; controls: string[] }
   >
 > = {
@@ -193,6 +193,37 @@ const SAMPLES: Readonly<
     },
     shows: ["PR #7", "kobikis/api", "publish image", "kobikis/web"],
     controls: ["Go on", "Stop…"],
+  },
+  ReadinessFailed: {
+    item: {
+      ...base,
+      id: "i41",
+      kind: "ReadinessFailed",
+      title: "kobikis/api isn't ready to build on: its tests fail",
+      targetRepo: "kobikis/api",
+      part: "tests",
+      problem: "its tests fail",
+      command: "npm ci && npm test",
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      output: "1 test failed: header",
+    },
+    shows: ["npm ci && npm test", "0123456789ab", "It was tried twice.", "End of the output", "1 test failed: header", "Check again reads the default branch afresh"],
+    controls: ["Check again", "Go on anyway…"],
+  },
+  "ReadinessFailed (it couldn't run)": {
+    item: {
+      ...base,
+      id: "i42",
+      kind: "ReadinessFailed",
+      title: "kobikis/api couldn't be checked: the sandbox couldn't start",
+      targetRepo: "kobikis/api",
+      part: "tests",
+      problem: "the sandbox couldn't start",
+      notRun: true,
+      error: "Cannot connect to the Docker daemon.",
+    },
+    shows: ["isn't the repo's doing", "Cannot connect to the Docker daemon."],
+    controls: ["Check again", "Go on anyway…"],
   },
   SandboxGatewayDown: {
     item: {

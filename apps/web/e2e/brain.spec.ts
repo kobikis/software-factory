@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inboxRows, openInboxItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
+import { READINESS_LINE } from "./readiness-lines";
 
 // The server keeps its Brain in a real git repo in a temp folder
 // (SF_E2E_BRAIN_PATH, set in playwright.config.ts). Its PM is the canned fake:
@@ -17,7 +18,7 @@ async function startOrderInUi(page: Page, request: string) {
 }
 
 function conversation(page: Page) {
-  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author"), hasNotText: READINESS_LINE });
 }
 
 async function grillToSpecGate(page: Page, answers: readonly [string, string]) {

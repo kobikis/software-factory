@@ -81,7 +81,15 @@ describe("approving the spec Gate writes the Order's Dossier", () => {
       [
         "## Grilling transcript",
         "",
-        "### 1. PM, 2026-12-04T10:00:00.000Z",
+        "### 1. Factory, 2026-12-04T10:00:00.000Z",
+        "",
+        "Checking in the background that kobikis/example-app is ready to build on. Building waits for it.",
+        "",
+        "### 2. Factory, 2026-12-04T10:00:00.000Z",
+        "",
+        "kobikis/example-app is ready to build on: its tests (`npm ci && npm test`) pass.",
+        "",
+        "### 3. PM, 2026-12-04T10:00:00.000Z",
         "",
         "Before I write the spec, a few questions.",
         "",
@@ -91,11 +99,11 @@ describe("approving the spec Gate writes the Order's Dossier", () => {
         "   Recommended: Everyone.",
         "2. Behind a feature flag?",
         "",
-        "### 2. Owner via Slack, 2026-12-04T10:00:00.000Z",
+        "### 4. Owner via Slack, 2026-12-04T10:00:00.000Z",
         "",
         ANSWER,
         "",
-        "### 3. PM, 2026-12-04T10:00:00.000Z",
+        "### 5. PM, 2026-12-04T10:00:00.000Z",
         "",
         "That's everything I need.",
         "",
@@ -123,9 +131,9 @@ describe("approving the spec Gate writes the Order's Dossier", () => {
     const page = (await ports.brainStore.read(order().dossier!))!;
     expect(page).toContain("[Dark mode toggle v2](memory://issues/2) (Ticket #2)");
     expect(page).toContain(ANSWER);
-    expect(page).toContain("### 4. Owner via UI, 2026-12-04T10:00:00.000Z\n\nIt must follow the OS setting too.\n");
+    expect(page).toContain("### 6. Owner via UI, 2026-12-04T10:00:00.000Z\n\nIt must follow the OS setting too.\n");
     expect(page).toContain("1. Follow the OS by default?\n   Recommended: Yes.");
-    expect(page).toContain("### 6. Owner via UI, 2026-12-04T10:00:00.000Z\n\nyes\n");
+    expect(page).toContain("### 8. Owner via UI, 2026-12-04T10:00:00.000Z\n\nyes\n");
   });
 
   it("and lists it on the Target Repo's page, which links to the repo's own glossary and ADRs", async () => {

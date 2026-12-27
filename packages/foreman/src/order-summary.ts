@@ -241,6 +241,8 @@ function waitingOn(item: InboxItem, order: OrderView): string {
       return "Delivery refused · trying again";
     case "PostMergeChecks":
       return `Checks after merge · ${item.targetRepo}'s failed on main`;
+    case "ReadinessFailed":
+      return `Readiness check · ${item.title}`;
     case "SandboxGatewayDown":
       return `Sandbox gateway down · the ${item.role.toUpperCase()} Run didn't start`;
     case "RunFailed":

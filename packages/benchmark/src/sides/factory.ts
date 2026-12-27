@@ -140,6 +140,8 @@ async function runOrder(name: SideName, options: FactoryOptions, { task, copy, i
       return true;
     };
     stopped = (await within(systemClock, maxStopMs, end())) === true;
+    // Its Readiness check's sandbox works in the same clone and spends nothing, so one that is slow to end says nothing of the Cost.
+    await within(systemClock, maxStopMs, leash.checksOver());
     options.brain.serve(undefined);
     unsubscribe();
     clearInterval(awake);

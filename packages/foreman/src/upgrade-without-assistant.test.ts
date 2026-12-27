@@ -8,6 +8,7 @@ import { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 import { createFakePorts, withFakeWorld } from "./fakes/index.ts";
 import { createForeman, orderOrigin, type ForemanPorts } from "./index.ts";
 import { orderTimeReport } from "./time-report.ts";
+import { settled } from "./testing/readiness.ts";
 
 // Upgrading a factory from before the Assistant moved to kobikis/qbot (spec
 // #275). Its checkpoint was saved with fakes in the world, so it is wrapped
@@ -143,11 +144,12 @@ describe("an event log written by a factory with the Assistant", () => {
     const foreman = createForeman({ ...fakes, eventLog: log }, { reconcileEveryMs: 0 });
     const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/example-app" });
     if (!started.ok) throw new Error(started.error);
+    await settled(foreman);
     writeOldRows(path);
 
     const rows = await log.read();
 
-    expect(rows.map((row) => row.type)).toEqual(["OrderCreated", "OrderPhaseChanged", "RunStarted"]);
+    expect(rows.map((row) => row.type)).toEqual(["OrderCreated", "MessagePosted", "OrderPhaseChanged", "RunStarted", "MessagePosted"]);
     const order = foreman.orders()[0]!;
     expect(orderTimeReport(order, rows, fakes.clock.now().toISOString()).runTime).toEqual([{ label: "pm", ms: 0 }]);
   });

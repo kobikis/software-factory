@@ -463,7 +463,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
       } catch (error) {
         const failed = { outcome: "failed", error: errorText(error) } as const;
-        return error instanceof SandboxStartFailed ? { ...failed, sandbox: true } : failed;
+        return error instanceof SandboxStartFailed || error instanceof SandboxGatewayDown ? { ...failed, sandbox: true } : failed;
       }
     };
     runInSandbox()

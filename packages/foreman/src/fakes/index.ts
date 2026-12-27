@@ -84,7 +84,7 @@ import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../e
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
 import { crossRepoTicket } from "../ticket-ids.ts";
-import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
+import { branchPrefixRefusal, deliveredBranchFor, isReadinessBranch } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import {
   assertBrainChange,
@@ -399,6 +399,16 @@ export class InMemoryRepo implements Repo {
 
   async tip(targetRepo: string, branch: string): Promise<string | undefined> {
     return this.tipOf(targetRepo, branch);
+  }
+
+  /** Why the host can't be reached for the default branch's latest commit, when a test says so. */
+  #fetchFailure: string | undefined;
+  failFetching(reason: string | undefined): void {
+    this.#fetchFailure = reason;
+  }
+  async defaultBranchTip(targetRepo: string): Promise<string> {
+    if (this.#fetchFailure !== undefined) throw new Error(this.#fetchFailure);
+    return this.#tip(targetRepo, this.defaultBranch);
   }
 
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
@@ -1323,7 +1333,18 @@ export class ScriptedAgentRunner implements AgentRunner {
   }
   /** Every test run asked for, in order; each stays running until a test ends it with `finishTests`. */
   readonly testRuns: { readonly request: TestRunRequest; ended: boolean; readonly onResult: (result: TestRunResult) => Promise<void> }[] = [];
+  /**
+   * A Readiness check's tests pass at once, unrecorded, so a test about
+   * anything else never waits for them. Set by a test that plays them: they
+   * are then in `testRuns` like any other.
+   */
+  holdsReadinessTests = false;
   async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    if (!this.holdsReadinessTests && isReadinessBranch(request.testBranch)) {
+      // Not waited for: the Foreman handles it after the step that asked.
+      void onResult({ outcome: "passed", output: CANNED_TEST_OUTPUT });
+      return;
+    }
     this.testRuns.push({ request, ended: false, onResult });
   }
   /** The test run (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
@@ -1741,6 +1762,12 @@ export function cannedRunRecipe(targetRepo: string): string {
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
 
+/** A Target Repo named `readiness-fails…` (e.g. kobikis/readiness-fails-demo) fails its Readiness checks, so the item can be seen end to end. */
+export const CANNED_UNREADY_REPO = /\/readiness-fails/;
+
+/** What its canned tests print. */
+export const CANNED_FAILING_TEST_OUTPUT = "FAIL  src/header.test.ts > the header shows the page's name\n\nTest Files  1 failed | 3 passed (4)\n     Tests  1 failed | 11 passed (12)";
+
 /**
  * Words in an Order's request that make its first canned grilling Run fail,
  * after one bit of activity, so a Run failed item can be seen end to end. Its
@@ -1874,7 +1901,8 @@ export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>>
  * on its own branch; every Implementer Run commits one change on its own
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts,
- * and every test run (a Local repo's merge Gate check) passes as long after it starts.
+ * and every test run (a Local repo's merge Gate check) passes as long after it starts,
+ * but for a Readiness check's, which passes at once, or fails in a repo named CANNED_UNREADY_REPO.
  * A Verifier Run keeps a boot log and a script and a screenshot per scenario
  * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
  * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
@@ -2022,10 +2050,16 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     }
     return handle;
   }
-  /** Canned tests pass, `reviewRunMs` after they start. */
+  /** Canned tests pass, `reviewRunMs` after they start; a Readiness check's at once, or fail in a repo named CANNED_UNREADY_REPO. */
   override async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    if (isReadinessBranch(request.testBranch) && CANNED_UNREADY_REPO.test(request.targetRepo)) {
+      void onResult({ outcome: "failed", output: CANNED_FAILING_TEST_OUTPUT });
+      return;
+    }
+    const before = this.testRuns.length;
     await super.runTests(request, onResult);
-    const index = this.testRuns.length - 1;
+    if (this.testRuns.length === before) return;
+    const index = before;
     setTimeout(() => {
       this.finishTests({ outcome: "passed", output: CANNED_TEST_OUTPUT }, index).catch((error: unknown) => console.error("Canned tests failed to report", error));
     }, this.#reviewRunMs);

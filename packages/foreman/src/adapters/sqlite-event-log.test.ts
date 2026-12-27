@@ -21,10 +21,11 @@ describe("SqliteEventLog, the factory's durable append-only event log", () => {
 
     const rows = await new SqliteEventLog({ path }).read();
 
-    expect(rows.map((row) => row.type)).toEqual(["OrderCreated", "OrderPhaseChanged", "RunStarted", "RunProgressed"]);
-    expect(rows[2]).toEqual({ at: "2026-12-04T10:00:00.000Z", type: "RunStarted", orderId: started.orderId, runId: "run-1", payload: { runId: "run-1" } });
+    // The two messages are the Readiness check's, which the fakes pass at once.
+    expect(rows.map((row) => row.type)).toEqual(["OrderCreated", "MessagePosted", "OrderPhaseChanged", "RunStarted", "MessagePosted", "RunProgressed"]);
+    expect(rows[3]).toEqual({ at: "2026-12-04T10:00:00.000Z", type: "RunStarted", orderId: started.orderId, runId: "run-1", payload: { runId: "run-1" } });
     // The Run's activity, from the stream-json the runner parses, is kept with its row.
-    expect(rows[3]).toMatchObject({
+    expect(rows[5]).toMatchObject({
       type: "RunProgressed",
       orderId: started.orderId,
       runId: "run-1",
