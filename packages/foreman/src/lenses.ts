@@ -1,6 +1,6 @@
 import { pathMatchesAny } from "./path-globs.ts";
 import { INFRA_PATHS } from "./roles.ts";
-import { LOCKFILE_GLOBS } from "./diff-check.ts";
+import { DEFAULT_DIFF_CHECK_RULES, LOCKFILE_GLOBS } from "./diff-check.ts";
 import { diffCheckAreaLines } from "./diff-check-settings.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
@@ -49,7 +49,8 @@ function withWordStarting(start: string): string[] {
 /**
  * The areas a Run Recipe doesn't override map to these paths. The auth ones
  * are also matched against a path's plain spelling (`plainPath`), so each name
- * counts in any casing and with any separator.
+ * counts in any casing and with any separator, and never cover a test file
+ * (`namedAfterAuth`).
  */
 export const DEFAULT_AREA_GLOBS: AreaGlobs = {
   auth: [
@@ -113,6 +114,12 @@ function plainPath(path: string): string {
     .toLowerCase();
 }
 
+/** Whether the default auth paths cover the file, in any spelling. A test isn't one: it checks sign-in, it doesn't do it. */
+function namedAfterAuth(path: string): boolean {
+  if (pathMatchesAny(path, DEFAULT_DIFF_CHECK_RULES.testFiles)) return false;
+  return pathMatchesAny(path, DEFAULT_AREA_GLOBS.auth) || pathMatchesAny(plainPath(path), DEFAULT_AREA_GLOBS.auth);
+}
+
 /** The areas that bring the docs Lens, in a repo whose Run Recipe names its docs: what users call or see. */
 const DOCS_AREAS: readonly TicketArea[] = ["api", "ui"];
 /** Why a Ticket whose changed files couldn't be read gets the security Lens. */
@@ -143,9 +150,9 @@ export interface LensRouting {
  */
 export function routeLenses({ risk, areas, changedPaths, areaGlobs, docs }: LensRouting): readonly RoutedLens[] {
   const changedIn = (globs: readonly string[], label: string): string | undefined => {
-    // A repo's own paths are read as they stand, by the one glob rule (path-globs.ts).
-    const anySpelling = globs === DEFAULT_AREA_GLOBS.auth;
-    const files = (changedPaths ?? []).filter((path) => pathMatchesAny(path, globs) || (anySpelling && pathMatchesAny(plainPath(path), globs)));
+    // The default auth paths go by a file's name alone. A repo's own are read as they stand, by the one glob rule (path-globs.ts).
+    const matches = globs === DEFAULT_AREA_GLOBS.auth ? namedAfterAuth : (path: string) => pathMatchesAny(path, globs);
+    const files = (changedPaths ?? []).filter(matches);
     if (files.length === 0) return undefined;
     const more = files.length - NAMED_FILES;
     return `${files.slice(0, NAMED_FILES).join(", ")}${more > 0 ? ` and ${more} more` : ""} changed (${label})`;
