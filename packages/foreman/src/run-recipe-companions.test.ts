@@ -92,6 +92,14 @@ describe("how a Companion repo's app is started", () => {
     });
   });
 
+  it("fetches a health check that is only a URL, as Onboarding lets a recipe give it", () => {
+    expect(companionBoot("## Boot\n\n`npm start`\n\n## Health check\n\n`http://localhost:3000/health?deep=1&wait=1` answers within 30 seconds\n")).toEqual({
+      boot: "npm start",
+      healthCheck: "curl -fsS 'http://localhost:3000/health?deep=1&wait=1'",
+      healthCheckSeconds: 30,
+    });
+  });
+
   it("is undefined without a Boot or a Health check command", () => {
     expect(companionBoot("## Boot\n\n`npm start`\n")).toBeUndefined();
     expect(companionBoot("## Health check\n\n`curl -fsS localhost:8000`\n")).toBeUndefined();

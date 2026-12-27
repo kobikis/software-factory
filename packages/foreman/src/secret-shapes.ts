@@ -52,6 +52,20 @@ const REDACTED_SHAPES: readonly RegExp[] = [
 /** A run of characters as long as a token. One without a digit is a name, such as a test's, or a rule drawn across the page. */
 const LONG_RUN = /\b[A-Za-z0-9_-]{40,}\b/g;
 
+/**
+ * `text` with each of `values` (secrets the factory itself handed out)
+ * replaced by "[redacted]", also as JSON or a URL would hold it, however
+ * short it is. In one pass, the longest first, so a value within another
+ * leaves no rest of it.
+ */
+export function redactValues(text: string, values: readonly string[]): string {
+  const forms = new Set(values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]));
+  forms.delete("");
+  if (forms.size === 0) return text;
+  const longestFirst = [...forms].sort((a, b) => b.length - a.length);
+  return text.replace(new RegExp(longestFirst.map((form) => form.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join("|"), "g"), "[redacted]");
+}
+
 /** `text` with every credential-looking value replaced by "[redacted]", for what an agent or a repo's own command printed. */
 export function redactCredentials(text: string): string {
   const known = REDACTED_SHAPES.reduce((redacted, shape) => redacted.replace(shape, "[redacted]"), text);

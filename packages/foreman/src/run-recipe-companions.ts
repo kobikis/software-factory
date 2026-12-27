@@ -86,7 +86,7 @@ const WITHIN = /within\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i;
  * How a Companion repo's app is started, with no agent, from its own Run
  * Recipe: the command of its Boot, Seed and Health check sections (each
  * section's first code block, else its first inline code, else its first
- * line), and how long the health check may take ("within 60 seconds" in the
+ * line; a health check that is only a URL is fetched), and how long the health check may take ("within 60 seconds" in the
  * section; 2 minutes by default, 10 at most). Undefined when the recipe has
  * no Boot or Health check command.
  */
@@ -94,7 +94,9 @@ export function companionBoot(recipe: string): CompanionBoot | undefined {
   const bootText = section(recipe, "Boot");
   const healthText = section(recipe, "Health check");
   const boot = bootText === undefined ? undefined : sectionCommand(bootText);
-  const healthCheck = healthText === undefined ? undefined : sectionCommand(healthText);
+  const health = healthText === undefined ? undefined : sectionCommand(healthText);
+  // Onboarding lets the section name a URL that succeeds, instead of a command.
+  const healthCheck = health !== undefined && /^https?:\/\/[^\s']+$/.test(health) ? `curl -fsS '${health}'` : health;
   if (boot === undefined || healthCheck === undefined) return undefined;
   const seedText = section(recipe, "Seed");
   const seed = seedText === undefined ? undefined : sectionCommand(seedText);

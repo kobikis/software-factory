@@ -572,7 +572,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       app = await startApp({ ...companion, called, branch: `sf-companion/${runId ?? "turn"}-${randomUUID().slice(0, 8)}`, runId, joining });
     } catch (error) {
       if (!(error instanceof AppDown)) throw error;
-      throw new CompanionDown(`${called}'s ${error.message}, so the Verifier didn't start.${error.output === "" ? "" : ` The end of its output:\n\n${error.output}`}`);
+      throw new CompanionDown(`${called}'s ${error.message}, so the Verifier didn't start.${error.output === "" ? "" : ` The end of its output:\n\n${error.output.slice(-COMPANION_OUTPUT)}`}`);
     }
     const { container, stop } = app;
     if (container === undefined) {
@@ -874,7 +874,7 @@ class AppDown extends Error {
 
   constructor(what: string, output: string) {
     super(what);
-    this.output = output.trim().slice(-APP_OUTPUT);
+    this.output = output.trim().slice(-MAX_COMMAND_OUTPUT);
   }
 }
 
@@ -884,8 +884,8 @@ const APP_LOG = "/tmp/companion-app.log";
 /** How long an app's Seed may run. */
 const APP_SEED_SECONDS = 10 * 60;
 
-/** How much of an app's output is kept when it doesn't come up: its end. */
-const APP_OUTPUT = 4000;
+/** How much of a Companion's output the reason its Verifier didn't start keeps: its end. */
+const COMPANION_OUTPUT = 4000;
 
 /** Exits 0 once something accepts a TCP connection on 127.0.0.1 at the port given as its one argument. With Node, which every sandbox image has. */
 const PORT_PROBE = 'const s = require("net").connect(Number(process.argv[1]), "127.0.0.1"); s.on("connect", () => process.exit(0)); s.on("error", () => process.exit(1));';
@@ -923,7 +923,7 @@ async function bootApp(handle: SandcastleSandboxHandle, app: Pick<AppToStart, "b
   const { boot, seed, healthCheck, healthCheckSeconds } = app.boot;
   const log = async () => {
     try {
-      return (await handle.exec(`tail -c ${APP_OUTPUT} ${APP_LOG}`)).stdout;
+      return (await handle.exec(`tail -c ${MAX_COMMAND_OUTPUT} ${APP_LOG}`)).stdout;
     } catch {
       return "";
     }

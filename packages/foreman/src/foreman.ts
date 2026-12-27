@@ -1508,6 +1508,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ports,
     testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
     whenImageReady: (targetRepo, task) => sandboxImages.whenReady(targetRepo, task),
+    devSecrets: (targetRepo) => runSecrets.devSecrets(targetRepo),
     later: (delayMs, task) => {
       ports.clock.setTimer(delayMs, () => serially(task));
     },

@@ -1,22 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
-import { createForeman, MAX_SANDBOX_FAILURES, ONBOARDING_FILES, SANDBOX_RETRY_BACKOFF_MS, type ForemanEvent, type ReadinessFailedItem, type SettingsChange, type TestRunResult } from "./index.ts";
-import { CANNED_OLD_FORM_DOCKERFILE, CANNED_REPO_DOCKERFILE, cannedCost, createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
+import { createForeman, MAX_SANDBOX_FAILURES, ONBOARDING_FILES, SANDBOX_RETRY_BACKOFF_MS, type ForemanEvent, type ReadinessFailedItem, type AppStartResult, type SettingsChange, type TestRunResult } from "./index.ts";
+import { settled } from "./testing/readiness.ts";
+import { CANNED_OLD_FORM_DOCKERFILE, CANNED_REPO_DOCKERFILE, CANNED_RUN_RECIPE, cannedCost, createFakePorts, FAKE_BASE_IMAGE } from "./fakes/index.ts";
 
 // The Readiness check (spec #290): before an Order builds on a Target Repo, the
-// repo's own tests pass on its default branch, run by code with no agent.
+// repo's own tests pass on its default branch and its app boots healthy, run by
+// code with no agent.
 
 const REPO = "kobikis/example-app";
 const TEST = "npm ci && npm test";
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 const TICKETS = [{ key: "T1", title: "Header toggle", body: "A toggle in the header.", roles: ["frontend"], risk: "low", blockedBy: [] }];
+/** A Run Recipe's sections for an app to boot, with a secret its app needs. */
+const APP_SECTIONS = "## Boot\n\n`npm start`\n\n## Seed\n\n`npm run seed`\n\n## Health check\n\n`curl -fsS localhost:3000` within 90 seconds\n\n## Required secrets\n\n- `DATABASE_URL`: the dev database.\n";
+const TEST_SECTION = "## Test\n\n`npm ci && npm test`\n";
 const PASSED: TestRunResult = { outcome: "passed", output: "12 passed" };
 const FAILED: TestRunResult = { outcome: "failed", output: "1 test failed: header" };
 
-/** A Foreman whose Readiness checks run until the test ends them (the fake runner passes them at once otherwise). */
+/** A Foreman whose Readiness checks' tests run until the test ends them (the fake runner passes them at once otherwise). Their apps come up at once. */
 function factory(settings: SettingsChange = {}) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   ports.agentRunner.holdsReadinessTests = true;
   const foreman = createForeman(ports, { settings });
+  // Tests that pass go on to the app: this resolves once the Foreman took that too.
+  const finishTests = ports.agentRunner.finishTests.bind(ports.agentRunner);
+  ports.agentRunner.finishTests = async (...ended) => {
+    await finishTests(...ended);
+    await settled(foreman);
+  };
   const events: ForemanEvent[] = [];
   foreman.subscribe((event) => events.push(event));
   return { ports, foreman, events };
@@ -94,7 +105,7 @@ describe("the Readiness check", () => {
 
     expect(order.said()).toEqual([
       `Checking in the background that ${REPO} is ready to build on. Building waits for it.`,
-      `${REPO} is ready to build on: its tests (\`${TEST}\`) pass.`,
+      `${REPO} is ready to build on: its tests (\`${TEST}\`) pass and its app boots healthy.`,
     ]);
     expect(order.item()).toBeUndefined();
   });
@@ -116,11 +127,13 @@ describe("the Readiness check", () => {
 
   it("skips the tests of a repo whose Run Recipe has no Test section, and says so", async () => {
     const context = factory();
-    context.ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, "# Run Recipe\n\n## Boot\n\n`npm start`\n");
+    context.ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, `# Run Recipe\n\n${APP_SECTIONS}`);
 
     const order = await startOrder(context);
+    await settled(context.foreman);
 
-    expect(order.said().at(-1)).toBe(`${REPO}'s Readiness check skipped its tests: its Run Recipe has no Test section.`);
+    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its app boots healthy. The check skipped its tests: its Run Recipe has no Test section.`);
+    expect(context.ports.agentRunner.appStarts).toHaveLength(1);
     await order.toBuilding();
     expect(context.ports.agentRunner.testRuns).toEqual([]);
     expect(order.implementers()).toHaveLength(1);
@@ -418,4 +431,234 @@ it("Readiness checks take turns: one sandbox at a time in the whole factory", as
   await context.ports.agentRunner.finishTests(PASSED);
 
   expect(testRuns.map((run) => run.request.orderId)).toEqual([first.orderId, second.orderId]);
+});
+
+describe("the app of a Readiness check", () => {
+  const HEALTHY: AppStartResult = { outcome: "healthy" };
+  const DOWN: AppStartResult = { outcome: "failed", reason: "Seed failed (exit 1)", output: "relation users does not exist" };
+  const NO_SANDBOX: AppStartResult = { outcome: "failed", error: "Cannot connect to the Docker daemon.", sandbox: true };
+  const recipe = `# Run Recipe\n\n${APP_SECTIONS}\n${TEST_SECTION}`;
+
+  /** A factory whose apps run until the test ends them too, and its repo's Run Recipe. */
+  function appFactory(runRecipe = recipe) {
+    const context = factory();
+    context.ports.agentRunner.holdsAppStarts = true;
+    context.ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, runRecipe);
+    return context;
+  }
+  const readiness = (order: Awaited<ReturnType<typeof startOrder>>) => order.order().readiness![0]!;
+
+  it("is started after the tests, on the commit they passed on, with the repo's dev secrets, and Building waits for it", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    const devUrl = "postgres://dev-only@localhost/app";
+    ports.secretStore.set({ targetRepo: REPO, name: "DATABASE_URL", tier: "dev" }, devUrl);
+    ports.secretStore.set({ targetRepo: REPO, name: "DATABASE_URL", tier: "production" }, "postgres://live@db.internal/app");
+    const tip = await ports.repo.defaultBranchTip(REPO);
+    const order = await startOrder(context);
+    expect(ports.agentRunner.appStarts).toEqual([]);
+
+    await ports.agentRunner.finishTests(PASSED);
+
+    expect(ports.agentRunner.appStarts.map((start) => start.request)).toEqual([
+      {
+        orderId: order.orderId,
+        targetRepo: REPO,
+        appBranch: `factory/readiness/${order.orderId.slice(0, 8)}-2`,
+        commit: tip,
+        boot: { boot: "npm start", seed: "npm run seed", healthCheck: "curl -fsS localhost:3000", healthCheckSeconds: 90 },
+        image: FAKE_BASE_IMAGE,
+        secrets: { DATABASE_URL: devUrl },
+      },
+    ]);
+    expect(ports.secretStore.reads.filter((ref) => ref.tier === "production")).toEqual([]);
+    await order.toBuilding();
+    expect(order.implementers()).toEqual([]);
+
+    await ports.agentRunner.finishAppStart(HEALTHY);
+
+    expect(order.implementers()).toHaveLength(1);
+    expect(order.said()).toContain(`${REPO} is ready to build on: its tests (\`${TEST}\`) pass and its app boots healthy.`);
+    expect(JSON.stringify(context.events)).not.toContain(devUrl);
+  });
+
+  it("is skipped, and the conversation says so, when the Run Recipe has none to boot", async () => {
+    const lacks = "its Run Recipe lacks a Boot or a Health check command";
+    const library = appFactory(`# Run Recipe\n\n## Boot\n\nNone.\n\n${TEST_SECTION}`);
+    const order = await startOrder(library);
+
+    await library.ports.agentRunner.finishTests(PASSED);
+
+    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its tests (\`${TEST}\`) pass. The check skipped its app: ${lacks}.`);
+    await order.toBuilding();
+    expect(order.implementers()).toHaveLength(1);
+    expect(library.ports.agentRunner.appStarts).toEqual([]);
+
+    // Neither to run: that is a pass too.
+    const empty = appFactory("# Run Recipe\n");
+    const other = await startOrder(empty);
+    expect(other.said().at(-1)).toBe(`${REPO}'s Readiness check skipped its tests and its app: its Run Recipe has no Test section, and ${lacks}.`);
+    expect(readiness(other).state).toBe("passed");
+  });
+
+  it("that doesn't come up is tried once more, without the tests again on the same commit and image", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    const order = await startOrder(context);
+    await ports.agentRunner.finishTests(PASSED);
+
+    await ports.agentRunner.finishAppStart(DOWN);
+
+    expect(order.item()).toBeUndefined();
+    expect(ports.agentRunner.testRuns).toHaveLength(1);
+    expect(ports.agentRunner.appStarts.map((start) => start.request.appBranch.slice(-2))).toEqual(["-2", "-3"]);
+    await ports.agentRunner.finishAppStart(HEALTHY);
+    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its tests (\`${TEST}\`) pass and its app boots healthy.`);
+    await order.toBuilding();
+    expect(order.implementers()).toHaveLength(1);
+  });
+
+  it("has the tests run again first when the default branch moved, or its image changed", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    await startOrder(context);
+    await ports.agentRunner.finishTests(PASSED);
+    const fixed = await ports.repo.commit(REPO, "main", "Fix the seed", { "seed.sql": "1" });
+
+    await ports.agentRunner.finishAppStart(DOWN);
+
+    expect(ports.agentRunner.testRuns.map((run) => run.request.branch)).toEqual([expect.any(String), fixed]);
+    expect(ports.agentRunner.appStarts).toHaveLength(1);
+    await ports.agentRunner.finishTests(PASSED);
+    expect(ports.agentRunner.appStarts[1]!.request.commit).toBe(fixed);
+
+    // The app fails for good there; its new image has proven nothing.
+    await ports.agentRunner.finishAppStart(DOWN);
+    ports.repoHost.writeFile(REPO, ONBOARDING_FILES.sandboxImage, CANNED_REPO_DOCKERFILE);
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: context.foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await vi.waitFor(() => expect(ports.agentRunner.testRuns).toHaveLength(3));
+    expect(ports.agentRunner.testRuns[2]!.request).toMatchObject({ branch: fixed, image: expect.stringMatching(/^sandcastle:kobikis-example-app-/) });
+  });
+
+  it("asks the owner after the second failure, saying what went wrong with the end of its output, and Check again starts only the app", async () => {
+    const context = appFactory();
+    const { ports, foreman } = context;
+    const order = await startOrder(context);
+    const tip = await ports.repo.defaultBranchTip(REPO);
+    // The tests failed once too: the app has its own two tries.
+    await ports.agentRunner.finishTests(FAILED);
+    await ports.agentRunner.finishTests(PASSED);
+    await ports.agentRunner.finishAppStart(DOWN);
+    expect(order.item()).toBeUndefined();
+
+    await ports.agentRunner.finishAppStart({ ...DOWN, output: `${"x ".repeat(5000)}\nrelation users does not exist` });
+
+    expect(foreman.inbox()).toHaveLength(1);
+    const item = order.item()!;
+    expect(item).toMatchObject({ title: `${REPO} isn't ready to build on: its app didn't come up`, part: "app", command: "npm start", reason: "Seed failed (exit 1)", commit: tip });
+    expect(item.output).toMatch(/relation users does not exist$/);
+    expect(item.output!.length).toBeLessThanOrEqual(4000);
+    expect(order.said().at(-1)).toBe(`${REPO} isn't ready to build on: its app didn't come up. Building waits for you in the Inbox.`);
+    await order.toBuilding();
+    expect(order.implementers()).toEqual([]);
+
+    await order.decide("approve");
+
+    expect(ports.agentRunner.testRuns).toHaveLength(2);
+    expect(ports.agentRunner.appStarts).toHaveLength(3);
+    await ports.agentRunner.finishAppStart(HEALTHY);
+    expect(order.implementers()).toHaveLength(1);
+  });
+
+  it("shows neither its dev secrets nor anything that looks like a credential in what the owner reads", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    const password = `p@ss "w0rd"/dev`;
+    ports.secretStore.set({ targetRepo: REPO, name: "DATABASE_URL", tier: "dev" }, password);
+    const key = ["sk", "ant", "api03", "Zq9".repeat(14)].join("-");
+    const order = await startOrder(context);
+    await ports.agentRunner.finishTests(PASSED);
+    await ports.agentRunner.finishAppStart(DOWN);
+    // The secret straddles where the kept output starts.
+    const end = `\n{"url":${JSON.stringify(password)}}\n/?p=${encodeURIComponent(password)}\n${key}\nauthentication failed`;
+
+    await ports.agentRunner.finishAppStart({ ...DOWN, output: `${password}${"y".repeat(4000 - end.length - 6)}${end}` });
+
+    const kept = order.item()!.output!;
+    expect(kept).toMatch(/authentication failed$/);
+    expect(kept).toContain('{"url":"[redacted]"}\n/?p=[redacted]\n');
+    for (const secret of [password, "w0rd", "Zq9", "/dev"]) expect(JSON.stringify(context.events)).not.toContain(secret);
+  });
+
+  it("names the secrets that the store has no dev value for", async () => {
+    const context = appFactory();
+    const order = await startOrder(context);
+    await context.ports.agentRunner.finishTests(PASSED);
+    expect(context.ports.agentRunner.appStarts[0]!.request).not.toHaveProperty("secrets");
+    await context.ports.agentRunner.finishAppStart(DOWN);
+
+    await context.ports.agentRunner.finishAppStart(DOWN);
+
+    expect(order.item()).toMatchObject({ missingSecrets: ["DATABASE_URL"] });
+    // The check starts no Run, so the conversation says nothing of one.
+    expect(order.said().join("\n")).not.toContain("the Run starts without it");
+  });
+
+  it("whose sandbox couldn't start is retried after a backoff, without the tests, and never blamed on the repo", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    const order = await startOrder(context);
+    await ports.agentRunner.finishTests({ outcome: "failed", error: "no space", sandbox: true });
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
+    await ports.agentRunner.finishTests(PASSED);
+
+    for (let failure = 1; failure <= MAX_SANDBOX_FAILURES; failure++) {
+      expect(order.item()).toBeUndefined();
+      await ports.agentRunner.finishAppStart(NO_SANDBOX);
+      await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
+    }
+
+    expect(ports.agentRunner.testRuns).toHaveLength(2);
+    expect(ports.agentRunner.appStarts).toHaveLength(MAX_SANDBOX_FAILURES);
+    expect(order.item()).toMatchObject({ title: `${REPO} couldn't be checked: the sandbox couldn't start`, part: "app", notRun: true, error: "Cannot connect to the Docker daemon." });
+  });
+
+  it("isn't started without secrets that couldn't be read, which isn't the repo's failure either", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    const read = ports.secretStore.read.bind(ports.secretStore);
+    ports.secretStore.read = () => Promise.reject(new Error("the store is locked"));
+    const order = await startOrder(context);
+    await ports.agentRunner.finishTests(PASSED);
+    expect(ports.agentRunner.appStarts).toEqual([]);
+
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
+    await ports.clock.advance(SANDBOX_RETRY_BACKOFF_MS);
+
+    expect(order.item()).toMatchObject({ title: `${REPO} couldn't be checked: its dev secrets couldn't be read`, part: "app", notRun: true, error: "the store is locked" });
+    ports.secretStore.read = read;
+    await order.decide("approve");
+    expect(ports.agentRunner.appStarts).toHaveLength(1);
+  });
+
+  it("leaves what each part proved, for which commit and image, on the Order", async () => {
+    const context = appFactory();
+    const { ports } = context;
+    const commit = await ports.repo.defaultBranchTip(REPO);
+    const order = await startOrder(context);
+    expect(readiness(order)).toEqual({ targetRepo: REPO, state: "checking", runs: 1 });
+    await ports.agentRunner.finishTests(PASSED);
+    const tests = { outcome: "passed", at: "2026-12-04T10:00:00.000Z" };
+    const testsAlone = { commit, image: FAKE_BASE_IMAGE, tests };
+    expect(readiness(order)).toMatchObject({ state: "checking", proof: testsAlone });
+
+    await ports.agentRunner.finishAppStart(DOWN);
+    await ports.agentRunner.finishAppStart(DOWN);
+    expect(readiness(order)).toEqual({ targetRepo: REPO, state: "failed", runs: 3, proof: testsAlone });
+    await order.decide("approve");
+    await ports.clock.advance(60_000);
+    await ports.agentRunner.finishAppStart(HEALTHY);
+
+    expect(readiness(order)).toEqual({ targetRepo: REPO, state: "passed", runs: 4, proof: { ...testsAlone, app: { outcome: "passed", at: "2026-12-04T10:01:00.000Z" } } });
+  });
 });

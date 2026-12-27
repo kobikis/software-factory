@@ -133,6 +133,14 @@ describe("a Verifier turn with Companion repos", () => {
     expect(fake.discarded).toHaveLength(1);
   });
 
+  it("keeps only the end of a Companion's long output in why the Verifier didn't start", async () => {
+    const fake = fakeDocker((command) => (command.includes("timeout") ? { exitCode: 124 } : command.startsWith("tail") ? { exitCode: 0, stdout: `${"x".repeat(10_000)}end` } : { exitCode: 0 }));
+
+    const failure = await sandcastleSandbox(fake.options).invoke(verifierTurn()).then(() => undefined, (error: Error) => error);
+
+    expect(failure!.message.split("The end of its output:\n\n")[1]).toBe(`${"x".repeat(3997)}end`);
+  });
+
   it("stops the Companions already up when a later one doesn't come up", async () => {
     const fake = fakeDocker((command) => (command.includes("npm run seed") ? { exitCode: 1, stdout: "relation users does not exist" } : { exitCode: 0 }));
     const sandbox = sandcastleSandbox(fake.options);

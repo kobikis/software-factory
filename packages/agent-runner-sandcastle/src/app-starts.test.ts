@@ -7,6 +7,7 @@ import type { AppStartRequest, AppStartResult } from "@software-factory/foreman"
 import { fakeDocker, LOCKED } from "./fake-docker.ts";
 import { SandcastleAgentRunner, sandcastleSandbox } from "./index.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, type SandboxApp, type SandboxAppResult } from "./sandbox.ts";
+import { MAX_COMMAND_OUTPUT } from "./sandcastle-sandbox.ts";
 import { ScriptedSandbox } from "./scripted-sandbox.ts";
 
 const APP: SandboxApp = {
@@ -52,6 +53,15 @@ describe("a Target Repo's app started on its own", () => {
     });
     expect(fake.log).toEqual([`start sandcastle-1 (${APP.image})`, "stop sandcastle-1"]);
     expect(fake.discarded).toHaveLength(1);
+  });
+
+  it("gives far more of a long output than the Foreman keeps, so no secret in it is cut in two before it is removed", async () => {
+    const fake = fakeDocker((command) => (command.includes("npm run seed") ? { exitCode: 1, stdout: `${"x".repeat(100_000)}end` } : { exitCode: 0 }));
+
+    const result = await sandcastleSandbox(fake.options).startApp!(APP);
+
+    expect(result).toMatchObject({ healthy: false, output: expect.stringMatching(/xend$/) });
+    expect((result as { output: string }).output).toHaveLength(MAX_COMMAND_OUTPUT);
   });
 
   it("says that its Boot or its Seed failed, with the end of what that printed, and stops it", async () => {

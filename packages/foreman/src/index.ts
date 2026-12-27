@@ -79,7 +79,7 @@ export {
   withRecentlyResolved,
 } from "./inbox.ts";
 export { readinessFailedText, readyToBuild, repoReadiness } from "./readiness-view.ts";
-export type { ReadinessPart, RepoReadiness } from "./readiness-view.ts";
+export type { PartProof, ReadinessPart, ReadinessProof, RepoReadiness } from "./readiness-view.ts";
 export { ORDER_PHASES, ORIGIN_NAMES, ticketRepo } from "./orders.ts";
 export { proposedRepoOf } from "./proposed-repo.ts";
 export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";

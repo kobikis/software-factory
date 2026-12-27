@@ -1,17 +1,20 @@
 import { readinessBranch } from "./branches.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
-import { readTestCommand } from "./finish-checks.ts";
 import type { ReadinessFailedItem } from "./inbox.ts";
 import { MAX_CHECK_OUTPUT } from "./local-tests.ts";
+import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView } from "./orders.ts";
-import type { FinishCheckRequest, ForemanPorts, TestRunResult } from "./ports/index.ts";
-import { readinessFailedTitle, readyToBuild, repoReadiness, type RepoReadiness } from "./readiness-view.ts";
+import type { AppStartResult, CompanionBoot, FinishCheckRequest, ForemanPorts, TestRunResult } from "./ports/index.ts";
+import { readinessFailedTitle, readyToBuild, repoReadiness, type PartProof, type ReadinessPart, type ReadinessProof, type RepoReadiness } from "./readiness-view.ts";
+import { companionBoot } from "./run-recipe-companions.ts";
+import { testCommand } from "./run-recipe.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
-import { redactCredentials } from "./secret-shapes.ts";
+import { redactCredentials, redactValues } from "./secret-shapes.ts";
+import type { DevSecrets } from "./secrets.ts";
 import { errorText } from "./text.ts";
 
-/** How many times a repo's tests may fail before the owner is asked: one flaky test doesn't stop an Order. */
+/** How many times a repo's tests, or its app, may fail before the owner is asked: one flaky test doesn't stop an Order. */
 export const READINESS_TRIES = 2;
 
 /** The most of why a check couldn't run that its Inbox item keeps: its start. */
@@ -23,6 +26,8 @@ export interface ReadinessDeps extends ForemanContext {
   testImage(targetRepo: string): Promise<{ readonly image: string } | { readonly wait: string } | { readonly unavailable: string }>;
   /** Runs `task` in the Foreman's turn once the repo's image is there. */
   whenImageReady(targetRepo: string, task: () => Promise<void>): void;
+  /** The dev values of the repo's Required secrets, for its app alone. Rejects when they can't be read. */
+  devSecrets(targetRepo: string): Promise<DevSecrets>;
   /** Runs `task` in the Foreman's turn after `delayMs`. */
   later(delayMs: number, task: () => Promise<void>): void;
   /** Dispatches the Tickets that waited for a check. */
@@ -35,25 +40,46 @@ interface Check {
   readonly targetRepo: string;
 }
 
-/** A check whose sandbox is at work, and what it tests. */
+/** A check under way: the commit and the image both its parts work on, and what they run. */
 interface RunningCheck extends Check {
-  readonly test: FinishCheckRequest;
   readonly commit: string;
   readonly image: string;
+  /** None: the Run Recipe has no Test section. */
+  readonly test?: FinishCheckRequest;
+  /** None: the Run Recipe has no app to boot. */
+  readonly boot?: CompanionBoot;
 }
 
 /** What a check that failed for good, or couldn't run, tells the owner besides the repo. */
-type Failure = Pick<ReadinessFailedItem, "problem" | "notRun" | "command" | "commit" | "error" | "output">;
+type Failure = Omit<ReadinessFailedItem, "id" | "kind" | "openedAt" | "title" | "orderId" | "targetRepo">;
+
+/** What ran when it failed. */
+type Ran = Pick<Failure, "part" | "command" | "commit">;
+
+const NO_TESTS = "its Run Recipe has no Test section";
+const NO_APP = "its Run Recipe lacks a Boot or a Health check command";
+
+/** What the conversation says of a check that passed: what each part showed, or why it had nothing to run. */
+function passedText({ targetRepo, test, boot }: RunningCheck): string {
+  if (test === undefined && boot === undefined) return `${targetRepo}'s Readiness check skipped its tests and its app: ${NO_TESTS}, and ${NO_APP}.`;
+  const showed = [...(test === undefined ? [] : [`its tests (\`${test.command}\`) pass`]), ...(boot === undefined ? [] : ["its app boots healthy"])].join(" and ");
+  const skipped = test === undefined ? ` The check skipped its tests: ${NO_TESTS}.` : boot === undefined ? ` The check skipped its app: ${NO_APP}.` : "";
+  return `${targetRepo} is ready to build on: ${showed}.${skipped}`;
+}
 
 /**
  * The Readiness check (spec #290): before an Order builds on a Target Repo,
  * code shows that the repo still works, with no agent and no tokens. It starts
  * when the Order goes on to grilling, whatever holds the Order's Runs (Coding
- * Hours, a pause, a cap), and runs beside it: the repo's image is there, and
- * its Run Recipe's Test command passes on its default branch, run as a Local
- * repo's `local tests` are. Only Building waits for it (`mayBuild`).
+ * Hours, a pause, a cap), and runs beside it: the repo's image is there, its
+ * Run Recipe's Test command passes on its default branch, run as a Local
+ * repo's `local tests` are, and then its app boots on the same commit and
+ * passes its health check, as a Companion repo's is started, with its dev
+ * secrets. Only Building waits for it (`mayBuild`).
  *
- * Tests that fail run once more, on the default branch as it is then. A check
+ * A part that fails runs once more, on the default branch as it is then; the
+ * tests don't run again for the app's sake while the commit and the image are
+ * the same (`RepoReadiness.proof`). A check
  * that couldn't run (a sandbox that didn't start, a host that can't be
  * reached) isn't the repo's failure: it is tried again after a backoff, up to
  * MAX_SANDBOX_FAILURES times in a row. After either, one Inbox item asks the
@@ -68,11 +94,11 @@ export function createReadiness(deps: ReadinessDeps) {
   const queue: Check[] = [];
   /** The check whose sandbox is at work. */
   let running: RunningCheck | undefined;
-  /** How each unsettled check went so far, by Order and repo: its tests' failures, and how often in a row it couldn't run. */
-  const tries = new Map<string, { readonly failed: number; readonly notRun: number }>();
+  /** How each unsettled check went so far, by Order and repo: each part's failures, and how often in a row it couldn't run. */
+  const tries = new Map<string, { readonly failed: Readonly<Record<ReadinessPart, number>>; readonly notRun: number }>();
 
   const keyOf = ({ orderId, targetRepo }: Check) => `${orderId} ${targetRepo}`;
-  const triesOf = (check: Check) => tries.get(keyOf(check)) ?? { failed: 0, notRun: 0 };
+  const triesOf = (check: Check) => tries.get(keyOf(check)) ?? { failed: { tests: 0, app: 0 }, notRun: 0 };
 
   /** The check's repo still waits for it: its Order may have been abandoned, or deleted, meanwhile. */
   function wanted({ orderId, targetRepo }: Check): boolean {
@@ -80,17 +106,28 @@ export function createReadiness(deps: ReadinessDeps) {
     return order !== undefined && order.phase !== "Abandoned" && order.phase !== "Closed" && repoReadiness(order, targetRepo)?.state === "checking";
   }
 
-  /** Keeps how the check's repo stands on its Order. A repo keeps its number of runs, and its place among the Order's repos. */
+  /** Keeps how the check's repo stands on its Order. A repo keeps its number of runs, what it proved, and its place among the Order's repos. */
   function set({ orderId, targetRepo }: Check, change: Partial<RepoReadiness> & Pick<RepoReadiness, "state">): OrderView {
     const order = deps.order(orderId);
     const readiness = order.readiness ?? [];
-    const next = { targetRepo, runs: repoReadiness(order, targetRepo)?.runs ?? 0, ...change } as RepoReadiness;
+    const { runs, proof } = repoReadiness(order, targetRepo) ?? { runs: 0 };
+    const next = { targetRepo, runs, ...(proof !== undefined && { proof }), ...change } as RepoReadiness;
     const known = readiness.some((candidate) => candidate.targetRepo === targetRepo);
     return deps.save({ ...order, readiness: known ? readiness.map((candidate) => (candidate.targetRepo === targetRepo ? next : candidate)) : [...readiness, next] });
   }
 
   async function say(order: OrderView, text: string, from?: ResolveInboxItem["from"]): Promise<void> {
     await deps.post(order, { author: "Factory", text, ...(from !== undefined && { from }) });
+  }
+
+  /** What was proven on the very commit and image the check is on now: nothing yet, when either changed. */
+  function provenOn({ orderId, targetRepo, commit, image }: RunningCheck): ReadinessProof {
+    const proof = repoReadiness(deps.order(orderId), targetRepo)?.proof;
+    return proof?.commit === commit && proof.image === image ? proof : { commit, image };
+  }
+
+  function prove(check: RunningCheck, part: ReadinessPart, outcome: PartProof["outcome"]): void {
+    set(check, { state: "checking", proof: { ...provenOn(check), [part]: { outcome, at: deps.now() } } });
   }
 
   async function begin(check: Check): Promise<void> {
@@ -113,7 +150,7 @@ export function createReadiness(deps: ReadinessDeps) {
     }
   }
 
-  /** Everything is read afresh each time: the image, the default branch's commit and the Test command. */
+  /** Everything is read afresh each time: the image, the default branch's commit and the Run Recipe. */
   async function run(check: Check): Promise<void> {
     const { orderId, targetRepo } = check;
     const chosen = await deps.testImage(targetRepo);
@@ -128,51 +165,127 @@ export function createReadiness(deps: ReadinessDeps) {
     } catch (error) {
       return notRun(check, "its default branch couldn't be fetched", errorText(error));
     }
-    const { request: test, unreadable } = await readTestCommand(ports.repoHost, targetRepo);
-    if (unreadable !== undefined) return notRun(check, "its Run Recipe couldn't be read", unreadable, { commit });
-    if (test === undefined) return passed(check, commit, chosen.image, "skipped", `${targetRepo}'s Readiness check skipped its tests: its Run Recipe has no Test section.`);
+    let recipe: string;
+    try {
+      recipe = (await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe)) ?? "";
+    } catch (error) {
+      return notRun(check, "its Run Recipe couldn't be read", errorText(error), { commit });
+    }
+    const test = testCommand(recipe);
+    const boot = companionBoot(recipe);
+    await goOn({ ...check, commit, image: chosen.image, ...(test !== undefined && { test }), ...(boot !== undefined && { boot }) });
+  }
+
+  /** Runs the first part that isn't proven yet on this commit and image. None left: the repo is ready. */
+  async function goOn(check: RunningCheck): Promise<void> {
+    if (provenOn(check).tests === undefined) {
+      if (check.test !== undefined) return runTests(check, check.test);
+      prove(check, "tests", "skipped");
+    }
+    if (provenOn(check).app === undefined) {
+      if (check.boot !== undefined) return startApp(check, check.boot);
+      prove(check, "app", "skipped");
+    }
+    await passed(check);
+  }
+
+  async function runTests(check: RunningCheck, test: FinishCheckRequest): Promise<void> {
+    const { orderId, targetRepo, commit, image } = check;
+    const ran: Ran = { part: "tests", command: test.command, commit };
+    await inSandbox(check, ran, (testBranch) =>
+      ports.agentRunner.runTests({ orderId, targetRepo, branch: commit, testBranch, test, image }, (result) => ended(check, () => tested(check, ran, result))),
+    );
+  }
+
+  /** The app gets its repo's dev secrets, as a Companion's does, on the commit whose tests passed. */
+  async function startApp(check: RunningCheck, boot: CompanionBoot): Promise<void> {
+    const { orderId, targetRepo, commit, image } = check;
+    const ran: Ran = { part: "app", command: boot.boot, commit };
+    let secrets: DevSecrets;
+    try {
+      secrets = await deps.devSecrets(targetRepo);
+    } catch (error) {
+      return notRun(check, "its dev secrets couldn't be read", errorText(error), ran);
+    }
+    const { values } = secrets;
+    await inSandbox(check, ran, (appBranch) =>
+      ports.agentRunner.startApp({ orderId, targetRepo, appBranch, commit, boot, image, ...(Object.keys(values).length > 0 && { secrets: values }) }, (result) =>
+        ended(check, () => started(check, ran, secrets, result)),
+      ),
+    );
+  }
+
+  /** Takes the one sandbox for a part, on a throwaway branch of its own, until `ended`. */
+  async function inSandbox(check: RunningCheck, ran: Ran, start: (branch: string) => Promise<void>): Promise<void> {
+    const { orderId, targetRepo } = check;
     const runs = repoReadiness(deps.order(orderId), targetRepo)!.runs + 1;
     set(check, { state: "checking", runs });
-    const started: RunningCheck = { ...check, test, commit, image: chosen.image };
-    running = started;
+    running = check;
     try {
-      await ports.agentRunner.runTests(
-        { orderId, targetRepo, branch: commit, testBranch: readinessBranch(orderId, runs), test, image: chosen.image },
-        (result) => deps.serially(() => ended(started, result)),
-      );
+      await start(readinessBranch(orderId, runs));
     } catch (error) {
       running = undefined;
-      await notRun(check, "the sandbox couldn't start", errorText(error), { command: test.command, commit });
+      await notRun(check, "the sandbox couldn't start", errorText(error), ran);
     }
   }
 
-  async function ended(check: RunningCheck, result: TestRunResult): Promise<void> {
-    running = undefined;
-    if (wanted(check)) await tested(check, result);
-    await next();
+  /** The sandbox is free again, and what came of it is taken unless nobody waits for it any more. */
+  function ended(check: RunningCheck, take: () => Promise<void>): Promise<void> {
+    return deps.serially(async () => {
+      running = undefined;
+      if (wanted(check)) await take();
+      await next();
+    });
   }
 
   /** The tests ran, or their sandbox couldn't run them. */
-  async function tested(check: RunningCheck, result: TestRunResult): Promise<void> {
-    const { targetRepo, test, commit, image } = check;
-    const ran = { command: test.command, commit };
+  async function tested(check: RunningCheck, ran: Ran, result: TestRunResult): Promise<void> {
     if (result.error !== undefined || result.sandbox === true) {
       return notRun(check, result.sandbox === true ? "the sandbox couldn't start" : "the sandbox couldn't run its tests", result.error ?? "no reason given.", ran);
     }
-    if (result.outcome === "passed") return passed(check, commit, image, "passed", `${targetRepo} is ready to build on: its tests (\`${test.command}\`) pass.`);
-    const failed = triesOf(check).failed + 1;
-    tries.set(keyOf(check), { failed, notRun: 0 });
-    if (failed < READINESS_TRIES) {
-      queue.push(check);
-      return;
+    if (result.outcome === "passed") return proved(check, "tests");
+    await failed(check, "tests", { problem: result.timedOut === true ? "its tests ran past their time limit" : "its tests fail", ...ran, ...outputEnd(result.output) });
+  }
+
+  /** The app came up and is stopped again, or didn't, or its sandbox couldn't start it. Whatever it printed may hold its secrets. */
+  async function started(check: RunningCheck, ran: Ran, { values, missing }: DevSecrets, result: AppStartResult): Promise<void> {
+    const clean = (text: string) => redactValues(text, Object.values(values));
+    if (result.error !== undefined || result.sandbox === true) {
+      return notRun(check, result.sandbox === true ? "the sandbox couldn't start" : "the sandbox couldn't start its app", clean(result.error ?? "no reason given."), ran);
     }
-    // Redacted before it is cut, so no credential's end is left at the start of what is kept.
-    const output = redactCredentials(result.output ?? "").slice(-MAX_CHECK_OUTPUT);
-    await askOwner(check, { problem: result.timedOut === true ? "its tests ran past their time limit" : "its tests fail", ...ran, ...(output !== "" && { output }) });
+    if (result.outcome === "healthy") return proved(check, "app");
+    await failed(check, "app", {
+      problem: "its app didn't come up",
+      ...ran,
+      ...(result.reason !== undefined && { reason: redactCredentials(clean(result.reason)).slice(0, MAX_ERROR) }),
+      ...(missing.length > 0 && { missingSecrets: missing }),
+      ...outputEnd(clean(result.output ?? "")),
+    });
+  }
+
+  /** The end of what a part printed. Redacted before it is cut, so no credential's end is left at the start of what is kept. */
+  function outputEnd(printed = ""): Pick<Failure, "output"> {
+    const output = redactCredentials(printed).slice(-MAX_CHECK_OUTPUT);
+    return output === "" ? {} : { output };
+  }
+
+  async function proved(check: RunningCheck, part: ReadinessPart): Promise<void> {
+    prove(check, part, "passed");
+    tries.set(keyOf(check), { ...triesOf(check), notRun: 0 });
+    await goOn(check);
+  }
+
+  /** The repo's own failure: the part runs once more, in its turn, and then the owner is asked. */
+  async function failed(check: RunningCheck, part: ReadinessPart, failure: Failure): Promise<void> {
+    const before = triesOf(check).failed;
+    const times = before[part] + 1;
+    if (times >= READINESS_TRIES) return askOwner(check, failure);
+    tries.set(keyOf(check), { failed: { ...before, [part]: times }, notRun: 0 });
+    queue.push({ orderId: check.orderId, targetRepo: check.targetRepo });
   }
 
   /** It couldn't be checked, which isn't the repo's doing: tried again after a backoff, until its limit. */
-  async function notRun(check: Check, problem: string, error: string, ran: Pick<Failure, "command" | "commit"> = {}): Promise<void> {
+  async function notRun(check: Check, problem: string, error: string, ran: Ran = {}): Promise<void> {
     const before = triesOf(check);
     const times = before.notRun + 1;
     if (times >= MAX_SANDBOX_FAILURES) return askOwner(check, { problem, notRun: true, error: redactCredentials(error).slice(0, MAX_ERROR), ...ran });
@@ -180,18 +293,18 @@ export function createReadiness(deps: ReadinessDeps) {
     deps.later(SANDBOX_RETRY_BACKOFF_MS, () => enqueue(check));
   }
 
-  async function passed(check: Check, commit: string, image: string, tests: "passed" | "skipped", text: string): Promise<void> {
+  async function passed(check: RunningCheck): Promise<void> {
     tries.delete(keyOf(check));
-    await say(set(check, { state: "passed", commit, image, at: deps.now(), tests }), text);
+    await say(set(check, { state: "passed" }), passedText(check));
     await build(check);
   }
 
   async function askOwner(check: Check, failure: Failure): Promise<void> {
     const { orderId, targetRepo } = check;
     tries.delete(keyOf(check));
-    const title = readinessFailedTitle({ targetRepo, ...failure });
+    const title = readinessFailedTitle({ targetRepo, problem: failure.problem, ...(failure.notRun === true && { notRun: true }) });
     await say(set(check, { state: "failed" }), `${title}. Building waits for you in the Inbox.`);
-    await deps.openInboxItem({ kind: "ReadinessFailed", title, orderId, targetRepo, part: "tests", ...failure });
+    await deps.openInboxItem({ kind: "ReadinessFailed", title, orderId, targetRepo, ...failure });
   }
 
   /** An Order in Building may have Tickets that waited for this. */

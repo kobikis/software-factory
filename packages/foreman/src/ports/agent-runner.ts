@@ -176,8 +176,9 @@ export interface AppStartResult {
   /** Set when the app didn't come up: what went wrong, to follow "its", e.g. "Seed failed (exit 1)". */
   readonly reason?: string;
   /**
-   * With `reason`: the end of what the app, or the command that failed,
-   * printed, as it was printed: an app may print its own dev secrets.
+   * With `reason`: what the app, or the command that failed, printed, as it
+   * was printed: an app may print its own dev secrets. The Foreman removes
+   * them, then keeps only its end.
    */
   readonly output?: string;
   /** Set instead of `reason` when the sandbox couldn't start the app at all, which says nothing about the app. */

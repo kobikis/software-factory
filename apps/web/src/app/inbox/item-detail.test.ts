@@ -25,7 +25,7 @@ const cost = { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cac
 /** For each kind: a sample item, text its detail must show, and its controls' labels. */
 const SAMPLES: Readonly<
   Record<
-    InboxItemKind | "SpecGate (a small Order)" | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "ReadinessFailed (it couldn't run)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
+    InboxItemKind | "SpecGate (a small Order)" | "MergeGate (Delivered branch)" | "SandboxBuildFailed (a repo's image)" | "ReadinessFailed (its app)" | "ReadinessFailed (it couldn't run)" | "FailedTicket (a repeated conflict)" | "FailedTicket (the same failing tests)",
     { item: InboxItem; shows: string[]; controls: string[] }
   >
 > = {
@@ -208,6 +208,24 @@ const SAMPLES: Readonly<
       output: "1 test failed: header",
     },
     shows: ["npm ci && npm test", "0123456789ab", "It was tried twice.", "End of the output", "1 test failed: header", "Check again reads the default branch afresh"],
+    controls: ["Check again", "Go on anyway…"],
+  },
+  "ReadinessFailed (its app)": {
+    item: {
+      ...base,
+      id: "i43",
+      kind: "ReadinessFailed",
+      title: "kobikis/api isn't ready to build on: its app didn't come up",
+      targetRepo: "kobikis/api",
+      part: "app",
+      problem: "its app didn't come up",
+      command: "npm start",
+      reason: "Seed failed (exit 1)",
+      missingSecrets: ["DATABASE_URL"],
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      output: "relation users does not exist",
+    },
+    shows: ["npm start", "didn't come up", "0123456789ab", "its Seed failed (exit 1)", "It was tried twice.", "no dev value for", "DATABASE_URL", "End of the output", "relation users does not exist"],
     controls: ["Check again", "Go on anyway…"],
   },
   "ReadinessFailed (it couldn't run)": {

@@ -579,7 +579,7 @@ export interface PostMergeChecksItem extends InboxItemBase {
 
 /**
  * A Target Repo's Readiness check failed for good (spec #290): its tests
- * failed twice on its default branch, or the check couldn't run several times
+ * failed, or its app didn't come up, twice on its default branch, or the check couldn't run several times
  * in a row (`notRun`), which isn't the repo's doing. Building waits; the
  * grilling, the spec Gate and Ticketing don't. Approving (Check again) checks
  * the default branch afresh; rejecting (Go on anyway) lets this Order build,
@@ -589,19 +589,23 @@ export interface ReadinessFailedItem extends InboxItemBase {
   readonly kind: "ReadinessFailed";
   readonly orderId: string;
   readonly targetRepo: string;
-  /** The part of the check that failed. */
-  readonly part: ReadinessPart;
-  /** What is wrong, in a few words: "its tests fail", "the sandbox couldn't start". */
+  /** The part of the check that failed, or couldn't run; none when it got to neither, e.g. as the default branch couldn't be fetched. */
+  readonly part?: ReadinessPart;
+  /** What is wrong, in a few words: "its tests fail", "its app didn't come up", "the sandbox couldn't start". */
   readonly problem: string;
   /** Set when the check couldn't run: nothing is known of the repo. */
   readonly notRun?: true;
-  /** What ran, from the Run Recipe; none when the check didn't get that far. */
+  /** What ran, from the Run Recipe (its Test command, or its app's Boot); none when the check didn't get that far. */
   readonly command?: string;
+  /** How the app didn't come up, to follow "its": "Seed failed (exit 1)". */
+  readonly reason?: string;
+  /** The names of the app's Required secrets that the secret store has no dev value for. */
+  readonly missingSecrets?: readonly string[];
   /** The default branch's commit it ran on. */
   readonly commit?: string;
   /** Why it couldn't run, credentials redacted. */
   readonly error?: string;
-  /** The end of what it printed (MAX_CHECK_OUTPUT at most), credentials redacted. */
+  /** The end of what it printed (MAX_CHECK_OUTPUT at most), the app's dev secrets and credentials redacted. */
   readonly output?: string;
 }
 
