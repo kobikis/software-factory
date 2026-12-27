@@ -416,6 +416,12 @@ export interface FinishCheck {
    * found. Always a continuation: once those are spent, the tests run as before.
    */
   readonly foundBeforeTests?: readonly FinishCheckStage[];
+  /**
+   * The Run Recipe's Lint, run before the tests: how it went. When it failed,
+   * the tests didn't run, and the fields above describe no test result. A
+   * check without Lint (or from a hook from before it) has none.
+   */
+  readonly lint?: FinishCheckLintResult;
   /** Why a check was skipped. */
   readonly reason?: string;
   /** How long the hook's checks took, in milliseconds, as it measured them (hooks from before it measured send none). */
@@ -439,6 +445,28 @@ export interface FinishCheckRequest {
   readonly failedFirstCommand?: string;
   /** The tree an earlier pass of the Ticket passed these tests on: the finish check doesn't run them again on the same tree. */
   readonly passedTree?: PassedTree;
+  /** The Run Recipe's `## Lint` command, run on its own before the tests at every stop: a failure stops the tests. */
+  readonly lint?: FinishCheckLint;
+}
+
+/** The Run Recipe's Lint command and its own time limit (2 minutes by default, 5 at most). */
+export interface FinishCheckLint {
+  /** A shell command, run from the repo's root inside the sandbox; it should only check, never fix files. */
+  readonly command: string;
+  /** Past this, Lint counts as failing. */
+  readonly timeoutSeconds: number;
+}
+
+/** How Lint went at one finish check, recorded apart from the tests. */
+export interface FinishCheckLintResult {
+  readonly outcome: "passed" | "failed";
+  /** The Lint command that ran. */
+  readonly command: string;
+  /** The bounded tail of a failing Lint's output. */
+  readonly output?: string;
+  /** Lint ran past its time limit (in seconds), which counts as failing. */
+  readonly timedOut?: boolean;
+  readonly timeLimitSeconds?: number;
 }
 
 /** A tree a Ticket's tests passed on, from its finish check's report, with the test command and when (ISO-8601). */

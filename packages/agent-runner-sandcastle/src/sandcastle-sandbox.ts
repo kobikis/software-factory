@@ -25,6 +25,8 @@ import {
   FINISH_CHECK_CRITERIA_VAR,
   FINISH_CHECK_DIFF_RULES_VAR,
   FINISH_CHECK_FAILED_FIRST_VAR,
+  FINISH_CHECK_LINT_COMMAND_VAR,
+  FINISH_CHECK_LINT_TIMEOUT_VAR,
   FINISH_CHECK_PASSED_AT_VAR,
   FINISH_CHECK_PASSED_COMMAND_VAR,
   FINISH_CHECK_PASSED_TREE_VAR,
@@ -240,7 +242,8 @@ export async function inspectBranch(
 /**
  * What the image's finish-check Stop hook reads from Claude Code's
  * environment, none of it secret: an Implementer's test command and time
- * limit (and its failed-first command, if the Run Recipe has one, and the
+ * limit (and its failed-first command and its Lint command with Lint's own
+ * time limit, if the Run Recipe has them, and the
  * tree an earlier pass of the Ticket passed the tests on, if one did), and for its checks before the tests, the Integration Branch, the
  * Diff check's rules and the Ticket's acceptance criteria count.
  */
@@ -252,6 +255,10 @@ export function finishCheckEnv(
       [FINISH_CHECK_COMMAND_VAR]: invocation.finishCheck.command,
       [FINISH_CHECK_TIMEOUT_VAR]: String(invocation.finishCheck.timeoutSeconds),
       ...(invocation.finishCheck.failedFirstCommand !== undefined && { [FINISH_CHECK_FAILED_FIRST_VAR]: invocation.finishCheck.failedFirstCommand }),
+      ...(invocation.finishCheck.lint !== undefined && {
+        [FINISH_CHECK_LINT_COMMAND_VAR]: invocation.finishCheck.lint.command,
+        [FINISH_CHECK_LINT_TIMEOUT_VAR]: String(invocation.finishCheck.lint.timeoutSeconds),
+      }),
       ...(invocation.finishCheck.passedTree !== undefined && {
         [FINISH_CHECK_PASSED_TREE_VAR]: invocation.finishCheck.passedTree.tree,
         [FINISH_CHECK_PASSED_COMMAND_VAR]: invocation.finishCheck.passedTree.command,

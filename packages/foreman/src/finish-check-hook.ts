@@ -26,6 +26,13 @@ import type { FinishCheck, FinishCheckStage } from "./ports/index.ts";
 export const FINISH_CHECK_COMMAND_VAR = "FACTORY_FINISH_CHECK_COMMAND";
 /** The environment variable that carries the test command's time limit, in seconds. */
 export const FINISH_CHECK_TIMEOUT_VAR = "FACTORY_FINISH_CHECK_TIMEOUT_SECONDS";
+/**
+ * The environment variables that carry the Run Recipe's `## Lint` command and
+ * its own time limit, in seconds. The hook runs it before the tests at every
+ * stop; a failure stops the tests. A Run without them has no Lint.
+ */
+export const FINISH_CHECK_LINT_COMMAND_VAR = "FACTORY_FINISH_CHECK_LINT_COMMAND";
+export const FINISH_CHECK_LINT_TIMEOUT_VAR = "FACTORY_FINISH_CHECK_LINT_TIMEOUT_SECONDS";
 /** The environment variable that carries the Integration Branch the pass started from, which the Diff check diffs against. */
 export const FINISH_CHECK_BASE_BRANCH_VAR = "FACTORY_FINISH_CHECK_BASE_BRANCH";
 /** The environment variable that carries the pass's Diff check rules, as JSON (`DiffCheckRules`). */
@@ -61,9 +68,13 @@ export const FINISH_CHECK_SETTINGS_PATH = "/etc/claude-code/managed-settings.jso
 /** What starts the hook's report line on its stderr. */
 export const FINISH_CHECK_REPORT_PREFIX = "FACTORY_FINISH_CHECK ";
 
-/** The hook's entry in Claude Code's settings. Its own timeout outlasts the longest test time limit (15 minutes). */
+/**
+ * The hook's entry in Claude Code's settings. Its own timeout (25 minutes)
+ * outlasts the longest Lint time limit (5 minutes) and the longest test time
+ * limit (15 minutes) together, with time for the cheap checks.
+ */
 export const FINISH_CHECK_SETTINGS = `${JSON.stringify(
-  { hooks: { Stop: [{ hooks: [{ type: "command", command: `node ${FINISH_CHECK_HOOK_PATH}`, timeout: 1200 }] }] } },
+  { hooks: { Stop: [{ hooks: [{ type: "command", command: `node ${FINISH_CHECK_HOOK_PATH}`, timeout: 1500 }] }] } },
   null,
   2,
 )}\n`;
