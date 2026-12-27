@@ -11,8 +11,9 @@ import { useNow } from "./parts";
 
 /**
  * The Order's status at a glance, at the top of its page (spec #175): the
- * Runs at work now, what waits on the owner (each with its age and a link to
- * where it is answered), and the Tickets next, each with what it waits for.
+ * Runs at work now and the repos whose Readiness check isn't over, what waits
+ * on the owner (each with its age and a link to where it is answered), and
+ * the Tickets next, each with what it waits for.
  * The words come from the Foreman's `orderStatus`. An Order that is over has none.
  */
 export function StatusHeader({ order }: { order: OrderView }) {
@@ -24,13 +25,21 @@ export function StatusHeader({ order }: { order: OrderView }) {
   return (
     <section aria-label="Status" data-testid="order-status" className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-3">
       <Column title="Now" empty="Nothing is working.">
-        {status.now.map((run) => (
-          <li key={run.runId}>
-            <span className="font-medium text-foreground">{run.name}</span>
-            {run.pass && <span className="text-muted-foreground"> · {run.pass}</span>}
-            <span className="text-muted-foreground"> · working for {durationText(run.forMs)}</span>
-          </li>
-        ))}
+        {[
+          ...status.now.map((run) => (
+            <li key={run.runId}>
+              <span className="font-medium text-foreground">{run.name}</span>
+              {run.pass && <span className="text-muted-foreground"> · {run.pass}</span>}
+              <span className="text-muted-foreground"> · working for {durationText(run.forMs)}</span>
+            </li>
+          )),
+          ...status.checking.map((targetRepo) => (
+            <li key={targetRepo} className="wrap-anywhere">
+              <span className="font-medium text-foreground">Readiness check of {targetRepo}</span>
+              <span className="text-muted-foreground"> · Building waits for it</span>
+            </li>
+          )),
+        ]}
       </Column>
       <Column title="Waiting on you" empty="Nothing." needsYou={status.waitingOnYou.length > 0}>
         {status.waitingOnYou.map((wait) => (

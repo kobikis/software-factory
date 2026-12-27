@@ -1,6 +1,6 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
-import { isReadinessLine } from "@software-factory/foreman/testing";
+import { isReadinessLine, settled } from "@software-factory/foreman/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack, blocksText, isPlainMessage, richTexts } from "./fakes.ts";
 import type { RichTextBlock } from "./rich-text.ts";
@@ -139,6 +139,8 @@ describe("asking for status", () => {
     await context.foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
     await context.foreman.execute({ type: "StartOrder", request: "Fix <the> login & redirect", targetRepo: "kobikis/api" });
     await vi.waitFor(() => expect(context.slack.messages()).toHaveLength(2));
+    // Their Readiness checks, which the fakes pass at once, are over.
+    await settled(context.foreman);
     return context;
   }
 

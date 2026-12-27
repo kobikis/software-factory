@@ -78,7 +78,7 @@ export {
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
-export { readinessFailedText, readyToBuild, repoReadiness } from "./readiness-view.ts";
+export { readinessFailedText, readinessNote, readyToBuild, repoReadiness } from "./readiness-view.ts";
 export type { PartProof, ReadinessPart, ReadinessProof, RepoReadiness } from "./readiness-view.ts";
 export { ORDER_PHASES, ORIGIN_NAMES, ticketRepo } from "./orders.ts";
 export { proposedRepoOf } from "./proposed-repo.ts";

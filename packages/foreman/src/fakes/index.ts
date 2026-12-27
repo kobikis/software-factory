@@ -1781,6 +1781,9 @@ export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 pass
 /** A Target Repo named `readiness-fails…` (e.g. kobikis/readiness-fails-demo) fails its Readiness checks, so the item can be seen end to end. */
 export const CANNED_UNREADY_REPO = /\/readiness-fails/;
 
+/** The sandbox of a Target Repo named `readiness-no-sandbox…` never starts for its Readiness checks, so a check that isn't over, and then one that couldn't run, can be seen end to end. */
+export const CANNED_NO_SANDBOX_REPO = /\/readiness-no-sandbox/;
+
 /** What its canned tests print. */
 export const CANNED_FAILING_TEST_OUTPUT = "FAIL  src/header.test.ts > the header shows the page's name\n\nTest Files  1 failed | 3 passed (4)\n     Tests  1 failed | 11 passed (12)";
 
@@ -1918,7 +1921,8 @@ export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>>
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts,
  * and every test run (a Local repo's merge Gate check) passes as long after it starts,
- * but for a Readiness check's, which passes at once, or fails in a repo named CANNED_UNREADY_REPO.
+ * but for a Readiness check's, which passes at once, or fails in a repo named CANNED_UNREADY_REPO,
+ * or has no sandbox in one named CANNED_NO_SANDBOX_REPO.
  * A Verifier Run keeps a boot log and a script and a screenshot per scenario
  * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
  * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
@@ -2066,10 +2070,14 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     }
     return handle;
   }
-  /** Canned tests pass, `reviewRunMs` after they start; a Readiness check's at once, or fail in a repo named CANNED_UNREADY_REPO. */
+  /** Canned tests pass, `reviewRunMs` after they start; a Readiness check's at once, or fail in a repo named CANNED_UNREADY_REPO, or have no sandbox in a CANNED_NO_SANDBOX_REPO. */
   override async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
     if (isReadinessBranch(request.testBranch) && CANNED_UNREADY_REPO.test(request.targetRepo)) {
       void onResult({ outcome: "failed", output: CANNED_FAILING_TEST_OUTPUT });
+      return;
+    }
+    if (isReadinessBranch(request.testBranch) && CANNED_NO_SANDBOX_REPO.test(request.targetRepo)) {
+      void onResult({ outcome: "failed", error: "docker: Cannot connect to the Docker daemon.", sandbox: true });
       return;
     }
     const before = this.testRuns.length;
