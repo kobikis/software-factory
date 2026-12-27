@@ -47,6 +47,7 @@ describe("starting an Order", () => {
         targetRepo: "kobikis/example-app",
         targetRepos: ["kobikis/example-app"],
         phase: "Intake",
+        planning: "undecided",
         createdAt: "2026-12-04T10:00:00.000Z",
         startedFrom: "ui",
         conversation: [],

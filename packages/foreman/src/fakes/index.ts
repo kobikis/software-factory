@@ -1608,7 +1608,8 @@ export const CANNED_TICKETS = [
     title: "Saved settings",
     body: cannedTicketBody("Remember the owner's choice.", "The choice survives a reload"),
     roles: ["backend", "data"],
-    risk: "low",
+    // High risk in the data area, so it gets the security, privacy and doubt Lenses.
+    risk: "high",
     areas: ["data"],
     touches: ["src/settings/**", "CLAUDE.md"],
     blockedBy: ["T1"],
@@ -1732,6 +1733,44 @@ export const CANNED_FAILING_PM = "(the canned PM fails once)";
  */
 export const CANNED_PROPOSE_REPO = /\bpropose-repo:(\S+)/;
 
+/**
+ * Words in an Order's request that make the canned PM plan it as a small
+ * Order (ADR-0026) whenever its prompt offers that: its grilling ends with
+ * CANNED_SMALL_ORDER_PLAN. Any other Order is planned in full.
+ */
+export const CANNED_SMALL_ORDER = "(the canned PM plans it small)";
+
+/** The short spec and the one Ticket the canned PM plans a small Order with. */
+export const CANNED_SMALL_ORDER_PLAN = [
+  "<small-order>",
+  "# Canned short spec",
+  "",
+  "What the owner asked for, as agreed during grilling.",
+  "",
+  "## Out of scope",
+  "",
+  "Anything else.",
+  "",
+  "```json",
+  JSON.stringify(
+    [
+      {
+        key: "T1",
+        title: "The whole change",
+        body: cannedTicketBody("Everything the owner asked for.", "The owner sees the change"),
+        roles: ["frontend"],
+        risk: "low",
+        areas: ["ui"],
+        touches: ["src/screens/main/**"],
+      },
+    ],
+    null,
+    2,
+  ),
+  "```",
+  "</small-order>",
+].join("\n");
+
 /** Why that canned grilling Run fails. */
 export const CANNED_PM_FAILURE = "claude-code exited with code 1: the canned PM failed on purpose";
 
@@ -1806,7 +1845,8 @@ export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>>
  * each grilling PM Run asks the canned rounds one by one, moving on whenever it
  * is resumed with a reply, then finishes; a PM Run started with to-spec
  * finishes with the canned spec, and one started with to-tickets with the
- * canned Tickets (for a multi-repo Order, with a merge order and spread over its repos). Grilling ends with canned Holdout Scenarios. Every
+ * canned Tickets (for a multi-repo Order, with a merge order and spread over its repos). Grilling ends with canned Holdout Scenarios, and with a
+ * small Order's plan when the request asks for one (CANNED_SMALL_ORDER). Every
  * Implementer Run reports one activity at once. A Ticket Run whose Ticket has
  * a canned Question then asks it; an Onboarding Run finishes with one commit
  * on its own branch; every Implementer Run commits one change on its own
@@ -1835,6 +1875,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #asked = new Map<string, number>();
   /** The repo each grilling Run proposes in its first round (CANNED_PROPOSE_REPO). */
   readonly #proposing = new Map<string, string>();
+  /** Grilling Runs that end by planning their Order as a small one (CANNED_SMALL_ORDER). */
+  readonly #planningSmall = new Set<string>();
   readonly #pmTurns = new Map<string, number>();
   /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
   readonly #failedPms = new Set<string>();
@@ -1953,6 +1995,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else {
       const proposing = CANNED_PROPOSE_REPO.exec(request.prompt)?.[1];
       if (proposing !== undefined) this.#proposing.set(runId, proposing);
+      if (request.prompt.includes(CANNED_SMALL_ORDER) && request.prompt.includes("<small-order>")) this.#planningSmall.add(runId);
       this.#next(runId);
     }
     return handle;
@@ -1988,7 +2031,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
    */
   #cannedDiff(request: RunRequest, ticketId: string): string {
     let note = cannedNewFile(`tickets/${ticketId}.md`, [`Canned work on Ticket #${ticketId}.`]);
-    if (request.prompt.includes(": Main screen\n")) note += cannedNewFile(`tickets/${ticketId}/package.json`, ['{ "private": true }']);
+    if (request.prompt.includes(": Main screen\n")) note += cannedNewFile(`tickets/${ticketId}/session.ts`, ["export const signedIn = true;"]);
     const key = `${request.orderId}#${ticketId}`;
     const trips = /\/diff-check/.test(request.targetRepo ?? "") && !this.#trippedDiffChecks.has(key);
     if (!trips) return note;
@@ -1998,15 +2041,14 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #trippedDiffChecks = new Set<string>();
   /**
    * Commits the Ticket's canned change on its branch, named as the real runner
-   * names it. "Main screen" also adds a dependency manifest, which its PM
-   * rating didn't predict, so its Ticket gains a security Lens from the
-   * changed files.
+   * names it. "Main screen" also adds a session file, in the auth area, so its
+   * low-risk Ticket gains a security Lens from the changed files.
    */
   async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
     const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
-    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/session.ts`] = "export const signedIn = true;\n";
     // A conflict pass concludes the merge it started with, its work in the merge commit.
     if (request.mergeAtStart !== undefined) {
       const merged = this.#repo.resolveMerge(request.targetRepo, branch, request.mergeAtStart, `Merge ${request.mergeAtStart}`, files);
@@ -2025,7 +2067,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     this.#laterPmTurn(runId, () =>
       round
         ? this.ask(runId, round.questions, preamble)
-        : this.finish(runId, CANNED_GRILLING_END),
+        : this.finish(runId, this.#planningSmall.has(runId) ? `${CANNED_SMALL_ORDER_PLAN}\n\n${CANNED_GRILLING_END}` : CANNED_GRILLING_END),
     );
   }
   /** Ends a PM turn: the Run reports its Cost so far, then speaks unless that stopped it. */

@@ -22,7 +22,8 @@ export interface LensRoutingDeps {
  * on the Ticket at its first review, beside the Diff check's area problems. A Lens once
  * chosen stays for the Ticket's later rounds. The Ticket keeps them with
  * their reasons, and its tracker Ticket is told of each Lens the changed
- * files added.
+ * files added. When they can't be read, the security Lens runs whatever the
+ * risk.
  */
 export function createLensRouting(deps: LensRoutingDeps) {
   /** The area paths, and the Docs section, from the Run Recipe on the default branch, and what in them couldn't be read. */
@@ -38,15 +39,18 @@ export function createLensRouting(deps: LensRoutingDeps) {
     return { areaGlobs, problems: [...problems, ...(docs.problem === undefined ? [] : [docs.problem])], ...(docs.docs !== undefined && { docs: docs.docs }) };
   }
 
-  /** Every file the commits of the Implementer Run's attempt changed, its finished passes' and its own. */
-  async function changedPathsOf(order: OrderView, implementerRunId: string): Promise<{ readonly paths: readonly string[]; readonly problem?: string }> {
+  /** Every file the commits of the Implementer Run's attempt changed, its finished passes' and its own; or why they can't be read. */
+  async function changedPathsOf(order: OrderView, implementerRunId: string): Promise<{ readonly paths: readonly string[] | undefined; readonly problem?: string }> {
     const run = order.runs.find((candidate) => candidate.id === implementerRunId)!;
     const commits = [...new Set(attemptPasses(order, run).flatMap((pass) => pass.commits ?? []))];
     if (commits.length === 0) return { paths: [] };
     try {
       return { paths: await deps.repo.changedFiles(ticketRepo(order, run.ticketId), commits) };
     } catch (error) {
-      return { paths: [], problem: `Couldn't read what this work changed, so its Lenses come from its risk and areas alone: ${errorText(error)}` };
+      return {
+        paths: undefined,
+        problem: `Couldn't read what this work changed, so the security Lens runs whatever the risk, and the others come from its risk and areas alone: ${errorText(error)}`,
+      };
     }
   }
 

@@ -8,6 +8,10 @@ A personal system that turns a request into merged code. A request gets grilled 
 One request to change one or more Target Repos, followed from intake through grilling, spec, tickets and building to merged code. It is grilled, specified, capped and verified once, however many Target Repos it changes. Its status is what the UI shows.
 _Avoid_: Build, job, project, request
 
+**Small Order**:
+An Order whose grilling PM also planned it: its last message held a short spec and the Order's one Ticket, and code accepted them. The Owner approves both at the spec Gate, and Building starts with no further PM Run. Only an Order with one Target Repo, on its first plan, whose Ticket isn't high risk can be one; any other is planned in full. It skips Runs, never a Gate or a proof.
+_Avoid_: Quick Order, fast path, trivial Order
+
 **Order status**:
 An open Order at a glance, as its page shows it under the phase stepper: Now (the Runs at work), Waiting on you (the Order's open Inbox items and an unanswered grilling round) and Next (the Tickets still to start, each with what it waits for, and a Ticket whose conflict pass is due). Read-only; not the Order's phase, which is one step of it.
 _Avoid_: Dashboard, progress, Order summary
@@ -159,7 +163,7 @@ A read-only agent that judges an Implementer's work on a Ticket before it lands:
 _Avoid_: QA agent
 
 **Lens**:
-A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). The PM's risk and areas pick them, and the files a pass actually changed can add one the PM didn't predict.
+A Reviewer chosen by a Ticket's risk and by what it touches rather than by its Roles: security (what an attacker could now do), privacy (collection, logs, third parties, retention and deletion), doubt (tries to prove each of the Implementer's claims false) or docs (every user-visible change is explained in the repo's user docs; only in a repo whose Run Recipe names them). High risk brings security and doubt, and privacy too when the Ticket touches data. The files a pass actually changed can add one: auth files (sign-in, sessions, permissions, secrets) bring security whatever the risk, and so do changed files that can't be read. A Ticket that isn't high risk otherwise goes to its Role Reviewers without a security, privacy or doubt Lens.
 _Avoid_: Specialist reviewer, audit agent
 
 **Second-vendor Reviewer**:

@@ -41,7 +41,9 @@ import {
   lessonTags,
   lessonTagsText,
   ORIGIN_NAMES,
+  plannedTicketText,
   plural,
+  type ProposedTicket,
   rejectionComment,
   rejectionPrompt,
   changeSizeText,
@@ -327,6 +329,11 @@ export const REJECT_BACK_TO = "back_to";
 const SECTION_LIMIT = 2900;
 /** At most this much of a spec Gate's merge order goes above the spec, so the spec still shows. */
 const MERGE_ORDER_LIMIT = 1000;
+/** A small Order's Ticket title is cut here at its spec Gate, so its text still shows. */
+const PLANNED_TITLE_LIMIT = 200;
+/** A small Order's Ticket leaves the spec below it this much room, or what the spec needs when that is less. */
+const SPEC_ROOM = 800;
+const PLANNED_TICKET_CUT = "_The Ticket is cut short here: read it whole in the web Inbox before you decide._";
 
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
@@ -377,6 +384,7 @@ function inboxDetail(item: InboxItem): string {
       const mergeOrder = item.mergeOrder === undefined ? "" : `*Merge order*\n${escapeMrkdwn(truncate(item.mergeOrder, MERGE_ORDER_LIMIT))}\n\n`;
       const estimate = item.estimate === undefined ? "" : `_${escapeMrkdwn(capEstimateText(item.estimate))}_\n\n`;
       const lead = repos + mergeOrder + estimate;
+      if (item.plannedTicket !== undefined) return lead + smallOrderDetail(item.plannedTicket, item.spec.body, SECTION_LIMIT - lead.length);
       return lead + escapeMrkdwn(truncate(item.spec.body, SECTION_LIMIT - lead.length));
     }
     case "Onboarding": {
@@ -497,6 +505,29 @@ function inboxDetail(item: InboxItem): string {
       return truncate(lines.join("\n"), SECTION_LIMIT);
     }
   }
+}
+
+/** A small Order's spec Gate in at most `limit` characters: its one Ticket, whole if it fits, then as much of the spec as does. */
+function smallOrderDetail(ticket: ProposedTicket, spec: string, limit: number): string {
+  const { heading, lead, facts } = plannedTicketText(ticket);
+  const title = truncate(ticket.title, PLANNED_TITLE_LIMIT);
+  const head = [
+    `*${escapeMrkdwn(heading)}*`,
+    `_${escapeMrkdwn(lead)}_`,
+    `*${escapeMrkdwn(title)}*`,
+    escapeMrkdwn(facts.map(({ label, value }) => `${label}: ${value}`).join(" · ")),
+  ].join("\n");
+  const specHeading = "*Spec*";
+  // What is left for the two texts: the rest is the parts around them and the 7 line breaks between.
+  const room = limit - head.length - PLANNED_TICKET_CUT.length - specHeading.length - 7;
+  const body = truncate(ticket.body, room - Math.min(spec.length, SPEC_ROOM));
+  const cut = title !== ticket.title || body !== ticket.body;
+  return [
+    head,
+    ...(body === "" ? [] : [escapeMrkdwn(body)]),
+    ...(cut ? [PLANNED_TICKET_CUT] : []),
+    `${specHeading}\n${escapeMrkdwn(truncate(spec, room - body.length))}`,
+  ].join("\n\n");
 }
 
 /** Words every Surface shows, in mrkdwn: code parts in backticks. */

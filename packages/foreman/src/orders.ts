@@ -10,7 +10,7 @@ import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts"
 import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
 import type { SkillVersion } from "./skill-library.ts";
-import type { TicketArea, TicketRisk } from "./tickets.ts";
+import type { ProposedTicket, TicketArea, TicketRisk } from "./tickets.ts";
 import { ticketRef } from "./ticket-ids.ts";
 
 /**
@@ -49,6 +49,23 @@ export const ORIGIN_NAMES: Readonly<Record<OrderOrigin, string>> = { ui: "UI", s
 /** A Surface as a place something happened in: "Slack", "the UI". */
 export function surfacePlace(surface: Surface): string {
   return surface === "ui" ? "the UI" : ORIGIN_NAMES[surface];
+}
+
+/**
+ * How an Order is planned: "small", its short spec and one Ticket written by
+ * the grilling PM; "full", by a to-spec Run and a Ticketing Run; "undecided"
+ * until its first spec is at the spec Gate. An Order whose small plan the
+ * owner rejects is planned in full from then on.
+ */
+export type OrderPlanning = "undecided" | "small" | "full";
+
+/** A small Order's plan (ADR-0026): the short spec and the one Ticket its grilling PM wrote. */
+export interface SmallOrderPlan {
+  /** Markdown, starting with its title. */
+  readonly spec: string;
+  readonly ticket: ProposedTicket;
+  /** The tracker refused the approved Ticket and the owner was told: it is tried again without saying so. */
+  readonly refusalTold?: true;
 }
 
 /** What every Surface sees of an Order. Plain JSON so it can cross the wire. */
@@ -91,6 +108,19 @@ export interface OrderView {
   readonly awaitingAnswer: boolean;
   /** Every Run started for this Order, oldest first. */
   readonly runs: readonly RunView[];
+  /** How the Order was planned (ADR-0026). Orders saved before small Orders have none, and are planned in full. */
+  readonly planning?: OrderPlanning;
+  /**
+   * A small Order's plan (ADR-0026), from the moment it is accepted until its
+   * Ticket is on the tracker or the owner rejects its spec. The spec Gate's
+   * Inbox item shows its Ticket.
+   */
+  readonly smallOrderPlan?: SmallOrderPlan;
+  /**
+   * The owner rejected the spec at its Gate, saying `comment`, and the
+   * grilling that starts from it hasn't yet, e.g. because the Order is held.
+   */
+  readonly specRejection?: { readonly comment: string };
   /** The spec the PM published to the tracker, once there is one. A rewritten spec replaces it. */
   readonly spec?: SpecView;
   /** The Tickets cut from the approved spec, in the order they were cut (blockers first). Empty until then. */

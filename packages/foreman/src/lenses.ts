@@ -27,37 +27,36 @@ export function reviewerName(role: string): string {
 /** One Lens a Ticket's work goes through, and why. */
 export interface RoutedLens {
   readonly lens: Lens;
-  /** E.g. "high risk", "areas: auth", "package.json changed (deps)". */
+  /** E.g. "high risk", "high risk; areas: data", "src/auth/session.ts changed (auth)". */
   readonly reason: string;
-  /** Set when the PM didn't predict it and the pass's changed files added it. */
+  /** Set when the PM's rating alone didn't bring it and the pass's changed files, or their being unreadable, added it. */
   readonly fromChanges?: true;
 }
 
 /** Which paths belong to each area: globs relative to the repo root (see `pathMatchesAny`). */
 export type AreaGlobs = Readonly<Record<TicketArea, readonly string[]>>;
 
-/** The areas a Run Recipe doesn't override map to these paths. */
+/** Files and folders with `word` as a whole word of their name, in the spelling `plainPath` gives: `auth.ts`, `user-auth/`, never `author.ts`. */
+function withWord(word: string): string[] {
+  return [word, `*-${word}`, `*.${word}`].flatMap((name) => ["", ".*", "-*"].flatMap((end) => [`**/${name}${end}`, `**/${name}${end}/**`]));
+}
+
+/** Files and folders with a word of their name starting with `start`, for one that no ordinary word starts with. */
+function withWordStarting(start: string): string[] {
+  return [start, `*-${start}`, `*.${start}`].flatMap((name) => [`**/${name}*`, `**/${name}*/**`]);
+}
+
+/**
+ * The areas a Run Recipe doesn't override map to these paths. The auth ones
+ * are also matched against a path's plain spelling (`plainPath`), so each name
+ * counts in any casing and with any separator.
+ */
 export const DEFAULT_AREA_GLOBS: AreaGlobs = {
   auth: [
-    "**/auth/**",
-    "**/authn/**",
-    "**/authz/**",
-    "**/oauth/**",
-    "**/login/**",
-    "**/session/**",
-    "**/sessions/**",
-    "**/permissions/**",
-    "**/auth.*",
-    "**/*-auth.*",
-    "**/*_auth.*",
-    "**/*Auth.*",
-    "**/login.*",
-    "**/session.*",
-    "**/sessions.*",
+    ...["auth", "login", "log-in", "signin", "sign-in"].flatMap(withWord),
+    ...["authn", "authz", "authenticat", "authoriz", "authoris", "oauth", "session", "permission"].flatMap(withWordStarting),
+    ...["secret", "credential", "password"].flatMap((word) => [`**/*${word}*`, `**/*${word}*/**`]),
     "**/middleware.*",
-    "**/*secret*",
-    "**/*credential*",
-    "**/*password*",
     "**/.env*",
   ],
   data: [
@@ -104,12 +103,20 @@ export const DEFAULT_AREA_GLOBS: AreaGlobs = {
   ui: ["**/*.tsx", "**/*.jsx", "**/*.vue", "**/*.svelte", "**/*.css", "**/*.scss", "**/*.html", "**/components/**"],
 };
 
-/** The areas that bring the security Lens: what an attacker could reach. */
-const SECURITY_AREAS: readonly TicketArea[] = ["auth", "api", "infra", "deps"];
-/** The areas that bring the privacy Lens: personal or stored data. */
-const PRIVACY_AREAS: readonly TicketArea[] = ["data"];
+/** The path in lower case with a dash between words: `src/authMiddleware.ts` and `src/Auth_Middleware.ts` are `src/auth-middleware.ts`, `(auth)` is `-auth-`. */
+function plainPath(path: string): string {
+  return path
+    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1-$2")
+    .replace(/([A-Za-z])([0-9])/g, "$1-$2")
+    .replace(/[^A-Za-z0-9./]+/g, "-")
+    .toLowerCase();
+}
+
 /** The areas that bring the docs Lens, in a repo whose Run Recipe names its docs: what users call or see. */
 const DOCS_AREAS: readonly TicketArea[] = ["api", "ui"];
+/** Why a Ticket whose changed files couldn't be read gets the security Lens. */
+const UNREAD_CHANGES = "the changed files couldn't be read, so they may be auth files";
 /** How many changed files a reason names per area before "and N more". */
 const NAMED_FILES = 3;
 
@@ -117,8 +124,8 @@ export interface LensRouting {
   readonly risk: TicketRisk;
   /** The areas the PM predicted. */
   readonly areas: readonly TicketArea[];
-  /** What the Implementer's pass changed, relative to the repo root. */
-  readonly changedPaths: readonly string[];
+  /** What the Implementer's pass changed, relative to the repo root; undefined when that couldn't be read. */
+  readonly changedPaths: readonly string[] | undefined;
   readonly areaGlobs: AreaGlobs;
   /** The Run Recipe's Docs section's user docs and user-visible surface, if it has one (run-recipe-docs.ts). */
   readonly docs?: Pick<DocsSection, "docs" | "surface">;
@@ -126,38 +133,42 @@ export interface LensRouting {
 
 /**
  * The Lenses a Ticket's work goes through, each with its reason, in LENSES
- * order. security: medium or high risk, or auth, api, infra or deps. privacy:
- * data. doubt: high risk. docs, only when the Run Recipe names the repo's
- * docs: api or ui. Changed paths in an area the PM didn't predict add that
- * area's Lens (never doubt, which is about risk), and changed paths on the
- * recipe's surface add docs, saying which files.
+ * order. security: high risk, or changed files in the auth area whatever the
+ * risk, or changed files that couldn't be read, since they may be in it.
+ * privacy: high risk in the data area, named by the PM or shown by the changed
+ * files. doubt: high risk. docs, only when the Run Recipe names the
+ * repo's docs: the PM's api or ui areas, or changed files on the recipe's
+ * surface. The auth area the PM names brings nothing by itself: the PM names
+ * it for any endpoint that merely checks a key (ADR-0002).
  */
 export function routeLenses({ risk, areas, changedPaths, areaGlobs, docs }: LensRouting): readonly RoutedLens[] {
   const changedIn = (globs: readonly string[], label: string): string | undefined => {
-    const files = changedPaths.filter((path) => pathMatchesAny(path, globs));
+    // A repo's own paths are read as they stand, by the one glob rule (path-globs.ts).
+    const anySpelling = globs === DEFAULT_AREA_GLOBS.auth;
+    const files = (changedPaths ?? []).filter((path) => pathMatchesAny(path, globs) || (anySpelling && pathMatchesAny(plainPath(path), globs)));
     if (files.length === 0) return undefined;
     const more = files.length - NAMED_FILES;
     return `${files.slice(0, NAMED_FILES).join(", ")}${more > 0 ? ` and ${more} more` : ""} changed (${label})`;
-  };
-  const changed = (wanted: readonly TicketArea[]): string | undefined => {
-    const reasons = wanted.flatMap((area) => changedIn(areaGlobs[area], area) ?? []);
-    return reasons.length === 0 ? undefined : reasons.join("; ");
   };
   const predicted = (wanted: readonly TicketArea[]) => {
     const named = wanted.filter((area) => areas.includes(area));
     return named.length === 0 ? undefined : `areas: ${named.join(", ")}`;
   };
-  const lens = (name: Lens, reasons: readonly (string | undefined)[], fromChanges: string | undefined): RoutedLens[] => {
-    const given = reasons.filter((reason) => reason !== undefined);
-    if (given.length > 0) return [{ lens: name, reason: given.join("; ") }];
+  /** The Lens for the reason the PM's rating gives, else for the one the changed files give, else none. */
+  const lens = (name: Lens, rated: string | undefined, fromChanges?: string): RoutedLens[] => {
+    if (rated !== undefined) return [{ lens: name, reason: rated }];
     return fromChanges === undefined ? [] : [{ lens: name, reason: fromChanges, fromChanges: true }];
   };
+  const high = risk === "high" ? "high risk" : undefined;
+  /** `high risk; <reason>`, for a Lens that needs both. */
+  const highAnd = (reason: string | undefined) => (high === undefined || reason === undefined ? undefined : `${high}; ${reason}`);
+  const authChanged = changedIn(areaGlobs.auth, "auth");
   const hasDocs = docs !== undefined && docs.docs.length > 0;
   return [
-    ...lens("security", [risk === "low" ? undefined : `${risk} risk`, predicted(SECURITY_AREAS)], changed(SECURITY_AREAS)),
-    ...lens("privacy", [predicted(PRIVACY_AREAS)], changed(PRIVACY_AREAS)),
-    ...lens("doubt", [risk === "high" ? "high risk" : undefined], undefined),
-    ...(hasDocs ? lens("docs", [predicted(DOCS_AREAS)], changedIn(docs.surface, "surface")) : []),
+    ...lens("security", highAnd(authChanged) ?? high, changedPaths === undefined ? UNREAD_CHANGES : authChanged),
+    ...lens("privacy", highAnd(predicted(["data"])), highAnd(changedIn(areaGlobs.data, "data"))),
+    ...lens("doubt", high),
+    ...(hasDocs ? lens("docs", predicted(DOCS_AREAS), changedIn(docs.surface, "surface")) : []),
   ];
 }
 

@@ -152,7 +152,7 @@ export { DEFAULT_AREA_GLOBS, LENSES, lensAreaGlobs, lensVerdicts, routeLenses, t
 export type { AreaGlobs, Lens, LensRouting, LensVerdict, RoutedLens } from "./lenses.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
 export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
-export type { TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
+export type { ProposedTicket, TicketArea, TicketRisk, TicketRole } from "./tickets.ts";
 export { systemClock } from "./adapters/system-clock.ts";
 export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, timeLimitWords, tokenBreakdown, tokenCount, usd } from "./text.ts";
@@ -308,6 +308,7 @@ export { SENDER_CHANNELS, SENDER_CHANNEL_TITLES } from "./unknown-senders.ts";
 export { ORDER_BLOCKED_DELAY_MS, orderBlockedNotice } from "./order-blocked.ts";
 export type { OrderBlockedNotice } from "./order-blocked.ts";
 export type { SenderChannel, UnknownSender, UnknownSenderReport } from "./unknown-senders.ts";
+export { plannedTicketText, smallOrderText } from "./small-order-view.ts";
 export { CAP_ESTIMATE_FACTOR, CAP_ESTIMATE_ORDERS, capEstimate, capEstimateText, orderCapEstimate, ticketsCap, ticketsCapText } from "./cap-estimate.ts";
 export type { CapEstimate, RepoCapEstimate } from "./cap-estimate.ts";
 export { failingTestIds, FAILURE_KIND_WORDS, repeatedFailureText } from "./failure-signatures.ts";
