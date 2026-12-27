@@ -132,6 +132,7 @@ import {
   REVIEW_ENDED_REASON,
   RunWatchdog,
   STALLED_REASON,
+  TICKET_DONE_REASON,
   withActivity,
 } from "./retries.ts";
 import { createDiffChecks, targetReposDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
@@ -1985,6 +1986,58 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     if (asked.some((item) => item.kind === "Question")) await untagNeedsInfo(orders.get(orderId)!, ticketId);
   }
 
+  /**
+   * Nothing waits on the owner for a Ticket that is done: its Runs still
+   * working or waiting stop, and what they asked is withdrawn from the Inbox.
+   * A Ticket gets there with a Run left over when the owner closes it on the
+   * tracker. Answering then would set the finished Ticket to work again.
+   */
+  async function withdrawForDoneTickets(orderId: string): Promise<void> {
+    const done = new Set(orders.get(orderId)!.tickets.filter((ticket) => ticket.state === "Done").map((ticket) => ticket.id));
+    const isDone = (ticketId: string | undefined) => ticketId !== undefined && done.has(ticketId);
+    const left = orders.get(orderId)!.runs.filter((run) => isDone(run.ticketId) && (run.status === "Running" || run.status === "WaitingOnOwner"));
+    for (const run of left) {
+      reviews.forget(orderId, run.ticketId!);
+      try {
+        await ports.agentRunner.stopRun(run.id);
+      } catch (error) {
+        console.error(`Foreman could not stop Run ${run.id} of a Ticket that is done`, error);
+      }
+    }
+    if (left.length > 0) {
+      const current = orders.get(orderId)!;
+      save({ ...current, runs: current.runs.map((run) => (left.some(({ id }) => id === run.id) ? { ...run, status: "Stopped" } : run)) });
+    }
+    for (const item of [...inbox.values()]) {
+      if (item.kind !== "Question" && item.kind !== "CredentialRequest" && item.kind !== "McpAsk") continue;
+      if (item.orderId !== orderId || !isDone(item.ticketId)) continue;
+      await closeInboxItem(item, { outcome: "Withdrawn", comment: TICKET_DONE_REASON });
+      if (item.kind === "Question") await untagNeedsInfo(orders.get(orderId)!, item.ticketId);
+    }
+  }
+
+  /** A Ticket whose Question is open is done once the owner closes it on the tracker: that is how they say it needs no answer. */
+  async function takeClosedTicketsWithQuestions(): Promise<void> {
+    for (const item of [...inbox.values()]) {
+      if (item.kind !== "Question" || !inbox.has(item.id)) continue;
+      const order = orders.get(item.orderId)!;
+      if (order.tickets.find((ticket) => ticket.id === item.ticketId)?.state !== "NeedsInfo") continue;
+      let tracked: Ticket | undefined;
+      try {
+        tracked = await ticketTracker(order, item.ticketId).getTicket(item.ticketId);
+      } catch (error) {
+        console.error(`Foreman could not read Ticket ${item.ticketId}, whose Question is open`, error);
+        continue;
+      }
+      if (tracked?.state !== "closed") continue;
+      await changeTicket(orders.get(order.id)!, item.ticketId, { state: "Done" });
+      await withdrawForDoneTickets(order.id);
+      await post(orders.get(order.id)!, { author: "Factory", text: `Ticket ${ticketName(order, item.ticketId)} was closed on the tracker, so it counts as done and its Question is withdrawn.` });
+      await resumeUnlessWaitingOnQuestions(order.id);
+      await verifyIfAllDone(order.id);
+    }
+  }
+
   /** A Retrying Ticket's backoff is over: it is Ready again, for the reconcile loop to dispatch its next attempt. */
   async function retryTicket(orderId: string, ticketId: string): Promise<void> {
     const order = orders.get(orderId);
@@ -2479,6 +2532,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       else for (const run of lost) await startWorkAgain(order.id, run);
       await resumeHeldSteps(order.id);
     }
+    // Also of Orders that closed with a Question left open.
+    for (const orderId of [...orders.keys()]) await withdrawForDoneTickets(orderId);
     await pauses.restore(checkpoint.pauses);
     await repoQueue.releaseAll();
     await reconcile();
@@ -2753,8 +2808,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
    * The reconcile loop also runs on its own every `reconcileEveryMs`, not
    * only after events, so changes made on the tracker by hand (a blocker
    * closed, a Ticket reopened) and Ticket Runs that couldn't start are picked
-   * up without waiting for the next event. A small Order's Ticket the tracker
-   * refused is published again first.
+   * up without waiting for the next event. First, a small Order's Ticket the
+   * tracker refused is published again, and a Ticket the owner closed while its
+   * Question was open is taken as done.
    */
   function armReconcileTick(): void {
     const every = options.reconcileEveryMs ?? DEFAULT_RECONCILE_EVERY_MS;
@@ -2763,6 +2819,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       serially(async () => {
         armReconcileTick();
         for (const orderId of [...orders.keys()]) await publishPlannedTicket(orderId);
+        await takeClosedTicketsWithQuestions();
         await reconcile();
         await mergeDetection.detect();
         await mergeGate.retryDeliveries();

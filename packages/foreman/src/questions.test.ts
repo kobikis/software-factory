@@ -257,6 +257,55 @@ describe("pausing the Order", () => {
   });
 });
 
+describe("a Question whose Ticket is closed on the tracker", () => {
+  it("is withdrawn within a minute: the Ticket is done, its Run stops, and the Order goes on", async () => {
+    const { ports, foreman, order, runOf, ticket, questions } = await middleRunning();
+    const toggle = ticket("Header toggle");
+    await ports.agentRunner.ask(toggle.runId!, [QUESTION]);
+    await ports.agentRunner.finishReviewed(runOf("Persist the choice"), "Saved it.");
+    expect(order().phase).toBe("Paused");
+
+    // The owner decides that it needs no answer, on GitHub; no event tells the Foreman.
+    await ports.tracker.closeTicket(toggle.id);
+    await ports.clock.advance(60_000);
+
+    expect(questions()).toEqual([]);
+    expect(ports.agentRunner.state(toggle.runId!)).toBe("Stopped");
+    expect(order().runs.find((run) => run.id === toggle.runId)!.status).toBe("Stopped");
+    expect(ticket("Header toggle").state).toBe("Done");
+    expect((await ports.tracker.getTicket(toggle.id))!.labels).not.toContain("needs-info");
+    expect(order().conversation.map((message) => message.text)).toContain(`Ticket #${toggle.id} was closed on the tracker, so it counts as done and its Question is withdrawn.`);
+    // What it blocked starts.
+    expect(order().phase).toBe("Building");
+    expect(ticket("End-to-end test").state).toBe("Running");
+    expect(foreman.inbox()).toEqual([]);
+  });
+
+  it("goes on to Verifying when it was the last Ticket", async () => {
+    const { ports, order, runOf, ticket, questions } = await orderBuilding([DIAMOND[0]!]);
+    await ports.agentRunner.ask(runOf("Theme tokens"), [QUESTION]);
+
+    await ports.tracker.closeTicket(ticket("Theme tokens").id);
+    await ports.clock.advance(60_000);
+
+    expect(questions()).toEqual([]);
+    expect(order().phase).toBe("Verifying");
+  });
+
+  it("stays while its Ticket is open, or can't be read", async () => {
+    const { ports, runOf, ticket, questions } = await orderBuilding([DIAMOND[0]!]);
+    await ports.agentRunner.ask(runOf("Theme tokens"), [QUESTION]);
+    await ports.clock.advance(60_000);
+    expect(questions()).toHaveLength(1);
+
+    await ports.tracker.closeTicket(ticket("Theme tokens").id);
+    ports.tracker.getTicket = () => Promise.reject(new Error("GitHub is down"));
+    await ports.clock.advance(60_000);
+    expect(questions()).toHaveLength(1);
+    expect(ticket("Theme tokens").state).toBe("NeedsInfo");
+  });
+});
+
 describe("answering in the Order's conversation", () => {
   it("answers the Order's one open Question when no grilling round is waiting", async () => {
     const { foreman, ports, orderId, runOf } = await middleRunning();

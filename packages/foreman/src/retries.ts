@@ -46,6 +46,9 @@ export const STALLED_REASON = `No activity for ${STALL_TIMEOUT_MS / 60_000} minu
 /** Why a Reviewer's Question or credential request left the Inbox: another Run of its attempt failed first. */
 export const REVIEW_ENDED_REASON = "The Ticket's attempt failed, so this Reviewer was stopped and its review ended.";
 
+/** Why a Question, a credential request or an MCP call to decide on left the Inbox: its Ticket is done, e.g. because the owner closed it on the tracker. */
+export const TICKET_DONE_REASON = "The Ticket is done, so nothing waits for this any more.";
+
 /** What the owner is told in the Order's conversation when a Ticket's Run failed. */
 export function failureMessage(run: RunView, reason: string, ticket: TicketView, retryInMs?: number, name = `#${ticket.id}`): string {
   const failed = `The ${run.role.toUpperCase()} Run failed: ${reason}`;
