@@ -20,7 +20,7 @@ export function plannedTicketText({ roles, risk, areas }: Pick<ProposedTicket, "
 } {
   return {
     heading: "Small Order: its one Ticket",
-    lead: "Approving the spec approves this Ticket too, and building it starts with no further PM Run.",
+    lead: "Approving the spec approves this Ticket too, and building it starts with no further PM Run. Its work gets no Role Reviewer; the Verifier still checks it before the merge Gate.",
     facts: [
       { label: "Roles", value: roles.join(", ") },
       { label: "Risk", value: risk },

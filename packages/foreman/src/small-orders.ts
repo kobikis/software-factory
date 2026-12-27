@@ -1,4 +1,4 @@
-import type { OrderView, SmallOrderPlan } from "./orders.ts";
+import type { OrderView, SmallOrderPlan, TicketView } from "./orders.ts";
 import { takeProposedRepo } from "./proposed-repo.ts";
 import { takeTaggedBlock } from "./tagged-block.ts";
 import { parseProposedTickets, ticketsBlock } from "./tickets.ts";
@@ -18,6 +18,16 @@ function ruledOut(order: OrderView): string | undefined {
   // Not after a rejected or an approved spec, nor for an Order from before small Orders.
   if (order.planning !== "undecided") return "only an Order's first plan can be a small one.";
   return undefined;
+}
+
+/**
+ * The Roles whose Reviewers judge the Ticket's work: all of the Ticket's,
+ * except for the one a small Order was planned with, which gets none. The
+ * Order's later Tickets, cut because that one's work wasn't enough, get theirs.
+ * Lenses are chosen apart from this (lens-routing.ts), for every Ticket alike.
+ */
+export function reviewingRoles(order: Pick<OrderView, "planning" | "tickets">, ticket: Pick<TicketView, "id" | "roles">): readonly string[] {
+  return order.planning === "small" && order.tickets[0]?.id === ticket.id ? [] : ticket.roles;
 }
 
 /** Whether the grilling PM is offered to plan the Order as a small one. */
