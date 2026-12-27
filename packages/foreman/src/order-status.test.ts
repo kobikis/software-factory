@@ -45,6 +45,7 @@ describe("an Order's status at a glance", () => {
 
     expect(status()).toEqual({
       now: [{ runId: "run-4", ticketId: t1, role: "frontend", name: `Ticket #${t1} · frontend`, pass: "attempt 1", since: "2026-12-04T10:00:00.000Z", forMs: 5 * MINUTE }],
+      checking: [],
       waitingOnYou: [],
       next: [{ ticketId: t2, title: "Persist the choice", state: "Blocked", blockedOn: `Waits for #${t1} (working)` }],
     });
@@ -79,6 +80,7 @@ describe("an Order's status at a glance", () => {
 
     expect(status()).toEqual({
       now: [expect.objectContaining({ runId: "run-4", ticketId: t1, forMs: 12 * MINUTE })],
+      checking: [],
       waitingOnYou: [
         {
           itemId: cap.id,
@@ -121,6 +123,7 @@ describe("an Order's status at a glance", () => {
 
     expect(status()).toEqual({
       now: [],
+      checking: [],
       waitingOnYou: [
         { itemId: failed.id, kind: "Failed Ticket", title: failed.title, blocks: `Ticket #${t1} stopped after 3 attempts`, since: failed.openedAt, forMs: 10 * MINUTE },
       ],
@@ -140,6 +143,7 @@ describe("an Order's status at a glance", () => {
 
     expect(orderStatus(order, foreman.inbox(), ports.clock.now())).toEqual({
       now: [],
+      checking: [],
       waitingOnYou: [{ kind: "Grilling", title: "Answer the PM's grilling round 1", since: "2026-12-04T10:00:00.000Z", forMs: 3 * MINUTE }],
       next: [],
     });
@@ -154,5 +158,50 @@ describe("an Order's status while the factory drains", () => {
     const newRuns = newRunsStatus({ settings: foreman.settings(), orders: foreman.orders(), costs: foreman.costs(), now, drain: foreman.drain() });
 
     expect(orderStatus(order(), foreman.inbox(), now, newRuns).next).toEqual([expect.objectContaining({ ticketId: t2, blockedOn: "Draining: restarts when idle" })]);
+  });
+});
+
+describe("an Order's status while its Readiness checks aren't over", () => {
+  const REPO = "kobikis/example-app";
+
+  /** An Order whose repo's tests run until the test ends them, taken on to Building while they do. */
+  async function heldInBuilding() {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    ports.agentRunner.holdsReadinessTests = true;
+    const foreman = createForeman(ports);
+    await foreman.ready();
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: REPO });
+    if (!started.ok) throw new Error(started.error);
+    const status = () => orderStatus(foreman.orders()[0]!, foreman.inbox(), ports.clock.now());
+    expect(status().checking).toEqual([REPO]);
+    await ports.agentRunner.finish("run-1");
+    await ports.agentRunner.finish("run-2", "# Dark mode\n\nA toggle.");
+    const gate = foreman.inbox().find((item) => item.kind === "SpecGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish("run-3", ticketsMessage(CHAINED));
+    return { ports, foreman, status };
+  }
+
+  it("says the repo is being checked now, and the Ready Ticket waits for it; a pass clears both", async () => {
+    const { ports, status } = await heldInBuilding();
+
+    expect(status()).toMatchObject({ now: [], checking: [REPO], waitingOnYou: [], next: [{ state: "Ready", blockedOn: `Waits for the Readiness check of ${REPO}` }, { state: "Blocked" }] });
+
+    await ports.agentRunner.finishTests({ outcome: "passed" });
+    expect(status().checking).toEqual([]);
+    expect(status().now).toHaveLength(1);
+  });
+
+  it("gives the failed one's item to the owner, saying why it stops the Order, and the Ready Ticket waits for their choice", async () => {
+    const { ports, foreman, status } = await heldInBuilding();
+    await ports.agentRunner.finishTests({ outcome: "failed" });
+    await ports.agentRunner.finishTests({ outcome: "failed" });
+    const item = foreman.inbox().find((candidate) => candidate.kind === "ReadinessFailed")!;
+
+    expect(status()).toMatchObject({
+      checking: [],
+      waitingOnYou: [{ itemId: item.id, kind: "Readiness check", title: item.title, blocks: `Building waits until ${REPO} passes its Readiness check or you go on anyway` }],
+      next: [{ blockedOn: `Waits for your choice on the Readiness check of ${REPO}` }, { state: "Blocked" }],
+    });
   });
 });

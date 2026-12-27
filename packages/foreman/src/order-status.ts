@@ -4,6 +4,7 @@ import { orderBlockedNotice } from "./order-blocked.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import { isOpenOrder } from "./order-summary.ts";
 import { durationText, holdNote, orderRuns } from "./order-page.ts";
+import { reposBeingChecked } from "./readiness-view.ts";
 import type { OrderView, TicketProgress, TicketView } from "./orders.ts";
 import { ticketName } from "./ticket-ids.ts";
 
@@ -17,6 +18,8 @@ import { ticketName } from "./ticket-ids.ts";
 export interface OrderStatus {
   /** The Order's Runs at work, oldest first. */
   readonly now: readonly StatusRun[];
+  /** The Target Repos whose Readiness check isn't over; Building waits for each. No Run of the Order's works on them. */
+  readonly checking: readonly string[];
   /** What waits on the owner for this Order, oldest first: a grilling round, and each of its open Inbox items. */
   readonly waitingOnYou: readonly StatusWait[];
   /** The Tickets still to start (or to start again), in the order they were cut, each with what it waits for. */
@@ -44,7 +47,7 @@ export interface StatusWait {
   /** "Question", "Order cap", "Failed Ticket", … (INBOX_KIND_LABELS), or "Grilling". */
   readonly kind: string;
   readonly title: string;
-  /** Set on an item that stops the Order on the owner (a Question, its cap, a Failed Ticket): why, as the phone notice says it (order-blocked.ts). */
+  /** Set on an item that stops the Order on the owner (a Question, its cap, a Failed Ticket, a failed Readiness check): why, as the phone notice says it (order-blocked.ts). */
   readonly blocks?: string;
   /** ISO-8601: since when it waits. */
   readonly since: string;
@@ -86,7 +89,7 @@ const BLOCKER_WORDS: Readonly<Record<TicketProgress, string>> = {
  * own holds count.
  */
 export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: Date, newRuns?: NewRunsStatus): OrderStatus {
-  if (!isOpenOrder(order)) return { now: [], waitingOnYou: [], next: [] };
+  if (!isOpenOrder(order)) return { now: [], checking: [], waitingOnYou: [], next: [] };
   const since = (at: string) => ({ since: at, forMs: Math.max(0, now.getTime() - Date.parse(at)) });
   const working = orderRuns(order, now)
     .filter(({ run }) => run.status === "Running")
@@ -114,7 +117,7 @@ export function orderStatus(order: OrderView, inbox: readonly InboxItem[], now: 
     // A Ticket whose conflict pass is due (landing.ts) waits to start that pass, whatever its state says.
     .filter((ticket) => QUEUED.has(ticket.state) || ticket.conflict !== undefined)
     .map((ticket): StatusTicket => ({ ticketId: ticket.id, title: ticket.title, state: ticket.state, blockedOn: blockedOn(order, ticket, now, newRuns) }));
-  return { now: working, waitingOnYou: waits.toSorted((a, b) => a.since.localeCompare(b.since)), next };
+  return { now: working, checking: reposBeingChecked(order), waitingOnYou: waits.toSorted((a, b) => a.since.localeCompare(b.since)), next };
 }
 
 function blockedOn(order: OrderView, ticket: TicketView, now: Date, newRuns: NewRunsStatus | undefined): string {

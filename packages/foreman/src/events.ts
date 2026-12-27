@@ -98,7 +98,7 @@ export interface SandboxImageChanged {
 }
 
 /**
- * An item that stops an Order (a Question, an OrderCap or a FailedTicket) is
+ * An item that stops an Order (a Question, an OrderCap, a FailedTicket or a ReadinessFailed) is
  * still open a minute after it opened: the owner's phone hears of it, once
  * (order-blocked.ts). A notice only; the item is decided where it always is.
  */

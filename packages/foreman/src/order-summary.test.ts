@@ -213,6 +213,46 @@ describe("what's happening, phase by phase", () => {
   });
 });
 
+describe("an Order's Readiness checks", () => {
+  const A = "kobikis/turncall";
+  const B = "kobikis/turncall-charts";
+  const repo = (targetRepo: string, state: "checking" | "failed" | "allowed") => ({ targetRepo, runs: 1, state });
+  const failed = (o: OrderView, fields: Record<string, unknown> = {}) =>
+    item({ kind: "ReadinessFailed", orderId: o.id, title: `${A} isn't ready to build on: its tests fail`, ...fields });
+
+  it("are named after what the Order does while its repos are checked", () => {
+    expect(detail(order({ phase: "Grilling", readiness: [repo(A, "checking")] }))).toBe(`PM reading the request · Readiness check of ${A} under way`);
+    expect(detail(order({ phase: "Grilling", awaitingAnswer: true, readiness: [repo(A, "checking"), repo(B, "checking")] }))).toBe(
+      `Waiting on your answer to round 0 · Readiness checks of ${A} and ${B} under way`,
+    );
+  });
+
+  it("are what Building waits for", () => {
+    const waiting = order({ tickets: [ticket("3", "Ready")], readiness: [repo(A, "checking"), repo(B, "allowed")] });
+    expect(detail(waiting)).toBe(`Building waits for the Readiness check of ${A}`);
+    expect(group(waiting)).toBe("Working");
+  });
+
+  it("need the owner once one failed, whose item the row links to", () => {
+    const o = order({ readiness: [repo(A, "failed"), repo(B, "checking")] });
+    const readinessItem = failed(o);
+    const summary = summarizeOrder(o, [readinessItem]);
+    expect(summary).toMatchObject({ group: "NeedsYou", detail: `Readiness check · ${A} isn't ready to build on: its tests fail · Building waits for the Readiness check of ${B}` });
+    expect(summary.readinessItem).toBe(readinessItem);
+    expect(summarizeOrder(order(), []).readinessItem).toBeUndefined();
+  });
+
+  it("aren't hidden by an older item of the Order's", () => {
+    const o = order({ phase: "SpecGate", readiness: [repo(A, "failed")] });
+    const gate = item({ kind: "SpecGate", orderId: o.id });
+    expect(detail(o, [gate, failed(o, { openedAt: "2026-12-01T12:00:00.000Z" })])).toBe(`Spec Gate · spec ready to approve · Readiness check of ${A} waits for your choice`);
+  });
+
+  it("say nothing of an Order that is over", () => {
+    expect(detail(order({ phase: "Abandoned", readiness: [repo(A, "checking")] }))).toBe("Abandoned");
+  });
+});
+
 describe("the board", () => {
   const columns = (orders: OrderView[]) => boardColumns(orders, []).map((column) => [column.label, column.orders.map((s) => s.order.phase)]);
 

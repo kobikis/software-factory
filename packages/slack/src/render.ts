@@ -31,6 +31,7 @@ import {
   repeatedFailureText,
   rejectIsAWayOn,
   readinessFailedText,
+  readinessNote,
   sandboxBuildFailedText,
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
@@ -104,9 +105,15 @@ export function renderStatus(status: FactoryStatus): string {
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,
-    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})`),
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})${readinessSuffix(order)}`),
   ]);
   return ["*Open Orders*", ...phases, inbox].join("\n");
+}
+
+/** " · Building waits for the Readiness check of owner/name", while one of the Order's isn't settled. */
+function readinessSuffix(order: OrderView): string {
+  const note = readinessNote(order);
+  return note === undefined ? "" : ` · ${escapeMrkdwn(note)}`;
 }
 
 /** "SpecGate" reads as "Spec Gate". */

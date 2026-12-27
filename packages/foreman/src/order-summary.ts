@@ -1,6 +1,7 @@
-import { INBOX_KIND_LABELS, RUN_FAILED_STEP_WORDS, type InboxItem } from "./inbox.ts";
+import { INBOX_KIND_LABELS, RUN_FAILED_STEP_WORDS, type InboxItem, type ReadinessFailedItem } from "./inbox.ts";
 import { checksSummary, orderInboxItems, verifyingRoundSummary } from "./inbox-view.ts";
 import type { OrderPhase, OrderView } from "./orders.ts";
+import { readinessNote } from "./readiness-view.ts";
 import { hasRepoGates, orderRepoGates } from "./repo-gates.ts";
 import { ticketName } from "./ticket-ids.ts";
 import { plural, usd } from "./text.ts";
@@ -29,6 +30,8 @@ export interface OrderSummary {
   readonly detail: string;
   /** The phase as a badge says it, e.g. "Spec Gate", or "Merged" once merged. */
   readonly phaseLabel: string;
+  /** The Order's oldest open item on a failed Readiness check, which holds its Building: a list row links to it. */
+  readonly readinessItem?: ReadinessFailedItem;
 }
 
 /** Each phase as a Surface names it. A merged Order (Retro, then Closed) is "Merged". */
@@ -106,14 +109,23 @@ export function isDeletableOrder<T extends Pick<OrderView, "phase">>(order: T): 
 export function summarizeOrder(order: OrderView, inbox: readonly InboxItem[]): OrderSummary {
   const items = orderInboxItems(order, inbox);
   const group: OrderGroup = items.length > 0 || order.awaitingAnswer ? "NeedsYou" : isOpenOrder(order) ? "Working" : "Done";
-  const detail = items[0]
+  const activity = items[0]
     ? waitingOn(items[0], order)
     : order.awaitingAnswer
       ? `Waiting on your answer to round ${latestRound(order)}`
       : order.hold && isOpenOrder(order)
         ? holdDetail(order)
         : phaseActivity(order);
-  return { order, group, detail, phaseLabel: ORDER_PHASE_LABELS[order.phase] };
+  const readiness = isOpenOrder(order) ? readinessDetail(order, items[0]) : undefined;
+  const detail = readiness === undefined || readiness === activity ? activity : `${activity} · ${readiness}`;
+  const readinessItem = items.find((item) => item.kind === "ReadinessFailed");
+  return { order, group, detail, phaseLabel: ORDER_PHASE_LABELS[order.phase], ...(readinessItem !== undefined && { readinessItem }) };
+}
+
+/** How the Order's Readiness checks stand, less the failed ones when the row already names one's item. */
+function readinessDetail(order: OrderView, shown: InboxItem | undefined): string | undefined {
+  if (shown?.kind !== "ReadinessFailed") return readinessNote(order);
+  return readinessNote({ ...order, readiness: (order.readiness ?? []).filter(({ state }) => state !== "failed") });
 }
 
 /** Why the Order is on hold, in a few words. */
@@ -193,6 +205,8 @@ function buildingActivity(order: OrderView): string {
   }
   const retrying = order.tickets.find((ticket) => ticket.state === "Retrying");
   if (retrying) return `Ticket ${ticketName(order, retrying.id)} · retrying after a failed attempt`;
+  const readiness = readinessNote(order);
+  if (readiness !== undefined) return readiness;
   if (order.tickets.some((ticket) => ticket.state === "Ready")) return "Waiting for a free Run";
   return "Building";
 }
