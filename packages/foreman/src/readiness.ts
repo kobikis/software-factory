@@ -1,4 +1,4 @@
-import { readinessBranch } from "./branches.ts";
+import { READINESS_BRANCH_PREFIX, readinessBranch } from "./branches.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import type { ForemanContext } from "./context.ts";
 import { readTestCommand } from "./finish-checks.ts";
@@ -6,6 +6,7 @@ import type { ReadinessFailedItem } from "./inbox.ts";
 import { MAX_CHECK_OUTPUT } from "./local-tests.ts";
 import type { OrderView } from "./orders.ts";
 import type { FinishCheckRequest, ForemanPorts, TestRunResult } from "./ports/index.ts";
+import { targetReposFixed } from "./proposed-repo.ts";
 import { readinessFailedTitle, readyToBuild, repoReadiness, type RepoReadiness } from "./readiness-view.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import { redactCredentials } from "./secret-shapes.ts";
@@ -61,6 +62,12 @@ type Failure = Pick<ReadinessFailedItem, "problem" | "notRun" | "command" | "com
  * still building, or failed and has an item of its own, is waited for.
  *
  * One check at a time has a sandbox, in the whole factory: the others queue.
+ * An abandoned Order's queued checks are dropped. One at work isn't stopped
+ * midway: it keeps the sandbox until it ends, and its result is ignored.
+ *
+ * Where each check stands is on its Order, so in the checkpoint; the queue,
+ * the sandbox and the tries are in memory, and `recover` starts an unfinished
+ * check afresh after a restart.
  */
 export function createReadiness(deps: ReadinessDeps) {
   const { ports } = deps;
@@ -68,7 +75,10 @@ export function createReadiness(deps: ReadinessDeps) {
   const queue: Check[] = [];
   /** The check whose sandbox is at work. */
   let running: RunningCheck | undefined;
-  /** How each unsettled check went so far, by Order and repo: its tests' failures, and how often in a row it couldn't run. */
+  /**
+   * Every check this process has in hand (queued, at work, waiting for an image or a backoff), by Order and repo, and how
+   * it went so far: its tests' failures, and how often in a row it couldn't run.
+   */
   const tries = new Map<string, { readonly failed: number; readonly notRun: number }>();
 
   const keyOf = ({ orderId, targetRepo }: Check) => `${orderId} ${targetRepo}`;
@@ -94,7 +104,7 @@ export function createReadiness(deps: ReadinessDeps) {
   }
 
   async function begin(check: Check): Promise<void> {
-    tries.delete(keyOf(check));
+    tries.set(keyOf(check), { failed: 0, notRun: 0 });
     await say(set(check, { state: "checking" }), `Checking in the background that ${check.targetRepo} is ready to build on. Building waits for it.`);
     await enqueue(check);
   }
@@ -110,6 +120,7 @@ export function createReadiness(deps: ReadinessDeps) {
       const check = queue.shift();
       if (check === undefined) return;
       if (wanted(check)) await run(check);
+      else tries.delete(keyOf(check));
     }
   }
 
@@ -149,6 +160,7 @@ export function createReadiness(deps: ReadinessDeps) {
   async function ended(check: RunningCheck, result: TestRunResult): Promise<void> {
     running = undefined;
     if (wanted(check)) await tested(check, result);
+    else tries.delete(keyOf(check));
     await next();
   }
 
@@ -199,12 +211,55 @@ export function createReadiness(deps: ReadinessDeps) {
     if (deps.order(orderId).phase === "Building") await deps.reconcile();
   }
 
+  /** The Order goes on to grilling: each of its Target Repos that wasn't checked for it yet is, in the background. */
+  async function start(orderId: string): Promise<void> {
+    for (const targetRepo of deps.order(orderId).targetRepos) {
+      if (repoReadiness(deps.order(orderId), targetRepo) === undefined) await begin({ orderId, targetRepo });
+    }
+  }
+
   return {
-    /** The Order goes on to grilling: each of its Target Repos that wasn't checked for it yet is, in the background. */
-    async start(orderId: string): Promise<void> {
-      for (const targetRepo of deps.order(orderId).targetRepos) {
-        if (repoReadiness(deps.order(orderId), targetRepo) === undefined) await begin({ orderId, targetRepo });
+    start,
+
+    /**
+     * First thing after a restart, once the sandboxes a killed factory left
+     * are stopped: the throwaway branches its checks worked on go, in the
+     * clone of every repo it was still checking, for an abandoned Order too.
+     * One that can't be removed is only logged: no check uses its name again.
+     */
+    async removeLeftovers(orders: readonly OrderView[]): Promise<void> {
+      const cutOff = orders.flatMap((order) => order.readiness ?? []).filter(({ state, runs }) => state === "checking" && runs > 0);
+      for (const targetRepo of new Set(cutOff.map((readiness) => readiness.targetRepo))) {
+        try {
+          const { failed } = await ports.repo.deleteBranches(targetRepo, READINESS_BRANCH_PREFIX);
+          for (const { branch, error } of failed) console.warn(`Foreman could not delete branch ${branch}, which a Readiness check left in ${targetRepo}: ${error}`);
+        } catch (error) {
+          console.warn(`Foreman could not delete the branches that Readiness checks left in ${targetRepo}: ${errorText(error)}`);
+        }
       }
+    },
+
+    /**
+     * After a restart, with the Runs of `orders` (every open Order) taken up
+     * again: each check the factory went down on, wherever it was, runs again
+     * from the start, with its two tries, and says nothing new. An open item
+     * and the owner's Go on anyway were kept with the Order. An Order saved
+     * before the check existed has none: one still in its first grilling gets
+     * it now, and one past that builds without it.
+     */
+    async recover(orders: readonly OrderView[]): Promise<void> {
+      for (const order of orders) {
+        if (order.readiness === undefined && order.phase === "Grilling" && !targetReposFixed(order)) await start(order.id);
+      }
+      for (const { id: orderId, readiness } of orders) {
+        for (const { targetRepo, state } of readiness ?? []) {
+          const check = { orderId, targetRepo };
+          if (state !== "checking" || tries.has(keyOf(check))) continue;
+          tries.set(keyOf(check), { failed: 0, notRun: 0 });
+          queue.push(check);
+        }
+      }
+      await next();
     },
 
     /** Whether the Order may start Implementer Runs: every check of its Target Repos passed, or the owner let it through. */
