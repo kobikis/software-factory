@@ -55,3 +55,11 @@ npm ci && npm run allowed-install-scripts && npm run typecheck && npm run test:u
 Typecheck and unit tests, about 6 minutes from a fresh clone (most of it `npm ci`). The end-to-end
 tests (`npm run test:e2e`) are left out: they take longer than the time limit in one sandbox, so CI runs
 them, in 4 shards, on every PR. The git settings are for the tests' temp repos, set for this command only.
+
+## Lesson: Verifier: the canned runner never runs the finish-check hook, so test it outside Docker
+
+On kobikis/software-factory, the canned agent runner always reports a passing finish check and never runs the Stop hook, and real sandboxes need Docker. To check finish-check behaviour from the Verifier sandbox:
+- Bundle the hook with finishCheckHookScript().
+- Plan the request through readTestCommand with LocalRepoHost over a throwaway git repo whose refs/remotes/origin/HEAD is the default branch.
+- Map the request to env with finishCheckEnv, then feed the hook Claude Code's Stop JSON once per stop (stop_hook_active true after the first).
+- To show the lines on the Order page, stop the server, append activity entries to orders[].runs[].activity in $FACTORY_DATA_DIR/canned-foreman.json (the checkpoint; the events sqlite is not replayed), and restart. The server process is named next-server: `pkill -f 'next start'` doesn't stop it.
