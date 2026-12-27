@@ -60,13 +60,17 @@ describe("the canned agent runner", () => {
     expect(order().tickets.every((ticket) => ticket.state === "Done")).toBe(true);
     const ticketRuns = agentRunner.runs.filter((run) => run.request.ticketId !== undefined && !run.request.readOnly);
     expect(ticketRuns).toHaveLength(CANNED_TICKETS.length);
-    // Every Ticket was reviewed by one canned Reviewer per Role and per Lens its areas and changed files call for, and
-    // each passed it. "Main screen" changed a dependency manifest its rating didn't predict.
+    // Every Ticket was reviewed by one canned Reviewer per Role and per Lens its risk, areas and changed files call for,
+    // and each passed it. "Saved settings" is high risk, and "Main screen", low risk, changed a session file.
     const reviews = order().runs.filter((run) => run.reviewer);
     expect(order().tickets.map((ticket) => ticket.lenses)).toEqual([
-      [{ lens: "security", reason: "areas: api" }],
-      [{ lens: "security", reason: expect.stringMatching(/^tickets\/\d+\/package\.json changed \(deps\)$/), fromChanges: true }],
-      [{ lens: "privacy", reason: "areas: data" }],
+      [],
+      [{ lens: "security", reason: expect.stringMatching(/^tickets\/\d+\/session\.ts changed \(auth\)$/), fromChanges: true }],
+      [
+        { lens: "security", reason: "high risk" },
+        { lens: "privacy", reason: "high risk; areas: data" },
+        { lens: "doubt", reason: "high risk" },
+      ],
       [],
     ]);
     expect(reviews.map((run) => `${run.ticketId}:${run.role}`).sort()).toEqual(

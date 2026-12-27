@@ -264,7 +264,8 @@ function ticketFormat(order: OrderView): readonly string[] {
 /** `ticketFormat` for a one-repo Order, whose Tickets need no repo. */
 const TICKET_FORMAT: readonly string[] = [
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
-  `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. And name the areas it touches, any of: ${TICKET_AREAS.join(", ")}. They choose its security, privacy and doubt Lenses, and in a repo whose Run Recipe names its docs, api and ui choose the docs Lens.`,
+  `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. High risk brings the security and doubt Lenses, and the privacy Lens when the Ticket touches data; other Tickets normally go to their Role Reviewers alone. So rate with that in mind: work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high.`,
+  `Name the areas each Ticket touches, any of: ${TICKET_AREAS.join(", ")}. At high risk, data brings the privacy Lens, and in a repo whose Run Recipe names its docs, api and ui bring the docs Lens at any risk.`,
   "Name the paths each Ticket will touch in \"touches\": repo-relative paths or globs (* stays within a folder, ** crosses folders). " +
     "Tickets whose touches overlap are built one after another, in the order you list them, so they never conflict when they land; Tickets that touch nothing in common run side by side. " +
     `Always list these shared files when a Ticket edits them: ${SHARED_FILES.join(", ")}.`,

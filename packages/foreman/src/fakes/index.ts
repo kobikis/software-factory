@@ -1608,7 +1608,8 @@ export const CANNED_TICKETS = [
     title: "Saved settings",
     body: cannedTicketBody("Remember the owner's choice.", "The choice survives a reload"),
     roles: ["backend", "data"],
-    risk: "low",
+    // High risk in the data area, so it gets the security, privacy and doubt Lenses.
+    risk: "high",
     areas: ["data"],
     touches: ["src/settings/**", "CLAUDE.md"],
     blockedBy: ["T1"],
@@ -1988,7 +1989,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
    */
   #cannedDiff(request: RunRequest, ticketId: string): string {
     let note = cannedNewFile(`tickets/${ticketId}.md`, [`Canned work on Ticket #${ticketId}.`]);
-    if (request.prompt.includes(": Main screen\n")) note += cannedNewFile(`tickets/${ticketId}/package.json`, ['{ "private": true }']);
+    if (request.prompt.includes(": Main screen\n")) note += cannedNewFile(`tickets/${ticketId}/session.ts`, ["export const signedIn = true;"]);
     const key = `${request.orderId}#${ticketId}`;
     const trips = /\/diff-check/.test(request.targetRepo ?? "") && !this.#trippedDiffChecks.has(key);
     if (!trips) return note;
@@ -1998,15 +1999,14 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #trippedDiffChecks = new Set<string>();
   /**
    * Commits the Ticket's canned change on its branch, named as the real runner
-   * names it. "Main screen" also adds a dependency manifest, which its PM
-   * rating didn't predict, so its Ticket gains a security Lens from the
-   * changed files.
+   * names it. "Main screen" also adds a session file, in the auth area, so its
+   * low-risk Ticket gains a security Lens from the changed files.
    */
   async #work(request: RunRequest, ticketId: string): Promise<{ branch?: string; commits?: readonly string[] }> {
     if (!this.#repo || request.targetRepo === undefined) return {};
     const branch = `factory/order-${request.orderId.slice(0, 8)}/ticket-${ticketId}`;
     const files: Record<string, string> = { [`tickets/${ticketId}.md`]: `Canned work on Ticket #${ticketId}.\n` };
-    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/package.json`] = '{ "private": true }\n';
+    if (request.prompt.includes(": Main screen\n")) files[`tickets/${ticketId}/session.ts`] = "export const signedIn = true;\n";
     // A conflict pass concludes the merge it started with, its work in the merge commit.
     if (request.mergeAtStart !== undefined) {
       const merged = this.#repo.resolveMerge(request.targetRepo, branch, request.mergeAtStart, `Merge ${request.mergeAtStart}`, files);
