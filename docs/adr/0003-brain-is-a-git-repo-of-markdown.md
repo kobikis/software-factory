@@ -23,3 +23,5 @@ Amendment (ticket #138, two libraries): `skills/` now holds the Skill Library's 
 - **An event log as the source of truth, with everything else generated from it.** Rejected: too much machinery for one user, and hard to read.
 
 Amendment (spec #275, 2026-12-19, the Assistant moved to kobikis/qbot): the Skill Library is Factory skills alone, in `skills/factory/`. What the two-libraries amendment says of `skills/assistant/` no longer applies: the factory neither writes nor reads that folder, which stays in the Brain as the Assistant left it, and a library saved before #138's split is no longer split on its first read.
+
+Amendment (spec #289, the Benchmark): the Benchmark's command commits its own results, under `benchmark/results/` only: see ADR-0025.

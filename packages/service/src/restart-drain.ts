@@ -16,19 +16,6 @@ export type DrainRequestResult = { readonly ok: true; readonly message: string }
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-/** The `KEY=value` lines of the owner's env file (shell syntax, as run.sh sources it): quotes and `export ` dropped, comments skipped. */
-export function envFileValues(text: string): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
-    if (!match) continue;
-    const raw = match[2]!.trim();
-    const quoted = /^(["'])(.*)\1$/.exec(raw);
-    values[match[1]!] = quoted ? quoted[2]! : raw;
-  }
-  return values;
-}
-
 /** Sends Drain (or CancelDrain) to the factory on this Mac and says what came of it. Never throws. */
 export async function requestDrain(
   env: Env,

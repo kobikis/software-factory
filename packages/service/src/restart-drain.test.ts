@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
-import { envFileValues, requestDrain } from "./restart-drain.ts";
+import { requestDrain } from "./restart-drain.ts";
 
 // `npm run restart:drain` sends Drain (or CancelDrain) to the factory's local API, logged in as the
 // owner the way the browser is: with the session cookie made from FACTORY_OWNER_TOKEN. These tests
@@ -117,16 +117,6 @@ describe("restart:drain", () => {
 
   it("refuses a FACTORY_BIND the service would refuse, before sending anything", async () => {
     expect(await requestDrain({ FACTORY_BIND: "0.0.0.0" })).toMatchObject({ ok: false, error: expect.stringContaining("FACTORY_BIND=0.0.0.0 is not allowed") });
-  });
-});
-
-describe("the env file restart:drain reads", () => {
-  it("takes shell KEY=value lines, quoted or not, and skips comments", () => {
-    expect(envFileValues(["# the factory", "FACTORY_PORT=3100", "export FACTORY_BIND='localhost'", 'FACTORY_OWNER_TOKEN="abc def"', "", "not a line"].join("\n"))).toEqual({
-      FACTORY_PORT: "3100",
-      FACTORY_BIND: "localhost",
-      FACTORY_OWNER_TOKEN: "abc def",
-    });
   });
 });
 

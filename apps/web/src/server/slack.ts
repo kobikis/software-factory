@@ -1,10 +1,9 @@
 import { startSlackSocketMode, slackUserName, slackWebCalls, type OwnershipClaim, type SlackWebCalls } from "@software-factory/slack";
 import { createFakeSlack, FAKE_SLACK_TOKENS, FakeSlackWorkspace, type FakeSlack } from "@software-factory/slack/fakes";
-import { FileStateStore, type ConnectionSecrets, type Foreman, type SlackConnectionDetails } from "@software-factory/foreman";
+import { factoryDataDirFromEnv, FileStateStore, type ConnectionSecrets, type Foreman, type SlackConnectionDetails } from "@software-factory/foreman";
 import { join } from "node:path";
 import { connectionEnv, setConnectionEnv } from "./connection-env";
 import { CONNECTION_VALUES, SLACK_OWNER_VARIABLE } from "./connections";
-import { factoryDataDirFromEnv } from "./data-dir";
 import { createSlackConnector, type SlackConnector, type SlackSurfaceHandle, type SlackValues } from "./slack-connector";
 import { createSlackOwner, type SlackOwner } from "./slack-owner";
 import { runningAgentMode } from "./agent-mode";

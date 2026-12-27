@@ -106,6 +106,19 @@ describe("the Brain's MCP server: the search tool agents call", () => {
     expect(read.body.result).toMatchObject({ isError: true, content: [{ text: `There is no Brain page at ${path}.` }] });
   });
 
+  it("never lets an agent find or read a Benchmark's pages, not even by name", async () => {
+    const { rpc, ports } = await setup();
+    const path = "benchmark/tasks/zebra-stripes.md";
+    await ports.brainStore.commit({ message: "A Benchmark task", pages: [{ path, content: "# Zebra stripes\n\nThe hidden tests look for quokkas.\n" }] });
+
+    for (const query of ["zebra", "quokkas", "benchmark", "zebra-stripes"]) {
+      const search = await rpc("tools/call", { name: "search_brain", arguments: { query } });
+      expect(search.body.result.content[0].text).toBe(`Nothing in the Brain or the Target Repos' glossaries and ADRs matches "${query}".`);
+    }
+    const read = await rpc("tools/call", { name: "read_brain_page", arguments: { path } });
+    expect(read.body.result).toEqual({ isError: true, content: [{ type: "text", text: `There is no Brain page at ${path}.` }] });
+  });
+
   // The Mac's file system takes `Holdout/x.md` for `holdout/x.md`, and Unicode look-alikes for the letters they fold to.
   it.each([
     "holdout/repos/acme/app.md",
@@ -113,14 +126,28 @@ describe("the Brain's MCP server: the search tool agents call", () => {
     "HOLDOUT/repos/acme/app.md",
     "holdouT/Repos/acme/app.md",
     "\uff48oldout/repos/acme/app.md",
-    "hold\u200dout/repos/acme/app.md",
     "./holdout/repos/acme/app.md",
     "decisions/../holdout/repos/acme/app.md",
     "holdout//repos/acme/app.md",
+    "benchmark/tasks/add-greeting.md",
+    "Benchmark/tasks/add-greeting.md",
+    "BENCHMARK/TASKS/ADD-GREETING.md",
+    "benchmar\u212a/tasks/add-greeting.md",
+    "\uff42enchmark/tasks/add-greeting.md",
+    "hold\u200dout/repos/acme/app.md",
+    "./benchmark/tasks/add-greeting.md",
+    "decisions/../benchmark/tasks/add-greeting.md",
+    "benchmark//tasks/add-greeting.md",
   ])("doesn't read a hidden page out of a real folder by the spelling %j", async (path) => {
     const brain = await gitBrain();
     const { rpc } = await setup(brain);
-    await brain.commit({ message: "Hidden pages", pages: [{ path: "holdout/repos/acme/app.md", content: "# Hidden zebra\n" }] });
+    await brain.commit({
+      message: "Hidden pages",
+      pages: [
+        { path: "holdout/repos/acme/app.md", content: "# Hidden zebra\n" },
+        { path: "benchmark/tasks/add-greeting.md", content: "# Hidden zebra\n" },
+      ],
+    });
 
     const read = await rpc("tools/call", { name: "read_brain_page", arguments: { path } });
 
@@ -131,7 +158,7 @@ describe("the Brain's MCP server: the search tool agents call", () => {
   it("doesn't find a hidden folder's pages when the folder was named with capitals", async () => {
     const brain = await gitBrain();
     const { rpc } = await setup(brain);
-    await brain.commit({ message: "Hidden pages", pages: [{ path: "Holdout/repos/acme/app.md", content: "# Hidden zebra\n" }] });
+    await brain.commit({ message: "Hidden pages", pages: [{ path: "Benchmark/tasks/add-greeting.md", content: "# Hidden zebra\n" }] });
 
     const search = await rpc("tools/call", { name: "search_brain", arguments: { query: "zebra" } });
 

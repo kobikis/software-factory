@@ -273,6 +273,7 @@ describe("SandcastleAgentRunner", () => {
       expect(await reported("RunCostUpdated")).toEqual({
         type: "RunCostUpdated",
         runId,
+        models: ["claude-haiku-4-5", "claude-opus-5-5"],
         cost: { inputTokens: 1050, outputTokens: 210, cacheReadInputTokens: 5000, cacheCreationInputTokens: 300, estimatedUsd: 0.42 },
       });
     });
@@ -575,6 +576,35 @@ describe("SandcastleAgentRunner", () => {
       turn.stream(line.text("late words"), line.result({ text: "<promise>COMPLETE</promise>" })).exit();
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(events).toEqual([]);
+    });
+
+    it("is idle only once a stopped Run's sandbox is gone, not as soon as the Run is stopped", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.whenIdle();
+      const { runId } = await runner.startRun(PM_REQUEST, onEvent);
+      const turn = await sandbox.next();
+      let idle = false;
+
+      await runner.stopRun(runId);
+      const waiting = runner.whenIdle().then(() => (idle = true));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(turn.invocation.signal.aborted).toBe(true);
+      expect(idle).toBe(false);
+      turn.crash(new Error("aborted"));
+      await waiting;
+    });
+
+    it("says a turn's Cost is unknown when Claude Code was cut off before it gave one", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun(PM_REQUEST, onEvent);
+      (await sandbox.next()).stream(line.init("session-1")).crash(new Error("The sandbox died"));
+      expect(await reported("RunFailed")).toMatchObject({ reason: "The sandbox died", costUnknown: true });
+
+      const told = harness();
+      await told.runner.startRun(PM_REQUEST, told.onEvent);
+      (await told.sandbox.next()).stream(line.init("session-1"), line.result({ text: "API Error", isError: true, totalCostUsd: 0.2 })).exit();
+      expect(await told.reported("RunFailed")).not.toHaveProperty("costUnknown");
     });
 
     it("stops a waiting Run so it can't be resumed", async () => {

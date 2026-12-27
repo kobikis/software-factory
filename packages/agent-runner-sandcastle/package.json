@@ -8,7 +8,8 @@
   },
   "dependencies": {
     "@ai-hero/sandcastle": "0.18.0",
-    "@software-factory/foreman": "*"
+    "@software-factory/foreman": "*",
+    "@software-factory/repo-git": "*"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

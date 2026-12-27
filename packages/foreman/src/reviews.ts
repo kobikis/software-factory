@@ -83,6 +83,8 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
   /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Role Reviewers (see lens-routing.ts). */
   readonly lensesFor: (order: OrderView, ticketId: string, implementerRunId: string) => Promise<readonly Lens[]>;
   readonly maxRounds: number;
+  /** No Ticket gets a Reviewer or a Lens (`ForemanOptions.withoutReviewers`). */
+  readonly withoutReviewers: boolean;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
   readonly startWhenAllowed: (order: OrderView, start: () => Promise<void>) => Promise<void>;
   /**
@@ -142,12 +144,13 @@ export function createReviews(deps: ReviewsDeps) {
     }
   }
 
-  /** Starts a review round of the Implementer's finished work: one Reviewer per Role and per Lens. A Ticket with neither lands at once. */
+  /** Starts a review round of the Implementer's finished work: one Reviewer per Role and per Lens. A Ticket with neither, or in a factory without Reviewers, lands at once. */
   async function startRound(order: OrderView, ticketId: string, round: number, implementerRunId: string, branch: string | undefined, summary: string) {
-    const lenses = await deps.lensesFor(order, ticketId, implementerRunId);
+    // Without Reviewers no Lens is chosen either: choosing one tells the Ticket it is coming.
+    const lenses = deps.withoutReviewers ? [] : await deps.lensesFor(order, ticketId, implementerRunId);
     order = deps.order(order.id);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    if (ticket.roles.length === 0 && lenses.length === 0) {
+    if (deps.withoutReviewers || (ticket.roles.length === 0 && lenses.length === 0)) {
       pass.delete(key(order.id, ticketId));
       await deps.land(order, ticketId, implementerRunId, branch, summary);
       return;

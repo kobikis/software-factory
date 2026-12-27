@@ -190,3 +190,29 @@ describe("factorySandboxes: shutting down", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("factorySandboxes: a Benchmark's, beside the live factory's", () => {
+  it("stops only its own leftovers: not the live factory's, nor unmarked ones, which could only be an older live factory's", async () => {
+    const live = factorySandboxes({ instance: "/Users/owner/.local/share/software-factory/repos" });
+    const earlier = factorySandboxes({ instance: "/Users/owner/benchmark/repos" });
+    const { docker, removed } = fakeDocker([
+      { name: uuidName(1), env: live.env("run-1") },
+      { name: uuidName(2), labels: { "software-factory.last-stage": "1" } },
+      { name: uuidName(3), image: "software-factory-sandbox:0123456789ab" },
+      { name: uuidName(4), env: earlier.env("run-2"), labels: { "software-factory.last-stage": "1" } },
+    ]);
+
+    await factorySandboxes({ instance: "/Users/owner/benchmark/repos", unmarked: "leave", docker, log: () => {} }).stopLeftovers();
+
+    expect(removed).toEqual([uuidName(4)]);
+  });
+
+  it("the live factory leaves a Benchmark's sandboxes at work when it restarts", async () => {
+    const benchmark = factorySandboxes({ instance: "/Users/owner/benchmark/repos", unmarked: "leave" });
+    const { docker, removed } = fakeDocker([{ name: uuidName(1), env: benchmark.env("run-2"), labels: { "software-factory.last-stage": "1" } }]);
+
+    await factorySandboxes({ instance: "/Users/owner/.local/share/software-factory/repos", docker, log: () => {} }).stopLeftovers();
+
+    expect(removed).toEqual([]);
+  });
+});

@@ -63,11 +63,12 @@ const TOOLS = [
 type JsonRpcId = string | number | null;
 
 class RpcError extends Error {
-  constructor(
-    readonly code: number,
-    message: string,
-  ) {
+  readonly code: number;
+
+  // Written out, not a parameter property: the Benchmark's command runs this file on plain Node (type stripping).
+  constructor(code: number, message: string) {
     super(message);
+    this.code = code;
   }
 }
 
@@ -84,7 +85,7 @@ export function createBrainMcp(tools: BrainMcpTools): (request: Request) => Prom
       case "read_brain_page": {
         const path = args.path;
         if (!isBrainPagePath(path)) return toolError(`${JSON.stringify(path)} is not a Brain page path.`);
-        // Holdout Scenarios don't exist as far as agents can tell (ADR-0006).
+        // Holdout Scenarios and the Benchmark's pages don't exist as far as agents can tell (ADR-0006).
         const page = isHiddenFromAgents(path as string) ? undefined : await tools.readPage(path as string);
         return page === undefined ? toolError(`There is no Brain page at ${path as string}.`) : toolText(page);
       }

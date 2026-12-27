@@ -36,6 +36,12 @@ export interface FactorySandboxesOptions {
    * Sandboxes are marked with a hash of it.
    */
   readonly instance: string;
+  /**
+   * What `stopLeftovers` does with a sandbox no factory marked, which an
+   * older live factory left. Default: stop it. A Benchmark leaves it: it
+   * can't be its own.
+   */
+  readonly unmarked?: "stop" | "leave";
   /** Docker's CLI. Default: `docker` on PATH. */
   readonly docker?: DockerCli;
   /** Docker's CLI, waited on synchronously, for shutdown. Default: `docker` on PATH. */
@@ -117,6 +123,7 @@ export function factorySandboxes(options: FactorySandboxesOptions): FactorySandb
     const marked = env.get(SANDBOX_INSTANCE_VAR);
     // Unmarked: an older factory's if it runs one of the factory's images, a Repo image (its label) or the Base image.
     if (marked === undefined) {
+      if (options.unmarked === "leave") return undefined;
       const factoryImage = config.Labels?.[FACTORY_IMAGE_LABEL] !== undefined || (config.Image ?? "").startsWith(`${BASE_IMAGE_REPOSITORY}:`);
       return factoryImage ? null : undefined;
     }

@@ -1,9 +1,8 @@
 import { claudeCredentialFromEnv, DockerSandboxImages } from "@software-factory/agent-runner-sandcastle";
-import type { RunningAgentMode } from "@software-factory/foreman";
+import { factoryDataDirFromEnv, type RunningAgentMode } from "@software-factory/foreman";
 import { runningAgentMode } from "./agent-mode";
 import { createAgentModeChanges, dockerFromEnv, serviceControllerFromEnv, type AgentModeChanges } from "./agent-mode-changes";
 import { connectionEnv } from "./connection-env";
-import { factoryDataDirFromEnv } from "./data-dir";
 import { getForeman } from "./foreman";
 
 // One per server, on globalThis like the Foreman.

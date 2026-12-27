@@ -271,6 +271,15 @@ export interface RunRequest {
    * the gateway on every request, asking the Foreman. None: no connection.
    */
   readonly mcpConnections?: readonly string[];
+  /**
+   * One plain coding agent session, as a Benchmark's Baseline is: `prompt`
+   * alone, with no reply protocol, Brain, skills plugin or MCP server, so it
+   * never asks and is finished when the session ends. All it did is then on
+   * its branch, committed, however it ended. The runner refuses it together
+   * with `skills`, `mcpConnections`, `finishCheck` or `diffCheck`, and stops it if Claude Code
+   * loads a plugin or MCP server all the same. The Foreman never asks for one.
+   */
+  readonly plainSession?: true;
 }
 
 /** A repo a Run reads but never changes, mounted read-only in its sandbox at `readOnlyRepoPath(repo)`. */
@@ -509,6 +518,10 @@ export type RunEvent =
       readonly account?: ClaudeAccountRefusal;
       /** `false` when a retry can't fix the failure, e.g. an unsafe Target Repo clone: the owner decides. */
       readonly retry?: false;
+      /** Set when Claude Code stopped the Run at its budget (`RunRequest.budgetUsd`). */
+      readonly budgetReached?: true;
+      /** Set when the turn was cut off before Claude Code gave its Cost: what it spent is unknown, up to the Run's budget. */
+      readonly costUnknown?: true;
       /**
        * Set when the Run failed before its agent started, while its worktree
        * was made or its sandbox started: never the agent's doing, so it isn't
@@ -544,6 +557,8 @@ export type RunEvent =
       readonly type: "RunCostUpdated";
       readonly runId: string;
       readonly cost: Cost;
+      /** Every model Claude Code says the turn used, its small background one too, by name, sorted. */
+      readonly models?: readonly string[];
     };
 
 /**

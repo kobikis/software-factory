@@ -3,14 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { branchPrefixRefusal, type BranchDeletion, type CommitSummary, type FileChange, type MergeOutcome, type MergeRequest, type Repo } from "@software-factory/foreman";
-
-/** Who the factory's own merge commits are by. */
-const FACTORY_IDENTITY = {
-  GIT_AUTHOR_NAME: "Software Factory",
-  GIT_AUTHOR_EMAIL: "factory@software-factory.invalid",
-  GIT_COMMITTER_NAME: "Software Factory",
-  GIT_COMMITTER_EMAIL: "factory@software-factory.invalid",
-};
+import { FACTORY_IDENTITY } from "./quiet-git.ts";
 
 /** Runs one git command in `dir` and returns its stdout. Rejects with git's stderr when it exits non-zero. */
 export function git(dir: string, args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<string> {

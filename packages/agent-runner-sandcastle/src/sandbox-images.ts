@@ -178,9 +178,34 @@ function warmProblem(warm: RepoImageWarm | undefined): string | undefined {
  */
 const BUILD_ENV_NAMES = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"] as const;
 
+/** The Docker repositories a factory tags its images in. Cleaning up touches no others. */
+export interface SandboxImageRepositories {
+  /** The Base image's: `<base>:<hash>`. */
+  readonly base: string;
+  /** Repo images': `<repo>:<owner>-<name>-<hash>`. */
+  readonly repo: string;
+  /** Onboarding's proofs': `<onboarding>:<owner>-<name>-<hash>`. */
+  readonly onboarding: string;
+}
+
+const FACTORY_IMAGE_REPOSITORIES: SandboxImageRepositories = { base: BASE_IMAGE_REPOSITORY, repo: REPO_IMAGE_REPOSITORY, onboarding: ONBOARDING_IMAGE_REPOSITORY };
+
+/**
+ * A Benchmark's own, so its clean-up never removes an image the live factory
+ * keeps, nor the live factory's one of the Benchmark's. The same definition
+ * still builds in moments: Docker's layer cache is shared.
+ */
+export const BENCHMARK_IMAGE_REPOSITORIES: SandboxImageRepositories = {
+  base: "software-factory-benchmark",
+  repo: "sandcastle-benchmark",
+  onboarding: "sandcastle-benchmark-onboarding",
+};
+
 export interface DockerSandboxImagesOptions {
   /** FACTORY_DATA_DIR: each image's last build log is kept under `sandbox-images/` in it. */
   readonly dataDir: string;
+  /** Where its images are tagged. Default: the live factory's repositories. */
+  readonly repositories?: SandboxImageRepositories;
   /** The Base image's definition. Default: the factory's own `sandbox/Dockerfile`. */
   readonly dockerfile?: string;
   /** The finish-check hook the Base image's build context gets. Default: bundled from the Foreman's source (`finishCheckHookScript`). */
@@ -211,12 +236,14 @@ export interface DockerSandboxImagesOptions {
 export class DockerSandboxImages implements SandboxImages {
   readonly #options: DockerSandboxImagesOptions;
   readonly #user: AgentUser;
+  readonly #repositories: SandboxImageRepositories;
   /** Builds (and the looks before them) one at a time. */
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: DockerSandboxImagesOptions) {
     this.#options = options;
     this.#user = options.agentUser ?? hostAgentUser();
+    this.#repositories = options.repositories ?? FACTORY_IMAGE_REPOSITORIES;
   }
 
   /** Where each image's last build log is kept. */
@@ -229,7 +256,7 @@ export class DockerSandboxImages implements SandboxImages {
     const dockerfile = await readFile(this.#dockerfile(), "utf8");
     const hook = createHash("sha256").update(this.#finishCheckHook()).digest("hex");
     const hash = createHash("sha256").update(`${dockerfile}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\nFINISH_CHECK_HOOK=${hook}\n`).digest("hex");
-    return `${BASE_IMAGE_REPOSITORY}:${hash.slice(0, 12)}`;
+    return `${this.#repositories.base}:${hash.slice(0, 12)}`;
   }
 
   async builtBase(): Promise<string | undefined> {
@@ -239,7 +266,7 @@ export class DockerSandboxImages implements SandboxImages {
 
   ensureBase(): Promise<SandboxImageBuild> {
     return this.#serially(async () => {
-      let image: string = BASE_IMAGE_REPOSITORY;
+      let image: string = this.#repositories.base;
       try {
         image = await this.baseImage();
         if (await this.#exists(image)) return { ok: true, image };
@@ -271,7 +298,7 @@ export class DockerSandboxImages implements SandboxImages {
     const hash = createHash("sha256")
       .update(`${withWarmStage(request.dockerfile, request.baseImage, request.warm)}\nFACTORY_BASE_IMAGE=${baseId}\nAGENT_UID=${this.#user.uid}\nAGENT_GID=${this.#user.gid}\n${revision}${warm}`)
       .digest("hex");
-    return `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
+    return `${options.onboarding ? this.#repositories.onboarding : this.#repositories.repo}:${repoImageSlug(request.targetRepo)}-${hash.slice(0, 12)}`;
   }
 
   async builtRepo(request: RepoImageRequest): Promise<string | undefined> {
@@ -281,7 +308,7 @@ export class DockerSandboxImages implements SandboxImages {
 
   ensureRepo(request: RepoImageRequest, options: RepoImageBuildOptions = {}): Promise<SandboxImageBuild> {
     return this.#serially(async () => {
-      let image = `${options.onboarding ? ONBOARDING_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY}:${repoImageSlug(request.targetRepo)}`;
+      let image = `${options.onboarding ? this.#repositories.onboarding : this.#repositories.repo}:${repoImageSlug(request.targetRepo)}`;
       const problem = shortFormProblem(request.dockerfile);
       if (problem !== undefined) return { ok: false, image, error: `Its ${SANDBOX_DOCKERFILE_PATH} isn't in the short form: ${problem}.`, logTail: "" };
       const warmRefused = warmProblem(request.warm);
@@ -315,7 +342,7 @@ export class DockerSandboxImages implements SandboxImages {
    */
   pruneImages(request: PruneImagesRequest): Promise<void> {
     return this.#serially(async () => {
-      const repository = request.targetRepo === undefined ? BASE_IMAGE_REPOSITORY : REPO_IMAGE_REPOSITORY;
+      const repository = request.targetRepo === undefined ? this.#repositories.base : this.#repositories.repo;
       const ours = request.targetRepo === undefined ? /^[0-9a-f]{12}$/ : new RegExp(`^${escapeRegExp(repoImageSlug(request.targetRepo))}-[0-9a-f]{12}$`);
       try {
         const listed = await this.#docker(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", repository], 30_000);

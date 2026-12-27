@@ -13,6 +13,9 @@ full reference (its "Development" section lists every package).
 - `packages/*/`: one adapter per port (`agent-runner-sandcastle`, `tracker-github`, `tracker-file`,
   `repo-git`, `brain-git`, `brain-mcp`, `secret-store-keychain`, `slack`,
   `supervisor-agent-sdk`) and the macOS service (`service`). The Assistant moved to kobikis/qbot.
+- `packages/benchmark/`: the Benchmark's command line (`npm run benchmark`), apart from the live factory. Its `run`
+  spends the owner's money, so only the owner starts one; `run --pretend` is free. Real tasks
+  live only in the owner's Brain: never put one in this repo.
 - Unit tests: `*.test.ts` beside the code (`packages/*/src`, `apps/*/src`, `scripts/`), run by Vitest.
 - End-to-end tests: `apps/web/e2e/*.spec.ts`, run by Playwright (`playwright.config.ts`), against a
   built UI on port 3100 wired to fakes.

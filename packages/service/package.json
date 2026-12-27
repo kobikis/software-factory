@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    "./env-file": "./src/env-file.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
