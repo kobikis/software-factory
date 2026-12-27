@@ -132,6 +132,14 @@ describe("each Ticket's risk and areas", () => {
     expect(prompt).toContain("auth, data, api, infra, deps, ui");
   });
 
+  it("are asked for with what high risk decides, and the work that is high risk", async () => {
+    const { ports } = await orderInTicketing();
+
+    const prompt = ports.agentRunner.runs[2]!.request.prompt;
+    expect(prompt).toContain("High risk brings the security and doubt Lenses, and the privacy Lens when the Ticket touches data");
+    expect(prompt).toContain("work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high");
+  });
+
   it.each([
     ["an unknown risk", { risk: "extreme" }, "a risk from low, medium, high"],
     ["an unknown area", { areas: ["auth", "billing"] }, "areas from auth, data, api, infra, deps, ui"],

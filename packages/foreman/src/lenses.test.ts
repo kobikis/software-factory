@@ -1,113 +1,98 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_AREA_GLOBS, lensAreaGlobs, lensVerdicts, routeLenses, ticketRating, type Lens, type RoutedLens } from "./lenses.ts";
 import type { RunView, TicketView } from "./orders.ts";
-import type { TicketArea, TicketRisk } from "./tickets.ts";
+import { TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
 const route = (risk: TicketRisk, areas: readonly TicketArea[], changedPaths: readonly string[] = [], areaGlobs = DEFAULT_AREA_GLOBS) =>
   routeLenses({ risk, areas, changedPaths, areaGlobs });
 
+const HIGH = "high risk";
+
 describe("routing a Ticket to its Lenses", () => {
-  it.each<[string, TicketRisk, readonly TicketArea[], readonly string[], readonly RoutedLens[]]>([
-    ["a low-risk Ticket touching nothing gets none", "low", [], [], []],
-    ["a low-risk UI Ticket gets none, even with its UI files changed", "low", ["ui"], ["src/app/page.tsx", "src/theme.css"], []],
-    ["medium risk gets security", "medium", [], [], [{ lens: "security", reason: "medium risk" }]],
+  it.each<[string, TicketRisk, readonly TicketArea[], readonly RoutedLens[]]>([
+    ["low risk gets none", "low", [], []],
+    ["medium risk gets none", "medium", [], []],
+    ["low risk gets none in any area the PM named", "low", TICKET_AREAS, []],
+    ["medium risk gets none in any area the PM named, auth and data among them", "medium", TICKET_AREAS, []],
     [
       "high risk gets security and doubt",
       "high",
       [],
-      [],
       [
-        { lens: "security", reason: "high risk" },
-        { lens: "doubt", reason: "high risk" },
+        { lens: "security", reason: HIGH },
+        { lens: "doubt", reason: HIGH },
       ],
     ],
     [
-      "high risk touching data gets all three",
+      "high risk in the data area gets privacy too",
       "high",
       ["data"],
-      [],
       [
-        { lens: "security", reason: "high risk" },
-        { lens: "privacy", reason: "areas: data" },
-        { lens: "doubt", reason: "high risk" },
+        { lens: "security", reason: HIGH },
+        { lens: "privacy", reason: "high risk; areas: data" },
+        { lens: "doubt", reason: HIGH },
       ],
     ],
-    ["auth gets security at low risk", "low", ["auth"], [], [{ lens: "security", reason: "areas: auth" }]],
-    ["api and deps get security, naming both", "low", ["api", "deps", "ui"], [], [{ lens: "security", reason: "areas: api, deps" }]],
-    ["infra gets security", "low", ["infra"], [], [{ lens: "security", reason: "areas: infra" }]],
-    ["data gets privacy", "low", ["data"], [], [{ lens: "privacy", reason: "areas: data" }]],
-    ["medium risk touching auth names both reasons", "medium", ["auth"], [], [{ lens: "security", reason: "medium risk; areas: auth" }]],
-  ])("%s", (_, risk, areas, changedPaths, lenses) => {
-    expect(route(risk, areas, changedPaths)).toEqual(lenses);
+    [
+      "high risk in every other area gets no privacy",
+      "high",
+      ["auth", "api", "infra", "deps", "ui"],
+      [
+        { lens: "security", reason: HIGH },
+        { lens: "doubt", reason: HIGH },
+      ],
+    ],
+  ])("%s", (_, risk, areas, lenses) => {
+    expect(route(risk, areas)).toEqual(lenses);
   });
 });
 
-describe("re-routing from the changed paths", () => {
-  it.each<[string, TicketRisk, readonly TicketArea[], readonly string[], readonly RoutedLens[]]>([
-    [
-      "a changed dependency manifest adds security",
-      "low",
-      ["ui"],
-      ["src/app/page.tsx", "package.json"],
-      [{ lens: "security", reason: "package.json changed (deps)", fromChanges: true }],
-    ],
-    [
-      "a changed migration adds privacy",
-      "low",
-      [],
-      ["db/migrations/0002_add_email.sql"],
-      [{ lens: "privacy", reason: "db/migrations/0002_add_email.sql changed (data)", fromChanges: true }],
-    ],
-    [
-      "an auth module and a nested lockfile both say why",
-      "low",
-      [],
-      ["src/auth/session.ts", "packages/web/package-lock.json"],
-      [{ lens: "security", reason: "src/auth/session.ts changed (auth); packages/web/package-lock.json changed (deps)", fromChanges: true }],
-    ],
-    [
-      "CI config adds security",
-      "low",
-      [],
-      [".github/workflows/ci.yml"],
-      [{ lens: "security", reason: ".github/workflows/ci.yml changed (infra)", fromChanges: true }],
-    ],
-    [
-      "an API route adds security",
-      "low",
-      [],
-      ["src/api/users.ts"],
-      [{ lens: "security", reason: "src/api/users.ts changed (api)", fromChanges: true }],
-    ],
-    [
-      "a Lens the PM predicted isn't added again",
-      "medium",
-      [],
-      ["package.json"],
-      [{ lens: "security", reason: "medium risk" }],
-    ],
-    [
-      "many files in one area are named up to three",
-      "low",
-      [],
-      ["package.json", "package-lock.json", "a/package.json", "b/package.json", "c/package.json"],
-      [{ lens: "security", reason: "package.json, package-lock.json, a/package.json and 2 more changed (deps)", fromChanges: true }],
-    ],
-    ["a file whose name only looks like an area doesn't count", "low", [], ["src/author.ts", "docs/apiary.md"], []],
-    ["changed paths never add doubt, which is about risk", "low", [], ["src/auth/login.ts", "db/schema.sql"], [
-      { lens: "security", reason: "src/auth/login.ts changed (auth)", fromChanges: true },
-      { lens: "privacy", reason: "db/schema.sql changed (data)", fromChanges: true },
-    ]],
-  ])("%s", (_, risk, areas, changedPaths, lenses) => {
-    expect(route(risk, areas, changedPaths)).toEqual(lenses);
+describe("routing from the changed files", () => {
+  it.each<TicketRisk>(["low", "medium"])("in the auth area brings security at %s risk, naming the files", (risk) => {
+    expect(route(risk, [], ["src/auth/session.ts", "src/app/page.tsx", "config/secrets.yml"])).toEqual([
+      { lens: "security", reason: "src/auth/session.ts, config/secrets.yml changed (auth)", fromChanges: true },
+    ]);
   });
 
-  it("uses the area globs it is given in place of the defaults", () => {
-    const areaGlobs = { ...DEFAULT_AREA_GLOBS, deps: ["vendor/manifest.txt"] };
+  it("in the auth area names the files at high risk too, where the risk alone brings security", () => {
+    expect(route("high", [], ["src/auth/session.ts"])).toEqual([
+      { lens: "security", reason: "high risk; src/auth/session.ts changed (auth)" },
+      { lens: "doubt", reason: HIGH },
+    ]);
+  });
 
-    expect(route("low", [], ["package.json"], areaGlobs)).toEqual([]);
-    expect(route("low", [], ["vendor/manifest.txt"], areaGlobs)).toEqual([
-      { lens: "security", reason: "vendor/manifest.txt changed (deps)", fromChanges: true },
+  it("names up to three auth files", () => {
+    expect(route("low", ["auth"], ["auth/a.ts", "auth/b.ts", "auth/c.ts", "auth/d.ts", "auth/e.ts"])).toEqual([
+      { lens: "security", reason: "auth/a.ts, auth/b.ts, auth/c.ts and 2 more changed (auth)", fromChanges: true },
+    ]);
+  });
+
+  it.each<[string, string]>([
+    ["the data area", "db/migrations/0002_add_email.sql"],
+    ["the api area", "src/api/users.ts"],
+    ["the infra area", ".github/workflows/ci.yml"],
+    ["the deps area", "package.json"],
+    ["the ui area", "src/app/page.tsx"],
+    ["no area", "src/author.ts"],
+  ])("in %s brings none below high risk", (_, path) => {
+    expect(route("low", [], [path])).toEqual([]);
+    expect(route("medium", ["auth"], [path])).toEqual([]);
+  });
+
+  it("in the data area brings privacy at high risk, even when the PM didn't name that area", () => {
+    expect(route("high", ["api"], ["db/schema.sql"])).toEqual([
+      { lens: "security", reason: HIGH },
+      { lens: "privacy", reason: "high risk; db/schema.sql changed (data)", fromChanges: true },
+      { lens: "doubt", reason: HIGH },
+    ]);
+  });
+
+  it("uses the area paths it is given in place of the defaults", () => {
+    const areaGlobs = { ...DEFAULT_AREA_GLOBS, auth: ["server/guard/**"] };
+
+    expect(route("low", [], ["src/auth/login.ts"], areaGlobs)).toEqual([]);
+    expect(route("low", [], ["server/guard/keys.ts"], areaGlobs)).toEqual([
+      { lens: "security", reason: "server/guard/keys.ts changed (auth)", fromChanges: true },
     ]);
   });
 });
