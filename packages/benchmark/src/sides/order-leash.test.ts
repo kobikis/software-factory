@@ -1,4 +1,4 @@
-import type { RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
+import type { AppStartResult, RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
 import { cannedCost, FakeClock, ScriptedAgentRunner, ScriptedSupervisor } from "@software-factory/foreman/fakes";
 import { describe, expect, it } from "vitest";
 import { orderLeash, type OrderLeash } from "./order-leash.ts";
@@ -16,6 +16,28 @@ function setup(capUsd = 100) {
   const onEvent = async (event: RunEvent) => void heard.push(event.type);
   return { runner, supervisor, clock, leash, heard, onEvent, spent, changes: () => changes };
 }
+
+describe("an app the Foreman starts", () => {
+  const APP = { orderId: "order-1", targetRepo: "acme/example-app", appBranch: "factory/readiness/order-1-1", image: "image", boot: { boot: "npm start", healthCheck: "true", healthCheckSeconds: 1 } };
+
+  it("is started by the real runner, and isn't once the Order is over, nor heard of again", async () => {
+    const { runner, leash } = setup();
+    runner.holdsAppStarts = true;
+    const results: string[] = [];
+    const onResult = async ({ outcome }: AppStartResult) => void results.push(outcome);
+    await leash.ports.agentRunner.startApp(APP, onResult);
+    await runner.finishAppStart({ outcome: "healthy" });
+    expect(results).toEqual(["healthy"]);
+    await leash.ports.agentRunner.startApp(APP, onResult);
+
+    await leash.letGo();
+
+    await runner.finishAppStart({ outcome: "healthy" });
+    await leash.ports.agentRunner.startApp(APP, onResult);
+    expect(results).toEqual(["healthy"]);
+    expect(runner.appStarts).toHaveLength(2);
+  });
+});
 
 describe("letting go of an Order", () => {
   it("stops its Runs, starts no other, and hears only what they cost", async () => {

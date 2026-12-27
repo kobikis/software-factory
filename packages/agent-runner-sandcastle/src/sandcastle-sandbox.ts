@@ -20,6 +20,7 @@ import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker
 import {
   errorText,
   type CompanionApp,
+  type CompanionBoot,
   EVIDENCE_DIR_VAR,
   FINISH_CHECK_BASE_BRANCH_VAR,
   FINISH_CHECK_COMMAND_VAR,
@@ -436,6 +437,18 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       await refuseSandcastleEnvFile(cwd);
       return runCommandIn(command, cwd);
     },
+    async startApp(app) {
+      await options.network?.ready();
+      let up: Awaited<ReturnType<typeof startApp>>;
+      try {
+        up = await startApp({ ...app, repo: app.targetRepo, called: app.targetRepo });
+      } catch (error) {
+        if (!(error instanceof AppDown)) throw error;
+        return { healthy: false, reason: error.message, ...(error.output !== "" && { output: error.output }) };
+      }
+      await up.stop().catch((failure: unknown) => console.error(`The factory could not stop ${app.targetRepo}'s sandbox`, failure));
+      return { healthy: true };
+    },
   };
 
   /**
@@ -543,32 +556,54 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   }
 
   /**
-   * One Companion repo's app, with no agent: a sandbox of its own image on a
-   * throwaway branch of its clone, cut from `companion.ref` or else its
-   * default branch as its host has it now; Boot started in the background,
-   * then Seed, then its health check tried until it passes and something
-   * listens on its port, within its time limit. It gets only its own dev
-   * secrets, from a private file only its sandbox mounts. `joining` is the
-   * network it shares; none: its own on the sandbox network. Rejects with
-   * `CompanionDown` (after stopping it) when the app doesn't come up.
+   * One Companion repo's app, as `startApp` starts it, on a throwaway branch
+   * cut from `companion.ref` or else its default branch, healthy once
+   * something listens on its port too. Rejects with `CompanionDown` (after
+   * stopping it) when the app doesn't come up.
    */
   async function startCompanion(
     companion: CompanionApp,
     runId: string | undefined,
     joining: string | undefined,
   ): Promise<{ readonly container: string; stop(): Promise<void> }> {
-    const secrets = companion.secrets ?? {};
+    const called = `The Companion repo ${companion.repo}`;
+    let app: Awaited<ReturnType<typeof startApp>>;
+    try {
+      app = await startApp({ ...companion, called, branch: `sf-companion/${runId ?? "turn"}-${randomUUID().slice(0, 8)}`, runId, joining });
+    } catch (error) {
+      if (!(error instanceof AppDown)) throw error;
+      throw new CompanionDown(`${called}'s ${error.message}, so the Verifier didn't start.${error.output === "" ? "" : ` The end of its output:\n\n${error.output}`}`);
+    }
+    const { container, stop } = app;
+    if (container === undefined) {
+      await stop().catch((failure: unknown) => console.error(`The factory could not stop ${companion.repo}'s sandbox`, failure));
+      throw new SandboxStartFailed(`${called}'s sandbox has no name, so the Verifier's sandbox can't share its network.`);
+    }
+    return { container, stop };
+  }
+
+  /**
+   * A repo's app, with no agent: a sandbox of its own image on `app.branch`,
+   * a throwaway branch of its clone; Boot started in the background, then
+   * Seed, then its health check tried until it passes, within its time limit.
+   * It gets only its own dev secrets, from a private file only its sandbox
+   * mounts. Resolves once the app is up, until `stop`. When it doesn't come
+   * up, rejects after stopping it: with `AppDown` when that is the app's
+   * doing, with `SandboxStartFailed` when its sandbox didn't start.
+   */
+  async function startApp(app: AppToStart): Promise<{ readonly container: string | undefined; stop(): Promise<void> }> {
+    const secrets = app.secrets ?? {};
     refuseUnlockingSecrets(secrets, options.network);
     refuseFactoryCredentials(secrets, options.network);
-    const cwd = await options.repoDir(companion.repo);
+    const cwd = await options.repoDir(app.repo);
     await refuseSandcastleEnvFile(cwd);
     let baseBranch: string;
     try {
-      baseBranch = await companionBase(options.git ?? hostGit, cwd, companion.ref);
+      const base = await appBase(options.git ?? hostGit, cwd, app.ref);
+      baseBranch = app.commit ?? base;
     } catch (error) {
-      throw new SandboxStartFailed(`The Companion repo ${companion.repo}'s default branch couldn't be brought up to date: ${errorText(error)}`, { cause: error });
+      throw new SandboxStartFailed(`${app.called}'s default branch couldn't be brought up to date: ${errorText(error)}`, { cause: error });
     }
-    const branch = `sf-companion/${runId ?? "turn"}-${randomUUID().slice(0, 8)}`;
     const secretsFolder = Object.keys(secrets).length > 0 ? await writeSecretsFolder(secrets, options.secretsDir ?? tmpdir()) : undefined;
     const mounts = secretsFolder === undefined ? [] : [{ hostPath: secretsFolder, sandboxPath: SANDBOX_SECRETS_DIR, readonly: true }];
     const lock = cloneLock(locks, cwd, () => false);
@@ -581,7 +616,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       } finally {
         await lock.take();
         try {
-          await (options.discardBranch ?? discardHostBranch)(cwd, branch, preserved);
+          await (options.discardBranch ?? discardHostBranch)(cwd, app.branch, preserved);
         } finally {
           lock.release();
           if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
@@ -589,11 +624,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       }
     };
     try {
-      const sandbox = await hardenedDocker(companion.image, mounts, runId, joining);
+      const sandbox = await hardenedDocker(app.image, mounts, app.runId, app.joining);
       await lock.take();
       try {
         handle = await (options.createSandbox ?? sandcastleCreateSandbox)({
-          branch,
+          branch: app.branch,
           baseBranch,
           sandbox: holdingCloneLock(naming(sandbox.provider, (name) => (container = name)), lock),
           cwd,
@@ -601,12 +636,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       } catch (error) {
         const refusal = sandbox.refusal();
         if (refusal !== undefined) throw refusal;
-        throw new SandboxStartFailed(`The Companion repo ${companion.repo}'s sandbox failed to start: ${errorText(error)}`, { cause: error });
+        throw new SandboxStartFailed(`${app.called}'s sandbox failed to start: ${errorText(error)}`, { cause: error });
       }
-      if (container === undefined) throw new SandboxStartFailed(`The Companion repo ${companion.repo}'s sandbox has no name, so the Verifier's sandbox can't share its network.`);
-      await bootCompanion(handle, companion, secretsFolder !== undefined);
+      await bootApp(handle, app, secretsFolder !== undefined);
     } catch (error) {
-      await stop().catch((failure: unknown) => console.error(`The factory could not stop ${companion.repo}'s sandbox`, failure));
+      await stop().catch((failure: unknown) => console.error(`The factory could not stop ${app.repo}'s sandbox`, failure));
       throw error;
     }
     return { container, stop };
@@ -647,7 +681,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         const path = join(folder, "repo");
         const lock = cloneLock(locks, cwd, () => false);
         try {
-          const at = readOnly.commit ?? (await companionBase(git, cwd, readOnly.branch));
+          const at = readOnly.commit ?? (await appBase(git, cwd, readOnly.branch));
           await lock.take();
           await git(cwd, ["worktree", "add", "--detach", path, at]);
         } catch (error) {
@@ -810,25 +844,59 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   }
 }
 
-/** Where a Companion's app writes its output in its sandbox, for the reason it didn't come up. */
-const COMPANION_LOG = "/tmp/companion-app.log";
+/** A repo's app for `startApp` to start: a Companion repo's, or a Target Repo's on its own. */
+interface AppToStart {
+  /** The repo, as `owner/name` or a Local repo's `local/…`. */
+  readonly repo: string;
+  /** How a reason names it, e.g. "The Companion repo owner/name". */
+  readonly called: string;
+  readonly image: string;
+  /** The throwaway branch it runs on. */
+  readonly branch: string;
+  /** The branch of its clone that `branch` is cut from. None: its default branch as its host has it now. */
+  readonly ref?: string;
+  /** The commit of that branch to cut it from. None: its tip. */
+  readonly commit?: string;
+  readonly boot: CompanionBoot;
+  /** Where something must listen before it counts as up. None: passing its health check is enough. */
+  readonly port?: number;
+  readonly secrets?: Readonly<Record<string, string>>;
+  /** The Run its sandbox is marked with. */
+  readonly runId?: string | undefined;
+  /** The network it shares (`container:<name>`). None: its own on the sandbox network. */
+  readonly joining?: string | undefined;
+}
 
-/** How long a Companion's Seed may run. */
-export const COMPANION_SEED_SECONDS = 10 * 60;
+/** An app didn't come up in its sandbox. The message is what went wrong, to follow "its": "Seed failed (exit 1)". */
+class AppDown extends Error {
+  /** The end of what it printed, trimmed. */
+  readonly output: string;
 
-/** How much of a Companion's output a failure quotes: its end. */
-const COMPANION_OUTPUT = 4000;
+  constructor(what: string, output: string) {
+    super(what);
+    this.output = output.trim().slice(-APP_OUTPUT);
+  }
+}
+
+/** Where an app writes its output in its sandbox, for the reason it didn't come up. */
+const APP_LOG = "/tmp/companion-app.log";
+
+/** How long an app's Seed may run. */
+const APP_SEED_SECONDS = 10 * 60;
+
+/** How much of an app's output is kept when it doesn't come up: its end. */
+const APP_OUTPUT = 4000;
 
 /** Exits 0 once something accepts a TCP connection on 127.0.0.1 at the port given as its one argument. With Node, which every sandbox image has. */
 const PORT_PROBE = 'const s = require("net").connect(Number(process.argv[1]), "127.0.0.1"); s.on("connect", () => process.exit(0)); s.on("error", () => process.exit(1));';
 
 /**
- * Where a Companion repo's throwaway branch is cut from: `ref`, a branch of
- * its clone (e.g. the Order's Integration Branch, #212), else its default
- * branch as its host has it now, fetched first. A clone without a remote
- * default branch: its HEAD.
+ * Where the throwaway branch of a repo's app (or of a read-only copy) is cut
+ * from: `ref`, a branch of its clone (e.g. the Order's Integration Branch,
+ * #212), else its default branch as its host has it now, fetched first. A
+ * clone without a remote default branch: its HEAD.
  */
-async function companionBase(git: (cwd: string, args: readonly string[]) => Promise<string>, cwd: string, ref: string | undefined): Promise<string> {
+async function appBase(git: (cwd: string, args: readonly string[]) => Promise<string>, cwd: string, ref: string | undefined): Promise<string> {
   if (ref !== undefined) return `refs/heads/${ref}`;
   let remoteHead: string;
   try {
@@ -843,40 +911,37 @@ async function companionBase(git: (cwd: string, args: readonly string[]) => Prom
 }
 
 /**
- * Brings a Companion's app up in its sandbox, as its Run Recipe says: Boot in
- * the background (its output in COMPANION_LOG), then Seed, then its health
- * check tried every 2 seconds until it passes and something listens on its
- * port, within its time limit. Each command runs from the repo's root under
- * no_new_privs, after sourcing its secrets file when it has one. Rejects with
- * `CompanionDown`, naming the repo and quoting the end of its output.
+ * Brings an app up in its sandbox, as its Run Recipe says: Boot in the
+ * background (its output in APP_LOG), then Seed, then its health check tried
+ * every 2 seconds until it passes and something listens on its port, if it
+ * has one, within its time limit. Each command runs from the repo's root
+ * under no_new_privs, after sourcing its secrets file when it has one.
+ * Rejects with `AppDown`.
  */
-async function bootCompanion(handle: SandcastleSandboxHandle, companion: CompanionApp, sourcesSecrets: boolean): Promise<void> {
+async function bootApp(handle: SandcastleSandboxHandle, app: Pick<AppToStart, "boot" | "port">, sourcesSecrets: boolean): Promise<void> {
   const source = sourcesSecrets ? `. ${SANDBOX_SECRETS_DIR}/env && ` : "";
-  const { boot, seed, healthCheck, healthCheckSeconds } = companion.boot;
-  const down = (what: string, output: string) =>
-    new CompanionDown(
-      `The Companion repo ${companion.repo}'s ${what}, so the Verifier didn't start.${output.trim() === "" ? "" : ` The end of its output:\n\n${output.trim().slice(-COMPANION_OUTPUT)}`}`,
-    );
+  const { boot, seed, healthCheck, healthCheckSeconds } = app.boot;
   const log = async () => {
     try {
-      return (await handle.exec(`tail -c ${COMPANION_OUTPUT} ${COMPANION_LOG}`)).stdout;
+      return (await handle.exec(`tail -c ${APP_OUTPUT} ${APP_LOG}`)).stdout;
     } catch {
       return "";
     }
   };
-  const started = await handle.exec(`${NO_NEW_PRIVILEGES} sh -c ${shellQuote(`${source}nohup sh -c ${shellQuote(boot)} > ${COMPANION_LOG} 2>&1 < /dev/null &`)}`);
-  if (started.exitCode !== 0) throw down(`Boot couldn't start (exit ${started.exitCode})`, `${started.stdout}${started.stderr}`);
+  const started = await handle.exec(`${NO_NEW_PRIVILEGES} sh -c ${shellQuote(`${source}nohup sh -c ${shellQuote(boot)} > ${APP_LOG} 2>&1 < /dev/null &`)}`);
+  if (started.exitCode !== 0) throw new AppDown(`Boot couldn't start (exit ${started.exitCode})`, `${started.stdout}${started.stderr}`);
   if (seed !== undefined) {
-    const seeded = await handle.exec(`${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${COMPANION_SEED_SECONDS} sh -c ${shellQuote(`${source}${seed}`)} 2>&1`);
-    if (seeded.exitCode !== 0) throw down(`Seed failed (exit ${seeded.exitCode})`, `${seeded.stdout}${seeded.stderr}`);
+    const seeded = await handle.exec(`${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${APP_SEED_SECONDS} sh -c ${shellQuote(`${source}${seed}`)} 2>&1`);
+    if (seeded.exitCode !== 0) throw new AppDown(`Seed failed (exit ${seeded.exitCode})`, `${seeded.stdout}${seeded.stderr}`);
   }
-  const probe = `node -e ${shellQuote(PORT_PROBE)} ${companion.port}`;
+  const listening = app.port === undefined ? "" : ` && node -e ${shellQuote(PORT_PROBE)} ${app.port} >/dev/null 2>&1`;
   const seconds = Math.max(1, Math.round(healthCheckSeconds));
   const healthy = await handle.exec(
-    `${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${seconds} sh -c ${shellQuote(`until (${source}${healthCheck}) >/dev/null 2>&1 && ${probe} >/dev/null 2>&1; do sleep 2; done`)} 2>&1`,
+    `${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${seconds} sh -c ${shellQuote(`until (${source}${healthCheck}) >/dev/null 2>&1${listening}; do sleep 2; done`)} 2>&1`,
   );
   if (healthy.exitCode !== 0) {
-    throw down(`app didn't pass its health check and listen on port ${companion.port} within ${timeLimitWords(seconds)}`, await log());
+    const andListen = app.port === undefined ? "" : ` and listen on port ${app.port}`;
+    throw new AppDown(`app didn't pass its health check${andListen} within ${timeLimitWords(seconds)}`, await log());
   }
 }
 

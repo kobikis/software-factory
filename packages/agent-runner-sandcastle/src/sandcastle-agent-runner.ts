@@ -14,6 +14,8 @@ import {
   LIBRARY_PLUGIN,
   SKILLS_PLUGIN,
   type AgentRunner,
+  type AppStartRequest,
+  type AppStartResult,
   type BrainProposal,
   type Cost,
   type DiffCheckResult,
@@ -467,6 +469,35 @@ export class SandcastleAgentRunner implements AgentRunner {
     runInSandbox()
       .then(onResult)
       .catch((error: unknown) => console.error(`The tests of ${request.targetRepo} could not report`, error));
+  }
+
+  /**
+   * Starts the Target Repo's app in a sandbox of its own, in the background:
+   * no agent, so no tokens, and only the request's dev secrets. The sandbox
+   * has stopped it by the time its result is reported.
+   */
+  async startApp(request: AppStartRequest, onResult: (result: AppStartResult) => Promise<void>): Promise<void> {
+    const startInSandbox = async (): Promise<AppStartResult> => {
+      if (this.#sandbox.startApp === undefined) return { outcome: "failed", error: "This sandbox can't start apps." };
+      try {
+        const ended = await this.#sandbox.startApp({
+          targetRepo: request.targetRepo,
+          image: request.image,
+          branch: request.appBranch,
+          ...(request.commit !== undefined && { commit: request.commit }),
+          boot: request.boot,
+          ...(request.secrets !== undefined && { secrets: request.secrets }),
+        });
+        if (ended.healthy) return { outcome: "healthy" };
+        return { outcome: "failed", reason: ended.reason, ...(ended.output !== undefined && { output: ended.output }) };
+      } catch (error) {
+        const failed = { outcome: "failed", error: errorText(error) } as const;
+        return error instanceof SandboxStartFailed || error instanceof SandboxGatewayDown ? { ...failed, sandbox: true } : failed;
+      }
+    };
+    startInSandbox()
+      .then(onResult)
+      .catch((error: unknown) => console.error(`The start of ${request.targetRepo}'s app could not report`, error));
   }
 
   /** Starts one agent turn in the background; the Run reports how it went. */

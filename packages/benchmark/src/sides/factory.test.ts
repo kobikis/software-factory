@@ -57,6 +57,7 @@ class OrderAgents {
       reattach: () => Promise.reject(new Error("Nothing is handed back to a new Foreman")),
       stopLeftoverSandboxes: () => Promise.reject(new Error("The Benchmark stops them itself, once")),
       runTests: () => Promise.reject(new Error("Only the Benchmark's score runs tests")),
+      startApp: (request, onResult) => canned.startApp(request, onResult),
       whenIdle: () => this.atWork,
     };
   }

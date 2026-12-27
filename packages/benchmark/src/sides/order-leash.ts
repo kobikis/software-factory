@@ -181,6 +181,14 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, sp
     reattach: async () => "lost",
     // A Foreman runs the Test command at a Local repo's merge Gate. The Benchmark runs it for its score, in the same clone.
     runTests: async () => {},
+    // It uses no agent, so it spends nothing.
+    async startApp(request, onResult) {
+      if (over) return;
+      await runner.startApp(request, async (result) => {
+        if (!over) await onResult(result);
+        changed();
+      });
+    },
   };
 
   return {

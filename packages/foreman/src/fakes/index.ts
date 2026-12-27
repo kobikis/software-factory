@@ -36,6 +36,8 @@ import type {
   RepoDocs,
   Repo,
   RepoHost,
+  AppStartRequest,
+  AppStartResult,
   TestRunRequest,
   TestRunResult,
   RepoFileEntry,
@@ -1331,6 +1333,26 @@ export class ScriptedAgentRunner implements AgentRunner {
     if (run.ended) throw new Error(`Test run ${index} already ended`);
     run.ended = true;
     return run.onResult(result);
+  }
+  /** Every app start asked for, in order. */
+  readonly appStarts: { readonly request: AppStartRequest; ended: boolean; readonly onResult: (result: AppStartResult) => Promise<void> }[] = [];
+  /** Set by a test that plays app starts itself, ending each with `finishAppStart`. By default every app gets healthy at once. */
+  holdsAppStarts = false;
+  async startApp(request: AppStartRequest, onResult: (result: AppStartResult) => Promise<void>): Promise<void> {
+    const index = this.appStarts.push({ request, ended: false, onResult }) - 1;
+    if (this.holdsAppStarts) return;
+    // After this call, as the real runner reports: the Foreman may still be in the step that asked.
+    queueMicrotask(() => {
+      this.finishAppStart({ outcome: "healthy" }, index).catch((error: unknown) => console.error("A fake app start failed to report", error));
+    });
+  }
+  /** The app start (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
+  finishAppStart(result: AppStartResult, index = this.appStarts.length - 1): Promise<void> {
+    const start = this.appStarts[index];
+    if (start === undefined) throw new Error(`No app start ${index}`);
+    if (start.ended) throw new Error(`App start ${index} already ended`);
+    start.ended = true;
+    return start.onResult(result);
   }
   /** What the Run is doing now. */
   state(runId: string): FakeRunState {
