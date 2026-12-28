@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { STALL_TIMEOUT_MS } from "./retries.ts";
 import { requiredSecrets, testCommand, testSection, withTestSection } from "./run-recipe.ts";
 
 const RECIPE = [
@@ -72,5 +73,38 @@ describe("a Run Recipe's Test section", () => {
     expect(withTestSection("## Boot\n\n`npm start`\n", section)).toBe("## Boot\n\n`npm start`\n\n## Test\n\n```sh\nmake test\n```\n");
     expect(withTestSection("## Boot\n\n`npm start`\n\n## Test\n\nNone.\n", section)).toBe("## Boot\n\n`npm start`\n\n## Test\n\n```sh\nmake test\n```\n");
     expect(testCommand(withTestSection("## Test\n\nNone.\n\n## Boot\n\n`npm start`\n", section))).toEqual({ command: "make test", timeoutSeconds: 600 });
+  });
+});
+
+describe("a Run Recipe's Lint section", () => {
+  const test = "## Test\n\n```sh\nnpm test\n```\n\n";
+
+  it("gives the finish check a Lint command beside the tests, with a 2-minute time limit by default", () => {
+    expect(testCommand(`${test}## Lint\n\n\`\`\`sh\nnpm run lint\n\`\`\`\n`)).toEqual({ command: "npm test", timeoutSeconds: 600, lint: { command: "npm run lint", timeoutSeconds: 120 } });
+  });
+
+  it("takes its own Time limit line, at most 3 minutes", () => {
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 1 minute\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 60 });
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 20 minutes\n`)?.lint).toEqual({ command: "ruff check .", timeoutSeconds: 180 });
+    expect(testCommand(`${test}## Lint\n\n\`ruff check .\`\n\nTime limit: 45 seconds\n`)?.lint?.timeoutSeconds).toBe(45);
+  });
+
+  it("ends before the 20-minute stall together with the tests, with both at their longest", () => {
+    const longest = testCommand("## Test\n\n`npm test`\n\nTime limit: 60 minutes\n\n## Lint\n\n`npm run lint`\n\nTime limit: 60 minutes\n")!;
+
+    // The hook reports only at its end, so the Run says nothing while they run.
+    expect((longest.timeoutSeconds + longest.lint!.timeoutSeconds) * 1000).toBeLessThanOrEqual(STALL_TIMEOUT_MS - 2 * 60_000);
+  });
+
+  it("doesn't take the Test section's time limit, nor give the tests its own", () => {
+    const recipe = "## Test\n\n`npm test`\n\nTime limit: 12 minutes\n\n## Lint\n\n`npm run lint`\n";
+
+    expect(testCommand(recipe)).toEqual({ command: "npm test", timeoutSeconds: 720, lint: { command: "npm run lint", timeoutSeconds: 120 } });
+  });
+
+  it("means no Lint when missing, empty or None", () => {
+    expect(testCommand(test)).toEqual({ command: "npm test", timeoutSeconds: 600 });
+    expect(testCommand(`${test}## Lint\n\nNone.\n`)).toEqual({ command: "npm test", timeoutSeconds: 600 });
+    expect(testCommand(`${test}## Lint\n\n`)).toEqual({ command: "npm test", timeoutSeconds: 600 });
   });
 });

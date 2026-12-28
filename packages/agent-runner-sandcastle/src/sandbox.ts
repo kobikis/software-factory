@@ -1,4 +1,4 @@
-import type { CompanionApp, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo } from "@software-factory/foreman";
+import type { CompanionApp, CompanionBoot, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -30,6 +30,15 @@ export interface Sandbox {
    */
   runCommand?(command: SandboxCommand): Promise<SandboxCommandResult>;
   /**
+   * Starts a repo's app on its own, not an agent, as a Verifier's Companion
+   * is started: in a sandbox of `app.image` on `app.branch`, a throwaway
+   * branch of its default branch as its host has it now, with its Boot, Seed
+   * and health check. Then it stops the app and removes the branch,
+   * however that went. Resolves with whether the app got healthy; rejects when
+   * its sandbox couldn't start it. Without it, the runner can't start apps.
+   */
+  startApp?(app: SandboxApp): Promise<SandboxAppResult>;
+  /**
    * At the factory's start, before any Run works again: stops and removes
    * the sandboxes an earlier process of this factory left running (it was
    * killed with its Runs at work), and only those. Never rejects. Without it,
@@ -60,6 +69,30 @@ export interface SandboxCommandResult {
   /** It was killed at its time limit. */
   readonly timedOut?: boolean;
 }
+
+export interface SandboxApp {
+  readonly targetRepo: string;
+  /** The Docker image the sandbox runs: the one the Target Repo's Runs start in now. */
+  readonly image: string;
+  /** The throwaway branch the sandbox's worktree is on. */
+  readonly branch: string;
+  /** The commit of the default branch that `branch` is cut from. None: its tip. */
+  readonly commit?: string;
+  /** How the app is started, from its Run Recipe. */
+  readonly boot: CompanionBoot;
+  /** The dev values of its Run Recipe's Required secrets, by name: for the app's process only. */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+export type SandboxAppResult =
+  | { readonly healthy: true }
+  | {
+      readonly healthy: false;
+      /** What went wrong, to follow "its": "Seed failed (exit 1)". */
+      readonly reason: string;
+      /** The end of what the app, or the command that failed, printed. None: it printed nothing. */
+      readonly output?: string;
+    };
 
 /** A pass's branch and the branch it started from. */
 export interface PassWork {
@@ -188,6 +221,12 @@ export interface SandboxInvocation {
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */
   readonly signal: AbortSignal;
+  /**
+   * Asked once an aborted turn's agent is gone: whether its session is resumed
+   * later, so it must be copied out before the sandbox closes. A turn that
+   * ends by itself always keeps its session.
+   */
+  readonly keepSession?: () => boolean;
   /** Every stream event, as Sandcastle's `onAgentStreamEvent` delivers them. */
   readonly onStreamEvent: (event: AgentStreamEvent) => void;
 }
@@ -236,6 +275,15 @@ export class SandboxGatewayDown extends Error {
  */
 export class SandboxStartFailed extends Error {
   override readonly name = "SandboxStartFailed";
+}
+
+/**
+ * The session a turn should resume isn't on the host, so its agent wasn't
+ * started: copying it out of its last sandbox failed. The runner goes on in a
+ * new session, told what the lost one was about.
+ */
+export class SessionLost extends Error {
+  override readonly name = "SessionLost";
 }
 
 /**

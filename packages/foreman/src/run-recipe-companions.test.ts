@@ -84,11 +84,33 @@ describe("how a Companion repo's app is started", () => {
     });
   });
 
+  it.each([
+    "None. The UI starts empty; start Orders from the UI (press N, any request, a repo such as `you/demo`).",
+    "None. Create a project with the platform key:\n`curl -X POST localhost:8090/v1/projects ...`",
+    "- None: `make seed` is for production",
+  ])("runs no code that a Seed section only mentions after None: %s", (seed) => {
+    expect(companionBoot(`## Boot\n\n\`npm start\`\n\n## Seed\n\n${seed}\n\n## Health check\n\n\`curl localhost\`\n`)).not.toHaveProperty("seed");
+  });
+
+  it("still runs a Seed whose words only start like None, or that has a code block of its own", () => {
+    const seedOf = (seed: string) => companionBoot(`## Boot\n\n\`npm start\`\n\n## Seed\n\n${seed}\n\n## Health check\n\n\`curl localhost\`\n`)!.seed;
+    expect(seedOf("Nonetheless, run `make seed`.")).toBe("make seed");
+    expect(seedOf("None needed for tests. For the app:\n\n```sh\nmake seed\n```")).toBe("make seed");
+  });
+
   it("has no Seed when the recipe says None, and waits 2 minutes when the health check names no time", () => {
     expect(companionBoot("## Boot\n\n`npm start`\n\n## Seed\n\nNone.\n\n## Health check\n\n`curl -fsS localhost:8000`\n")).toEqual({
       boot: "npm start",
       healthCheck: "curl -fsS localhost:8000",
       healthCheckSeconds: 120,
+    });
+  });
+
+  it("fetches a health check that is only a URL, as Onboarding lets a recipe give it", () => {
+    expect(companionBoot("## Boot\n\n`npm start`\n\n## Health check\n\n`http://localhost:3000/health?deep=1&wait=1` answers within 30 seconds\n")).toEqual({
+      boot: "npm start",
+      healthCheck: "curl -fsS 'http://localhost:3000/health?deep=1&wait=1'",
+      healthCheckSeconds: 30,
     });
   });
 

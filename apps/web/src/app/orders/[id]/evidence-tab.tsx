@@ -1,8 +1,9 @@
 "use client";
 
 import type { EvidenceFile, HoldoutView, OrderView, VerifyingRound } from "@software-factory/foreman";
-import { isImageEvidence, plural, ticketName, verifyingRoundSummary } from "@software-factory/foreman/client";
+import { isImageEvidence, plural, scenarioVerdict, ticketName, verifyingRoundSummary } from "@software-factory/foreman/client";
 import Link from "next/link";
+import { SCENARIO_VERDICTS, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { evidenceUrl } from "../../evidence-files";
 import { Card } from "./parts";
@@ -94,12 +95,12 @@ function RoundResults({ order, round }: { order: OrderView; round: VerifyingRoun
         {round.results!.map((result) => (
           <li
             key={result.scenarioId}
-            className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", result.passed ? "border-border-subtle" : "border-failed/45")}
+            className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", result.passed ? "border-border-subtle" : TONE_CLASSES[SCENARIO_VERDICTS[scenarioVerdict(result)].tone].border)}
           >
             <span className="flex justify-between gap-2">
               <strong className="font-mono">{result.scenarioId}</strong>
-              <span data-testid="holdout-verdict" className={cn("font-medium", result.passed ? "text-done" : "text-failed")}>
-                {result.passed ? "Pass" : "Fail"}
+              <span data-testid="holdout-verdict" className={cn("font-medium", TONE_CLASSES[SCENARIO_VERDICTS[scenarioVerdict(result)].tone].text)}>
+                {SCENARIO_VERDICTS[scenarioVerdict(result)].word}
               </span>
             </span>
             {result.fixTicketId !== undefined && <span className="text-xs text-muted-foreground">Fix Ticket {ticketName(order, result.fixTicketId)}</span>}

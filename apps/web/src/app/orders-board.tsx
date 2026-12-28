@@ -1,7 +1,7 @@
 "use client";
 
-import type { BoardColumn, OrderGroup, OrderSummary } from "@software-factory/foreman";
-import { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, orderAge, ticketProgress, usd } from "@software-factory/foreman/client";
+import type { BoardColumn, OrderGroup, OrderSummary, ReadinessFailedItem } from "@software-factory/foreman";
+import { boardColumns, groupOrders, isDeletableOrder, isOpenOrder, ORDER_GROUPS, orderAge, readyToBuild, ticketProgress, usd } from "@software-factory/foreman/client";
 import { CircleCheck, CircleX, LoaderCircle, MessageSquare, Plus, TriangleAlert, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
 import { useShortcut } from "@/hooks/use-shortcuts";
+import { inboxItemHref } from "@/lib/inbox-href";
 import { step } from "@/lib/list-steps";
 import { openNewOrder } from "@/lib/new-order";
 import { ariaKeyShortcuts, keyHints, SHORTCUTS } from "@/lib/shortcuts";
@@ -245,13 +246,13 @@ function orderHref(orderId: string): string {
 }
 
 function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected: boolean; now: Date }) {
-  const { order, detail, phaseLabel } = summary;
+  const { order, detail, phaseLabel, readinessItem } = summary;
   const tone = TONE_CLASSES[toneOf(summary)];
   const Icon = TONE_ICONS[toneOf(summary)];
   const { done, total } = ticketProgress(order);
   const deletable = isDeletableOrder(order);
   return (
-    <li className="flex items-center border-t border-border-subtle first:border-t-0">
+    <li className={cn("flex items-center border-t border-border-subtle first:border-t-0", readinessItem && "flex-wrap")}>
       <Link
         href={orderHref(order.id)}
         aria-current={selected || undefined}
@@ -260,7 +261,8 @@ function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected:
         <Icon aria-hidden className={cn("size-4", tone.text)} strokeWidth={2} />
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate font-medium">{order.request}</span>
-          <span data-testid="order-detail" className="truncate text-xs text-muted-foreground">
+          {/* What its Readiness checks add would be cut off on one line. */}
+          <span data-testid="order-detail" className={cn("text-xs text-muted-foreground", readyToBuild(order) ? "truncate" : "line-clamp-2 wrap-anywhere")}>
             {detail}
           </span>
         </span>
@@ -283,8 +285,18 @@ function OrderRow({ summary, selected, now }: { summary: OrderSummary; selected:
           </time>
         </span>
       </Link>
+      {readinessItem && <ReadinessLink item={readinessItem} className="mb-2 ml-[52px]" />}
       {deletable && <DeleteOrderButton orderId={order.id} trigger="icon" className="mx-2" />}
     </li>
+  );
+}
+
+/** To the item of the Order's failed Readiness check, under the row's own link to the Order. */
+function ReadinessLink({ item, className }: { item: ReadinessFailedItem; className?: string }) {
+  return (
+    <Link href={inboxItemHref(item.id)} aria-label={`Open in the Inbox: ${item.title}`} title={item.title} className={cn("inline-flex h-6 items-center text-xs whitespace-nowrap text-link", className)}>
+      Open in the Inbox
+    </Link>
   );
 }
 
@@ -329,7 +341,7 @@ function BoardColumnView({ label, tone, summaries }: { label: string; tone: Tone
       ) : (
         <ul aria-label={label} className="m-0 flex list-none flex-col gap-2.5 p-0">
           {summaries.slice(0, limit).map((summary) => (
-            <li key={summary.order.id}>
+            <li key={summary.order.id} className="flex flex-col gap-1">
               <Link
                 href={orderHref(summary.order.id)}
                 className="flex flex-col gap-2.5 rounded-xl border border-border-subtle bg-card p-3 text-foreground no-underline hover:border-border focus-visible:outline-2 focus-visible:outline-ring"
@@ -343,6 +355,7 @@ function BoardColumnView({ label, tone, summaries }: { label: string; tone: Tone
                   </span>
                 </span>
               </Link>
+              {summary.readinessItem && <ReadinessLink item={summary.readinessItem} className="mx-3 self-start" />}
             </li>
           ))}
         </ul>

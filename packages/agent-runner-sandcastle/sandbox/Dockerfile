@@ -40,7 +40,7 @@ COPY <<'FINISH_CHECK_SETTINGS' /etc/claude-code/managed-settings.json
           {
             "type": "command",
             "command": "node /opt/factory/finish-check.mjs",
-            "timeout": 1200
+            "timeout": 1500
           }
         ]
       }

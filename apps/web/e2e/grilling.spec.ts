@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { startOrderFromDialog } from "./new-order";
+import { READINESS_LINE } from "./readiness-lines";
 
 // The server's PM is a canned fake (two grilling rounds, then done) and its
 // Slack Surface runs on a fake Slack (FACTORY_FAKE_SLACK=1) reachable at
@@ -36,7 +37,8 @@ async function slackSends(api: APIRequestContext, event: Record<string, unknown>
 async function threadHeadlines(api: APIRequestContext, threadTs: string): Promise<string[]> {
   return (await fakeSlack(api)).messages
     .filter((message) => message.threadTs === threadTs)
-    .map((message) => message.text.split("\n")[0] ?? "");
+    .map((message) => message.text.split("\n")[0] ?? "")
+    .filter((headline) => !READINESS_LINE.test(headline));
 }
 
 async function startOrderInUi(page: Page, request: string) {
@@ -60,7 +62,7 @@ async function factoryThreadFor(api: APIRequestContext, request: string): Promis
 }
 
 function conversation(page: Page) {
-  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author"), hasNotText: READINESS_LINE });
 }
 
 test("grilling answered in the UI and then in Slack shows the same conversation on both Surfaces", async ({

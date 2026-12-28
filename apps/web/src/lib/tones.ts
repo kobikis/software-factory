@@ -8,6 +8,7 @@ import type {
   RunStatus,
   TicketProgress,
   TicketRisk,
+  scenarioVerdict,
 } from "@software-factory/foreman";
 
 /**
@@ -121,6 +122,13 @@ export const GLANCE_TONES: Readonly<Record<GlanceSummary["state"], Tone>> = {
   none: "muted",
 };
 
+/** How a Holdout Scenario went: an outdated one is the owner's to decide on. */
+export const SCENARIO_VERDICTS: Readonly<Record<ReturnType<typeof scenarioVerdict>, { readonly word: string; readonly tone: Tone }>> = {
+  passed: { word: "Pass", tone: "done" },
+  failed: { word: "Fail", tone: "failed" },
+  outdated: { word: "Outdated", tone: "needsYou" },
+};
+
 /**
  * Each kind of Inbox item (the mockup's: Gates amber, an agent's question
  * purple, what went wrong red; a Delivered branch is blue, see kind-style).
@@ -145,6 +153,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   CreateRepo: "needsYou",
   DeliveryRefused: "failed",
   PostMergeChecks: "failed",
+  ReadinessFailed: "failed",
   SandboxGatewayDown: "failed",
   SandboxBuildFailed: "failed",
   SandboxDockerfileOldForm: "needsYou",

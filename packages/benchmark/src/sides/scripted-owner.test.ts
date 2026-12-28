@@ -85,6 +85,12 @@ describe("the scripted owner", () => {
     expect(move({ inbox: [item({ kind, runId: "run-1" })] })).toMatchObject({ command: { type: "ResolveInboxItem", itemId: "item-1", decision: "reject" } });
   });
 
+  it("goes on without a passing Readiness check: the task's own tests decide its score", () => {
+    expect(move({ inbox: [item({ kind: "ReadinessFailed", targetRepo: "local/one" })] })).toEqual({
+      command: { type: "ResolveInboxItem", itemId: "item-1", decision: "reject", from: "ui" },
+    });
+  });
+
   it.each([
     [{ kind: "MergeGate" }, { kind: "finished" }],
     [{ kind: "OrderCap" }, { kind: "stopped at its cap" }],

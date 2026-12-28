@@ -93,9 +93,20 @@ export interface AgentRunner {
    * is committed to `branch`. Returns once the run has started; `onResult`
    * gets its outcome, failed if the sandbox itself couldn't run it, and
    * resolves once the Foreman has handled it. A Local repo's merge Gate
-   * check runs this way.
+   * check runs this way, and a Readiness check's tests.
    */
   runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void>;
+  /**
+   * Starts a Target Repo's app once on its own, outside any Run, as a
+   * Verifier's Companion repo is started (its Run Recipe's Boot, Seed, then
+   * the health check until its time limit), in a sandbox of `request.image`
+   * on a throwaway copy of the repo's default branch: no agent, no tokens,
+   * and no credentials but `request.secrets`. Returns once that has begun;
+   * `onResult` gets whether the app got healthy, after the runner has
+   * stopped it, which it always does, and resolves once the Foreman has
+   * handled it. The Readiness check boots a repo's app this way.
+   */
+  startApp(request: AppStartRequest, onResult: (result: AppStartResult) => Promise<void>): Promise<void>;
   /**
    * Whether its Runs reach MCP connections (ADR-0023): the real runner's
    * agents do, through the sandbox gateway. Pretend and canned runners leave
@@ -111,7 +122,7 @@ export interface TestRunRequest {
   readonly orderId: string;
   /** As `owner/name`, or `local/<path>`. */
   readonly targetRepo: string;
-  /** The branch whose tip is tested, e.g. the Order's Integration Branch. */
+  /** The branch whose tip is tested, e.g. the Order's Integration Branch; or the commit, for a Readiness check. */
   readonly branch: string;
   /** The throwaway branch the tests run on, cut from `branch` and removed after: a new name each run. */
   readonly testBranch: string;
@@ -132,7 +143,49 @@ export interface TestRunResult {
   readonly error?: string;
   /**
    * Set with `error` when the sandbox failed to start, before the command
-   * ran: not the tests' doing, so the Foreman runs them again after a backoff.
+   * ran, or its gateway is down: not the tests' doing, so the Foreman runs them again after a backoff.
+   */
+  readonly sandbox?: true;
+}
+
+/** One start of a Target Repo's app outside any Run. */
+export interface AppStartRequest {
+  /** The Order the app is started for. */
+  readonly orderId: string;
+  /** As `owner/name`, or `local/<path>`. */
+  readonly targetRepo: string;
+  /** The throwaway branch the app runs on, cut from the default branch and removed after: a new name each start. */
+  readonly appBranch: string;
+  /** The commit of the default branch to run, e.g. the one whose tests passed. None: its tip, as its host has it now. */
+  readonly commit?: string;
+  /** How the app is started, from the Run Recipe on the default branch. */
+  readonly boot: CompanionBoot;
+  /** The sandbox image the app runs in: the one the Target Repo's Runs start in now (ADR-0018). */
+  readonly image: string;
+  /**
+   * The dev values of its Run Recipe's Required secrets, by name: for the
+   * app's process only, never saved, logged or baked into an image
+   * (ADR-0007).
+   */
+  readonly secrets?: Readonly<Record<string, string>>;
+}
+
+/** How a start of an app went. The app is stopped by then. */
+export interface AppStartResult {
+  readonly outcome: "healthy" | "failed";
+  /** Set when the app didn't come up: what went wrong, to follow "its", e.g. "Seed failed (exit 1)". */
+  readonly reason?: string;
+  /**
+   * With `reason`: what the app, or the command that failed, printed, as it
+   * was printed: an app may print its own dev secrets. The Foreman removes
+   * them, then keeps only its end.
+   */
+  readonly output?: string;
+  /** Set instead of `reason` when the sandbox couldn't start the app at all, which says nothing about the app. */
+  readonly error?: string;
+  /**
+   * Set with `error` when the sandbox failed to start (or its network's
+   * gateway is down): worth another try after a backoff.
    */
   readonly sandbox?: true;
 }
@@ -147,6 +200,8 @@ export interface WorkInProgress {
   readonly testOutput?: string;
   /** The end of what the agent said and saw lately. */
   readonly outputTail?: string;
+  /** The agent said it's done: only the finish check is still at work, in silence. */
+  readonly finishing?: true;
 }
 
 /** What became of a Run across a restart of the factory. */
@@ -321,7 +376,7 @@ export interface CompanionApp {
   readonly secrets?: Readonly<Record<string, string>>;
 }
 
-/** The shell commands that start a Companion repo's app, from its Run Recipe, run from its repo's root. */
+/** The shell commands that start a repo's app without an agent (a Companion repo's, or a Target Repo's on its own), from its Run Recipe, run from its repo's root. */
 export interface CompanionBoot {
   /** Its Boot command, which keeps running: started in the background. */
   readonly boot: string;
@@ -416,6 +471,12 @@ export interface FinishCheck {
    * found. Always a continuation: once those are spent, the tests run as before.
    */
   readonly foundBeforeTests?: readonly FinishCheckStage[];
+  /**
+   * The Run Recipe's Lint, run before the tests: how it went. When it failed,
+   * the tests didn't run, and the fields above describe no test result. A
+   * check without Lint (or from a hook from before it) has none.
+   */
+  readonly lint?: FinishCheckLintResult;
   /** Why a check was skipped. */
   readonly reason?: string;
   /** How long the hook's checks took, in milliseconds, as it measured them (hooks from before it measured send none). */
@@ -439,6 +500,28 @@ export interface FinishCheckRequest {
   readonly failedFirstCommand?: string;
   /** The tree an earlier pass of the Ticket passed these tests on: the finish check doesn't run them again on the same tree. */
   readonly passedTree?: PassedTree;
+  /** The Run Recipe's `## Lint` command, run on its own before the tests at every stop: a failure stops the tests. */
+  readonly lint?: FinishCheckLint;
+}
+
+/** The Run Recipe's Lint command and its own time limit (2 minutes by default, 3 at most). */
+export interface FinishCheckLint {
+  /** A shell command, run from the repo's root inside the sandbox; it should only check, never fix files. */
+  readonly command: string;
+  /** Past this, Lint counts as failing. */
+  readonly timeoutSeconds: number;
+}
+
+/** How Lint went at one finish check, recorded apart from the tests. */
+export interface FinishCheckLintResult {
+  readonly outcome: "passed" | "failed";
+  /** The Lint command that ran. */
+  readonly command: string;
+  /** The bounded tail of a failing Lint's output. */
+  readonly output?: string;
+  /** Lint ran past its time limit (in seconds), which counts as failing. */
+  readonly timedOut?: boolean;
+  readonly timeLimitSeconds?: number;
 }
 
 /** A tree a Ticket's tests passed on, from its finish check's report, with the test command and when (ISO-8601). */

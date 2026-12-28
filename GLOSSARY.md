@@ -49,7 +49,7 @@ An acceptance scenario written during grilling and kept from implementers, used 
 _Avoid_: Test, acceptance test
 
 **Holdout Suite**:
-All Holdout Scenarios from merged Orders that need a given Target Repo. A scenario needing several repos is kept once and belongs to each of their suites, so a later Order changing any of them re-checks it, with the other repos running from their default branch. It is never stored in a Target Repo.
+All Holdout Scenarios from merged Orders that need a given Target Repo. A scenario needing several repos is kept once and belongs to each of their suites, so a later Order changing any of them re-checks it, with the other repos running from their default branch. A scenario whose behaviour was removed on purpose is outdated: the Verifier says so, it gets no fix Ticket, and the Owner retires it by merging. It is never stored in a Target Repo.
 _Avoid_: Regression suite, test suite
 
 **Benchmark**:
@@ -81,7 +81,7 @@ The one-time preparation that makes a repo a Target Repo. It is approved by the 
 _Avoid_: Setup, init, bootstrap
 
 **Readiness check**:
-Proof that a Target Repo still works before an Order builds on it: its Run Recipe is readable, its image is available, its tests pass and its app boots healthy on the default branch. Run by code, with no agent, for every Order; Onboarding prepares a repo once, this shows it is still true.
+Proof that a Target Repo still works before an Order builds on it: its Run Recipe is readable, its image is available, its tests pass and its app boots healthy on the default branch. Run by code, with no agent, for every Order; Onboarding prepares a repo once, this shows it is still true. What passed on the same commit and image before isn't run again.
 _Avoid_: Preflight, audit, health check (the Run Recipe's section)
 
 **Companion repo**:
@@ -89,11 +89,11 @@ A Target Repo whose app another Target Repo's app needs running to be verified, 
 _Avoid_: Dependency repo, sibling repo, upstream
 
 **Run Recipe**:
-A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image, and its optional Docs section says where the repo's changelog and user docs are, which paths are its user-visible surface, and which commands check its generated docs, and its optional Companions section names its Companion repos. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
+A Target Repo's approved instructions for booting, seeding and health-checking its app so the Verifier can exercise it, and for running its tests (its Test section, with an optional Test (failed first)). Its optional Lint section names one command that only checks the code, never fixing it, with its own time limit, which the Finish check runs before the tests. It is produced during Onboarding. Its optional Diff check section tunes the Diff check (limits, forbidden patterns, path classes, fail or warn) and the Lenses' area paths, its optional Warm and Warm inputs sections build the repo's dependencies into its Repo image, and its optional Docs section says where the repo's changelog and user docs are, which paths are its user-visible surface, and which commands check its generated docs, and its optional Companions section names its Companion repos. Like the Test section, every section is read from the default branch, so a Ticket can't loosen its own checks.
 _Avoid_: Start script, dev setup
 
 **Finish check**:
-The Target Repo's tests (then its Run Recipe's generated-doc checks, if it names any), run inside the sandbox when an Implementer says its Ticket is done, after the Diff check and the evidence map check, which the hook makes first so a finding is fixed in the same turn. While a check finds something or the tests fail, the agent keeps working, up to twice per turn; then the attempt fails if the tests still fail.
+The Target Repo's tests (then its Run Recipe's generated-doc checks, if it names any), run inside the sandbox when an Implementer says its Ticket is done, after the Diff check and the evidence map check, which the hook makes first so a finding is fixed in the same turn, and after the Run Recipe's Lint, if it has one, which runs at every stop: while Lint fails, the tests don't run. While a check finds something, Lint fails or the tests fail, the agent keeps working, up to twice per turn; then the attempt fails if Lint or the tests still fail.
 _Avoid_: Completion gate, pre-commit check
 
 **Test (failed first)**:

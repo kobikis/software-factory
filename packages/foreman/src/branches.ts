@@ -65,6 +65,19 @@ export function onboardingTestsBranch(orderId: string): string {
   return `${orderPrefix(orderId)}/onboarding-tests-${randomUUID().slice(0, 8)}`;
 }
 
+/** Every Readiness check's throwaway branch is under this prefix, and nothing else is. */
+export const READINESS_BRANCH_PREFIX = "factory/readiness";
+
+/** The throwaway branch the Order's `run`th Readiness check run of a Target Repo works on, cut from its default branch. */
+export function readinessBranch(orderId: string, run: number): string {
+  return `${READINESS_BRANCH_PREFIX}/${orderId.slice(0, 8)}-${run}`;
+}
+
+/** Whether a test run is a Readiness check's, by the branch it works on. */
+export function isReadinessBranch(branch: string): boolean {
+  return branch.startsWith(`${READINESS_BRANCH_PREFIX}/`);
+}
+
 /** The branch an approved repo lesson (a Brain change) is committed on. */
 export function lessonBranch(orderId: string, itemId: string): string {
   return `${orderPrefix(orderId)}/lesson-${itemId.slice(0, 8)}`;

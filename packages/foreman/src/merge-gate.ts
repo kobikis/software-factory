@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { countScenarios } from "./inbox-view.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
 import { isDelivered, pullRequestName } from "./delivered-branches.ts";
@@ -79,8 +80,7 @@ function lastVerdicts(order: OrderView): MergeGateItem["holdout"] {
   const round = [...(order.holdout?.rounds ?? [])].reverse().find((candidate) => candidate.results);
   const results = round?.results ?? [];
   return {
-    passed: results.filter((result) => result.passed).length,
-    scenarioCount: results.length,
+    ...countScenarios(results),
     results,
     ...(round?.runId !== undefined && { runId: round.runId }),
     ...(round?.boot !== undefined && { boot: round.boot }),
@@ -94,7 +94,7 @@ function lastVerdicts(order: OrderView): MergeGateItem["holdout"] {
  * numbers in its tracker, and names the Order's other repos.
  */
 function pullRequestBody(order: OrderView, targetRepo: string): string {
-  const { passed, scenarioCount } = lastVerdicts(order);
+  const { passed, scenarioCount, outdated } = lastVerdicts(order);
   const multi = hasRepoGates(order);
   const tickets = multi ? order.tickets.filter((ticket) => ticket.targetRepo === targetRepo) : order.tickets;
   const others = order.targetRepos.filter((repo) => repo !== targetRepo);
@@ -107,7 +107,7 @@ function pullRequestBody(order: OrderView, targetRepo: string): string {
     ...tickets.map((ticket) => `- #${multi ? trackerTicketId(ticket.id) : ticket.id} ${ticket.title}`),
     "",
     "## Holdout",
-    `${passed} of ${scenarioCount} Holdout Scenarios pass.`,
+    `${passed} of ${scenarioCount} Holdout Scenarios pass.${outdated === undefined ? "" : ` ${outdated} more from earlier Orders ${outdated === 1 ? "is" : "are"} outdated.`}`,
     "",
     "## Cost",
     `${usd(order.cost.total.estimatedUsd)} estimated.`,

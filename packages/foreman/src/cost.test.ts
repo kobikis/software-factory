@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type Cost, type ForemanEvent, type ForemanOptions } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { isReadinessLine } from "./testing/readiness.ts";
 
 /** A Cost of `usd` dollars, with tokens that scale with it so token sums are checkable too. */
 function usd(estimatedUsd: number): Cost {
@@ -358,7 +359,7 @@ describe("the monthly ceiling", () => {
     expect(order().tickets.map((ticket) => ticket.state)).toEqual(["InReview", "Blocked"]);
     expect(ports.agentRunner.runs).toHaveLength(4);
     expect(second.order()).toMatchObject({ phase: "Intake", runs: [] });
-    expect(second.order().conversation.at(-1)?.text).toBe(
+    expect(second.order().conversation.findLast(({ text }) => !isReadinessLine(text))?.text).toBe(
       "New Runs are paused at the $10.00 monthly ceiling, so the Order's next Run waits.",
     );
     expect(foreman.inbox()).toHaveLength(1);

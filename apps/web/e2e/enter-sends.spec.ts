@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expectAccessibleInBothThemes } from "./axe";
 import { inboxRows, openInboxItem } from "./inbox";
 import { newOrderDialog } from "./new-order";
+import { READINESS_LINE } from "./readiness-lines";
 
 // Every text box has the same keys, as in Slack: ↵ sends, ⇧↵ or Ctrl+↵
 // starts a new line, and a hint under the box says so. The Inbox's answer
@@ -27,7 +28,7 @@ async function expectSendKeysHint(page: Page, box: Locator) {
 }
 
 function conversation(page: Page) {
-  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author"), hasNotText: READINESS_LINE });
 }
 
 test("↵ starts an Order from the New Order dialog's request, sends a reply to the PM, and rejects a spec with a comment; ⇧↵ and Ctrl+↵ add lines", async ({

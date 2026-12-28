@@ -39,3 +39,35 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
   { name: "a Stripe secret key", pattern: /\b[sr]k_live_[0-9A-Za-z]{20,}/ },
   { name: "a private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
 ];
+
+/** Anything shaped like a credential in text to show: a whole private key, a known key's shape, a bearer value, a value given to a token or key. */
+const REDACTED_SHAPES: readonly RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  ...CREDENTIAL_SHAPES.map(({ pattern }) => new RegExp(pattern.source, "g")),
+  /\bsk-ant-[\w-]*/gi,
+  /(?<=\b[Bb]earer\s+)(?!token\b)[\w.~+/=-]{8,}/g,
+  /(?<=\b(?:x-api-key|api[_-]?key|token)["']?\s*[:=]\s*["']?)[\w.~+/=-]{8,}/gi,
+];
+
+/** A run of characters as long as a token. One without a digit is a name, such as a test's, or a rule drawn across the page. */
+const LONG_RUN = /\b[A-Za-z0-9_-]{40,}\b/g;
+
+/**
+ * `text` with each of `values` (secrets the factory itself handed out)
+ * replaced by "[redacted]", also as JSON or a URL would hold it, however
+ * short it is. In one pass, the longest first, so a value within another
+ * leaves no rest of it.
+ */
+export function redactValues(text: string, values: readonly string[]): string {
+  const forms = new Set(values.flatMap((value) => [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]));
+  forms.delete("");
+  if (forms.size === 0) return text;
+  const longestFirst = [...forms].sort((a, b) => b.length - a.length);
+  return text.replace(new RegExp(longestFirst.map((form) => form.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join("|"), "g"), "[redacted]");
+}
+
+/** `text` with every credential-looking value replaced by "[redacted]", for what an agent or a repo's own command printed. */
+export function redactCredentials(text: string): string {
+  const known = REDACTED_SHAPES.reduce((redacted, shape) => redacted.replace(shape, "[redacted]"), text);
+  return known.replace(LONG_RUN, (run) => (/\d/.test(run) ? "[redacted]" : run));
+}

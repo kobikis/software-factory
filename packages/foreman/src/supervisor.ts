@@ -306,6 +306,9 @@ export function isSupervised(run: RunView): boolean {
   return run.status === "Running" && (run.ticketId !== undefined || run.role === VERIFIER_ROLE) && run.supervision?.off === undefined;
 }
 
+/** How much of the agent's last words the Supervisor's Question quotes. */
+const LAST_WORDS_CHARACTERS = 1_200;
+
 const NO_SUPERVISION: RunSupervision = { assessments: 0, interventions: [], errors: 0 };
 
 export function createSupervision(deps: SupervisionDeps, options: SupervisorOptions = {}) {
@@ -365,10 +368,11 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
   ): Promise<{ request: AssessmentRequest; bytes: number; omitted: readonly string[] } | { skipped: string; bytes: number }> {
     const [ticket, work, repoInstructions, hidden] = await Promise.all([
       run.ticketId === undefined ? undefined : deps.ticket(order, run.ticketId).catch(() => undefined),
-      run.ticketId === undefined ? {} : deps.ports.agentRunner.workInProgress(run.id).catch((): WorkInProgress => ({})),
+      run.ticketId === undefined ? ({} as WorkInProgress) : deps.ports.agentRunner.workInProgress(run.id).catch((): WorkInProgress => ({})),
       readRepoInstructions(ticketRepo(order, run.ticketId)),
       deps.hidden(order),
     ]);
+    if (work.finishing === true) return { skipped: "The agent said it's done, and the finish check is at work: there is nothing to steer.", bytes: 0 };
     const full = observe({
       order,
       run,
@@ -475,6 +479,19 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
     if (decision.action !== "continue") await intervene(runId, decision);
   }
 
+  /** What the agent said last, for the owner to see what it is stuck on: scrubbed, without the factory's own blocks, and shortened. */
+  async function lastWords(order: OrderView, run: RunView): Promise<string[]> {
+    const said = run.activity?.findLast((entry) => entry.kind === "text");
+    if (said?.kind !== "text") return [];
+    const words = said.text
+      .replace(/<brain-proposal>[\s\S]*?(<\/brain-proposal>|$)/g, "")
+      .replace(/<\/?promise>|(?<=<promise>)COMPLETE/g, "")
+      .trim();
+    if (words === "") return [];
+    const quoted = keepEnds(scrub(words, await deps.hidden(order)), LAST_WORDS_CHARACTERS);
+    return ["The last it said:", quoted.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")];
+  }
+
   async function intervene(runId: string, decision: Decision): Promise<void> {
     const { order, run } = current(runId)!;
     const at = deps.now();
@@ -513,7 +530,7 @@ export function createSupervision(deps: SupervisionDeps, options: SupervisorOpti
         await deps.askOwner(kept, kept.runs.find((candidate) => candidate.id === runId)!, ticketId, {
           type: "RunAsked",
           runId,
-          preamble: `The factory's Supervisor paused ${runName(kept, run)} because it seems to need you: ${decision.reason}`,
+          preamble: [`The factory's Supervisor paused ${runName(kept, run)} because it seems to need you: ${decision.reason}`, ...(await lastWords(kept, run))].join("\n\n"),
           questions: [{ question: `How should the ${run.role.toUpperCase()} Run carry on with Ticket ${ticketName(kept, ticketId)}${ticket ? `: ${ticket.title}` : ""}?` }],
         });
         return;

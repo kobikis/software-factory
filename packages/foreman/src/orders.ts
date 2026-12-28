@@ -9,6 +9,7 @@ import type { Check, RepoPullRequest } from "./ports/repo-host.ts";
 import type { SupervisorAction, SupervisorScores } from "./supervisor-policy.ts";
 import type { NewRunsStatus } from "./factory-summary.ts";
 import type { Lens, RoutedLens } from "./lenses.ts";
+import type { RepoReadiness } from "./readiness-view.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { ProposedTicket, TicketArea, TicketRisk } from "./tickets.ts";
 import { ticketRef } from "./ticket-ids.ts";
@@ -181,6 +182,12 @@ export interface OrderView {
    */
   readonly mergeGates?: readonly RepoMergeGateView[];
   /**
+   * The Readiness check of each Target Repo, from when the Order goes on to
+   * grilling: no Implementer Run starts before each passed or was let through.
+   * Orders already past grilling when the check came have none.
+   */
+  readonly readiness?: readonly RepoReadiness[];
+  /**
    * Set while a new Order waits in Intake because its Target Repo already has
    * as many open Orders as the Settings allow. It starts, oldest first, when
    * one of them merges or is abandoned.
@@ -310,6 +317,13 @@ export interface ScenarioResult {
   readonly passed: boolean;
   /** What the Verifier did and saw. */
   readonly evidence: string;
+  /**
+   * Set for a Holdout Suite scenario that didn't pass because what it checks
+   * was removed on purpose, as `evidence` says. It counts neither as passed
+   * nor as failed and gets no fix Ticket: the owner sees it at the merge Gate,
+   * and merging retires it from the suite.
+   */
+  readonly outdated?: true;
   /** The fix Ticket filed for a failed scenario. */
   readonly fixTicketId?: string;
   /** The evidence files the Verifier kept for this scenario (its `H1/…` folder), served from the EvidenceStore under the round's Run. */

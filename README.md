@@ -128,6 +128,7 @@ The full list is in [GLOSSARY.md](GLOSSARY.md). The reasons behind the big decis
 ## Features
 
 - **Questions before code.** A PM agent grills you until the request is clear, and may suggest another repo the change needs.
+- **A working repo first.** While you answer, code (no agent, no tokens) runs the repo's tests and starts its app on the default branch. Building waits until both work, or until you say to go on anyway.
 - **Spec and Tickets.** The work is written down, then cut into small Tickets. Tickets that touch the same files are built one after another.
 - **Test-first building.** Implementers can't finish while the repo's tests fail. Automatic checks (the **Diff check**) run before any Reviewer reads the change.
 - **Real review.** Separate Reviewers, plus security, privacy and doubt **Lenses** on risky Tickets.
@@ -212,6 +213,7 @@ During Onboarding, each repo gets a **Run Recipe** at `docs/agents/run-recipe.md
 | --- | --- |
 | `## Boot`, `## Seed`, `## Health check` | How to start the app, fill it with test data, and know it's up. |
 | `## Test` | The command that runs the tests. An Implementer can't finish while they fail. |
+| `## Lint` (optional) | One command that checks, and never fixes, the code style. It runs before the tests, within its own time limit (2 minutes by default, 3 at most), and while it fails the tests don't run and the Implementer can't finish. |
 | `## Diff check` | Limits and forbidden patterns, checked before review. |
 | `## Required secrets` | Settings the app needs. Agents get test values, and a real value only when you approve it. |
 

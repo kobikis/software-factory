@@ -197,6 +197,27 @@ describe("a Run's log", () => {
     );
   });
 
+  it("names Lint as the failing step, so the tests didn't run, on a continuation and on the last check", () => {
+    const lint = { outcome: "failed" as const, command: "npm run lint", output: "1 problem" };
+
+    expect(finishCheckText({ outcome: "failed", lint, continuation: 1 })).toBe(
+      "Finish check failed: Lint fails (`npm run lint`), so the tests didn't run. The agent keeps working (continuation 1 of 2).",
+    );
+    expect(finishCheckText({ outcome: "failed", lint })).toBe("Finish check failed: Lint fails (`npm run lint`), so the tests didn't run. Lint is still failing.");
+    expect(finishCheckText({ outcome: "failed", lint: { ...lint, timedOut: true, timeLimitSeconds: 120 }, continuation: 2 })).toBe(
+      "Finish check failed: Lint ran past its time limit (`npm run lint`), so the tests didn't run. The agent keeps working (continuation 2 of 2).",
+    );
+  });
+
+  it("says Lint and the tests pass, and that the tests failed after Lint passed", () => {
+    const lint = { outcome: "passed" as const, command: "npm run lint" };
+
+    expect(finishCheckText({ outcome: "passed", command: "npm test", lint })).toBe("Finish check passed: Lint and the tests pass (npm run lint, npm test).");
+    expect(finishCheckText({ outcome: "failed", command: "npm test", lint, continuation: 1 })).toBe(
+      "Finish check failed: Lint passes, but the tests fail (npm test). The agent keeps working (continuation 1 of 2).",
+    );
+  });
+
   it("says when the Diff check or the evidence map stopped the agent before the tests ran", () => {
     const found = (foundBeforeTests: readonly ("diffCheck" | "evidenceMap")[]) =>
       runLog(
@@ -306,6 +327,19 @@ describe("an Order's phases as steps", () => {
     expect(steps(order(), { state: "CodingHours", text: "Coding Hours until 19:00" })[3]).toBe("Building:current/Coding Hours until 19:00");
     expect(steps(order(), { state: "Open", text: "Runs may start" })[3]).toBe("Building:current");
     expect(steps(order({ phase: "Intake", queued: { since: "2026-12-04T10:00:00.000Z" } }))[0]).toBe("Intake:current/Queued behind the repo's other Orders");
+  });
+
+  it("says on Building what its Readiness checks still hold, after the Order's own hold", () => {
+    const note = (fields: Partial<OrderView>) => orderPhaseSteps(order(fields)).find((step) => step.state === "current")?.note;
+    const readiness = [{ targetRepo: "kobikis/example-app", runs: 1, state: "checking" as const }];
+    expect(note({ readiness })).toBe("Waits for the Readiness check of kobikis/example-app");
+    expect(note({ readiness: [{ ...readiness[0]!, state: "failed" }] })).toBe("Waits for your choice on the Readiness check of kobikis/example-app");
+    expect(note({ readiness: [{ ...readiness[0]!, state: "failed" }, { ...readiness[0]!, targetRepo: "kobikis/example-api" }] })).toBe(
+      "Waits for the Readiness check of kobikis/example-api and your choice on the Readiness check of kobikis/example-app",
+    );
+    expect(note({ readiness, hold: { reason: "OrderCap", since: "2026-12-04T10:00:00.000Z" } })).toBe("On hold at its cap");
+    // The grilling goes on meanwhile.
+    expect(note({ phase: "Grilling", readiness })).toBeUndefined();
   });
 
   it("ends an abandoned Order at Abandoned, with the steps it never finished skipped", () => {
@@ -523,6 +557,21 @@ describe("what an Order waits on", () => {
     );
     expect(orderWaitingOn(order({ phase: "Verifying", runs: [run({ role: "changelog" })] }), []).reason).toBe(
       "The changelog Run is working. The next decision is the Merge Gate.",
+    );
+  });
+
+  it("counts a failed Readiness check that waits beside the PM's grilling round", () => {
+    const failed = { kind: "ReadinessFailed", id: "item-readiness", openedAt: "2026-12-04T10:00:00.000Z", title: "Not ready", orderId: "order-1", targetRepo: "kobikis/example-app", part: "tests", problem: "its tests fail" } as InboxItem;
+    expect(orderWaitingOn(order({ phase: "Grilling", awaitingAnswer: true }), [failed])).toMatchObject({ title: "Answer the PM", more: 1, answerHere: true });
+  });
+
+  it("says that a repo is being checked, or that Building waits for it", () => {
+    const readiness = [{ targetRepo: "kobikis/example-app", runs: 1, state: "checking" as const }];
+    expect(orderWaitingOn(order({ phase: "Grilling", runs: [run()], readiness }), []).reason).toBe(
+      "The PM is working. Readiness check of kobikis/example-app under way. The next decision is the Spec Gate, after grilling.",
+    );
+    expect(orderWaitingOn(order({ readiness }), []).reason).toBe(
+      "Building waits for the Readiness check of kobikis/example-app. The next decision is the Merge Gate, after Verifying.",
     );
   });
 

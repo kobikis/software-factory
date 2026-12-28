@@ -221,6 +221,36 @@ describe("open Gates and Inbox items across a restart", () => {
     expect(orderOf(foreman, orderId).tickets[0]!.state).toBe("Running");
   });
 
+  it("withdraws a Question whose Ticket the owner closed on the tracker while the factory was down", async () => {
+    const { ports, orderId } = await orderBuilding(independent(1));
+    await ports.agentRunner.ask("run-4", [{ question: "Follow the OS setting?" }]);
+    await ports.tracker.closeTicket((await ports.tracker.listTickets({ labels: [`order:${orderId}`] }))[0]!.id);
+
+    const { foreman } = await restart(ports);
+
+    expect(foreman.inbox()).toEqual([]);
+    expect(ports.agentRunner.state("run-4")).toBe("Stopped");
+    expect(orderOf(foreman, orderId).tickets[0]!.state).toBe("Done");
+    expect(orderOf(foreman, orderId).runs.find((run) => run.id === "run-4")!.status).toBe("Stopped");
+  });
+
+  it("withdraws a Question left open by an Order that closed since, from a factory that didn't yet", async () => {
+    const { ports, orderId } = await orderBuilding(independent(1));
+    await ports.agentRunner.ask("run-4", [{ question: "Follow the OS setting?" }]);
+    const saved = (await ports.stateStore.load()) as { orders: { id: string; phase: string; tickets: { state: string }[] }[]; inbox: unknown[] };
+    expect(saved.inbox).toHaveLength(1);
+    const order = saved.orders.find((candidate) => candidate.id === orderId)!;
+    order.phase = "Closed";
+    order.tickets[0]!.state = "Done";
+    await ports.stateStore.save(saved);
+
+    const { foreman } = await restart(ports);
+
+    expect(foreman.inbox()).toEqual([]);
+    expect(orderOf(foreman, orderId)).toMatchObject({ phase: "Closed", tickets: [{ state: "Done" }] });
+    expect(orderOf(foreman, orderId).runs.find((run) => run.id === "run-4")!.status).toBe("Stopped");
+  });
+
   it("withdraws a Question whose Run's session the runner lost, and starts the Ticket again", async () => {
     const { ports, orderId } = await orderBuilding(independent(1));
     await ports.agentRunner.ask("run-4", [{ question: "Follow the OS setting?" }]);

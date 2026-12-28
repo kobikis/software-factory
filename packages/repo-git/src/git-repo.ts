@@ -85,9 +85,7 @@ export class GitRepo implements Repo {
     const dir = await this.#repoDir(targetRepo);
     const main = await defaultBranch(dir);
     refuseDefault(into, main.name);
-    if (main.remote) await git(dir, ["fetch", "--quiet", "origin", main.name]);
-    const from = (await git(dir, ["rev-parse", "--verify", `${main.ref}^{commit}`])).trim();
-    return mergeInto(dir, targetRepo, into, from, message);
+    return mergeInto(dir, targetRepo, into, await latest(dir, main), message);
   }
 
   async refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome> {
@@ -109,6 +107,11 @@ export class GitRepo implements Repo {
 
   async tip(targetRepo: string, branch: string): Promise<string | undefined> {
     return tip(await this.#repoDir(targetRepo), branch);
+  }
+
+  async defaultBranchTip(targetRepo: string): Promise<string> {
+    const dir = await this.#repoDir(targetRepo);
+    return latest(dir, await defaultBranch(dir));
   }
 
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
@@ -247,6 +250,12 @@ async function defaultBranch(dir: string): Promise<{ name: string; ref: string; 
   }
   const ref = (await git(dir, ["symbolic-ref", "--quiet", "HEAD"])).trim();
   return { name: ref.replace(/^refs\/heads\//, ""), ref, remote: false };
+}
+
+/** The default branch's latest commit, fetched from its host first. */
+async function latest(dir: string, main: { readonly name: string; readonly ref: string; readonly remote: boolean }): Promise<string> {
+  if (main.remote) await git(dir, ["fetch", "--quiet", "origin", main.name]);
+  return (await git(dir, ["rev-parse", "--verify", `${main.ref}^{commit}`])).trim();
 }
 
 function refuseDefault(branch: string, main: string): void {

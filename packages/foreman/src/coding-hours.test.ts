@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, defaultCodingHours, type ForemanEvent, type ForemanOptions } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { isReadinessLine } from "./testing/readiness.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -35,7 +36,7 @@ describe("Coding Hours", () => {
     const { order } = await startOrder();
 
     expect(started()).toBe(0);
-    expect(order().conversation.at(-1)?.text).toMatch(/Coding Hours.*19:00/);
+    expect(order().conversation.findLast(({ text }) => !isReadinessLine(text))?.text).toMatch(/Coding Hours.*19:00/);
   });
 
   it("let what waited start when they end", async () => {
@@ -163,7 +164,7 @@ describe("pausing new Runs from a Surface", () => {
 
     expect(started()).toBe(0);
     expect(foreman.settings().codingHours).toEqual(defaultCodingHours("UTC"));
-    expect(order().conversation.at(-1)?.text).toBe("New Runs are paused, so the Order's next Run waits until you resume them.");
+    expect(order().conversation.findLast(({ text }) => !isReadinessLine(text))?.text).toBe("New Runs are paused, so the Order's next Run waits until you resume them.");
   });
 
   it("starts what waited once resumed", async () => {

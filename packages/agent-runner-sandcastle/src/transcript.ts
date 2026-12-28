@@ -1,7 +1,7 @@
 import {
-  CREDENTIAL_SHAPES,
   LIBRARY_PLUGIN,
   parseFinishCheckReport,
+  redactCredentials,
   type ClaudeAccountRefusal,
   type Cost,
   type FinishCheck,
@@ -41,20 +41,6 @@ const CREDENTIAL_TEXT = /^(?:API Error: 401\b|API Error: 403\b.*\b(?:revoked|dis
 /** Whether Claude Code's own error starts `text`, once its exit prefix is off. */
 function claudeCodeSays(pattern: RegExp, text: string): boolean {
   return pattern.test(text.trim().replace(EXIT_PREFIX, ""));
-}
-
-/** Anything shaped like a credential in text the agent reported: a known key's shape, a bearer value, a long token. */
-const REDACTED_SHAPES: readonly RegExp[] = [
-  ...CREDENTIAL_SHAPES.map(({ pattern }) => new RegExp(pattern.source, "g")),
-  /\bsk-ant-[\w-]*/gi,
-  /(?<=\b[Bb]earer\s+)(?!token\b)[\w.~+/=-]{8,}/g,
-  /(?<=\b(?:x-api-key|api[_-]?key|token)["']?\s*[:=]\s*["']?)[\w.~+/=-]{8,}/gi,
-  /\b[A-Za-z0-9_-]{40,}\b/g,
-];
-
-/** `text` with every credential-looking value replaced by "[redacted]". */
-export function redactCredentials(text: string): string {
-  return REDACTED_SHAPES.reduce((redacted, shape) => redacted.replace(shape, "[redacted]"), text);
 }
 
 /**

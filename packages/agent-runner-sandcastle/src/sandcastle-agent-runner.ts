@@ -14,6 +14,8 @@ import {
   LIBRARY_PLUGIN,
   SKILLS_PLUGIN,
   type AgentRunner,
+  type AppStartRequest,
+  type AppStartResult,
   type BrainProposal,
   type Cost,
   type DiffCheckResult,
@@ -30,7 +32,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
@@ -434,7 +436,8 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
     const tail = run.work?.tail;
     const testOutput = run.work?.testOutput;
-    return { ...branch, ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
+    const finishing = run.work?.saidDone === true;
+    return { ...branch, ...(finishing && { finishing }), ...(tail !== undefined && { outputTail: tail }), ...(testOutput !== undefined && { testOutput }) };
   }
 
   /**
@@ -460,12 +463,41 @@ export class SandcastleAgentRunner implements AgentRunner {
         return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
       } catch (error) {
         const failed = { outcome: "failed", error: errorText(error) } as const;
-        return error instanceof SandboxStartFailed ? { ...failed, sandbox: true } : failed;
+        return error instanceof SandboxStartFailed || error instanceof SandboxGatewayDown ? { ...failed, sandbox: true } : failed;
       }
     };
     runInSandbox()
       .then(onResult)
       .catch((error: unknown) => console.error(`The tests of ${request.targetRepo} could not report`, error));
+  }
+
+  /**
+   * Starts the Target Repo's app in a sandbox of its own, in the background:
+   * no agent, so no tokens, and only the request's dev secrets. The sandbox
+   * has stopped it by the time its result is reported.
+   */
+  async startApp(request: AppStartRequest, onResult: (result: AppStartResult) => Promise<void>): Promise<void> {
+    const startInSandbox = async (): Promise<AppStartResult> => {
+      if (this.#sandbox.startApp === undefined) return { outcome: "failed", error: "This sandbox can't start apps." };
+      try {
+        const ended = await this.#sandbox.startApp({
+          targetRepo: request.targetRepo,
+          image: request.image,
+          branch: request.appBranch,
+          ...(request.commit !== undefined && { commit: request.commit }),
+          boot: request.boot,
+          ...(request.secrets !== undefined && { secrets: request.secrets }),
+        });
+        if (ended.healthy) return { outcome: "healthy" };
+        return { outcome: "failed", reason: ended.reason, ...(ended.output !== undefined && { output: ended.output }) };
+      } catch (error) {
+        const failed = { outcome: "failed", error: errorText(error) } as const;
+        return error instanceof SandboxStartFailed || error instanceof SandboxGatewayDown ? { ...failed, sandbox: true } : failed;
+      }
+    };
+    startInSandbox()
+      .then(onResult)
+      .catch((error: unknown) => console.error(`The start of ${request.targetRepo}'s app could not report`, error));
   }
 
   /** Starts one agent turn in the background; the Run reports how it went. */
@@ -482,6 +514,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     prompt: string,
     resumeSession: string | undefined,
     env: Readonly<Record<string, string>> | undefined,
+    { startsOver = false }: { readonly startsOver?: boolean } = {},
   ): Promise<void> {
     const transcript = new Transcript();
     const controller = new AbortController();
@@ -536,18 +569,24 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
         ...(resumeSession !== undefined && { resumeSession }),
         // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
-        ...(resumeSession === undefined && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
+        ...(resumeSession === undefined && !startsOver && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
         // A Verifier's Companion repos come up again for each of its turns.
         ...(run.request.companions !== undefined && { companions: run.request.companions }),
         ...(run.request.readOnlyRepos !== undefined && { readOnlyRepos: run.request.readOnlyRepos }),
         ...(run.request.mcpConnections !== undefined && run.request.mcpConnections.length > 0 && { mcpConnections: run.request.mcpConnections }),
         signal: controller.signal,
+        ...(run.request.plainSession !== true && { keepSession: () => run.interruption !== undefined }),
         onStreamEvent: (event) => this.#onStreamEvent(run, transcript, event),
       });
     } catch (error) {
       failure = error;
     }
     if (run.state !== "Running") return;
+    if (failure instanceof SessionLost && run.interruption === undefined) {
+      this.#report(run, { type: "RunProgressed", runId: run.id, activity: { kind: "text", text: SESSION_LOST_NOTE } });
+      delete run.sessionId;
+      return this.#play(run, startOverPrompt(run.request.prompt, run.work?.tail, prompt), undefined, env, { startsOver: true });
+    }
     if (failure instanceof SandboxGatewayDown) {
       this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, gatewayDown: true });
       return;
@@ -847,8 +886,36 @@ function isPlugin(name: string, plugin: string): boolean {
   return name === plugin || name.startsWith(`${plugin}@`);
 }
 
+/** Shown in the Run's activity when it goes on in a new session. */
+const SESSION_LOST_NOTE = "(The factory: this Run's session was lost, so it goes on in a new one, with its task, the last it said and the reply it was waiting for.)";
+/** How much of what the lost session said and saw last the new one is told. */
+const LOST_TAIL_CHARACTERS = 4_000;
+
+/** The prompt of a new session in a lost one's place: the Run's own prompt (first, as it may start with a slash command), then where it was. */
+function startOverPrompt(prompt: string, tail: string | undefined, reply: string): string {
+  return [
+    prompt,
+    "",
+    "---",
+    "",
+    "You already started on this, but that session was lost. What it committed is on this branch, and what it hadn't committed may still be in the checkout: look at both first, and go on from there.",
+    ...(tail === undefined ? [] : ["", "The last it said and saw:", "", "````text", tail.slice(-LOST_TAIL_CHARACTERS), "````"]),
+    "",
+    "It was then waiting for this reply, which is for you now:",
+    "",
+    reply,
+  ].join("\n");
+}
+
 /** Why an Implementer's attempt fails when its turn ends with the finish check still failing. */
 function stillFailing(check: FinishCheck): string {
+  if (check.lint?.outcome === "failed") {
+    const lint = check.lint;
+    const how =
+      lint.timedOut === true ? `ran past its time limit${lint.timeLimitSeconds === undefined ? "" : ` of ${timeLimitWords(lint.timeLimitSeconds)}`}` : "fails";
+    const output = lint.output === undefined || lint.output === "" ? "" : `\n\nThe end of Lint's output:\n\n${lint.output}`;
+    return `Lint still failing after ${MAX_FINISH_CHECK_CONTINUATIONS} continuations: Lint (\`${lint.command}\`) ${how}, so the tests didn't run.${output}`;
+  }
   const limit = check.timeLimitSeconds;
   const how =
     check.timedOut === true

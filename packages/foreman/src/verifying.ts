@@ -1,4 +1,5 @@
 import type { ForemanContext } from "./context.ts";
+import { countScenarios } from "./inbox-view.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
 import { VERIFIER_ROLE } from "./phase-roles.ts";
 import {
@@ -432,8 +433,9 @@ export function createVerifying(deps: VerifyingDeps) {
   }
 
   /**
-   * The Verifier finished: each scenario's verdict is recorded. If all pass,
-   * the Order moves to the merge Gate. Otherwise each failure becomes a fix
+   * The Verifier finished: each scenario's verdict is recorded. If none
+   * failed, the Order moves to the merge Gate, where the owner sees any
+   * outdated one (nothing to fix, so no Ticket). Otherwise each failure becomes a fix
    * Ticket and the Order goes back to Building.
    */
   async function finishRound(orderId: string, runId: string, summary: string): Promise<void> {
@@ -445,7 +447,7 @@ export function createVerifying(deps: VerifyingDeps) {
       await attemptFailed(orderId, round.number, `Couldn't read the Verifier's verdict: ${verdict.error}`, { retry: true });
       return;
     }
-    const failed = verdict.verdicts.filter((candidate) => !candidate.passed);
+    const failed = verdict.verdicts.filter((candidate) => !candidate.passed && candidate.outdated !== true);
     const bootFailed = verdict.boot !== undefined && !verdict.boot.passed;
     // An app that never booted needs one fix, not one per scenario it kept from being checked.
     const toFix = bootFailed ? [withBootFixTitle(verdict.boot!)] : failed;
@@ -480,10 +482,10 @@ export function createVerifying(deps: VerifyingDeps) {
       await evidenceOf(runId),
       scenarios.map((scenario) => scenario.id),
     );
-    const results = verdict.verdicts.map(({ scenarioId, passed, evidence }): ScenarioResult => {
+    const results = verdict.verdicts.map(({ scenarioId, passed, evidence, outdated }): ScenarioResult => {
       const fix = fixes.get(scenarioId);
       const files = byScenario.get(scenarioId);
-      return { scenarioId, passed, evidence, ...(fix && { fixTicketId: fix.id }), ...(files && { files }) };
+      return { scenarioId, passed, evidence, ...(outdated && { outdated }), ...(fix && { fixTicketId: fix.id }), ...(files && { files }) };
     });
     const bootFix = fixes.get(BOOT_ENTRY);
     const judgedRound: Partial<VerifyingRound> = {
@@ -498,20 +500,21 @@ export function createVerifying(deps: VerifyingDeps) {
       { ...latest, tickets: [...latest.tickets, ...fixes.values()] },
       { rounds: latest.holdout!.rounds.map((candidate) => (candidate.runId === runId ? { ...candidate, ...judgedRound } : candidate)) },
     );
-    const passed = results.length - failed.length;
+    const { passed, scenarioCount, outdated } = countScenarios(results);
+    const outdatedToo = outdated === undefined ? "" : ` ${outdated} from earlier Orders ${outdated === 1 ? "is" : "are"} outdated: what ${outdated === 1 ? "it checks" : "they check"} was removed on purpose, the Verifier says.`;
     if (failed.length === 0) {
       const atGate = deps.save({ ...judged, phase: "MergeGate" });
       await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
       await deps.post(atGate, {
         author: "Factory",
-        text: `Verifying round ${round.number}: all ${results.length} Holdout Scenarios pass.`,
+        text: `Verifying round ${round.number}: all ${scenarioCount} Holdout Scenarios pass.${outdatedToo}`,
       });
       await deps.reachedMergeGate(orderId);
       return;
     }
     const outcome = bootFailed
       ? `Verifying round ${round.number}: the app didn't pass its health check, so no Holdout Scenario was checked. Filed ${plural(fixes.size, "fix Ticket")}`
-      : `Verifying round ${round.number}: ${passed} of ${results.length} Holdout Scenarios pass. Filed ${plural(fixes.size, "fix Ticket")}`;
+      : `Verifying round ${round.number}: ${passed} of ${scenarioCount} Holdout Scenarios pass.${outdatedToo} Filed ${plural(fixes.size, "fix Ticket")}`;
     if (round.number % MAX_VERIFYING_ROUNDS === 0) {
       await deps.openInboxItem({
         kind: "VerifyingEscalation",
@@ -519,7 +522,7 @@ export function createVerifying(deps: VerifyingDeps) {
         title: `Verifying failed ${MAX_VERIFYING_ROUNDS} rounds in a row: ${judged.request}`,
         failedRounds: MAX_VERIFYING_ROUNDS,
         passed,
-        scenarioCount: results.length,
+        scenarioCount,
       });
       await deps.post(deps.order(orderId), {
         author: "Factory",

@@ -53,6 +53,12 @@ export interface Repo {
    * Run starts, to pin its read-only copy there. Reads only.
    */
   tip(targetRepo: string, branch: string): Promise<string | undefined>;
+  /**
+   * The sha of the default branch's latest commit, after fetching it from the
+   * host (a Local repo's, from the owner's folder): the commit a Readiness
+   * check tests. Rejects when the host can't be reached.
+   */
+  defaultBranchTip(targetRepo: string): Promise<string>;
   /** The text of the file at `path` on `branch`'s tip, or undefined if the branch or the file isn't there. Reads only. */
   readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined>;
   /**

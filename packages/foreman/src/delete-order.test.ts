@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ForemanEvent } from "./index.ts";
 import { cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
+import { settled } from "./testing/readiness.ts";
 
 const REPO = "kobikis/example-app";
 
@@ -132,6 +133,7 @@ describe("deleting an Order", () => {
     const { foreman, events } = factory();
     const started = await foreman.execute({ type: "StartOrder", request: "Add search", targetRepo: REPO });
     if (!started.ok) throw new Error(started.error);
+    await settled(foreman);
     const before = events.length;
 
     const result = await foreman.execute({ type: "DeleteOrder", orderId: started.orderId, from: "ui" });

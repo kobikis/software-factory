@@ -7,3 +7,5 @@ The obvious path would be to commit acceptance tests into the repo. We don't, be
 ## Consequences
 
 When Verifying fails, the Foreman files fix Tickets and returns the Order to Building, up to 3 times before escalating to the Inbox. Fix Tickets describe the failed behaviour without quoting the scenario text, so the scenarios stay hidden.
+
+Amendment (outdated scenarios): the suite only grew, so once a feature was removed on purpose, its scenarios failed on every later Order and each failure became a fix Ticket for something that wasn't broken. The Verifier may now call a suite scenario outdated, naming what removed it. It never decides alone: the merge Gate shows the owner each one with its reason, and only merging retires it. It can't excuse the Order's own scenarios this way, and an unexplained or doubtful one still fails. The risk left is a behaviour the Order broke by accident and the Verifier took for a removal: it reaches the merge Gate named there, instead of being fixed on its own.

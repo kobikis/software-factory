@@ -30,6 +30,8 @@ import {
   RESOLVE_CONFLICT_LABEL,
   repeatedFailureText,
   rejectIsAWayOn,
+  readinessFailedText,
+  readinessNote,
   sandboxBuildFailedText,
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
@@ -48,6 +50,8 @@ import {
   rejectionPrompt,
   changeSizeText,
   mergeGateChangeSize,
+  outdatedScenariosText,
+  scenarioVerdict,
   INBOX_DECISION_LABELS,
   type DecisionItemKind,
   usd,
@@ -101,9 +105,15 @@ export function renderStatus(status: FactoryStatus): string {
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,
-    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})`),
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})${readinessSuffix(order)}`),
   ]);
   return ["*Open Orders*", ...phases, inbox].join("\n");
+}
+
+/** " · Building waits for the Readiness check of owner/name", while one of the Order's isn't settled. */
+function readinessSuffix(order: OrderView): string {
+  const note = readinessNote(order);
+  return note === undefined ? "" : ` · ${escapeMrkdwn(note)}`;
 }
 
 /** "SpecGate" reads as "Spec Gate". */
@@ -368,6 +378,7 @@ function inboxHeadline(item: InboxItem): string {
     case "CreateRepo":
     case "DeliveryRefused":
     case "PostMergeChecks":
+    case "ReadinessFailed":
     case "SandboxGatewayDown":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
@@ -482,6 +493,10 @@ function inboxDetail(item: InboxItem): string {
         ].join("\n"),
         SECTION_LIMIT,
       );
+    case "ReadinessFailed": {
+      const text = mrkdwnOf(readinessFailedText(item));
+      return item.output === undefined ? truncate(text, SECTION_LIMIT) : `${truncate(text, 1500)}\n*End of the output:*\n${codeBlock(item.output, SECTION_LIMIT - 1600, "end")}`;
+    }
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
     case "SandboxBuildFailed":
@@ -553,6 +568,7 @@ function hasEvidenceFiles(holdout: MergeGateItem["holdout"]): boolean {
 function mergeGateDetail(item: MergeGateItem): string {
   const { pullRequest, checks, holdout, cost } = item;
   const size = mergeGateChangeSize(item);
+  const outdated = outdatedScenariosText(holdout);
   return [
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
@@ -562,13 +578,13 @@ function mergeGateDetail(item: MergeGateItem): string {
       ? "*Checks:* none on this repo."
       : `*Checks:* ${checks.map((check) => `${link(check.url, check.name)}: ${check.state}`).join(", ")}`,
     ...checks.flatMap((check) => (check.reason ? [`_${escapeMrkdwn(check.name)}:_ ${escapeMrkdwn(check.reason)}`] : [])),
-    `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.`,
+    `*Holdout:* ${holdout.passed} of ${holdout.scenarioCount} Holdout Scenarios pass.${outdated === undefined ? "" : ` ${outdated}`}`,
     ...(holdout.boot
       ? [`*${holdout.boot.passed ? "Booted" : "Didn't boot"}* from the Run Recipe: ${escapeMrkdwn(holdout.boot.evidence)}`]
       : []),
     ...holdout.results.map(
       (result) =>
-        `• *${escapeMrkdwn(result.scenarioId)}* ${result.passed ? "passed" : "failed"}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
+        `• *${escapeMrkdwn(result.scenarioId)}* ${scenarioVerdict(result)}: ${escapeMrkdwn(result.evidence)}${evidenceCount(result.files)}`,
     ),
     ...(hasEvidenceFiles(holdout) ? ["Evidence files open from the merge Gate in the factory's Inbox."] : []),
     `*Cost:* ${usd(cost.estimatedUsd)} estimated.`,

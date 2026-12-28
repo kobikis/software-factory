@@ -48,6 +48,16 @@ export function repoContract(
       });
     });
 
+    it("gives the default branch's latest commit, with what its host gained since", { timeout }, async () => {
+      const { repo, targetRepo, defaultBranch, commit } = await makeSubject();
+      const first = await commit(defaultBranch, "On main", { "README.md": "hello\n" }, defaultBranch);
+      expect(await repo.defaultBranchTip(targetRepo)).toBe(first);
+
+      const second = await commit(defaultBranch, "Pushed later", { "README.md": "hello again\n" }, defaultBranch);
+
+      expect(await repo.defaultBranchTip(targetRepo)).toBe(second);
+    });
+
     it("lands a branch's commits on another with a merge commit, oldest first", { timeout }, async () => {
       const { repo, targetRepo, commit } = await makeSubject();
       await repo.createBranch(targetRepo, integration);

@@ -260,6 +260,11 @@ export function verifierPrompt(
     fixRepos === undefined || fixRepos.length < 2
       ? `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"]}, with Roles from ${TICKET_ROLES.join(", ")}.`
       : `For a failed entry add "fix": {"title": "…", "body": "markdown: the behaviour that is wrong and what it should do instead", "roles": ["${TICKET_ROLES[0]}"], "repo": "${fixRepos[0]}"}, with Roles from ${TICKET_ROLES.join(", ")}, and "repo" the Target Repo whose code must change: one of ${fixRepos.join(", ")}.`,
+    ...(scenarios.some((scenario) => fromSuite(scenario.id))
+      ? [
+          'The S scenarios come from earlier Orders. If one fails only because what it checks was removed or moved on purpose, by this Order\'s request or by an earlier change the repo records (a commit, an ADR, the docs), nothing is broken: give it "passed": false and "outdated": true instead of a "fix", with "evidence" naming what removed it. The owner decides on it. Anything else that fails is a failure with a fix, also when you can\'t tell.',
+        ]
+      : []),
     "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
   ].join("\n");
 }
@@ -335,8 +340,15 @@ export interface ScenarioVerdict {
   readonly scenarioId: string;
   readonly passed: boolean;
   readonly evidence: string;
+  /** Set for a Holdout Suite scenario that didn't pass because what it checks was removed on purpose: nothing to fix (see `ScenarioResult.outdated`). */
+  readonly outdated?: true;
   /** The Verifier's description of the failed behaviour, for a fix Ticket. */
   readonly fix?: { readonly title?: string; readonly body?: string; readonly roles: readonly TicketRole[]; readonly repo?: string };
+}
+
+/** Whether the id is a Holdout Suite scenario's (S1, S2, …), from an earlier Order, rather than one of the Order's own. */
+function fromSuite(scenarioId: string): boolean {
+  return /^S\d+$/.test(scenarioId);
 }
 
 /** Evidence for a scenario the Verifier skipped. */
@@ -349,8 +361,10 @@ export const NOT_CHECKED = "Not checked: the app didn't pass its health check.";
  * Reads the verdict a Verifier Run ended with: a JSON array, in a ```json
  * block or on its own, with an entry per scenario and maybe one for booting
  * (BOOT_ENTRY). Every scenario gets a verdict, in scenario order; one the
- * Verifier skipped fails. When booting failed, every scenario fails as not
- * checked, whatever the Verifier said about it.
+ * Verifier skipped fails. Only a Holdout Suite scenario can be outdated, and
+ * only with evidence saying what removed it: the Order's own were written for
+ * this work. When booting failed, every scenario fails as not checked,
+ * whatever the Verifier said about it.
  */
 export function parseVerdict(
   text: string,
@@ -367,12 +381,14 @@ export function parseVerdict(
   const given = new Map<string, ScenarioVerdict>();
   for (const entry of parsed) {
     if (typeof entry !== "object" || entry === null) continue;
-    const { scenario, passed, evidence, fix } = entry as Record<string, unknown>;
+    const { scenario, passed, evidence, fix, outdated } = entry as Record<string, unknown>;
     if (typeof scenario !== "string" || typeof passed !== "boolean" || given.has(scenario)) continue;
+    const said = typeof evidence === "string" ? evidence.trim() : "";
     given.set(scenario, {
       scenarioId: scenario,
       passed,
-      evidence: typeof evidence === "string" && evidence.trim() !== "" ? evidence.trim() : "The Verifier gave no evidence.",
+      evidence: said !== "" ? said : "The Verifier gave no evidence.",
+      ...(!passed && outdated === true && fromSuite(scenario) && said !== "" && { outdated: true as const }),
       ...(!passed && typeof fix === "object" && fix !== null && { fix: readFix(fix as Record<string, unknown>) }),
     });
   }

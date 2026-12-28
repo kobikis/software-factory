@@ -96,3 +96,19 @@ describe("the finish check's command", () => {
     expect(finishCheckCommand("## Docs\n\n- docs: README.md\n")).toBeUndefined();
   });
 });
+
+describe("the finish check's Lint, beside the Docs section's generated checks", () => {
+  it("is kept apart from the &&-joined Test and generated-doc command", () => {
+    const recipe = "## Test\n\n`npm test`\n\n## Lint\n\n`npm run lint`\n\n## Docs\n\n- generated: make check-docs\n";
+
+    expect(finishCheckCommand(recipe)).toEqual({ command: "npm test && make check-docs", timeoutSeconds: 600, lint: { command: "npm run lint", timeoutSeconds: 120 } });
+  });
+
+  it("is kept when only generated-doc checks run, without a Test section", () => {
+    expect(finishCheckCommand("## Lint\n\n`npm run lint`\n\n## Docs\n\n- generated: make check-docs\n")).toEqual({
+      command: "make check-docs",
+      timeoutSeconds: 600,
+      lint: { command: "npm run lint", timeoutSeconds: 120 },
+    });
+  });
+});

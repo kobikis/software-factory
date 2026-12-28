@@ -1,4 +1,4 @@
-import type { FinishCheckRequest } from "./ports/index.ts";
+import type { FinishCheckLint, FinishCheckRequest } from "./ports/index.ts";
 
 /**
  * How the Verifier brings a Target Repo's app up, from its Run Recipe: each
@@ -115,9 +115,18 @@ export const MAX_TEST_TIME_LIMIT_SECONDS = 15 * 60;
 
 const TIME_LIMIT = /time limit\W*(\d+)\s*(minutes?|mins?|m|seconds?|secs?|s)\b/i;
 
-/** A section's command: its first code block, else its first inline code, else its first line. Undefined if empty or None. */
+/** "None." opening a section, maybe with more after it: "None. Orders are started from the UI, with a repo such as `you/demo`". */
+const OPENS_WITH_NONE = /^\s*(?:[-*+]\s+)?none\s*(?:[.,;:(–—-]|$)/im;
+
+/**
+ * A section's command: its first code block, else its first inline code, else
+ * its first line. Undefined if empty or None: code named in the words after a
+ * "None." isn't the command.
+ */
 export function sectionCommand(text: string): string | undefined {
-  const command = codeBlock(text) ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
+  const block = codeBlock(text);
+  if (block === undefined && OPENS_WITH_NONE.test(text.trimStart().split("\n", 1)[0]!)) return undefined;
+  const command = block ?? (/`([^`]+)`/.exec(text)?.[1] ?? text.split("\n").find((line) => line.trim() !== "")!).replace(/^\s*[-*+]\s+/, "").trim();
   return saysNone(command) ? undefined : command;
 }
 
@@ -144,15 +153,48 @@ function saysNone(command: string): boolean {
  * check runs first after a failure (rerunning only the tests that failed).
  */
 export function testCommand(recipe: string): FinishCheckRequest | undefined {
-  const text = section(recipe, "Test");
+  const test = timedSectionCommand(recipe, "Test", DEFAULT_TEST_TIME_LIMIT_SECONDS, MAX_TEST_TIME_LIMIT_SECONDS);
+  if (test === undefined) return undefined;
+  const failedFirstText = section(recipe, "Test (failed first)");
+  const failedFirstCommand = failedFirstText === undefined ? undefined : sectionCommand(failedFirstText);
+  return { ...test, ...(failedFirstCommand !== undefined && { failedFirstCommand }), ...lintPart(recipe) };
+}
+
+/** The time limit when the Lint section names none. */
+export const DEFAULT_LINT_TIME_LIMIT_SECONDS = 2 * 60;
+/**
+ * The longest Lint time limit honoured. The hook says nothing until its end, so
+ * Lint and the tests at their longest must both end before the 20-minute stall
+ * (`STALL_TIMEOUT_MS`), with time to spare for the cheap checks.
+ */
+export const MAX_LINT_TIME_LIMIT_SECONDS = 3 * 60;
+
+/**
+ * The Run Recipe's Lint command, read like the Test section's: its `## Lint`
+ * section's first code block, else its first inline code, else its first
+ * line; with the section's own "Time limit:", 2 minutes by default and 3 at
+ * most. Undefined when the recipe has no Lint section, or it says None. The
+ * finish check runs it before the tests, and a failure stops them.
+ */
+export function lintCommand(recipe: string): FinishCheckLint | undefined {
+  return timedSectionCommand(recipe, "Lint", DEFAULT_LINT_TIME_LIMIT_SECONDS, MAX_LINT_TIME_LIMIT_SECONDS);
+}
+
+/** `{ lint }` when the recipe has a Lint command, else nothing: a request without Lint is as it was. */
+export function lintPart(recipe: string): { lint: FinishCheckLint } | Record<string, never> {
+  const lint = lintCommand(recipe);
+  return lint === undefined ? {} : { lint };
+}
+
+/** A section's command with its "Time limit: N minutes" (or seconds): `fallback` without one, `max` at most. */
+function timedSectionCommand(recipe: string, heading: string, fallback: number, max: number): { command: string; timeoutSeconds: number } | undefined {
+  const text = section(recipe, heading);
   if (text === undefined) return undefined;
   const command = sectionCommand(text);
   if (command === undefined) return undefined;
   const limit = TIME_LIMIT.exec(text);
-  const seconds = limit ? Number(limit[1]) * (limit[2]!.toLowerCase().startsWith("m") ? 60 : 1) : DEFAULT_TEST_TIME_LIMIT_SECONDS;
-  const failedFirstText = section(recipe, "Test (failed first)");
-  const failedFirstCommand = failedFirstText === undefined ? undefined : sectionCommand(failedFirstText);
-  return { command, timeoutSeconds: Math.min(Math.max(seconds, 1), MAX_TEST_TIME_LIMIT_SECONDS), ...(failedFirstCommand !== undefined && { failedFirstCommand }) };
+  const seconds = limit ? Number(limit[1]) * (limit[2]!.toLowerCase().startsWith("m") ? 60 : 1) : fallback;
+  return { command, timeoutSeconds: Math.min(Math.max(seconds, 1), max) };
 }
 
 /**
