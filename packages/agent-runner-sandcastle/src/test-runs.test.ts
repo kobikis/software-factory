@@ -97,3 +97,66 @@ describe("the runner's test runs", () => {
     expect(await ended()).toEqual({ outcome: "failed", error: "The sandbox gateway isn't running.", sandbox: true });
   });
 });
+
+describe("the runner's test runs with Lint first", () => {
+  const LINT = { command: "npm run lint", timeoutSeconds: 120 };
+  const WITH_LINT: TestRunRequest = { ...REQUEST, test: { ...REQUEST.test, lint: LINT }, lint: LINT };
+
+  it("runs Lint first, with its own time limit, in the same sandbox run on the same throwaway branch as the tests", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests(WITH_LINT, onResult);
+
+    const run = await sandbox.nextCommand();
+    expect(sandbox.commands).toHaveLength(1);
+    expect(run.command).toMatchObject({
+      branch: "factory/order-0c9e4f7a/local-tests-5e6f7a8b",
+      baseBranch: "factory/order-0c9e4f7a/integration",
+      before: { command: "npm run lint", timeoutSeconds: 120 },
+      command: "npm ci && npm test",
+      timeoutSeconds: 600,
+    });
+    run.exit({ before: { exitCode: 0, output: "lint clean" }, exitCode: 0, output: "12 passed" });
+
+    expect(await ended()).toEqual({ outcome: "passed", output: "12 passed", lint: { outcome: "passed", command: "npm run lint" } });
+  });
+
+  it("reports passing Lint apart from failing tests", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests(WITH_LINT, onResult);
+
+    (await sandbox.nextCommand()).exit({ before: { exitCode: 0, output: "lint clean" }, exitCode: 1, output: "1 failed" });
+
+    expect(await ended()).toEqual({ outcome: "failed", output: "1 failed", lint: { outcome: "passed", command: "npm run lint" } });
+  });
+
+  it("stops at a failing Lint: the tests don't run, and the result carries Lint's output", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests(WITH_LINT, onResult);
+
+    (await sandbox.nextCommand()).exit({ before: { exitCode: 1, output: "src/a.ts: 'x' is unused" } });
+
+    expect(await ended()).toEqual({ outcome: "failed", lint: { outcome: "failed", command: "npm run lint", output: "src/a.ts: 'x' is unused" } });
+  });
+
+  it("stops at a Lint past its time limit, saying the limit", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests(WITH_LINT, onResult);
+
+    (await sandbox.nextCommand()).exit({ before: { exitCode: 124, output: "still linting", timedOut: true } });
+
+    expect(await ended()).toEqual({
+      outcome: "failed",
+      lint: { outcome: "failed", command: "npm run lint", output: "still linting", timedOut: true, timeLimitSeconds: 120 },
+    });
+  });
+
+  it("runs no Lint unless asked, even when the test command carries one (as a Readiness check's does)", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests({ ...REQUEST, test: { ...REQUEST.test, lint: LINT } }, onResult);
+
+    const run = await sandbox.nextCommand();
+    expect(run.command.before).toBeUndefined();
+    run.exit({ exitCode: 0, output: "12 passed" });
+    expect(await ended()).toEqual({ outcome: "passed", output: "12 passed" });
+  });
+});

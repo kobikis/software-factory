@@ -60,6 +60,17 @@ async function startOrder(context: Factory, targetRepo = REPO) {
 }
 
 describe("the Readiness check", () => {
+  it("never asks the runner to run the Run Recipe's Lint: only the merge Gate's local tests run it first", async () => {
+    const context = factory();
+    context.ports.repoHost.writeFile(REPO, ONBOARDING_FILES.runRecipe, `# Run Recipe\n\n${TEST_SECTION}\n## Lint\n\n\`npm run lint\`\n`);
+
+    await startOrder(context);
+
+    const [run] = context.ports.agentRunner.testRuns;
+    expect(run!.request.test).toMatchObject({ command: TEST, lint: { command: "npm run lint" } });
+    expect(run!.request.lint).toBeUndefined();
+  });
+
   it("runs the repo's tests on its default branch while the owner is grilled, and Building waits until they pass", async () => {
     const context = factory();
     const { ports } = context;
