@@ -77,6 +77,10 @@ function itemMove(item: InboxItem, view: OwnersView): OwnersMove {
     case "BrainChange":
       // It holds nothing up, and approving it would change what the Order's later Runs read.
       return decide("reject");
+    case "ReadinessFailed":
+      // Go on anyway. The task's tests passed on this commit when `check` ran them, and the other sides work on it as it is,
+      // with an app that doesn't come up too: one that needs a dev secret can't, since there are none here.
+      return decide("reject");
     case "MergeGate":
       return { ending: { kind: "finished" } };
     case "OrderCap":

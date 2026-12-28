@@ -1,11 +1,17 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { createFakePorts } from "@software-factory/foreman/fakes";
+import { isReadinessLine, settled } from "@software-factory/foreman/testing";
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSlack, blocksText, isPlainMessage, richTexts } from "./fakes.ts";
 import type { RichTextBlock } from "./rich-text.ts";
 import { webClientSlackApi } from "./slack-api.ts";
 
 const FACTORY_CHANNEL = "CFACTORY";
+
+/** The fake Slack, its messages less what each Order's thread says of its Readiness check. */
+function withoutReadiness(slack: ReturnType<typeof createFakeSlack>) {
+  return { ...slack, messages: () => slack.messages().filter((message) => !isReadinessLine(message.text)) };
+}
 
 /** A real Foreman on fakes, wrapped so the test can see every command the Slack Surface sends it. */
 function setup() {
@@ -20,7 +26,7 @@ function setup() {
     },
   };
   const slack = createFakeSlack({ foreman: recording, factoryChannel: FACTORY_CHANNEL, ownerUserId: "UOWNER" });
-  return { foreman: recording, commands, slack, ports };
+  return { foreman: recording, commands, slack: withoutReadiness(slack), ports };
 }
 
 let nextTs = 1_700_000_000;
@@ -133,6 +139,8 @@ describe("asking for status", () => {
     await context.foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: "kobikis/app" });
     await context.foreman.execute({ type: "StartOrder", request: "Fix <the> login & redirect", targetRepo: "kobikis/api" });
     await vi.waitFor(() => expect(context.slack.messages()).toHaveLength(2));
+    // Their Readiness checks, which the fakes pass at once, are over.
+    await settled(context.foreman);
     return context;
   }
 
@@ -315,7 +323,7 @@ describe("a local folder path as the Target Repo", () => {
   it("starts the Order on what the path resolves to, and says so in the thread", async () => {
     const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: "/Users/owner/PycharmProjects" });
     ports.localRepos.add("/Users/owner/PycharmProjects/turncall", "kobikis/turncall");
-    const slack = createFakeSlack({ foreman: createForeman(ports), factoryChannel: FACTORY_CHANNEL, ownerUserId: "UOWNER" });
+    const slack = withoutReadiness(createFakeSlack({ foreman: createForeman(ports), factoryChannel: FACTORY_CHANNEL, ownerUserId: "UOWNER" }));
     const payload = mention(slack.botUserId, "Add a dark mode toggle repo:~/PycharmProjects/turncall/");
 
     await slack.receive(payload);
@@ -402,7 +410,7 @@ describe("the Order's conversation in its Slack thread", () => {
     const before = slack.messages().length;
 
     await slack.receive(threadReply(thread, "1 yes"));
-    await vi.waitFor(() => expect(foreman.orders()[0]?.conversation).toHaveLength(2));
+    await vi.waitFor(() => expect(foreman.orders()[0]?.conversation.at(-1)?.text).toBe("1 yes"));
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     expect(slack.messages()).toHaveLength(before);

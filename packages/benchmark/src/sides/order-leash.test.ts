@@ -1,12 +1,16 @@
-import type { RunEvent, RunHandle, RunRequest } from "@software-factory/foreman";
+import type { AppStartResult, RunEvent, RunHandle, RunRequest, TestRunRequest } from "@software-factory/foreman";
 import { cannedCost, FakeClock, ScriptedAgentRunner, ScriptedSupervisor } from "@software-factory/foreman/fakes";
 import { describe, expect, it } from "vitest";
 import { orderLeash, type OrderLeash } from "./order-leash.ts";
 
 const REQUEST: RunRequest = { role: "backend", prompt: "Work", orderId: "order-1", image: "image" };
 
+/** An Order's Readiness check, as its Foreman asks for it. */
+const READINESS: TestRunRequest = { orderId: "order-1", targetRepo: "local/one", branch: "abc", testBranch: "factory/readiness/order-1-1", test: { command: "true", timeoutSeconds: 60 }, image: "image" };
+
 function setup(capUsd = 100) {
   const runner = Object.assign(new ScriptedAgentRunner(), { whenIdle: async () => {} });
+  runner.holdsReadinessTests = true;
   const clock = new FakeClock();
   let changes = 0;
   const spent: number[] = [];
@@ -16,6 +20,28 @@ function setup(capUsd = 100) {
   const onEvent = async (event: RunEvent) => void heard.push(event.type);
   return { runner, supervisor, clock, leash, heard, onEvent, spent, changes: () => changes };
 }
+
+describe("an app the Foreman starts", () => {
+  const APP = { orderId: "order-1", targetRepo: "acme/example-app", appBranch: "factory/readiness/order-1-1", image: "image", boot: { boot: "npm start", healthCheck: "true", healthCheckSeconds: 1 } };
+
+  it("is started by the real runner, and isn't once the Order is over, nor heard of again", async () => {
+    const { runner, leash } = setup();
+    runner.holdsAppStarts = true;
+    const results: string[] = [];
+    const onResult = async ({ outcome }: AppStartResult) => void results.push(outcome);
+    await leash.ports.agentRunner.startApp(APP, onResult);
+    await runner.finishAppStart({ outcome: "healthy" });
+    expect(results).toEqual(["healthy"]);
+    await leash.ports.agentRunner.startApp(APP, onResult);
+
+    await leash.letGo();
+
+    await runner.finishAppStart({ outcome: "healthy" });
+    await leash.ports.agentRunner.startApp(APP, onResult);
+    expect(results).toEqual(["healthy"]);
+    expect(runner.appStarts).toHaveLength(2);
+  });
+});
 
 describe("letting go of an Order", () => {
   it("stops its Runs, starts no other, and hears only what they cost", async () => {
@@ -71,6 +97,23 @@ describe("letting go of an Order", () => {
     await clock.advance(10_000);
 
     expect([fired, leash.pending]).toEqual([[], false]);
+  });
+
+  it("hears nothing of a Readiness check at work, starts no other, and can be waited for until it is over", async () => {
+    const { runner, leash } = setup();
+    const results: string[] = [];
+    await leash.ports.agentRunner.runTests(READINESS, async (result) => void results.push(result.outcome));
+    expect(leash.pending).toBe(true);
+
+    await leash.letGo();
+    let over = false;
+    const waiting = leash.checksOver().then(() => (over = true));
+    await leash.ports.agentRunner.runTests(READINESS, async (result) => void results.push(result.outcome));
+    expect([over, runner.testRuns.length]).toEqual([false, 1]);
+    await runner.finishTests({ outcome: "passed" });
+    await waiting;
+
+    expect([results, leash.pending]).toEqual([[], false]);
   });
 
   it("refuses an assessment, which would spend", async () => {
@@ -214,5 +257,23 @@ describe("an Order at work", () => {
     await clock.advance(1_000);
 
     expect([during, leash.pending, changes()]).toEqual([[true], false, 1]);
+  });
+
+  it("has a Readiness check pending until the Foreman took its result, and says when it did", async () => {
+    const { runner, leash, changes } = setup();
+    const during: boolean[] = [];
+    await leash.ports.agentRunner.runTests(READINESS, async () => void during.push(leash.pending));
+
+    await runner.finishTests({ outcome: "passed" });
+
+    expect([during, leash.pending, changes()]).toEqual([[true], false, 1]);
+  });
+
+  it("runs no other tests: the merge Gate's are run for the score", async () => {
+    const { runner, leash } = setup();
+
+    await leash.ports.agentRunner.runTests({ ...READINESS, testBranch: "factory/order-1/local-tests-1" }, async () => {});
+
+    expect([runner.testRuns, leash.pending]).toEqual([[], false]);
   });
 });

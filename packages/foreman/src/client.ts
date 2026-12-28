@@ -146,6 +146,8 @@ export {
   ticketAttempts,
   ticketWaves,
 } from "./order-page.ts";
+export { readinessFailedText, readinessNote, readyToBuild, repoReadiness } from "./readiness-view.ts";
+export type { PartProof, ReadinessProof, RepoReadiness } from "./readiness-view.ts";
 export { orderStatus } from "./order-status.ts";
 export type { OrderStatus, StatusRun, StatusTicket, StatusWait } from "./order-status.ts";
 export { diffCheckFailed, diffCheckFindingText, diffCheckText } from "./diff-check.ts";

@@ -203,7 +203,7 @@ function PhaseStepper({ order }: { order: OrderView }) {
         <li key={step.label} aria-current={step.state === "current" ? "step" : undefined} className="flex items-center gap-1.5">
           <span
             className={cn(
-              "flex h-[26px] items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
+              "flex min-h-[26px] items-center gap-1.5 rounded-[13px] border px-2.5 py-0.5 text-xs font-medium",
               STEP_STYLES[step.state],
               step.state === "current" && step.label === "Abandoned" && "border-border bg-muted text-muted-foreground",
               step.state === "current" && step.note && "border-needs-you/40 bg-needs-you/12 text-needs-you",
@@ -213,7 +213,7 @@ function PhaseStepper({ order }: { order: OrderView }) {
             {step.label}
             <span className="sr-only"> ({STEP_WORDS[step.state]})</span>
             {step.note && (
-              <span data-testid="phase-note" className="font-normal">
+              <span data-testid="phase-note" className="min-w-0 font-normal wrap-anywhere">
                 {" "}
                 · {step.note}
               </span>

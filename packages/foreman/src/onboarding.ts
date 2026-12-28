@@ -7,6 +7,7 @@ import { isLocalRepo } from "./target-repos.ts";
 import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
 import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunEvent, SandboxImageBuild, TestRunResult } from "./ports/index.ts";
 import { SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } from "./ports/sandbox-images.ts";
+import type { ProvenOn } from "./readiness.ts";
 import { duration } from "./retries.ts";
 import { createBehindMerges } from "./behind-merges.ts";
 import { testCommand } from "./run-recipe.ts";
@@ -241,6 +242,8 @@ interface OnboardingCheck {
   readonly dockerfile: boolean;
   readonly image: CheckedImage;
   readonly test?: FinishCheckRequest;
+  /** The branch's commit that `test` runs on; none when it couldn't be read. */
+  readonly commit?: string;
 }
 
 /** The image, as the conversation and the agent are told where the tests ran. */
@@ -293,6 +296,12 @@ export interface OnboardingContext
    * uses and nothing is built on. Undefined while there is no Base image.
    */
   sandboxBase(): { readonly image: string; readonly override?: true } | undefined;
+  /**
+   * The Onboarding branch's tests passed on `commit`, in an image that Runs
+   * use too. The repo's Readiness check needn't repeat them if that commit,
+   * and no merge commit, is what the default branch becomes.
+   */
+  testsPassed(proven: ProvenOn): void;
   /** Continues the Order's finished Onboarding Run in its same session with `prompt`. False if it couldn't, and the Run failed. */
   continueRun(order: OrderView, runId: string, prompt: string): Promise<boolean>;
   /** Fails the Run with `reason`: for an Onboarding Run, its Run failed item with Retry. */
@@ -626,7 +635,8 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       return passed(checked, proof);
     }
     await say(order, `Checking the Onboarding of ${repoOf(order)} before its PR: running its Test command (\`${test.command}\`) in ${imageName(proof.image)}.`);
-    const ended = (result: TestRunResult) => context.serially(() => tested(checked, proof, result));
+    const commit = await ports.repo.tip(repoOf(order), checked.branch).catch(() => undefined);
+    const ended = (result: TestRunResult) => context.serially(() => tested(checked, { ...proof, ...(commit !== undefined && { commit }) }, result));
     try {
       await ports.agentRunner.runTests(
         { orderId: order.id, targetRepo: repoOf(order), branch: checked.branch, testBranch: onboardingTestsBranch(order.id), test, image: proof.image.image },
@@ -639,8 +649,13 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
   async function tested(checked: Checked, proof: OnboardingCheck, result: TestRunResult): Promise<void> {
     discard(proof.image);
-    if (!current(checked)) return;
-    if (result.outcome === "passed") return passed(checked, proof);
+    const order = current(checked);
+    if (!order) return;
+    if (result.outcome === "passed") {
+      // An image built for the proof alone is gone now, and never the one the repo's Runs use.
+      if (proof.commit !== undefined && proof.image.kind !== "built") context.testsPassed({ targetRepo: repoOf(order), commit: proof.commit, image: proof.image.image });
+      return passed(checked, proof);
+    }
     if (result.sandbox === true) return couldNotRun(checked, `its Test command's sandbox couldn't start: ${result.error ?? "no reason given."}`);
     const tests = `Its Test command (\`${proof.test!.command}\`)`;
     const where = imageName(proof.image);

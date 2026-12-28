@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, eventRecord, type ForemanEvent } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { settled } from "./testing/readiness.ts";
 
 function startedForeman() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
@@ -230,6 +231,7 @@ describe("an Order's Slack thread", () => {
       slackThread: { channel: "C1", threadTs: "1.0" },
     });
     const orderId = started.ok ? started.orderId : "";
+    await settled(foreman);
     const before = events.length;
 
     const unknown = await foreman.execute({

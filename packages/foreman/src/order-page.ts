@@ -8,6 +8,7 @@ import { ORDER_PHASE_LABELS } from "./order-summary.ts";
 import { ORIGIN_NAMES, type OrderPhase, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { CHANGELOG_ROLE, ONBOARDING_ROLE, PM_ROLE, RETRO_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import type { Cost, FinishCheck, McpCallOutcome } from "./ports/agent-runner.ts";
+import { readinessHold, readinessNote } from "./readiness-view.ts";
 import { orderRepoGates, waitsForText } from "./repo-gates.ts";
 import { clockTime } from "./text.ts";
 import { ticketName } from "./ticket-ids.ts";
@@ -58,7 +59,7 @@ const stepLabel = (step: Step): string => (step === "Done" ? "Done" : ORDER_PHAS
  * (only when the Order onboarded its repo), Grilling, Spec Gate, Building,
  * Verifying, Merge Gate, then Done or Abandoned. Ticketing and a pause for
  * answers count as Building, the Retro as Done. The current step says what
- * holds the Order: its own hold, its queue, or what holds every new Run
+ * holds the Order: its own hold, its queue, its Readiness checks, or what holds every new Run
  * (`newRuns`, from `newRunsStatus`: a drain, Coding Hours, a plan limit, the monthly ceiling).
  */
 export function orderPhaseSteps(order: OrderView, newRuns?: NewRunsStatus): PhaseStep[] {
@@ -102,6 +103,8 @@ export function holdNote(order: OrderView, newRuns: NewRunsStatus | undefined): 
   if (order.hold?.reason === "ClaudeAccount") return "On hold: Claude account";
   if (order.queued) return "Queued behind the repo's other Orders";
   if (order.phase === "Paused") return "Paused for your answers";
+  const readiness = order.phase === "Building" ? readinessHold(order) : undefined;
+  if (readiness !== undefined) return `Waits for ${readiness}`;
   if (newRuns && newRuns.state !== "Open") return newRuns.text;
   return undefined;
 }
@@ -345,7 +348,7 @@ export function orderWaitingOn(order: OrderView, inbox: readonly InboxItem[]): O
       on: "owner",
       title: round ? `Answer the PM's grilling round ${round.number}` : "Answer the PM",
       reason: "The PM waits for your answers before it writes the spec.",
-      more: 0,
+      more: items.length,
       answerHere: true,
     };
   }
@@ -381,7 +384,8 @@ function factoryReason(order: OrderView): string {
   if (order.mergeGate?.checking) return "The PR's Checks are running. The Merge Gate opens when they finish.";
   const gates = order.phase === "MergeGate" ? repoGatesReason(order) : "";
   if (gates !== "") return gates;
-  return [working(order.runs), nextDecision(order)].filter((part) => part !== "").join(" ");
+  const readiness = readinessNote(order);
+  return [working(order.runs), readiness === undefined ? "" : `${readiness}.`, nextDecision(order)].filter((part) => part !== "").join(" ");
 }
 
 /** What a multi-repo Order's Gates wait for that isn't the owner: a PR's Checks, Checks on main after a merge, an earlier repo. */

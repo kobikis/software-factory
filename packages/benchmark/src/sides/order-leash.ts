@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { errorText, type AgentRunner, type Clock, type RunEvent, type SupervisorModel } from "@software-factory/foreman";
+import { errorText, isReadinessBranch, type AgentRunner, type AppStartResult, type Clock, type RunEvent, type SupervisorModel, type TestRunResult } from "@software-factory/foreman";
 import type { RunFailure } from "./scripted-owner.ts";
 
 /** An agent runner that says when its agents are really gone: `stopRun` only tells one to stop. */
@@ -40,12 +40,14 @@ export interface OrderLeash {
   readonly atCap: boolean;
   /** Why the latest Run couldn't even be asked of the runner, if one couldn't. */
   readonly startProblem: string | undefined;
-  /** Whether something is still to come without anyone doing anything: a timer (a retry, a backoff) or an assessment. */
+  /** Whether something is still to come without anyone doing anything: a timer (a retry, a backoff), an assessment or a Readiness check at work. */
   readonly pending: boolean;
   /** From now on nothing starts, no timer fires and no Run is heard but for its Cost; every Run is told to stop. */
   letGo(): Promise<void>;
   /** Resolves once the stopped agents and the last assessments are gone. */
   gone(): Promise<void>;
+  /** Resolves once the sandbox of a Readiness check that was at work is gone. It spends nothing, so the Order's Cost doesn't wait for it. */
+  checksOver(): Promise<void>;
 }
 
 /** `changed` is called whenever a Run reported something, a turn was cut short or refused, a timer's work was done or an assessment ended. */
@@ -64,6 +66,8 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, sp
   let unreported = 0;
   const timers = new Set<{ cancel(): void }>();
   const assessments = new Set<Promise<unknown>>();
+  /** Readiness checks' sandboxes at work: they use no agent, and nothing can stop them midway. */
+  const checks = new Set<Promise<void>>();
   let startProblem: string | undefined;
 
   /**
@@ -128,6 +132,34 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, sp
     if (over) await stop(runId);
   }
 
+  /**
+   * Has the runner start a sandbox with no agent, so it spends nothing, whose
+   * result reaches the Foreman unless the Order is over by then.
+   */
+  async function check<Result>(start: (onResult: (result: Result) => Promise<void>) => Promise<void>, onResult: (result: Result) => Promise<void>): Promise<void> {
+    if (over) return;
+    let done = () => {};
+    const atWork = new Promise<void>((resolve) => (done = resolve));
+    checks.add(atWork);
+    const end = () => {
+      checks.delete(atWork);
+      done();
+      changed();
+    };
+    try {
+      await start(async (result) => {
+        try {
+          if (!over) await onResult(result);
+        } finally {
+          end();
+        }
+      });
+    } catch (error) {
+      end();
+      throw error;
+    }
+  }
+
   const agentRunner: AgentRunner = {
     async startRun(request, onEvent) {
       // A Run no one will hear of again, rather than an error the Foreman would log.
@@ -179,8 +211,11 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, sp
     workInProgress: async (runId) => (over ? {} : runner.workInProgress(runId)),
     // Its state store starts empty, so no Run is ever handed back to it.
     reattach: async () => "lost",
-    // A Foreman runs the Test command at a Local repo's merge Gate. The Benchmark runs it for its score, in the same clone.
-    runTests: async () => {},
+    async runTests(request, onResult) {
+      // Building waits for the Readiness check's. The merge Gate's of a Local repo aren't run: the Benchmark runs them for its score, in the same clone.
+      if (isReadinessBranch(request.testBranch)) await check<TestRunResult>((ended) => runner.runTests(request, ended), onResult);
+    },
+    startApp: (request, onResult) => check<AppStartResult>((ended) => runner.startApp(request, ended), onResult),
   };
 
   return {
@@ -238,12 +273,15 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, sp
       return startProblem;
     },
     get pending() {
-      return timers.size > 0 || assessments.size > 0;
+      return timers.size > 0 || assessments.size > 0 || checks.size > 0;
     },
     async letGo() {
       over = true;
       for (const timer of timers) timer.cancel();
       for (const runId of runs) await stop(runId).catch((error: unknown) => console.error(`A Benchmark's Run ${runId} couldn't be stopped`, error));
+    },
+    async checksOver() {
+      await Promise.all(checks);
     },
     async gone() {
       await Promise.all([runner.whenIdle(), ...[...assessments].map((assessment) => assessment.catch(() => {}))]);

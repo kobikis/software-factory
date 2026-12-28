@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createForeman, inboxItemSubject, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, type FakePorts } from "./fakes/index.ts";
+import { isReadinessLine } from "./testing/readiness.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -120,7 +121,7 @@ describe("Claude's account refusing a Run", () => {
     expect(latestRun().runId).toBe(grilling);
     const later = await startOrder("Add a status page");
     expect(latestRun().runId).toBe(grilling);
-    expect(later.order().conversation.at(-1)?.text).toMatch(/Claude's account refused the work/);
+    expect(later.order().conversation.findLast(({ text }) => !isReadinessLine(text))?.text).toMatch(/Claude's account refused the work/);
   });
 });
 

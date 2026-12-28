@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
+import { isReadinessLine } from "./testing/readiness.ts";
 
 const SPEC = "# Dark mode toggle\n\nA toggle in the header switches every page to a dark theme.";
 
@@ -82,7 +83,7 @@ describe("a plan-limit hit", () => {
     const later = await startOrder("Add a changelog page");
 
     expect(latestRun().runId).toBe("run-4");
-    expect(later.order().conversation.at(-1)?.text).toMatch(/plan limit.*resets/);
+    expect(later.order().conversation.findLast(({ text }) => !isReadinessLine(text))?.text).toMatch(/plan limit.*resets/);
   });
 });
 

@@ -12,5 +12,6 @@ export { stateStoreContract } from "./state-store-contract.ts";
 export type { StateStoreContractSubject } from "./state-store-contract.ts";
 export { connectionSecretsContract } from "./connection-secrets-contract.ts";
 export type { ConnectionSecretsContractOptions, ConnectionSecretsContractSubject } from "./connection-secrets-contract.ts";
+export { isReadinessLine, settled } from "./readiness.ts";
 export { zipArchive } from "./zip.ts";
 export type { ZipEntry } from "./zip.ts";

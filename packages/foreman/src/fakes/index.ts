@@ -36,6 +36,8 @@ import type {
   RepoDocs,
   Repo,
   RepoHost,
+  AppStartRequest,
+  AppStartResult,
   TestRunRequest,
   TestRunResult,
   RepoFileEntry,
@@ -82,7 +84,7 @@ import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../e
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
 import { crossRepoTicket } from "../ticket-ids.ts";
-import { branchPrefixRefusal, deliveredBranchFor } from "../branches.ts";
+import { branchPrefixRefusal, deliveredBranchFor, isReadinessBranch } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import {
   assertBrainChange,
@@ -350,15 +352,18 @@ export class InMemoryRepo implements Repo {
   /**
    * Lands `branch` on the default branch, as the host does when a pull request
    * from it is merged. A branch this repo doesn't have (e.g. an Onboarding
-   * Run's, which the fake never committed) changes nothing.
+   * Run's, which the fake never committed) changes nothing. With
+   * `fastForward`, main moves to the branch's own tip when it gained nothing
+   * since, as a plain `git merge` does; a host's merge is always a new commit.
    */
-  landOnDefault(targetRepo: string, branch: string): void {
+  landOnDefault(targetRepo: string, branch: string, { fastForward = false }: { readonly fastForward?: boolean } = {}): void {
     const repo = this.#repo(targetRepo);
     const from = repo.branches.get(branch);
     if (from === undefined) return;
     const main = this.#tip(targetRepo, this.defaultBranch);
     if (this.#ancestors(targetRepo, main).has(from)) return;
-    repo.branches.set(this.defaultBranch, this.#add(targetRepo, `Merge ${branch}`, [main, from], {}));
+    const landed = fastForward && this.#ancestors(targetRepo, from).has(main) ? from : this.#add(targetRepo, `Merge ${branch}`, [main, from], {});
+    repo.branches.set(this.defaultBranch, landed);
   }
 
   async #merge(targetRepo: string, request: MergeRequest): Promise<MergeOutcome> {
@@ -397,6 +402,16 @@ export class InMemoryRepo implements Repo {
 
   async tip(targetRepo: string, branch: string): Promise<string | undefined> {
     return this.tipOf(targetRepo, branch);
+  }
+
+  /** Why the host can't be reached for the default branch's latest commit, when a test says so. */
+  #fetchFailure: string | undefined;
+  failFetching(reason: string | undefined): void {
+    this.#fetchFailure = reason;
+  }
+  async defaultBranchTip(targetRepo: string): Promise<string> {
+    if (this.#fetchFailure !== undefined) throw new Error(this.#fetchFailure);
+    return this.#tip(targetRepo, this.defaultBranch);
   }
 
   async readFile(targetRepo: string, branch: string, path: string): Promise<string | undefined> {
@@ -690,7 +705,7 @@ export class InMemoryRepoHost implements RepoHost {
   ownerMerges(targetRepo: string, number: string): void {
     const pr = this.#require(targetRepo, number);
     pr.state = "merged";
-    this.#repo?.landOnDefault(targetRepo, pr.branch);
+    this.#repo?.landOnDefault(targetRepo, pr.branch, { fastForward: true });
   }
   /** A Local repo's "pull request": the branch pushed into the owner's folder as `factory/<name>`, with its diff. */
   /** Every Delivered branch the factory tried to deliver, by name, in order, refused or not. */
@@ -1321,16 +1336,63 @@ export class ScriptedAgentRunner implements AgentRunner {
   }
   /** Every test run asked for, in order; each stays running until a test ends it with `finishTests`. */
   readonly testRuns: { readonly request: TestRunRequest; ended: boolean; readonly onResult: (result: TestRunResult) => Promise<void> }[] = [];
+  /**
+   * A Readiness check's tests pass at once, unrecorded, so a test about
+   * anything else never waits for them. Set by a test that plays them: they
+   * are then in `testRuns` like any other.
+   */
+  holdsReadinessTests = false;
   async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    if (!this.holdsReadinessTests && isReadinessBranch(request.testBranch)) {
+      // Not waited for: the Foreman handles it after the step that asked.
+      this.#atOnce(onResult({ outcome: "passed", output: CANNED_TEST_OUTPUT }));
+      return;
+    }
     this.testRuns.push({ request, ended: false, onResult });
   }
-  /** The test run (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
+  /**
+   * The test run (the latest, by default) ends with `result`; resolves once the
+   * Foreman has handled it, and an app that got healthy at once after it.
+   */
   finishTests(result: TestRunResult, index = this.testRuns.length - 1): Promise<void> {
     const run = this.testRuns[index];
     if (run === undefined) throw new Error(`No test run ${index}`);
     if (run.ended) throw new Error(`Test run ${index} already ended`);
     run.ended = true;
-    return run.onResult(result);
+    return this.#betweenAtOnce(() => run.onResult(result));
+  }
+  /** Results reported at once (a Readiness check's tests, an app's start) that the Foreman hasn't handled yet. */
+  readonly #reporting = new Set<Promise<void>>();
+  #atOnce(handled: Promise<void>): void {
+    const report = handled.catch((error: unknown) => console.error("A fake result failed to report", error)).finally(() => this.#reporting.delete(report));
+    this.#reporting.add(report);
+  }
+  /**
+   * Has the Foreman take what was reported at once before and after `report`:
+   * a Readiness check takes several steps, and no other test need know.
+   */
+  async #betweenAtOnce(report: () => Promise<void>): Promise<void> {
+    while (this.#reporting.size > 0) await Promise.all(this.#reporting);
+    await report();
+    while (this.#reporting.size > 0) await Promise.all(this.#reporting);
+  }
+  /** Every app start asked for, in order. */
+  readonly appStarts: { readonly request: AppStartRequest; ended: boolean; readonly onResult: (result: AppStartResult) => Promise<void> }[] = [];
+  /** Set by a test that plays app starts itself, ending each with `finishAppStart`. By default every app gets healthy at once. */
+  holdsAppStarts = false;
+  async startApp(request: AppStartRequest, onResult: (result: AppStartResult) => Promise<void>): Promise<void> {
+    const index = this.appStarts.push({ request, ended: false, onResult }) - 1;
+    if (this.holdsAppStarts) return;
+    // After this call, as the real runner reports: the Foreman may still be in the step that asked.
+    this.#atOnce(Promise.resolve().then(() => this.finishAppStart({ outcome: "healthy" }, index)));
+  }
+  /** The app start (the latest, by default) ends with `result`; resolves once the Foreman has handled it. */
+  finishAppStart(result: AppStartResult, index = this.appStarts.length - 1): Promise<void> {
+    const start = this.appStarts[index];
+    if (start === undefined) throw new Error(`No app start ${index}`);
+    if (start.ended) throw new Error(`App start ${index} already ended`);
+    start.ended = true;
+    return start.onResult(result);
   }
   /** What the Run is doing now. */
   state(runId: string): FakeRunState {
@@ -1417,7 +1479,7 @@ export class ScriptedAgentRunner implements AgentRunner {
     const run = this.#require(event.runId);
     if (run.state !== "Running") throw new Error(`Run ${event.runId} is ${run.state} and can't report ${event.type}`);
     run.state = next;
-    return run.onEvent(event);
+    return this.#betweenAtOnce(() => run.onEvent(event));
   }
   #require(runId: string) {
     const run = this.#runs.get(runId);
@@ -1719,6 +1781,15 @@ export function cannedRunRecipe(targetRepo: string): string {
 /** What canned tests print when they pass. */
 export const CANNED_TEST_OUTPUT = "Test Files  4 passed (4)\n     Tests  12 passed (12)";
 
+/** A Target Repo named `readiness-fails…` (e.g. kobikis/readiness-fails-demo) fails its Readiness checks, so the item can be seen end to end. */
+export const CANNED_UNREADY_REPO = /\/readiness-fails/;
+
+/** The sandbox of a Target Repo named `readiness-no-sandbox…` never starts for its Readiness checks, so a check that isn't over, and then one that couldn't run, can be seen end to end. */
+export const CANNED_NO_SANDBOX_REPO = /\/readiness-no-sandbox/;
+
+/** What its canned tests print. */
+export const CANNED_FAILING_TEST_OUTPUT = "FAIL  src/header.test.ts > the header shows the page's name\n\nTest Files  1 failed | 3 passed (4)\n     Tests  1 failed | 11 passed (12)";
+
 /**
  * Words in an Order's request that make its first canned grilling Run fail,
  * after one bit of activity, so a Run failed item can be seen end to end. Its
@@ -1852,7 +1923,9 @@ export const CANNED_REFUSALS: Readonly<Record<ClaudeAccountRefusalKind, string>>
  * on its own branch; every Implementer Run commits one change on its own
  * branch, cut from its base branch, and finishes `ticketRunMs` after it starts
  * or is resumed; every Reviewer passes the work `reviewRunMs` after it starts,
- * and every test run (a Local repo's merge Gate check) passes as long after it starts.
+ * and every test run (a Local repo's merge Gate check) passes as long after it starts,
+ * but for a Readiness check's, which passes at once, or fails in a repo named CANNED_UNREADY_REPO,
+ * or has no sandbox in one named CANNED_NO_SANDBOX_REPO.
  * A Verifier Run keeps a boot log and a script and a screenshot per scenario
  * (with an evidence store) and passes every scenario `verifierRunMs` after it starts. A
  * Retro Run proposes CANNED_RETRO_LESSONS at once and finishes with
@@ -2000,10 +2073,20 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     }
     return handle;
   }
-  /** Canned tests pass, `reviewRunMs` after they start. */
+  /** Canned tests pass, `reviewRunMs` after they start; a Readiness check's at once, or fail in a repo named CANNED_UNREADY_REPO, or have no sandbox in a CANNED_NO_SANDBOX_REPO. */
   override async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    if (isReadinessBranch(request.testBranch) && CANNED_UNREADY_REPO.test(request.targetRepo)) {
+      void onResult({ outcome: "failed", output: CANNED_FAILING_TEST_OUTPUT });
+      return;
+    }
+    if (isReadinessBranch(request.testBranch) && CANNED_NO_SANDBOX_REPO.test(request.targetRepo)) {
+      void onResult({ outcome: "failed", error: "docker: Cannot connect to the Docker daemon.", sandbox: true });
+      return;
+    }
+    const before = this.testRuns.length;
     await super.runTests(request, onResult);
-    const index = this.testRuns.length - 1;
+    if (this.testRuns.length === before) return;
+    const index = before;
     setTimeout(() => {
       this.finishTests({ outcome: "passed", output: CANNED_TEST_OUTPUT }, index).catch((error: unknown) => console.error("Canned tests failed to report", error));
     }, this.#reviewRunMs);

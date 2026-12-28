@@ -7,6 +7,7 @@ import type { DeletedOrder } from "./order-deletion.ts";
 import type { OrderView, TicketView } from "./orders.ts";
 import type { PausesState } from "./pauses.ts";
 import type { Ticket } from "./ports/index.ts";
+import type { ReadinessState } from "./readiness.ts";
 import type { RetroState } from "./retro.ts";
 import type { ReviewsState } from "./reviews.ts";
 import type { SandboxImagesState } from "./sandbox-images.ts";
@@ -66,6 +67,8 @@ export interface Checkpoint {
   readonly factoryMcpConnections?: McpConnectionsState;
   /** Which Orders were told of which MCP connections' trouble mid-Run. Missing from checkpoints saved before those notices. */
   readonly mcpTroubleNotices?: McpTroubleNoticesState;
+  /** What the Readiness checks proved last of each Target Repo, for the next Order. Missing from checkpoints saved before the check. */
+  readonly readiness?: ReadinessState;
 }
 
 /**

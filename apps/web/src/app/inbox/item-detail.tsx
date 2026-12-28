@@ -17,6 +17,7 @@ import {
   lessonTagsText,
   plannedTicketText,
   plural,
+  readinessFailedText,
   repeatedFailureText,
   resolutionSummary,
   runActivityLine,
@@ -108,6 +109,29 @@ export function ItemDetail({
 /** What an agent wrote: compact Markdown, its links only to the web, opening in a new tab so the Inbox stays where it is. */
 function Prose({ source, className }: { source: string; className?: string }) {
   return <Markdown source={source} renderLink={webLink} compact className={cn("leading-relaxed text-foreground/90", className)} />;
+}
+
+/** The end of what a command printed, which scrolls in a box of its own, or `none` when it printed nothing. */
+function OutputEnd({ id, title, output, none, testId }: { id: string; title: string; output: string; none: string; testId: string }) {
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-1.5">
+      <h3 id={id} className="m-0 text-sm font-medium text-muted-foreground">
+        {title}
+      </h3>
+      {output === "" ? (
+        <Para>{none}</Para>
+      ) : (
+        <pre
+          tabIndex={0}
+          aria-label={title}
+          data-testid={testId}
+          className="m-0 max-h-80 overflow-auto rounded-xl border border-border-subtle bg-card p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"
+        >
+          {output}
+        </pre>
+      )}
+    </section>
+  );
 }
 
 function Para({ children, testId }: { children: ReactNode; testId?: string }) {
@@ -390,29 +414,24 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
           <ChecksList checks={item.checks} />
         </div>
       );
+    case "ReadinessFailed":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para testId="readiness-failed">
+            <InboxWords text={readinessFailedText(item)} />
+          </Para>
+          {item.notRun !== true && (
+            <OutputEnd id={`readiness-output-${item.id}`} title="End of the output" output={item.output ?? ""} none="It printed nothing." testId="readiness-output" />
+          )}
+        </div>
+      );
     case "SandboxGatewayDown":
       return <Para testId="gateway-down">{item.reason}</Para>;
     case "SandboxBuildFailed":
       return (
         <div className="flex flex-col gap-3">
           <Para testId="sandbox-build-failed">{sandboxBuildFailedText(item)}</Para>
-          <section aria-labelledby={`sandbox-build-log-${item.id}`} className="flex flex-col gap-1.5">
-            <h3 id={`sandbox-build-log-${item.id}`} className="m-0 text-sm font-medium text-muted-foreground">
-              End of the build log
-            </h3>
-            {item.logTail === "" ? (
-              <Para>The build wrote nothing before it stopped.</Para>
-            ) : (
-              <pre
-                tabIndex={0}
-                aria-label="End of the build log"
-                data-testid="sandbox-build-log"
-                className="m-0 max-h-80 overflow-auto rounded-xl border border-border-subtle bg-card p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words"
-              >
-                {item.logTail}
-              </pre>
-            )}
-          </section>
+          <OutputEnd id={`sandbox-build-log-${item.id}`} title="End of the build log" output={item.logTail} none="The build wrote nothing before it stopped." testId="sandbox-build-log" />
         </div>
       );
     case "SandboxDockerfileOldForm":

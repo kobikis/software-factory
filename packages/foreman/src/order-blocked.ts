@@ -27,8 +27,10 @@ export interface OrderBlockedNotice {
 }
 
 /**
- * The notice for a Question, an OrderCap or a FailedTicket item; undefined
- * for every other kind, which doesn't stop an Order on the owner.
+ * The notice for a Question, an OrderCap, a FailedTicket or a ReadinessFailed
+ * item; undefined for every other kind, which doesn't stop an Order on the
+ * owner. A failed Readiness check stops only Building, yet its notice doesn't
+ * wait for Building: the owner can fix the repo while the PM grills them.
  */
 export function orderBlockedNotice(item: InboxItem, order?: Pick<OrderView, "targetRepo" | "targetRepos">): OrderBlockedNotice | undefined {
   const reason = blockingReason(item, (ticketId) => (order === undefined ? `#${ticketId}` : ticketName(order, ticketId)));
@@ -45,6 +47,8 @@ function blockingReason(item: InboxItem, name: (ticketId: string) => string): st
     case "FailedTicket":
       if (item.repeated !== undefined) return `Ticket ${name(item.ticketId)} stopped after the same ${FAILURE_KIND_WORDS[item.repeated.kind]} ${timesInARow(item.repeated)}`;
       return `Ticket ${name(item.ticketId)} stopped after ${plural(item.attempts.length, "attempt")}`;
+    case "ReadinessFailed":
+      return `Building waits until ${item.targetRepo} passes its Readiness check or you go on anyway`;
     default:
       return undefined;
   }

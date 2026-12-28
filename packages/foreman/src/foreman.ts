@@ -82,7 +82,7 @@ import { companionsSection } from "./run-recipe-companions.ts";
 import { createOrderDeletion } from "./order-deletion.ts";
 import { createMergeDetection, deliveredTargetRepo } from "./delivered-branches.ts";
 import { newRunsStatus } from "./factory-summary.ts";
-import { createPauses } from "./pauses.ts";
+import { createPauses, ownerTime } from "./pauses.ts";
 import { orderTracker, ticketName } from "./ticket-ids.ts";
 import { CHECKPOINT_VERSION, LOST_WAITING_REASON, readCheckpoint, RESTARTED_REASON, ticketsFromTracker, type Checkpoint } from "./recovery.ts";
 import { applySettings, DEFAULT_SETTINGS, type ModelRole, type Settings, type SettingsChange } from "./settings.ts";
@@ -151,6 +151,7 @@ import { createKnowledgeSearch, type SearchHit, type SearchOptions } from "./sea
 import { chooseTargetRepo, chooseTargetRepos, type TargetRepoChoice } from "./target-repos.ts";
 import { otherIntegrationBranches, otherTargetRepos, readOnlyReposNote } from "./read-only-repos.ts";
 import { readyLocalRepo } from "./local-repos.ts";
+import { createReadiness } from "./readiness.ts";
 import { createRepoCreation } from "./create-repo.ts";
 import { skillPrompt } from "./skills.ts";
 import { orderLabel, parseProposedTickets, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES, type ProposedTicket } from "./tickets.ts";
@@ -622,6 +623,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         order.runs.flatMap((run) => ((run.status === "Running" || run.status === "WaitingOnOwner") && run.image !== undefined ? [run.image] : [])),
       ),
       ...mergeGate.imagesInUse(),
+      ...readiness.imagesInUse(),
     ],
   });
   /** Coding Hours and the plan limit: factory-wide pauses on new Runs. */
@@ -688,6 +690,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       orderBlocked: orderBlocked.snapshot(),
       factoryMcpConnections: mcpConnections.snapshot(),
       mcpTroubleNotices: mcpTroubleNotices.snapshot(),
+      readiness: readiness.snapshot(),
     };
     const text = JSON.stringify(state);
     if (text === lastCheckpoint) return;
@@ -1315,10 +1318,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
     // An Order onboarding a repo the owner added during grilling carries on its grilling from the transcript.
     startGrilling: (order) =>
-      budget.startWhenAllowed(order, () =>
-        startGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
-      ),
+      goOnToGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
     sandboxBase: () => sandboxImages.buildBase(),
+    testsPassed: (proven) => readiness.remember(proven, "tests"),
     continueRun: continueFinishedRun,
     failRun: (runId, reason) => failRun(runId, reason),
     later: (delayMs, task) => {
@@ -1502,6 +1504,26 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     },
   });
 
+  /** Before an Order builds on a Target Repo: proof that it still works, by code, while the owner is grilled (spec #290). */
+  const readiness = createReadiness({
+    ...context,
+    ports,
+    testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
+    whenImageReady: (targetRepo, task) => sandboxImages.whenReady(targetRepo, task),
+    devSecrets: (targetRepo) => runSecrets.devSecrets(targetRepo),
+    ownerTime: (at) => ownerTime(new Date(at), budget.settings().codingHours.timeZone),
+    later: (delayMs, task) => {
+      ports.clock.setTimer(delayMs, () => serially(task));
+    },
+    reconcile: () => reconcile(),
+  });
+
+  /** The Order's Target Repos are onboarded: those not checked for it yet are now, whatever holds its Runs, and grilling as soon as it may. */
+  async function goOnToGrilling(order: OrderView, prompt: string): Promise<void> {
+    await readiness.start(order.id);
+    await budget.startWhenAllowed(order, () => startGrilling(orders.get(order.id)!, prompt));
+  }
+
   /** New Orders wait in Intake while their Target Repo has as many open Orders as the Settings allow. */
   const repoQueue = createRepoQueue({
     orders: () => [...orders.values()],
@@ -1524,7 +1546,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /** Starts a new Order: Onboarding first if its repo needs it, else grilling. */
   async function admit(order: OrderView): Promise<void> {
-    if (!(await onboarding.admit(order))) await budget.startWhenAllowed(order, () => startGrilling(order, grillingPrompt(order)));
+    if (!(await onboarding.admit(order))) await goOnToGrilling(order, grillingPrompt(order));
   }
 
   /** The owner rejected the merge Gate back to Building: a PM Run cuts their comment into more Tickets. */
@@ -2367,8 +2389,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       if (readyTickets.length > 0 && activeTicketRuns() < budget.settings().maxConcurrentRuns) {
         for (const targetRepo of new Set(readyTickets.map((ticket) => ticket.targetRepo))) await sandboxImages.prepare(targetRepo);
       }
-      // While a cap holds the Order's new Runs, its Tickets stay Ready.
-      const ready = budget.mayStartRuns(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
+      // While a cap holds the Order's new Runs, or a Readiness check its Building, its Tickets stay Ready.
+      const ready = budget.mayStartRuns(id) && readiness.mayBuild(id) ? orders.get(id)!.tickets.filter((candidate) => candidate.state === "Ready") : [];
       for (const ticket of ready) {
         if (activeTicketRuns() >= budget.settings().maxConcurrentRuns) break;
         const published = onFrontier(ticket);
@@ -2509,6 +2531,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orderBlocked.restore(checkpoint.orderBlocked, inbox.values());
     await mcpConnections.restore(checkpoint.factoryMcpConnections);
     mcpTroubleNotices.restore(checkpoint.mcpTroubleNotices, new Set(orders.keys()));
+    readiness.restore(checkpoint.readiness);
+    await readiness.removeLeftovers([...orders.values()]);
     // Before any Run starts again: which image it starts in, or that every Run waits for the Base image.
     await sandboxImages.start();
 
@@ -2536,6 +2560,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     for (const orderId of [...orders.keys()]) await withdrawForDoneTickets(orderId);
     await pauses.restore(checkpoint.pauses);
     await repoQueue.releaseAll();
+    // Now that every Run was taken up again: a check that ends at once may start the Order's Building.
+    await readiness.recover(open());
     await reconcile();
   }
 
@@ -2928,9 +2954,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const added = save({ ...answered, targetRepos: [...answered.targetRepos, targetRepo] });
     await emit({ type: "TargetRepoAdded", at: now(), order: added, targetRepo, from });
     const told = await post(added, { author: "Factory", text: `Added ${targetRepo} as a Target Repo.`, from });
-    if (!(await onboarding.admit(told))) {
-      await budget.startWhenAllowed(told, () => startGrilling(orders.get(told.id)!, grillingWithAddedRepoPrompt(orders.get(told.id)!, targetRepo)));
-    }
+    if (!(await onboarding.admit(told))) await goOnToGrilling(told, grillingWithAddedRepoPrompt(told, targetRepo));
     return { ok: true, orderId: order.id };
   }
 
@@ -3079,6 +3103,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),
     PostMergeChecks: (item, command) => mergeGate.resolvePostMergeChecks(item, command),
+    ReadinessFailed: (item, command) => readiness.resolve(item, command),
     SandboxGatewayDown: (item, command) => sandboxGateway.resolve(item, command),
     SandboxBuildFailed: (item, command) => sandboxImages.resolve(item, command),
     SandboxDockerfileOldForm: (item, command) => sandboxImages.resolve(item, command),

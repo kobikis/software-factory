@@ -2,6 +2,7 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
 import { randomUUID } from "node:crypto";
 import { inboxRows, openInboxItem, selectedItem } from "./inbox";
 import { startOrderFromDialog } from "./new-order";
+import { READINESS_LINE } from "./readiness-lines";
 
 // The server's PM is a canned fake (two grilling rounds, then the canned spec)
 // and its Slack Surface runs on a fake Slack (FACTORY_FAKE_SLACK=1) reachable
@@ -43,7 +44,7 @@ async function startOrderInUi(page: Page, request: string) {
 }
 
 function conversation(page: Page) {
-  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author") });
+  return page.getByRole("list", { name: "Conversation" }).getByRole("listitem").filter({ has: page.getByTestId("author"), hasNotText: READINESS_LINE });
 }
 
 /** Answers both canned grilling rounds in the UI, so the canned PM writes its spec. */

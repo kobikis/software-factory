@@ -78,6 +78,8 @@ export {
   RUN_FAILED_STEP_WORDS,
   withRecentlyResolved,
 } from "./inbox.ts";
+export { readinessFailedText, readinessNote, readyToBuild, repoReadiness } from "./readiness-view.ts";
+export type { PartProof, ReadinessPart, ReadinessProof, RepoReadiness } from "./readiness-view.ts";
 export { ORDER_PHASES, ORIGIN_NAMES, ticketRepo } from "./orders.ts";
 export { proposedRepoOf } from "./proposed-repo.ts";
 export { crossRepoTicket, orderTicketId, ticketName, ticketRef, trackerTicketId } from "./ticket-ids.ts";
@@ -189,7 +191,7 @@ export { ONBOARDING_FILES, ONBOARDING_ROLE, REQUIRED_ONBOARDING_FILES, SANDBOX_D
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { READ_ONLY_REPOS_DIR, readOnlyRepoPath } from "./read-only-repos.ts";
-export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, orderBranchPrefix, runBranch } from "./branches.ts";
+export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, isReadinessBranch, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { warmInputPath, warmStep } from "./run-recipe.ts";
 export type { WarmStep } from "./run-recipe.ts";
@@ -209,7 +211,7 @@ export {
   type DiffCheckSettingsView,
 } from "./diff-check-settings.ts";
 export { readDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
-export { CREDENTIAL_SHAPES } from "./secret-shapes.ts";
+export { CREDENTIAL_SHAPES, redactCredentials } from "./secret-shapes.ts";
 export type { CredentialShape } from "./secret-shapes.ts";
 export {
   FINISH_CHECK_BASE_BRANCH_VAR,

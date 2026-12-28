@@ -1,4 +1,4 @@
-import type { BranchWork, PassChanges, PassWork, Sandbox, SandboxCommand, SandboxCommandResult, SandboxInvocation, SandboxResult } from "./sandbox.ts";
+import type { BranchWork, PassChanges, PassWork, Sandbox, SandboxApp, SandboxAppResult, SandboxCommand, SandboxCommandResult, SandboxInvocation, SandboxResult } from "./sandbox.ts";
 
 /**
  * A stand-in for Sandcastle + Claude Code in tests: no Docker, no tokens. Each
@@ -66,6 +66,16 @@ export class ScriptedSandbox implements Sandbox {
     const run = this.#unclaimedCommands.shift();
     if (run) return Promise.resolve(run);
     return new Promise((resolve) => this.#waitingCommands.push(resolve));
+  }
+
+  /** Every app started, in order. */
+  readonly apps: SandboxApp[] = [];
+  /** How starting an app goes, as a test sets it; by default it gets healthy. */
+  playApp: (app: SandboxApp) => Promise<SandboxAppResult> = async () => ({ healthy: true });
+
+  startApp(app: SandboxApp): Promise<SandboxAppResult> {
+    this.apps.push(app);
+    return this.playApp(app);
   }
 
   /** The next agent invocation, once the runner makes it. */

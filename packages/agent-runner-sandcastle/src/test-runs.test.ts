@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TestRunRequest, TestRunResult } from "@software-factory/foreman";
 import { SandcastleAgentRunner } from "./index.ts";
-import { SandboxStartFailed } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxStartFailed } from "./sandbox.ts";
 import { ScriptedSandbox } from "./scripted-sandbox.ts";
 
 const REQUEST: TestRunRequest = {
@@ -86,5 +86,14 @@ describe("the runner's test runs", () => {
     (await sandbox.nextCommand()).crash(new SandboxStartFailed(reason));
 
     expect(await ended()).toEqual({ outcome: "failed", error: reason, sandbox: true });
+  });
+
+  it("says the same of a sandbox gateway that is down: nothing ran, and it may be back", async () => {
+    const { sandbox, runner, onResult, ended } = harness();
+    await runner.runTests(REQUEST, onResult);
+
+    (await sandbox.nextCommand()).crash(new SandboxGatewayDown("The sandbox gateway isn't running."));
+
+    expect(await ended()).toEqual({ outcome: "failed", error: "The sandbox gateway isn't running.", sandbox: true });
   });
 });

@@ -30,6 +30,8 @@ import {
   RESOLVE_CONFLICT_LABEL,
   repeatedFailureText,
   rejectIsAWayOn,
+  readinessFailedText,
+  readinessNote,
   sandboxBuildFailedText,
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
@@ -103,9 +105,15 @@ export function renderStatus(status: FactoryStatus): string {
   if (status.openOrdersByPhase.length === 0) return `No open Orders.\n${inbox}`;
   const phases = status.openOrdersByPhase.flatMap(({ phase, orders }) => [
     `*${phaseLabel(phase)}* (${orders.length})`,
-    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})`),
+    ...orders.map((order) => `• ${escapeMrkdwn(order.request)} (${targetRepoLabel(order)})${readinessSuffix(order)}`),
   ]);
   return ["*Open Orders*", ...phases, inbox].join("\n");
+}
+
+/** " · Building waits for the Readiness check of owner/name", while one of the Order's isn't settled. */
+function readinessSuffix(order: OrderView): string {
+  const note = readinessNote(order);
+  return note === undefined ? "" : ` · ${escapeMrkdwn(note)}`;
 }
 
 /** "SpecGate" reads as "Spec Gate". */
@@ -370,6 +378,7 @@ function inboxHeadline(item: InboxItem): string {
     case "CreateRepo":
     case "DeliveryRefused":
     case "PostMergeChecks":
+    case "ReadinessFailed":
     case "SandboxGatewayDown":
     case "SandboxBuildFailed":
     case "SandboxDockerfileOldForm":
@@ -484,6 +493,10 @@ function inboxDetail(item: InboxItem): string {
         ].join("\n"),
         SECTION_LIMIT,
       );
+    case "ReadinessFailed": {
+      const text = mrkdwnOf(readinessFailedText(item));
+      return item.output === undefined ? truncate(text, SECTION_LIMIT) : `${truncate(text, 1500)}\n*End of the output:*\n${codeBlock(item.output, SECTION_LIMIT - 1600, "end")}`;
+    }
     case "SandboxGatewayDown":
       return truncate(escapeMrkdwn(item.reason), SECTION_LIMIT);
     case "SandboxBuildFailed":

@@ -128,6 +128,7 @@ The full list is in [GLOSSARY.md](GLOSSARY.md). The reasons behind the big decis
 ## Features
 
 - **Questions before code.** A PM agent grills you until the request is clear, and may suggest another repo the change needs.
+- **A working repo first.** While you answer, code (no agent, no tokens) runs the repo's tests and starts its app on the default branch. Building waits until both work, or until you say to go on anyway.
 - **Spec and Tickets.** The work is written down, then cut into small Tickets. Tickets that touch the same files are built one after another.
 - **Test-first building.** Implementers can't finish while the repo's tests fail. Automatic checks (the **Diff check**) run before any Reviewer reads the change.
 - **Real review.** Separate Reviewers, plus security, privacy and doubt **Lenses** on risky Tickets.

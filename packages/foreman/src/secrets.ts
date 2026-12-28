@@ -42,10 +42,21 @@ export interface RunSecrets {
    * (for values only withheld, not given to a Run).
    */
   devValues(order: OrderView, targetRepo: string, options?: { readonly quiet?: boolean }): Promise<Readonly<Record<string, string>>>;
+  /**
+   * The same values for code that starts no Run (the Readiness check), with
+   * the names that have none. It says nothing, and rejects when they can't be read.
+   */
+  devSecrets(targetRepo: string): Promise<DevSecrets>;
   /** A Run asked for real credentials. */
   requested(order: OrderView, run: RunView, event: Extract<RunEvent, { type: "RunRequestedCredentials" }>): Promise<void>;
   /** The owner's decision on a credential request. */
   resolve(item: CredentialRequestItem, decision: { approve: boolean; from: Surface; comment: string }): Promise<{ error?: string }>;
+}
+
+/** The dev values the secret store has of a repo's Required secrets, by name, and the names it has none for. */
+export interface DevSecrets {
+  readonly values: Readonly<Record<string, string>>;
+  readonly missing: readonly string[];
 }
 
 function listed(names: readonly string[]): string {
@@ -59,6 +70,15 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
   async function declared(targetRepo: string): Promise<readonly string[]> {
     const recipe = await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
     return recipe === undefined ? [] : requiredSecrets(recipe);
+  }
+
+  /** Reads the repo's dev values into `values`, and the names without one into `missing`. */
+  async function readDevValues(targetRepo: string, values: Record<string, string>, missing: string[]): Promise<void> {
+    for (const name of await declared(targetRepo)) {
+      const value = await ports.secretStore.read({ targetRepo, name, tier: "dev" });
+      if (value === undefined || value === "") missing.push(name);
+      else values[name] = value;
+    }
   }
 
   /**
@@ -81,11 +101,7 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
       // A Companion repo's (#203) are its own, named as its.
       const whose = order.targetRepos.includes(targetRepo) ? "" : ` of the Companion repo ${targetRepo}`;
       try {
-        for (const name of await declared(targetRepo)) {
-          const value = await ports.secretStore.read({ targetRepo, name, tier: "dev" });
-          if (value === undefined || value === "") missing.push(name);
-          else values[name] = value;
-        }
+        await readDevValues(targetRepo, values, missing);
       } catch (error) {
         if (options.quiet === true) return values;
         await context.post(context.order(order.id)!, {
@@ -101,6 +117,13 @@ export function createRunSecrets(context: RunSecretsContext): RunSecrets {
         });
       }
       return values;
+    },
+
+    async devSecrets(targetRepo) {
+      const values: Record<string, string> = {};
+      const missing: string[] = [];
+      await readDevValues(targetRepo, values, missing);
+      return { values, missing };
     },
 
     async requested(order, run, event) {
