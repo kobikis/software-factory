@@ -16,7 +16,7 @@ import { lineDiff } from "./line-diff.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts";
-import { testCommand, testSection, withTestSection } from "./run-recipe.ts";
+import { hasSection, lintSection, testCommand, testSection, withLintSection, withTestSection } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { errorText, listed, plural, usd } from "./text.ts";
 import { isLocalRepo } from "./target-repos.ts";
@@ -36,21 +36,41 @@ export const TEST_SECTION_LESSON = "Add a Test section to the Run Recipe";
 /** The block in which a Retro Run names the test command the Order's work left the repo with (a multi-repo Order's naming the repo). */
 const TEST_COMMAND_BLOCK = /<test-command((?:\s+[a-z]+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/test-command>/g;
 
-/** The test commands a Retro Run named, the first for each repo (none named: the Order's first), and its retro without the blocks. */
-function takeTestCommands(summary: string): { retro: string; commands: { readonly repo?: string; readonly command: string }[] } {
+/** The title of the Retro's proposal to give a Run Recipe with tests but no Lint heading a Lint section. */
+export const LINT_SECTION_LESSON = "Add a Lint section to the Run Recipe";
+
+/** The block in which a Retro Run names the check-only lint command the merged code has (a multi-repo Order's naming the repo). */
+const LINT_COMMAND_BLOCK = /<lint-command((?:\s+[a-z]+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/lint-command>/g;
+
+/** The commands a Retro Run named in `block`s, the first for each repo (none named: the Order's first), and its retro without the blocks. */
+function takeCommands(summary: string, block: RegExp): { retro: string; commands: { readonly repo?: string; readonly command: string }[] } {
   const commands: { repo?: string; command: string }[] = [];
-  for (const match of summary.matchAll(TEST_COMMAND_BLOCK)) {
+  for (const match of summary.matchAll(block)) {
     const command = match[2]!.trim();
     const repo = blockAttribute(match[1] ?? "", "repo") || undefined;
     if (command === "" || /^none\.?$/i.test(command) || commands.some((named) => named.repo === repo)) continue;
     commands.push({ ...(repo !== undefined && { repo }), command });
   }
-  return { retro: summary.replace(TEST_COMMAND_BLOCK, "").trim(), commands };
+  return { retro: summary.replace(block, "").trim(), commands };
 }
 
 /** True if the Run Recipe has no Test section that runs a command, so the finish check is skipped on the repo. */
 function lacksTestSection(recipe: string | undefined): recipe is string {
   return recipe !== undefined && testCommand(recipe) === undefined;
+}
+
+/**
+ * True if the Run Recipe runs tests but has no Lint heading at all, so the
+ * Retro asks for a lint command. A Lint section that says None is the owner's
+ * choice, and isn't asked about.
+ */
+function asksForLint(recipe: string | undefined): recipe is string {
+  return recipe !== undefined && testCommand(recipe) !== undefined && !hasSection(recipe, "Lint");
+}
+
+/** True for the Retro's proposal of a Lint section, which is written into the Run Recipe after its Test section, not as a lesson. */
+function isLintSectionLesson(proposal: { readonly title: string }, path: string): boolean {
+  return path === ONBOARDING_FILES.runRecipe && proposal.title === LINT_SECTION_LESSON;
 }
 
 /** True for the Retro's proposal of a Test section, which is written into the Run Recipe as that section, not as a lesson. */
@@ -180,6 +200,8 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     ...(options.enforceIn ?? []).flatMap((due) => ruleRequest(due.lessons, due.targetRepo, due.settings, due.promoteAfter, true)),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
     ...((options.testCommandRepos ?? []).length > 0 ? testCommandsRequest(options.testCommandRepos!) : []),
+    ...(options.asksForLintCommand === true ? lintCommandRequest() : []),
+    ...((options.lintCommandRepos ?? []).length > 0 ? lintCommandsRequest(options.lintCommandRepos!) : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
   ].join("\n");
 }
@@ -209,6 +231,10 @@ export interface RetroPromptOptions {
   readonly enforce?: { readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number };
   /** A multi-repo Order's: the repos whose Run Recipe has no Test section, for each of which the Retro is asked for the test command. */
   readonly testCommandRepos?: readonly string[];
+  /** The Run Recipe has a Test command but no Lint heading, so the Retro is asked for a lint command. */
+  readonly asksForLintCommand?: boolean;
+  /** A multi-repo Order's: the repos whose Run Recipe has a Test command but no Lint heading. */
+  readonly lintCommandRepos?: readonly string[];
   /** A multi-repo Order's `enforce`, per repo: the lessons due a rule there, against that repo's Run Recipe's settings. */
   readonly enforceIn?: readonly { readonly targetRepo: string; readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number }[];
 }
@@ -250,6 +276,36 @@ function testCommandsRequest(repos: readonly string[]): string[] {
     "For each of them whose merged code now has a way to run its tests (a `test` script in package.json, pytest, a Makefile `test` target, ...), name the one command that runs them from a fresh clone inside the sandbox, installing what it needs, in a block of its own in your final message naming the repo:",
     `<test-command repo="${repos[0]}">npm ci && npm test</test-command>`,
     "Name only a command the code on main really has, and leave the block out for a repo that has no tests. The owner approves adding it to that repo's Run Recipe as its Test section.",
+    "",
+  ];
+}
+
+/** What a lint command must be, for the Lint section's request. */
+const LINT_RULES =
+  "Name only a check-only command the merged code really has set up (its `lint` or `typecheck` scripts, `tsc --noEmit` with its tsconfig, a configured ruff, flake8 or mypy; a formatter check only if it has a script for it), joining several with `&&`: never `--fix`, never a new tool or config.";
+
+/** Asks the Retro Run for the lint command to put in a Run Recipe that has a Test section but no Lint section. */
+function lintCommandRequest(): string[] {
+  return [
+    "## The Run Recipe's Lint section",
+    "",
+    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) on main has no Lint section, so the factory's finish check runs only the tests.`,
+    "If the merged code has a way to lint or typecheck it, name the command in a block of its own in your final message:",
+    "<lint-command>npm run lint && npm run typecheck</lint-command>",
+    `${LINT_RULES} Leave the block out if it has none. The owner approves adding it to the Run Recipe as its Lint section, which runs before the tests.`,
+    "",
+  ];
+}
+
+/** Asks a multi-repo Order's Retro Run for the lint command of each of `repos`, whose Run Recipes have a Test section but no Lint section. */
+function lintCommandsRequest(repos: readonly string[]): string[] {
+  return [
+    "## The Run Recipes' Lint sections",
+    "",
+    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) of ${listed(repos)} on main has no Lint section, so the factory's finish check runs only the tests there.`,
+    "For each of them whose merged code has a way to lint or typecheck it, name the command in a block of its own in your final message naming the repo:",
+    `<lint-command repo="${repos[0]}">npm run lint && npm run typecheck</lint-command>`,
+    `${LINT_RULES} Leave the block out for a repo that has none. The owner approves adding it to that repo's Run Recipe as its Lint section, which runs before the tests.`,
     "",
   ];
 }
@@ -299,18 +355,20 @@ export function createRetro(deps: RetroDeps) {
       const recipe = await runRecipe(order.targetRepo);
       const settings = diffCheckSettings(recipe);
       const enforce = { lessons: lessons.filter((lesson) => shouldEnforce(lesson, order.targetRepo, promoteAfter, settings)), settings, promoteAfter };
-      return { asksForTestCommand: lacksTestSection(recipe), lessons, enforce };
+      return { asksForTestCommand: lacksTestSection(recipe), asksForLintCommand: asksForLint(recipe), lessons, enforce };
     }
     const testCommandRepos: string[] = [];
+    const lintCommandRepos: string[] = [];
     const enforceIn: NonNullable<RetroPromptOptions["enforceIn"]>[number][] = [];
     for (const targetRepo of order.targetRepos) {
       const recipe = await runRecipe(targetRepo);
       if (lacksTestSection(recipe)) testCommandRepos.push(targetRepo);
+      if (asksForLint(recipe)) lintCommandRepos.push(targetRepo);
       const settings = diffCheckSettings(recipe);
       const due = lessons.filter((lesson) => shouldEnforce(lesson, targetRepo, promoteAfter, settings));
       if (due.length > 0) enforceIn.push({ targetRepo, lessons: due, settings, promoteAfter });
     }
-    return { lessons, testCommandRepos, enforceIn };
+    return { lessons, testCommandRepos, lintCommandRepos, enforceIn };
   }
 
   /** True if the Run is a Retro Run. */
@@ -321,9 +379,11 @@ export function createRetro(deps: RetroDeps) {
   /** The Retro Run finished: what it said is the retro, and a test command or Diff check rules it named may become proposals. */
   async function finished(orderId: string, runId: string, summary: string): Promise<void> {
     retroRuns.delete(runId);
-    const named = takeTestCommands(summary);
+    const named = takeCommands(summary, TEST_COMMAND_BLOCK);
     for (const { command, repo } of named.commands) await proposeTestSection(orderId, runId, command, repo);
-    const { retro, rules } = takeDiffCheckRules(named.retro);
+    const lint = takeCommands(named.retro, LINT_COMMAND_BLOCK);
+    for (const { command, repo } of lint.commands) await proposeLintSection(orderId, runId, command, repo);
+    const { retro, rules } = takeDiffCheckRules(lint.retro);
     for (const rule of rules) await proposeRule(orderId, runId, rule);
     await close(orderId, retro === "" ? "The Retro Run finished without a retro." : retro);
   }
@@ -421,6 +481,35 @@ export function createRetro(deps: RetroDeps) {
       title: TEST_SECTION_LESSON,
       text: testSection(command),
       // A multi-repo Order's goes to the repo the Retro named, whose Run Recipe has no Test section.
+      ...(order.targetRepos.length > 1 && { repo: targetRepo }),
+    });
+  }
+
+  /**
+   * The Retro Run named the lint command the merged code has. If the Run
+   * Recipe on the default branch still has no Lint heading, adding a Lint
+   * section waits in the Inbox like any repo lesson, apart from any Test one.
+   */
+  async function proposeLintSection(orderId: string, runId: string, command: string, named?: string): Promise<void> {
+    const order = deps.order(orderId);
+    const run = order.runs.find((candidate) => candidate.id === runId);
+    const targetRepo = repoNamed(order, named);
+    if (targetRepo === undefined) {
+      await deps.post(order, { author: "Factory", text: `Ignored the lint command the Retro Run named for ${named}: it isn't one of the Order's Target Repos.` });
+      return;
+    }
+    const recipe = await runRecipe(targetRepo);
+    if (run === undefined || recipe === undefined || hasSection(recipe, "Lint")) return;
+    if (/```|~~~/.test(command) || command.length > 1000) {
+      await deps.post(order, { author: "Factory", text: "Ignored the lint command the Retro Run named: it isn't a plain command." });
+      return;
+    }
+    await deps.brainChanges.propose(order, run, {
+      kind: "lesson",
+      scope: "repo",
+      path: ONBOARDING_FILES.runRecipe,
+      title: LINT_SECTION_LESSON,
+      text: lintSection(command),
       ...(order.targetRepos.length > 1 && { repo: targetRepo }),
     });
   }
@@ -657,6 +746,9 @@ export function createRetro(deps: RetroDeps) {
     if (isTestSectionLesson(proposal, path)) {
       if (!lacksTestSection(existing)) throw new Error("the Run Recipe on the default branch already has a Test section; reject this proposal");
       content = withTestSection(existing, proposal.text.trim());
+    } else if (isLintSectionLesson(proposal, path)) {
+      if (hasSection(existing, "Lint")) throw new Error("the Run Recipe on the default branch already has a Lint section; reject this proposal");
+      content = withLintSection(existing, proposal.text.trim());
     } else {
       const section = `## Lesson: ${proposal.title}\n\n${proposal.text.trim()}\n`;
       content = existing.trim() === "" ? section : `${existing.trimEnd()}\n\n${section}`;

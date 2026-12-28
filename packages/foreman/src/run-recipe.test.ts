@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STALL_TIMEOUT_MS } from "./retries.ts";
-import { requiredSecrets, testCommand, testSection, withTestSection } from "./run-recipe.ts";
+import { hasSection, lintCommand, lintSection, requiredSecrets, testCommand, testSection, withLintSection, withTestSection } from "./run-recipe.ts";
 
 const RECIPE = [
   "# Run Recipe",
@@ -106,5 +106,30 @@ describe("a Run Recipe's Lint section", () => {
     expect(testCommand(test)).toEqual({ command: "npm test", timeoutSeconds: 600 });
     expect(testCommand(`${test}## Lint\n\nNone.\n`)).toEqual({ command: "npm test", timeoutSeconds: 600 });
     expect(testCommand(`${test}## Lint\n\n`)).toEqual({ command: "npm test", timeoutSeconds: 600 });
+  });
+});
+
+describe("adding a Lint section to a Run Recipe", () => {
+  const section = lintSection("npm run lint && npx tsc --noEmit");
+
+  it("puts it right after the Test section, which the finish check reads back", () => {
+    const recipe = "## Boot\n\n`npm start`\n\n## Test\n\n```sh\nnpm test\n```\n\n## Health check\n\n`curl -f localhost:3000`\n";
+
+    const added = withLintSection(recipe, section);
+
+    expect(added).toBe(
+      "## Boot\n\n`npm start`\n\n## Test\n\n```sh\nnpm test\n```\n\n## Lint\n\n```sh\nnpm run lint && npx tsc --noEmit\n```\n\n## Health check\n\n`curl -f localhost:3000`\n",
+    );
+    expect(lintCommand(added)).toEqual({ command: "npm run lint && npx tsc --noEmit", timeoutSeconds: 120 });
+  });
+
+  it("puts it at the end of a recipe whose Test section is its last, or that has none", () => {
+    expect(withLintSection("## Test\n\n`npm test`\n", section)).toBe("## Test\n\n`npm test`\n\n## Lint\n\n```sh\nnpm run lint && npx tsc --noEmit\n```\n");
+    expect(withLintSection("## Boot\n\n`npm start`\n", section)).toBe("## Boot\n\n`npm start`\n\n## Lint\n\n```sh\nnpm run lint && npx tsc --noEmit\n```\n");
+  });
+
+  it("tells a recipe with a Lint heading, even one that says None, from one with none", () => {
+    expect(hasSection("## Test\n\n`npm test`\n\n## Lint\n\nNone.\n", "Lint")).toBe(true);
+    expect(hasSection("## Test\n\n`npm test`\n", "Lint")).toBe(false);
   });
 });

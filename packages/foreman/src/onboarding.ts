@@ -10,10 +10,10 @@ import { SANDBOX_BUILD_TIMEOUT_MS, SANDBOX_DOCKERFILE_PATH, shortFormProblem } f
 import type { ProvenOn } from "./readiness.ts";
 import { duration } from "./retries.ts";
 import { createBehindMerges } from "./behind-merges.ts";
-import { testCommand } from "./run-recipe.ts";
+import { lintCommand, testCommand } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
-import { errorText, plural } from "./text.ts";
+import { errorText, plural, timeLimitWords } from "./text.ts";
 
 import { ONBOARDING_ROLE } from "./phase-roles.ts";
 
@@ -67,6 +67,12 @@ const NO_TESTS_MARK = "<no-tests/>";
 /** What the owner is told when Onboarding wrote no Test section. */
 const NO_TESTS_NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
 
+/** How an Onboarding Run says the repo has no lint command it could use, so its Run Recipe has no Lint section. */
+const NO_LINT_MARK = "<no-lint/>";
+
+/** What the owner is told when the Run Recipe the Onboarding leaves has no Lint command. */
+const NO_LINT_NOTE = "No lint command set up, so there's no Lint section; the factory will propose one once the repo has a lint command.";
+
 /** How many times a failed check of an Onboarding (its image's build, its Test command) resumes its Run before the Run fails. */
 export const MAX_ONBOARDING_CHECK_RETRIES = 2;
 
@@ -108,16 +114,25 @@ function checkFailedPrompt(failure: CheckFailure, retry: number): string {
   ].join("\n");
 }
 
+/** What the Run Recipe an Onboarding leaves has: a runnable Test section, a Lint command. */
+interface RecipeLeft {
+  readonly tests: boolean;
+  readonly lint: boolean;
+}
+
 /**
- * The Onboarding Run's summary, without its no-tests mark, and with a note
- * for the owner when the repo has no tests to run. The Run Recipe on the
- * Onboarding branch decides (`runnable`); the mark is only a hint, for when
- * that recipe couldn't be read.
+ * The Onboarding Run's summary, without its no-tests and no-lint marks, and
+ * with a note for the owner for each of tests and Lint the Run Recipe lacks.
+ * The Run Recipe on the Onboarding branch decides (`left`); the marks are only
+ * a hint, for when that recipe couldn't be read.
  */
-function withTestsNote(summary: string, runnable: boolean | undefined): string {
-  const said = summary.replaceAll(NO_TESTS_MARK, "").trim();
-  if (runnable ?? !summary.includes(NO_TESTS_MARK)) return said;
-  return said === "" ? NO_TESTS_NOTE : `${said}\n\n${NO_TESTS_NOTE}`;
+function withRecipeNotes(summary: string, left: RecipeLeft | undefined): string {
+  const said = summary.replaceAll(NO_TESTS_MARK, "").replaceAll(NO_LINT_MARK, "").trim();
+  const notes = [
+    ...((left?.tests ?? !summary.includes(NO_TESTS_MARK)) ? [] : [NO_TESTS_NOTE]),
+    ...((left?.lint ?? !summary.includes(NO_LINT_MARK)) ? [] : [NO_LINT_NOTE]),
+  ];
+  return [...(said === "" ? [] : [said]), ...notes].join("\n\n");
 }
 
 /** The owner turned down an earlier Onboarding PR. */
@@ -146,7 +161,7 @@ export function onboardingPrompt(targetRepo: string, rejection?: OnboardingRejec
     "Then also write:",
     `1. \`${ONBOARDING_FILES.sandboxImage}\`, only if this repo needs something to build or test it that the factory's sandbox base image doesn't have. Every Run of the repo works in the base image, or in the image built on it from this file. The base image is Debian bookworm (\`node:22-bookworm\`) with Node 22 and npm, git, curl, jq, the GitHub CLI, Playwright with Chromium, Debian's Python 3.11 and the usual build tools (gcc, make). If the base image has everything the repo needs, write no \`${ONBOARDING_FILES.sandboxImage}\`. Otherwise write it in the short form below and add only what the repo needs: system packages after \`USER root\`, tools the agent installs for itself (uv and its Pythons, rustup) after \`USER agent\`; replace the commented-out placeholders and drop a section the repo doesn't need. Keep the first two lines as they are, with no \`# syntax=\` or other parser directive above them and no second \`FROM\`. Nothing else from the factory goes in it (no hardening, finish check, npm config, Claude Code, skills plugin, \`agent\` user or \`ENTRYPOINT\`: the base image has them), and nothing is copied from the repo (the build sees only the Dockerfile). No \`|| true\` on an install: a package that doesn't exist must fail the build. If you write it, add \`.sandcastle/.gitignore\` ignoring \`logs/\` and \`worktrees/\`. Never create \`.sandcastle/.env\` or \`.sandcastle/.env.example\` (ignore \`sandcastle init\` advice to put GH_TOKEN there): the factory passes every Run's secrets itself, from the Run Recipe's Required secrets, and refuses to run a repo whose clone has \`.sandcastle/.env\`.`,
     `2. \`${ONBOARDING_FILES.agentMap}\`, a short agent map (under 60 lines): what the repo is, where its main code, tests and docs live, the commands to install, build, test and lint it, and anything an agent must not touch.`,
-    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store) and \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests). If the app needs another GitHub repo's app running to work (say its dev server proxies \`/api\` to an api on \`localhost:8000\`), add \`## Companions\`: one bullet per such repo, \`- owner/name: port <n>\`, the port that app listens on; the Verifier starts each one beside this app, from its own Run Recipe.`,
+    `3. \`${ONBOARDING_FILES.runRecipe}\`, a draft Run Recipe: how to boot, seed and health-check the app so a Verifier can exercise it. Use these sections: \`## Boot\` (commands that start the app from a fresh clone inside the sandbox, and the port it listens on), \`## Seed\` (commands that load dev data, or "None"), \`## Health check\` (a command or URL that succeeds only once the app is ready, and how long to wait), \`## Required secrets\` (one bullet per environment variable the app needs, starting with its name in backticks, then what it is for and where a dev or test value comes from; never a real value; "None" if it needs none. The factory injects each into Runs from the host's secret store), \`## Test\` (the one command that runs the repo's tests from a fresh clone inside the sandbox, installing what it needs, in a \`sh\` code block, then a line "Time limit: <n> minutes" if it needs more than 10, at most 15. Before an Implementer may finish a Ticket, the factory's finish check runs it and keeps the agent working while it fails. If the repo has no tests yet, leave \`## Test\` out and end your final message with \`${NO_TESTS_MARK}\` on a line of its own: the factory tells the owner, and proposes a Test section once an Order adds tests) and \`## Lint\` (optional: one command that only checks the code, never fixing it, from what the repo already has set up: its \`lint\` or \`typecheck\` scripts, \`tsc --noEmit\` where it has a tsconfig, or a ruff, flake8 or mypy it configures; a formatter check only if the repo has a script for it. Several commands joined with \`&&\` in a \`sh\` code block, never \`--fix\`, and never a new tool or config. Then a line "Time limit: <n> minutes" only if it needs more than 2, at most 3. The finish check runs it before the tests. Run it yourself: if it fails on the current code, leave \`## Lint\` out and say why in your summary; don't change the code to make it pass. With no lint command, or one that fails, end your final message with \`${NO_LINT_MARK}\` on a line of its own: the factory tells the owner, and proposes a Lint section once the repo has one). If the app needs another GitHub repo's app running to work (say its dev server proxies \`/api\` to an api on \`localhost:8000\`), add \`## Companions\`: one bullet per such repo, \`- owner/name: port <n>\`, the port that app listens on; the Verifier starts each one beside this app, from its own Run Recipe.`,
     "   Installing packages in Boot and Test: the image's npm runs no dependency's install scripts and installs no version published under 3 days ago. If the repo needs a package's install script (a native module, say), run `npm rebuild --ignore-scripts=false <package>` after installing, for that package only, and say why in the Run Recipe; never turn install scripts back on for every package. For Python, use `pip install --only-binary :all:` (wheels only, so no package's build script runs at install); a package with no wheel gets `--no-binary <package>` and a line saying why.",
     "4. Link the agent map and the Run Recipe from the `## Agent skills` block.",
     "",
@@ -434,16 +449,16 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
 
   /**
    * Whether the Run Recipe the Onboarding leaves the repo with has a runnable
-   * Test section: read on the Run's branch, or on the default branch when the
-   * Run changed nothing. Undefined when it couldn't be read.
+   * Test section and a Lint command: read on the Run's branch, or on the
+   * default branch when the Run changed nothing. Undefined when it couldn't be read.
    */
-  async function hasRunnableTest(targetRepo: string, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<boolean | undefined> {
+  async function recipeLeft(targetRepo: string, event: Extract<RunEvent, { type: "RunFinished" }>): Promise<RecipeLeft | undefined> {
     try {
       const recipe =
         event.branch !== undefined && (event.commits?.length ?? 0) > 0
           ? await ports.repo.readFile(targetRepo, event.branch, ONBOARDING_FILES.runRecipe)
           : await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
-      return recipe !== undefined && testCommand(recipe) !== undefined;
+      return { tests: recipe !== undefined && testCommand(recipe) !== undefined, lint: recipe !== undefined && lintCommand(recipe) !== undefined };
     } catch (error) {
       console.error(`Foreman could not read the Run Recipe the Onboarding of ${targetRepo} leaves`, error);
       return undefined;
@@ -639,7 +654,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     const ended = (result: TestRunResult) => context.serially(() => tested(checked, { ...proof, ...(commit !== undefined && { commit }) }, result));
     try {
       await ports.agentRunner.runTests(
-        { orderId: order.id, targetRepo: repoOf(order), branch: checked.branch, testBranch: onboardingTestsBranch(order.id), test, image: proof.image.image },
+        { orderId: order.id, targetRepo: repoOf(order), branch: checked.branch, testBranch: onboardingTestsBranch(order.id), test, image: proof.image.image, ...(test.lint && { lint: test.lint }) },
         ended,
       );
     } catch (error) {
@@ -659,6 +674,12 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     if (result.sandbox === true) return couldNotRun(checked, `its Test command's sandbox couldn't start: ${result.error ?? "no reason given."}`);
     const tests = `Its Test command (\`${proof.test!.command}\`)`;
     const where = imageName(proof.image);
+    const { lint } = result;
+    if (lint?.outcome === "failed" && result.error === undefined) {
+      const how = lint.timedOut === true ? `ran past its time limit${lint.timeLimitSeconds === undefined ? "" : ` of ${timeLimitWords(lint.timeLimitSeconds)}`} in ${where}, which counts as failing,` : `failed in ${where},`;
+      await failed(checked, { what: `Its Lint command (\`${lint.command}\`) ${how} so its Test command (\`${proof.test!.command}\`) didn't run.`, output: lint.output ?? "" });
+      return;
+    }
     const what =
       result.error !== undefined
         ? `${tests} couldn't run in ${where}: ${result.error}`
@@ -830,7 +851,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     },
 
     async runFinished(order, event) {
-      const summary = withTestsNote(event.summary?.trim() ?? "", await hasRunnableTest(repoOf(order), event));
+      const summary = withRecipeNotes(event.summary?.trim() ?? "", await recipeLeft(repoOf(order), event));
       // A resumed Run's branch has the commits of its earlier turns, whether or not this one added any.
       if (event.branch !== undefined && ((event.commits?.length ?? 0) > 0 || retries.has(event.runId))) {
         await check({ orderId: order.id, runId: event.runId, branch: event.branch, summary });
