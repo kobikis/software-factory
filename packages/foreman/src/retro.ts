@@ -19,6 +19,7 @@ import type { BrainStore, ForemanPorts, RepoPullRequest } from "./ports/index.ts
 import { testCommand, testSection, withTestSection } from "./run-recipe.ts";
 import { skillPrompt } from "./skills.ts";
 import { errorText, listed, plural, usd } from "./text.ts";
+import { isLocalRepo } from "./target-repos.ts";
 import { sameRepo, ticketName } from "./ticket-ids.ts";
 import { orderTimeReport, timeReportLines } from "./time-report.ts";
 
@@ -98,8 +99,19 @@ function ticketLines(order: OrderView): string[] {
 function costLines(order: OrderView): string[] {
   const { total, byRole } = order.cost;
   return [
-    `- Total: ${usd(total.estimatedUsd)} estimated (${total.inputTokens} input tokens, ${total.outputTokens} output tokens)`,
+    `- Total: ${usd(total.estimatedUsd)} estimated (${total.inputTokens} input tokens besides ${total.cacheReadInputTokens} read from and ${total.cacheCreationInputTokens} written to the prompt cache, ${total.outputTokens} output tokens)`,
     ...byRole.map(({ role, cost }) => `- ${role.toUpperCase()}: ${usd(cost?.estimatedUsd ?? 0)}`),
+  ];
+}
+
+/** How to read the Order's Tickets on GitHub from the sandbox: through its gateway, since `gh` can't use it. A Local repo's aren't there. */
+function trackerLines(order: OrderView): string[] {
+  const repos = order.targetRepos.filter((repo) => !isLocalRepo(repo));
+  if (repos.length === 0) return [];
+  return [
+    "To read the Tickets, their comments (`/comments`) and pull requests (`/pulls/<number>`), use GitHub's API; it's read-only, and `gh` doesn't work in this sandbox:",
+    ...repos.map((repo) => `- \`curl -s -H "Authorization: Bearer $FACTORY_GATEWAY_TOKEN" "$FACTORY_GITHUB_API_URL/repos/${repo}/issues/<number>"\``),
+    "If `$FACTORY_GITHUB_API_URL` isn't set, work from the record below.",
   ];
 }
 
@@ -124,6 +136,7 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
     skillPrompt("retro", `the Software Factory Order "${order.request}" on ${listed(order.targetRepos)}`),
     "",
     `The owner just merged this Order into main. Its Runs' sessions aren't on this machine, so your primary sources are the Order's record below${order.dossier ? `, its Dossier in the Brain at ${order.dossier} (read it with read_brain_page; it starts with the grilling transcript)` : ""} and its Tickets on the tracker.`,
+    ...trackerLines(order),
     "You are read-only: don't change, commit or push anything. The owner isn't watching, so don't ask questions.",
     "",
     "## The Order's record",

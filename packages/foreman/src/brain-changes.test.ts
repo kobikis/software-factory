@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, type BrainChangeItem, type ForemanEvent, type InboxItem } from "./index.ts";
 import { createFakePorts } from "./fakes/index.ts";
 import { readLessonPage } from "./lessons.ts";
@@ -195,17 +195,45 @@ describe("Dossier writes commit automatically", () => {
     });
   });
 
-  it("a Dossier section from an Order without a Dossier yet is refused, and the owner is told", async () => {
+  it("a section proposed before the spec is approved is kept, and written with the Dossier when it starts", async () => {
     const ports = createFakePorts();
     const foreman = createForeman(ports);
     const started = await foreman.execute({ type: "StartOrder", request: "Add search", targetRepo: "kobikis/example-app" });
     if (!started.ok) throw new Error(started.error);
+    const order = () => foreman.orders()[0]!;
     const commits = ports.brainStore.commits.length;
 
-    await ports.agentRunner.propose("run-1", { kind: "dossier", heading: "Notes", text: "Too early." });
+    await ports.agentRunner.propose("run-1", { kind: "dossier", heading: "Notes", text: "First thoughts." });
+    await ports.agentRunner.propose("run-1", { kind: "dossier", heading: "Facts", text: "Search has no index." });
+    await ports.agentRunner.propose("run-1", { kind: "dossier", heading: "Notes", text: "Better thoughts." });
 
     expect(ports.brainStore.commits.length).toBe(commits);
-    expect(foreman.orders()[0]!.conversation.at(-1)!.text).toMatch(/^Ignored a Brain change from the PM Run: .*no Dossier yet/);
+    expect(order().conversation.map((message) => message.text).join("\n")).not.toContain("Ignored a Brain change");
+
+    await ports.agentRunner.finish("run-1", "That's everything I need.");
+    await ports.agentRunner.finish("run-2", "# Search\n\nA search box.");
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox().find((item) => item.kind === "SpecGate")!.id, decision: "approve", from: "ui" });
+
+    const page = (await ports.brainStore.read(order().dossier!))!;
+    expect(page).toMatch(/## Grilling transcript[^]*\n\n## Facts\n\nSearch has no index\.\n\n## Notes\n\nBetter thoughts\.\n$/);
+    expect(page).not.toContain("First thoughts.");
+    expect(order().earlyDossierSections).toBeUndefined();
+  });
+
+  it("a section is refused, and the owner told, when the Order went on without a Dossier", async () => {
+    const ports = createFakePorts();
+    const foreman = createForeman(ports);
+    const started = await foreman.execute({ type: "StartOrder", request: "Add search", targetRepo: "kobikis/example-app" });
+    if (!started.ok) throw new Error(started.error);
+    await ports.agentRunner.finish("run-1", "That's everything I need.");
+    await ports.agentRunner.finish("run-2", "# Search\n\nA search box.");
+    const commit = vi.spyOn(ports.brainStore, "commit").mockRejectedValue(new Error("disk full"));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox().find((item) => item.kind === "SpecGate")!.id, decision: "approve", from: "ui" });
+    commit.mockRestore();
+
+    await ports.agentRunner.propose("run-3", { kind: "dossier", heading: "Notes", text: "Too late." });
+
+    expect(foreman.orders()[0]!.conversation.at(-1)!.text).toBe("Ignored a Brain change from the PM Run: the Order has no Dossier.");
   });
 });
 
