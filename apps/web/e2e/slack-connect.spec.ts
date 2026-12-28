@@ -209,7 +209,7 @@ test("the owner sets their Slack member ID on the card, and Slack then takes req
 
   // The running Surface has it at once: the owner's request is taken, a colleague's is refused.
   const asked = await mentionAs(api, "UOWNER", "cap $5");
-  await expect.poll(() => saidInThread(api, asked)).toEqual(["To set an Order's cap, mention me with `cap $<amount>` in that Order's thread."]);
+  await expect.poll(() => saidInThread(api, asked)).toEqual(["To set an Order's cap, reply `cap $<amount>` in that Order's thread."]);
   const refused = await mentionAs(api, "UCOLLEAGUE", "cap $500 on the owner's calendar app");
   await expect.poll(() => saidInThread(api, refused)).toEqual(["Only this factory's owner can change the factory from Slack."]);
 
