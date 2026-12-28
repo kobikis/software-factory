@@ -130,6 +130,13 @@ export interface TestRunRequest {
   readonly test: FinishCheckRequest;
   /** The sandbox image the tests run in: the one the Target Repo's Runs start in now (ADR-0018). */
   readonly image: string;
+  /**
+   * Lint to run first, in the same sandbox on the same throwaway branch, with
+   * its own time limit: a failing or slow Lint stops there, and the tests
+   * don't run. Only the merge Gate's `local tests` Check asks for it; Lint in
+   * `test` alone runs nothing.
+   */
+  readonly lint?: FinishCheckLint;
 }
 
 /** How a test run went. */
@@ -146,6 +153,8 @@ export interface TestRunResult {
    * ran, or its gateway is down: not the tests' doing, so the Foreman runs them again after a backoff.
    */
   readonly sandbox?: true;
+  /** How Lint went, set only when the request asked for it and it ran: when it failed, the tests didn't run. */
+  readonly lint?: FinishCheckLintResult;
 }
 
 /** One start of a Target Repo's app outside any Run. */

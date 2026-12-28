@@ -60,15 +60,38 @@ export interface SandboxCommand {
   readonly command: string;
   /** Past this, the command is killed. */
   readonly timeoutSeconds: number;
+  /**
+   * A command run first, in the same sandbox, with its own time limit, such
+   * as the Run Recipe's Lint: when it exits non-zero or is killed, `command`
+   * doesn't run.
+   */
+  readonly before?: SandboxStep;
 }
 
-export interface SandboxCommandResult {
+/** One shell command and its own time limit. */
+export interface SandboxStep {
+  /** Run with `sh -c` from the repo's root. */
+  readonly command: string;
+  /** Past this, the command is killed. */
+  readonly timeoutSeconds: number;
+}
+
+/** How one command ended. */
+export interface SandboxStepResult {
   readonly exitCode: number;
   /** Its stdout and stderr, interleaved, maybe only their end. */
   readonly output: string;
   /** It was killed at its time limit. */
   readonly timedOut?: boolean;
 }
+
+/**
+ * How a SandboxCommand ended: `command`'s result, with `before`'s when it had
+ * one; or `before`'s alone when it failed, so `command` never ran.
+ */
+export type SandboxCommandResult =
+  | (SandboxStepResult & { readonly before?: SandboxStepResult })
+  | { readonly before: SandboxStepResult; readonly exitCode?: undefined; readonly output?: undefined; readonly timedOut?: undefined };
 
 export interface SandboxApp {
   readonly targetRepo: string;

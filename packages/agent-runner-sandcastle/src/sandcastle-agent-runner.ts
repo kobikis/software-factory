@@ -21,6 +21,8 @@ import {
   type DiffCheckResult,
   type DiffCheckRules,
   type FinishCheck,
+  type FinishCheckLint,
+  type FinishCheckLintResult,
   type ReattachedRun,
   type ResumedTurn,
   type RunEvent,
@@ -32,7 +34,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
-import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult } from "./sandbox.ts";
+import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult, type SandboxStepResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
 import { WorkLog } from "./work-log.ts";
@@ -444,9 +446,11 @@ export class SandcastleAgentRunner implements AgentRunner {
    * Runs the Target Repo's tests in a sandbox, in the background: no agent,
    * so no tokens, and none of the factory's or the Run Recipe's secrets. The
    * sandbox works on a throwaway branch cut from `request.branch`, so nothing
-   * lands on the branch under test.
+   * lands on the branch under test. With `request.lint`, Lint runs first in
+   * that sandbox, and a failing Lint stops there.
    */
   async runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void> {
+    const { lint } = request;
     const runInSandbox = async (): Promise<TestRunResult> => {
       if (this.#sandbox.runCommand === undefined) return { outcome: "failed", error: "This sandbox can't run tests." };
       try {
@@ -457,10 +461,13 @@ export class SandcastleAgentRunner implements AgentRunner {
           baseBranch: request.branch,
           command: request.test.command,
           timeoutSeconds: request.test.timeoutSeconds,
+          ...(lint !== undefined && { before: { command: lint.command, timeoutSeconds: lint.timeoutSeconds } }),
         });
+        const linted = lint === undefined || ran.before === undefined ? {} : { lint: lintResult(lint, ran.before) };
+        if (ran.exitCode === undefined) return { outcome: "failed", ...linted };
         const output = ran.output === "" ? {} : { output: ran.output };
-        if (ran.timedOut === true) return { outcome: "failed", ...output, timedOut: true };
-        return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output };
+        if (ran.timedOut === true) return { outcome: "failed", ...output, timedOut: true, ...linted };
+        return { outcome: ran.exitCode === 0 ? "passed" : "failed", ...output, ...linted };
       } catch (error) {
         const failed = { outcome: "failed", error: errorText(error) } as const;
         return error instanceof SandboxStartFailed || error instanceof SandboxGatewayDown ? { ...failed, sandbox: true } : failed;
@@ -930,4 +937,11 @@ function stillFailing(check: FinishCheck): string {
 function isConnectionTool(name: string, connections: readonly string[] | undefined): boolean {
   const server = /^mcp__([a-z0-9-]+)__/.exec(name)?.[1];
   return server !== undefined && (connections ?? []).includes(server);
+}
+
+/** How Lint went before the tests, as the Foreman reports it apart from them: a failing Lint's output, and its limit when it ran past it. */
+function lintResult(lint: FinishCheckLint, ran: SandboxStepResult): FinishCheckLintResult {
+  if (ran.timedOut === true) return { outcome: "failed", command: lint.command, ...(ran.output !== "" && { output: ran.output }), timedOut: true, timeLimitSeconds: lint.timeoutSeconds };
+  if (ran.exitCode === 0) return { outcome: "passed", command: lint.command };
+  return { outcome: "failed", command: lint.command, ...(ran.output !== "" && { output: ran.output }) };
 }
