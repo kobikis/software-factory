@@ -25,3 +25,5 @@ Amendment (ticket #138, two libraries): `skills/` now holds the Skill Library's 
 Amendment (spec #275, 2026-12-19, the Assistant moved to kobikis/qbot): the Skill Library is Factory skills alone, in `skills/factory/`. What the two-libraries amendment says of `skills/assistant/` no longer applies: the factory neither writes nor reads that folder, which stays in the Brain as the Assistant left it, and a library saved before #138's split is no longer split on its first read.
 
 Amendment (spec #289, the Benchmark): the Benchmark's command commits its own results, under `benchmark/results/` only: see ADR-0025.
+
+Amendment (ticket #346, retiring lessons): a lesson can leave the Brain. The Retro proposes to retire one that is fixed, repeated by another or contradicted; like every lesson change it waits in the Inbox, and once the owner approves, the Foreman deletes the page and its line in the lessons index in one commit. Git is the history: nothing is archived or marked. Outside the Skill Library, a lesson's page is the only thing the Foreman may delete: a store refuses a commit that would delete any other page, so decisions and Dossiers still never go away.

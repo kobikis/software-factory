@@ -1,5 +1,5 @@
 import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
-import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
+import type { LessonArea, LessonAudience, UnknownLessonTags } from "../lesson-tags.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
 
 /** One MCP call as a Run's activity and its view keep it: never a token or the result. */
@@ -706,6 +706,8 @@ export type BrainProposal =
       readonly audience?: readonly LessonAudience[];
       /** Which areas of code a Brain lesson applies to; untagged means all. */
       readonly areas?: readonly LessonArea[];
+      /** Only from the Foreman: the tags a Brain lesson asked for that the factory doesn't have, for the owner to aim it (lesson-tags.ts). */
+      readonly unknownTags?: UnknownLessonTags;
       /**
        * The id of a Brain lesson whose mistake this Order made again: approving
        * counts one more recurrence on that lesson instead of adding a new one.
@@ -713,11 +715,33 @@ export type BrainProposal =
        */
       readonly repeats?: string;
       /**
+       * Only from the Retro: the id of a Brain lesson to retire, since it is
+       * fixed, repeated by another or contradicted. Approving deletes it.
+       * `title` is then that lesson's and `text` says why.
+       */
+      readonly retires?: string;
+      /**
        * Only from the Foreman, never an agent: a repo lesson that adds a Diff
        * check rule (`text`, one line) to the Run Recipe, enforcing the Brain
        * lesson with this id. Approving marks that lesson enforced there.
        */
       readonly enforces?: string;
+    }
+  | {
+      /**
+       * Only from the Retro: an issue for the factory's own repo, when the fix
+       * is in the factory's own code or prompts (factory-issues.ts).
+       * Approving opens it with exactly this title and text; it isn't a Brain
+       * page, but waits for the owner like one.
+       */
+      readonly kind: "factory-issue";
+      readonly title: string;
+      /** Markdown. */
+      readonly text: string;
+      /** The id of the Brain lesson about the same problem, which approving marks with the issue. */
+      readonly lesson?: string;
+      /** Only from the Foreman: the factory's own repo, `owner/name`, where the issue goes. */
+      readonly repo?: string;
     };
 
 /** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */

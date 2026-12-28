@@ -36,12 +36,14 @@ import {
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
   SHORT_FORM_DOCKERFILE_EXAMPLE,
+  factoryIssueText,
   isAimedLesson,
   isAnswerItem,
   isDeliveredItem,
   lessonChangeNote,
   lessonTags,
   lessonTagsText,
+  unknownLessonTagsNote,
   ORIGIN_NAMES,
   plannedTicketText,
   plural,
@@ -61,6 +63,7 @@ import {
   type DeliveredBranch,
   type FactoryStatus,
   type InboxDecision,
+  type BrainChangeItem,
   type InboxItem,
   type InboxItemKind,
   type InboxResolution,
@@ -345,6 +348,10 @@ const PLANNED_TITLE_LIMIT = 200;
 const SPEC_ROOM = 800;
 const PLANNED_TICKET_CUT = "_The Ticket is cut short here: read it whole in the web Inbox before you decide._";
 
+/** Why a lesson is retired is cut here, so the lesson itself still shows. */
+const RETIREMENT_WHY_LIMIT = 1000;
+const RETIREMENT_CUT = "_This is cut short here: read it whole in the web Inbox before you decide._";
+
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
@@ -387,6 +394,17 @@ function inboxHeadline(item: InboxItem): string {
   }
 }
 
+/** A lesson to retire: `lead`, why, and the lesson's whole text as removed, or as much as fits, saying that it is cut short. */
+function retiredLesson(lead: readonly string[], why: string, diff: BrainChangeItem["diff"]): string {
+  const head = [...lead, "", `*Why:* ${escapeMrkdwn(truncate(why, RETIREMENT_WHY_LIMIT))}`].join("\n");
+  if (diff === undefined) return head;
+  const removed = diff.lines.filter((line) => line.text.trim() !== "").map((line) => `− ${line.text}`).join("\n");
+  const above = `${head}\n\nChanges to \`${escapeMrkdwn(diff.path)}\`:\n`;
+  const whole = `${above}${codeBlock(removed, Number.POSITIVE_INFINITY)}`;
+  if (whole.length <= SECTION_LIMIT && why.length <= RETIREMENT_WHY_LIMIT) return whole;
+  return `${above}${codeBlock(removed, SECTION_LIMIT - above.length - RETIREMENT_CUT.length - 10)}\n${RETIREMENT_CUT}`;
+}
+
 function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate": {
@@ -408,15 +426,33 @@ function inboxDetail(item: InboxItem): string {
     }
     case "BrainChange": {
       const { proposal, proposedBy } = item;
+      const issue = factoryIssueText(item);
+      if (proposal.kind === "factory-issue" && issue !== undefined) {
+        // Whole, never cut: the Foreman refuses an issue too long to show (FACTORY_ISSUE_TEXT_LIMIT).
+        const exact = (text: string) => codeBlock(text, Number.POSITIVE_INFINITY);
+        return [
+          `_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for the factory's own repo._`,
+          escapeMrkdwn(issue.does),
+          `*${escapeMrkdwn(issue.warning)}*`,
+          "",
+          `*Title:*\n${exact(proposal.title)}`,
+          `*Text:*\n${exact(proposal.text)}`,
+        ].join("\n");
+      }
       const repoLesson = proposal.kind === "lesson" && proposal.scope === "repo";
       const destination = repoLesson
         ? `the Target Repo: approving opens a pull request adding it to ${proposal.path ? `\`${escapeMrkdwn(proposal.path)}\`` : "its agent instructions"}`
         : "the Brain";
       const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
-      if (isAimedLesson(proposal)) lines.push(escapeMrkdwn(lessonTagsText(lessonTags(proposal))));
+      if (isAimedLesson(proposal)) {
+        lines.push(escapeMrkdwn(lessonTagsText(lessonTags(proposal))));
+        const leftOut = unknownLessonTagsNote(proposal.unknownTags);
+        if (leftOut !== undefined) lines.push(escapeMrkdwn(`${leftOut} To change who reads it or its areas, approve it in the UI.`));
+      }
       const note = lessonChangeNote(proposal);
       if (note !== undefined) lines.push(escapeMrkdwn(note));
+      if (proposal.kind === "lesson" && proposal.retires !== undefined) return retiredLesson(lines, proposal.text, item.diff);
       // A change to a page that exists shows what it adds and removes there, as the UI's diff does; a new page, its text.
       const changed = item.diff?.lines.some((line) => line.kind !== "added") ? item.diff : undefined;
       if (changed) {

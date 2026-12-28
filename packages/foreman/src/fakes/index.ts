@@ -587,6 +587,7 @@ export class InMemoryBrainStore implements BrainStore {
     assertBrainChange(change);
     for (const page of change.pages) this.#pages.set(page.path, page.content);
     for (const path of change.remove ?? []) {
+      this.#pages.delete(path);
       this.#files.delete(path);
       this.#executable.delete(path);
     }

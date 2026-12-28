@@ -125,7 +125,15 @@ export async function BrainView({ segments, query }: { segments: readonly string
                     {lessonRows(lesson).map((row) => (
                       <div key={row.label} className="flex gap-1.5">
                         <dt className="text-muted-foreground">{row.label}</dt>
-                        <dd className="m-0 font-medium">{row.value}</dd>
+                        <dd className="m-0 font-medium break-all">
+                          {row.href === undefined ? (
+                            row.value
+                          ) : (
+                            <a href={row.href} target="_blank" rel="noreferrer" className="text-link">
+                              {row.value}
+                            </a>
+                          )}
+                        </dd>
                       </div>
                     ))}
                   </dl>

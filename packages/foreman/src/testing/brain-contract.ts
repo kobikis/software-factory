@@ -225,7 +225,32 @@ export function brainContract(
       expect(await brain.listFiles("skills")).toEqual([]);
     });
 
-    it.each(["preferences.md", "skills", "skills/../outside.sh", "/skills/a.sh"])("refuses to delete %j: the Brain deletes only Skill Library files", { timeout }, async (path) => {
+    it("deletes a lesson's page, writing the lessons index in the same commit", { timeout }, async () => {
+      const brain = await makeStore();
+      const index = (await brain.read("lessons/index.md"))!;
+      await brain.commit({ message: "Learn", pages: [{ path: "lessons/2026-12-04-old.md", content: "# Old\n" }, { path: "lessons/2026-12-04-kept.md", content: "# Kept\n" }] });
+
+      await brain.commit({ message: "Retire", pages: [{ path: "lessons/index.md", content: `${index}\nChanged.\n` }], remove: ["lessons/2026-12-04-old.md"] });
+
+      expect(await brain.read("lessons/2026-12-04-old.md")).toBeUndefined();
+      expect(await brain.list("lessons")).toEqual(["lessons/2026-12-04-kept.md", "lessons/index.md"]);
+      expect(await brain.read("lessons/index.md")).toBe(`${index}\nChanged.\n`);
+    });
+
+    it.each([
+      "preferences.md",
+      "skills",
+      "skills/../outside.sh",
+      "/skills/a.sh",
+      "lessons/index.md",
+      "lessons/Index.md",
+      "lessons",
+      "lessons/../preferences.md",
+      "lessons/2026/old.md",
+      "lessons/old.txt",
+      "dossiers/2026-12-04-old.md",
+      "decisions/0001-old.md",
+    ])("refuses to delete %j: the Brain deletes only Skill Library files and lessons", { timeout }, async (path) => {
       const brain = await makeStore();
       const before = await brain.read("preferences.md");
 

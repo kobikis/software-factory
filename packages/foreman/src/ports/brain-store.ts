@@ -10,7 +10,7 @@ export interface BrainStore {
   /** The paths of every page under the folder `dir` ("" for the whole Brain), nested ones too, sorted. */
   list(dir: string): Promise<readonly string[]>;
   /**
-   * Writes every page and file, and deletes the Skill Library files it names,
+   * Writes every page and file, and deletes the Skill Library files and lessons it names,
    * as one change with one message, or changes nothing if any of them is
    * refused. A deletion is a change like any other, so the history keeps what
    * was deleted.
@@ -38,7 +38,7 @@ export interface BrainChange {
   readonly pages: readonly BrainPage[];
   /** Files of the Skill Library, written in the same commit. A change needs at least one page, file or deletion. */
   readonly files?: readonly BrainFile[];
-  /** Paths of Skill Library files to delete in the same commit; one that isn't there is passed over. */
+  /** Paths of Skill Library files, and of lessons' pages (`lessons/<id>.md`, retired by the owner), to delete in the same commit; one that isn't there is passed over. No other page is ever deleted. */
   readonly remove?: readonly string[];
 }
 

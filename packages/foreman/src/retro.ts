@@ -8,6 +8,8 @@ import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./h
 import { holdoutSuitePath, readOrderSuite, withScenariosInCrossSuite, withScenariosInSuite, withScenariosRetired, CROSS_REPO_SUITE_PATH } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
+import { factoryIssueRequest } from "./factory-issues.ts";
+import { retireRequest } from "./lesson-retirement.ts";
 import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
 import { hasRepoGates } from "./repo-gates.ts";
@@ -67,6 +69,8 @@ export interface RetroDeps extends Pick<ForemanContext, "now" | "order" | "save"
   /** Starts the Retro Run when the Order may start Runs (caps, plan limits, Coding Hours). Undefined if it couldn't start. */
   startRun(order: OrderView, request: { readonly role: string; readonly prompt: string; readonly readOnly: true }): Promise<string | undefined>;
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
+  /** The factory's own GitHub repo, if it runs from a checkout of one. */
+  readonly factoryRepo: string | undefined;
   /** The Setting: how many recurrences make a lesson a Diff check rule. */
   promoteAfter(): number;
 }
@@ -176,8 +180,10 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
         (lesson) => ![...(options.enforce?.lessons ?? []), ...(options.enforceIn ?? []).flatMap((due) => due.lessons)].some((due) => due.path === lesson.path),
       ),
     ),
-    ...(options.enforce ? ruleRequest(options.enforce.lessons, order.targetRepo, options.enforce.settings, options.enforce.promoteAfter) : []),
-    ...(options.enforceIn ?? []).flatMap((due) => ruleRequest(due.lessons, due.targetRepo, due.settings, due.promoteAfter, true)),
+    ...retireRequest(options.lessons ?? []),
+    ...factoryIssueRequest(options.factoryRepo, order.targetRepos),
+    ...(options.enforce ? ruleRequest(options.enforce.lessons, order.targetRepo, options.enforce.settings, options.enforce.promoteAfter, false, options.factoryRepo !== undefined) : []),
+    ...(options.enforceIn ?? []).flatMap((due) => ruleRequest(due.lessons, due.targetRepo, due.settings, due.promoteAfter, true, options.factoryRepo !== undefined)),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
     ...((options.testCommandRepos ?? []).length > 0 ? testCommandsRequest(options.testCommandRepos!) : []),
     "End with the retro as your final message: the candidates in order of severity, in markdown. It is kept in the Order's Dossier.",
@@ -203,6 +209,8 @@ function repoLessonRequest(order: OrderView): string[] {
 export interface RetroPromptOptions {
   /** The Run Recipe has no Test section, so the Retro is asked for the test command. */
   readonly asksForTestCommand?: boolean;
+  /** The factory's own GitHub repo, for which the Retro may propose issues. None: it isn't asked for any. */
+  readonly factoryRepo?: string;
   /** The Brain's lessons, listed by id so the Retro can say one recurred. */
   readonly lessons?: readonly BrainLesson[];
   /** Lessons that recurred `promoteAfter` times, for which the Retro is asked for Diff check rules against the Run Recipe's settings. */
@@ -223,7 +231,7 @@ function knownLessons(lessons: readonly BrainLesson[]): string[] {
     "If this Order made a mistake one of these lessons already warns about, don't propose it again as a new lesson: say which lesson it repeats and how it happened this time, in a block of its own. Approving it counts one more recurrence on that lesson.",
     '<brain-proposal>{"kind": "lesson", "repeats": "<lesson id>", "text": "how it happened again in this Order"}</brain-proposal>',
     "",
-    ...listed.map((lesson) => `- \`${lessonId(lesson.path)}\`: ${lesson.title} (recurred ${plural(lesson.recurrences, "time")})`),
+    ...listed.map((lesson) => `- \`${lessonId(lesson.path)}\`: ${lesson.title} (recurred ${plural(lesson.recurrences, "time")})${lesson.issue === undefined ? "" : `, has an issue: ${lesson.issue}`}`),
     "",
   ];
 }
@@ -283,7 +291,7 @@ export function createRetro(deps: RetroDeps) {
       if (order.phase !== "Retro") return;
       const lessons = await readBrainLessons(brain);
       const promoteAfter = deps.promoteAfter();
-      const prompt = retroPrompt(order, await retroAsks(order, lessons, promoteAfter));
+      const prompt = retroPrompt(order, { ...(await retroAsks(order, lessons, promoteAfter)), ...(deps.factoryRepo !== undefined && { factoryRepo: deps.factoryRepo }) });
       const runId = await deps.startRun(order, { role: RETRO_ROLE, prompt, readOnly: true });
       if (runId === undefined) {
         await close(orderId, "The Retro Run couldn't start, so there is no retro.");
@@ -373,6 +381,7 @@ export function createRetro(deps: RetroDeps) {
     const lesson = readLessonPage(path, page);
     const promoteAfter = deps.promoteAfter();
     if (lesson.recurrences < promoteAfter) return { ok: false, why: `it recurred ${plural(lesson.recurrences, "time")}, fewer than the ${promoteAfter} that make a rule` };
+    if (lesson.issue !== undefined) return { ok: false, why: `it has an issue in the factory's own repo: ${lesson.issue}` };
     const recipe = await runRecipe(targetRepo);
     if (!shouldEnforce(lesson, targetRepo, promoteAfter, diffCheckSettings(recipe))) return { ok: false, why: `the Run Recipe of ${targetRepo} already enforces it` };
     if (recipe === undefined) return { ok: false, why: `${targetRepo} has no Run Recipe to add it to` };

@@ -188,12 +188,16 @@ _Avoid_: Spend, bill, price
 ## Knowledge
 
 **Brain**:
-The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it. Each lesson is aimed: its page's front matter says who it's for (its audience: the PM, Implementers, Reviewers, the Verifier, a Role, a Lens, or everyone) and which areas of code it applies to (auth, data, api, infra, deps, ui, or all), and each Run's prompt carries only the lessons aimed at it. A lesson from before tags is for everyone, in all areas. A lesson also counts its recurrences: each time a Retro says an Order repeated its mistake and the owner approves, the count goes up. At `promoteAfter` recurrences (a Setting, 3 by default) the Retro proposes a Diff check rule for the Target Repo's Run Recipe instead, and once the owner approves it the lesson is enforced on that repo.
+The versioned body of curated knowledge that persists across Orders: cross-repo decisions, Dossiers, per-repo summaries, working preferences and retro lessons. Each fact lives in exactly one place, and everything else links to it. Each lesson is aimed: its page's front matter says who it's for (its audience: the PM, Implementers, Reviewers, the Verifier, a Role, a Lens, or everyone) and which areas of code it applies to (auth, data, api, infra, deps, ui, or all), and each Run's prompt carries only the lessons aimed at it. A lesson from before tags is for everyone, in all areas. A lesson also counts its recurrences: each time a Retro says an Order repeated its mistake and the owner approves, the count goes up. At `promoteAfter` recurrences (a Setting, 3 by default) the Retro proposes a Diff check rule for the Target Repo's Run Recipe instead, and once the owner approves it the lesson is enforced on that repo. A lesson that is fixed, repeated by another or contradicted is retired: the Retro proposes it, and once the owner approves, its page and its line in the lessons index are deleted (git keeps the history).
 _Avoid_: Memory, knowledge base, wiki, context store
 
 **Dossier**:
 The fixed record of one closed Order: its grilling transcript, spec, Tickets, decisions, Run outcomes, cost and retro.
 _Avoid_: Order log, history, report
+
+**Factory issue**:
+An issue the Retro proposes for the factory's own repo (the GitHub `origin` of the checkout the factory runs from) when the fix is a change to the factory's own code or prompts, which no lesson can make. It waits in the Inbox with the exact text that will be posted; the owner's approval opens it, labelled `needs-triage`, and it starts no work. A lesson it names is marked with it, and is then no longer due a Diff check rule.
+_Avoid_: Bug report, feedback, self-improvement Ticket
 
 **Skill**:
 A folder of instructions (a `SKILL.md`, with any reference files and scripts) that an agent loads when its description fits the work at hand. A Skill is read, never run as a service, and comes at a fixed version.
