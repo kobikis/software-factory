@@ -109,7 +109,7 @@ export function lessonId(path: string): string {
 
 /** True for a value that can be a lesson's id: a plain file name, never a path. */
 export function isLessonId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9][\w.-]*$/i.test(value) && !value.includes("..") && value !== "index" && value.length <= 120;
+  return typeof value === "string" && /^[a-z0-9][\w.-]*$/i.test(value) && !value.includes("..") && value.toLowerCase() !== "index" && value.length <= 120;
 }
 
 /** The Brain page of the lesson with this id. */
@@ -154,6 +154,15 @@ export function withLessonIndexEntry(index: string, path: string, page: string):
   const line = lines[at]!;
   lines[at] = `${line.slice(0, line.indexOf(`](${file})`) + `](${file})`.length)}${after}`;
   return `${lines.join("\n")}\n`;
+}
+
+/** The lessons index without the lesson's line. */
+export function withoutLessonIndexEntry(index: string, path: string): string {
+  const file = path.slice(`${BRAIN_PATHS.lessons}/`.length);
+  return index
+    .split("\n")
+    .filter((line) => !(line.startsWith("- [") && line.includes(`](${file})`)))
+    .join("\n");
 }
 
 /** A lesson for the owner, one row each: who it's for, its areas, how often it recurred and where it is enforced. */

@@ -149,7 +149,19 @@ export function brainFileFolder(dir: unknown): string {
   return folder as string;
 }
 
-/** Throws unless the change has a message and only acceptable pages and files. Every store calls it before writing. */
+/** True for the page of one lesson, which the owner may retire: directly in `lessons/`, and never its index. */
+function isLessonPagePath(path: unknown): boolean {
+  if (typeof path !== "string" || !isBrainPagePath(path)) return false;
+  const [folder, file, ...rest] = path.split("/");
+  return folder === BRAIN_PATHS.lessons && rest.length === 0 && file!.toLowerCase() !== "index.md";
+}
+
+/** Throws unless the path is one the Brain may delete: a Skill Library file, or a lesson's page. Any other page stays. */
+function assertBrainRemovalPath(path: unknown): void {
+  if (!isLessonPagePath(path)) assertBrainFilePath(path);
+}
+
+/** Throws unless the change has a message and only acceptable pages, files and deletions. Every store calls it before writing. */
 export function assertBrainChange(change: BrainChange): void {
   if (typeof change.message !== "string" || change.message.trim() === "") {
     throw new Error("A Brain change needs a message.");
@@ -167,7 +179,7 @@ export function assertBrainChange(change: BrainChange): void {
     assertBrainFilePath(file.path);
     if (!(file.bytes instanceof Uint8Array)) throw new Error(`File ${file.path} has no bytes.`);
   }
-  for (const path of removed) assertBrainFilePath(path);
+  for (const path of removed) assertBrainRemovalPath(path);
   const paths = [...change.pages.map((page) => page.path), ...files.map((file) => file.path), ...removed];
   if (new Set(paths).size !== paths.length) throw new Error("A Brain change writes or deletes each path once.");
 }

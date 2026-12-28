@@ -382,6 +382,23 @@ describe("the Inbox's detail pane", () => {
     expect(render({ ...item, proposal: lesson } as InboxItem)).not.toContain("Left out");
   });
 
+  it("shows a lesson to retire with its whole text as removed, why, and what approving does", () => {
+    const item = {
+      ...SAMPLES.BrainChange.item,
+      proposal: { kind: "lesson", title: "Free the port", retires: "2026-11-01-free-the-port", text: "Fixed in **#12**." },
+      proposedBy: { runId: "r9", role: "retro" },
+      diff: { path: "lessons/2026-11-01-free-the-port.md", lines: [{ kind: "removed", text: "# Free the port" }, { kind: "removed", text: "Kill what holds it." }] },
+    } as InboxItem;
+    const text = render(item);
+
+    expect(text).toContain("Proposed by the RETRO Run. Approving deletes this lesson from the Brain: its page and its line in the lessons index. No later Run gets it; git keeps its history.");
+    expect(text).not.toContain("Approving writes it to");
+    expect(text).toMatch(/Why: Fixed in #12 ?\./);
+    expect(text).toContain("Removed: # Free the port");
+    expect(text).toContain("Removed: Kill what holds it.");
+    expect(buttons(item).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
+  });
+
   it("shows a Brain change to an existing page as a line diff, kept, removed and added lines marked", () => {
     const item = {
       ...SAMPLES.BrainChange.item,

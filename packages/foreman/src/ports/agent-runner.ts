@@ -715,6 +715,12 @@ export type BrainProposal =
        */
       readonly repeats?: string;
       /**
+       * Only from the Retro: the id of a Brain lesson to retire, since it is
+       * fixed, repeated by another or contradicted. Approving deletes it.
+       * `title` is then that lesson's and `text` says why.
+       */
+      readonly retires?: string;
+      /**
        * Only from the Foreman, never an agent: a repo lesson that adds a Diff
        * check rule (`text`, one line) to the Run Recipe, enforcing the Brain
        * lesson with this id. Approving marks that lesson enforced there.

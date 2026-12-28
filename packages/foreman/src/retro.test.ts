@@ -675,6 +675,143 @@ describe("A lesson that recurs", () => {
   });
 });
 
+describe("A lesson the Retro proposes to retire", () => {
+  const WHY = "src/log.ts is gone since #12, so there is nothing to log through.";
+  const retire = (id = LESSON_ID) => ({ kind: "lesson", retires: id, text: WHY }) as never;
+  const ignoredIn = (order: () => { conversation: readonly { text: string }[] }) => order().conversation.map((message) => message.text).filter((text) => text.startsWith("Ignored a Brain change"));
+
+  it("is asked for next to the lessons it lists, and not of a Brain without lessons", async () => {
+    const context = factory();
+    await seedLesson(context.ports, { recurrences: 3 });
+    const { orderId } = await mergedOrder(context);
+    const { prompt } = lastRunOf(context, orderId).request;
+
+    expect(prompt).toContain('<brain-proposal>{"kind": "lesson", "retires": "<lesson id>", "text": "why, with the evidence"}</brain-proposal>');
+    expect(prompt).toContain("First read its page in the Brain (`lessons/<lesson id>.md`, with read_brain_page)");
+    expect(prompt).toContain("Propose at most 3");
+    expect(prompt).toContain("leave both and say so in the retro");
+    expect(retroPrompt(context.foreman.orders()[0]!)).not.toContain('"retires"');
+  });
+
+  it("shows its whole text as removed and why, and approving deletes its page and its index line in one commit", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports);
+    await seedLesson(ports, { id: "2026-11-05-kept", title: "Kept" });
+    const page = (await ports.brainStore.read(LESSON_PATH))!;
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, retire());
+
+    const [item] = brainChanges(context, orderId);
+    expect(item).toMatchObject({
+      title: `Approve retiring the lesson: ${LESSON_TITLE}`,
+      proposal: { kind: "lesson", title: LESSON_TITLE, retires: LESSON_ID, text: WHY },
+      diff: { path: LESSON_PATH, lines: page.trimEnd().split("\n").map((text) => ({ kind: "removed", text })) },
+    });
+    expect(await ports.brainStore.read(LESSON_PATH)).toBe(page);
+    const commits = ports.brainStore.commits.length;
+
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "slack" })).toEqual({ ok: true, orderId });
+
+    expect(ports.brainStore.commits.length).toBe(commits + 1);
+    expect(ports.brainStore.commits.at(-1)).toMatchObject({ message: `Retire a lesson: ${LESSON_TITLE}`, remove: [LESSON_PATH] });
+    expect(await ports.brainStore.read(LESSON_PATH)).toBeUndefined();
+    const index = (await ports.brainStore.read("lessons/index.md"))!;
+    expect(index).not.toContain(LESSON_ID);
+    expect(index).toContain("(2026-11-05-kept.md)");
+    // No later Run gets it.
+    await foreman.execute({ type: "StartOrder", request: "Add a footer", targetRepo: REPO });
+    const later = ports.agentRunner.runs.at(-1)!.request.prompt;
+    expect(later).toContain("### Kept");
+    expect(later).not.toContain(LESSON_TITLE);
+  });
+
+  it("stays when the owner rejects it", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports);
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, retire());
+    const commits = ports.brainStore.commits.length;
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, orderId)[0]!.id, decision: "reject", from: "ui" });
+
+    expect(ports.brainStore.commits.length).toBe(commits);
+    expect(await ports.brainStore.read(LESSON_PATH)).toBeDefined();
+  });
+
+  it("changes nothing when the lesson is gone by the time the owner approves, and says why", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    await seedLesson(ports);
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, retire());
+    await ports.brainStore.commit({ message: "By hand", pages: [], remove: [LESSON_PATH] });
+    const commits = ports.brainStore.commits.length;
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, orderId)[0]!.id, decision: "approve", from: "ui" });
+
+    expect(result).toEqual({ ok: false, error: `Couldn't write the change to the Brain: the Brain no longer has the lesson ${LESSON_ID}, so there is nothing to retire; reject this proposal` });
+    expect(ports.brainStore.commits.length).toBe(commits);
+    expect(brainChanges(context, orderId)).toHaveLength(1);
+  });
+
+  it("is refused past three in one Order, also once the owner decided some, twice for one lesson, and for a lesson the Brain doesn't have", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    for (const n of [1, 2, 3, 4]) await seedLesson(ports, { id: `2026-11-0${n}-lesson`, title: `Lesson ${n}` });
+    const { orderId, order } = await mergedOrder(context);
+    const { runId } = lastRunOf(context, orderId);
+
+    await ports.agentRunner.propose(runId, retire("2026-01-01-no-such-lesson"));
+    await ports.agentRunner.propose(runId, retire("index"));
+    await ports.agentRunner.propose(runId, { kind: "lesson", scope: "repo", retires: "2026-11-01-lesson", text: WHY } as never);
+    await ports.agentRunner.propose(runId, retire("2026-11-01-lesson"));
+    await ports.agentRunner.propose(runId, retire("2026-11-01-lesson"));
+    await ports.agentRunner.propose(runId, retire("2026-11-02-lesson"));
+    await foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, orderId)[0]!.id, decision: "reject", from: "ui" });
+    await ports.agentRunner.propose(runId, retire("2026-11-03-lesson"));
+    await ports.agentRunner.propose(runId, retire("2026-11-04-lesson"));
+
+    expect(brainChanges(context, orderId).map((item) => item.title)).toEqual(["Approve retiring the lesson: Lesson 2", "Approve retiring the lesson: Lesson 3"]);
+    expect(ignoredIn(order)).toEqual([
+      "Ignored a Brain change from the RETRO Run: the Brain has no lesson 2026-01-01-no-such-lesson.",
+      'Ignored a Brain change from the RETRO Run: "retires" names a lesson by its id, as the Retro prompt lists them.',
+      "Ignored a Brain change from the RETRO Run: only a Brain lesson can be retired.",
+      "Ignored a Brain change from the RETRO Run: the lesson 2026-11-01-lesson already waits in the Inbox to be retired.",
+      "Ignored a Brain change from the RETRO Run: it can't retire 2026-11-04-lesson too: a Retro proposes at most 3 lessons to retire in one Order.",
+    ]);
+  });
+
+  it("can't wait in the Inbox twice, from another Order's Retro either", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports);
+    const first = await mergedOrder(context);
+    await ports.agentRunner.propose(lastRunOf(context, first.orderId).runId, retire());
+    await ports.agentRunner.finish(lastRunOf(context, first.orderId).runId, RETRO);
+    const second = await mergedOrder(context, "Add a footer");
+
+    await ports.agentRunner.propose(lastRunOf(context, second.orderId).runId, retire());
+
+    expect(brainChanges(context, second.orderId)).toEqual([]);
+    expect(ignoredIn(second.order)).toEqual([expect.stringContaining("already waits in the Inbox to be retired")]);
+  });
+
+  it("is refused from any Run but the Retro's", async () => {
+    const context = factory();
+    const { ports } = context;
+    await seedLesson(ports);
+    const { orderId, order } = await ticketedOrder(context);
+
+    await ports.agentRunner.propose(lastRunOf(context, orderId).runId, retire());
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    expect(ignoredIn(order)).toEqual(["Ignored a Brain change from the FRONTEND Run: only the Retro may propose to retire a lesson."]);
+  });
+});
+
 const BELOW_ID = "2026-11-02-name-the-flag-in-the-spec";
 
 /** The prompt's request for Diff check rules, or undefined when it makes none. */

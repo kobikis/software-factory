@@ -719,6 +719,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orders: () => orders.values(),
     post: (order, message) => post(order, message),
     openInboxItem: (fields) => openInboxItem(fields),
+    inboxItems: () => [...inbox.values(), ...resolvedInbox],
     keepForDossier(orderId, section) {
       const order = orders.get(orderId)!;
       // A section proposed again under the same heading replaces the earlier one, e.g. after the owner sent the spec back.

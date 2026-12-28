@@ -312,6 +312,17 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
     case "BrainChange": {
       const { proposal, proposedBy } = item;
       const destination = brainChangeDestination(proposal);
+      if (proposal.kind === "lesson" && proposal.retires !== undefined) {
+        return (
+          <div className="flex flex-col gap-3">
+            <Para testId="lesson-retired">
+              Proposed by the {proposedBy.role.toUpperCase()} Run. {lessonChangeNote(proposal)}
+            </Para>
+            <Prose source={`Why: ${proposal.text}`} />
+            <PageDiff path={destination} lines={item.diff?.lines ?? []} />
+          </div>
+        );
+      }
       return (
         <div className="flex flex-col gap-3">
           <Para>

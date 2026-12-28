@@ -62,6 +62,7 @@ import {
   type DeliveredBranch,
   type FactoryStatus,
   type InboxDecision,
+  type BrainChangeItem,
   type InboxItem,
   type InboxItemKind,
   type InboxResolution,
@@ -346,6 +347,10 @@ const PLANNED_TITLE_LIMIT = 200;
 const SPEC_ROOM = 800;
 const PLANNED_TICKET_CUT = "_The Ticket is cut short here: read it whole in the web Inbox before you decide._";
 
+/** Why a lesson is retired is cut here, so the lesson itself still shows. */
+const RETIREMENT_WHY_LIMIT = 1000;
+const RETIREMENT_CUT = "_This is cut short here: read it whole in the web Inbox before you decide._";
+
 function truncate(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 }
@@ -388,6 +393,17 @@ function inboxHeadline(item: InboxItem): string {
   }
 }
 
+/** A lesson to retire: `lead`, why, and the lesson's whole text as removed, or as much as fits, saying that it is cut short. */
+function retiredLesson(lead: readonly string[], why: string, diff: BrainChangeItem["diff"]): string {
+  const head = [...lead, "", `*Why:* ${escapeMrkdwn(truncate(why, RETIREMENT_WHY_LIMIT))}`].join("\n");
+  if (diff === undefined) return head;
+  const removed = diff.lines.filter((line) => line.text.trim() !== "").map((line) => `− ${line.text}`).join("\n");
+  const above = `${head}\n\nChanges to \`${escapeMrkdwn(diff.path)}\`:\n`;
+  const whole = `${above}${codeBlock(removed, Number.POSITIVE_INFINITY)}`;
+  if (whole.length <= SECTION_LIMIT && why.length <= RETIREMENT_WHY_LIMIT) return whole;
+  return `${above}${codeBlock(removed, SECTION_LIMIT - above.length - RETIREMENT_CUT.length - 10)}\n${RETIREMENT_CUT}`;
+}
+
 function inboxDetail(item: InboxItem): string {
   switch (item.kind) {
     case "SpecGate": {
@@ -422,6 +438,7 @@ function inboxDetail(item: InboxItem): string {
       }
       const note = lessonChangeNote(proposal);
       if (note !== undefined) lines.push(escapeMrkdwn(note));
+      if (proposal.kind === "lesson" && proposal.retires !== undefined) return retiredLesson(lines, proposal.text, item.diff);
       // A change to a page that exists shows what it adds and removes there, as the UI's diff does; a new page, its text.
       const changed = item.diff?.lines.some((line) => line.kind !== "added") ? item.diff : undefined;
       if (changed) {

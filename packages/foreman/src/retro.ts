@@ -8,6 +8,7 @@ import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./h
 import { holdoutSuitePath, readOrderSuite, withScenariosInCrossSuite, withScenariosInSuite, withScenariosRetired, CROSS_REPO_SUITE_PATH } from "./holdout-suite.ts";
 import type { BrainChangeItem } from "./inbox.ts";
 import { LESSON_AREAS, LESSON_AUDIENCES } from "./lesson-tags.ts";
+import { retireRequest } from "./lesson-retirement.ts";
 import { isLessonId, lessonId, lessonPagePath, readBrainLessons, readLessonPage, type BrainLesson } from "./lessons.ts";
 import { diffCheckSettings, type DiffCheckSettings } from "./diff-check-settings.ts";
 import { hasRepoGates } from "./repo-gates.ts";
@@ -176,6 +177,7 @@ export function retroPrompt(order: OrderView, options: RetroPromptOptions = {}):
         (lesson) => ![...(options.enforce?.lessons ?? []), ...(options.enforceIn ?? []).flatMap((due) => due.lessons)].some((due) => due.path === lesson.path),
       ),
     ),
+    ...retireRequest(options.lessons ?? []),
     ...(options.enforce ? ruleRequest(options.enforce.lessons, order.targetRepo, options.enforce.settings, options.enforce.promoteAfter) : []),
     ...(options.enforceIn ?? []).flatMap((due) => ruleRequest(due.lessons, due.targetRepo, due.settings, due.promoteAfter, true)),
     ...(options.asksForTestCommand === true ? testCommandRequest() : []),
