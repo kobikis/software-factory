@@ -726,6 +726,22 @@ export type BrainProposal =
        * lesson with this id. Approving marks that lesson enforced there.
        */
       readonly enforces?: string;
+    }
+  | {
+      /**
+       * Only from the Retro: an issue for the factory's own repo, when the fix
+       * is in the factory's own code or prompts (factory-issues.ts).
+       * Approving opens it with exactly this title and text; it isn't a Brain
+       * page, but waits for the owner like one.
+       */
+      readonly kind: "factory-issue";
+      readonly title: string;
+      /** Markdown. */
+      readonly text: string;
+      /** The id of the Brain lesson about the same problem, which approving marks with the issue. */
+      readonly lesson?: string;
+      /** Only from the Foreman: the factory's own repo, `owner/name`, where the issue goes. */
+      readonly repo?: string;
     };
 
 /** Where a lesson belongs: the factory's Brain, or the Order's Target Repo. */

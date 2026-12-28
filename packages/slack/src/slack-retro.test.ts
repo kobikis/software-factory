@@ -11,7 +11,7 @@ const LESSON = "lessons/2026-11-01-free-the-port.md";
 async function inRetro(text = "Kill what holds it.") {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   await ports.brainStore.commit({ message: "Learn", pages: [{ path: LESSON, content: `# Free the port\n\n${text}\n` }] });
-  const foreman = createForeman(ports);
+  const foreman = createForeman(ports, { factoryRepo: "kobikis/software-factory" });
   const slack = createFakeSlack({ foreman, factoryChannel: "CFACTORY", ownerUserId: "UOWNER" });
   await slack.receive({
     type: "event_callback",
@@ -81,5 +81,27 @@ describe("A lesson the Retro proposes to retire, in the Order's Slack thread", (
 
     expect(detail).toContain("This is cut short here: read it whole in the web Inbox before you decide.");
     expect(detail).toContain("− # Free the port");
+  });
+});
+
+describe("An issue the Retro proposes for the factory's own repo, in the Order's Slack thread", () => {
+  it("shows the exact title and text, the repo, and that anyone may be able to read it", async () => {
+    const { ports, proposed, click } = await inRetro();
+    // The longest text there may be, with characters Slack escapes.
+    const text = `The factory drops a <proposal>.\n\n${"a & b ".repeat(400)}`.trim();
+
+    const { item, message, detail } = await proposed({ kind: "factory-issue", title: "Ask a Run again", text, lesson: "2026-11-01-free-the-port" });
+
+    expect(item.title).toBe("Approve an issue in kobikis/software-factory: Ask a Run again");
+    expect(detail).toContain("Proposed by the RETRO Run for the factory's own repo.");
+    expect(detail).toContain("Approving opens an issue in kobikis/software-factory, labelled needs-triage, with exactly the title and text below, and marks the lesson 2026-11-01-free-the-port with it. It starts no work.");
+    expect(detail).toContain("Anyone may be able to read it, so check that it says nothing private.");
+    expect(detail).toContain("*Title:*\n```Ask a Run again```");
+    expect(detail).toContain(`*Text:*\n\`\`\`${text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}\`\`\``);
+
+    await click(item.id, message().ts);
+
+    await vi.waitFor(() => expect(message().text).toContain("*Approved* via Slack"));
+    expect((await ports.tracker.listTickets({ labels: ["needs-triage"] })).map(({ title, body }) => ({ title, body }))).toEqual([{ title: "Ask a Run again", body: text }]);
   });
 });

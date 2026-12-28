@@ -386,7 +386,8 @@ export interface McpAskItem extends InboxItemBase {
 /**
  * An agent proposed a new decision, a preference change or a lesson. Nothing
  * reaches the Brain until the owner approves it (ADR-0003); the Foreman then
- * commits it.
+ * commits it. The Retro's issue for the factory's own repo waits as one too
+ * (ADR-0028); approving opens it.
  */
 export interface BrainChangeItem extends InboxItemBase {
   readonly kind: "BrainChange";
@@ -398,9 +399,11 @@ export interface BrainChangeItem extends InboxItemBase {
   /**
    * What approving changes, read from the Brain when the item opened: the
    * page as it is and as it would be, line by line (a new page is all added).
-   * Items opened before the Foreman kept it have none.
+   * Items opened before the Foreman kept it have none, nor does an issue.
    */
   readonly diff?: BrainChangeDiff;
+  /** An issue's page on GitHub, once approving opened it: kept while the lesson it names couldn't be marked, so approving again opens no second one. */
+  readonly openedIssue?: string;
 }
 
 /** A Brain change's page, before and after. `path` is a folder ("decisions/") where the page's name is given on approval. */

@@ -53,7 +53,7 @@ import {
   sandcastleAgentRunnerFromEnv,
   sandcastleConfigFromEnv,
 } from "@software-factory/agent-runner-sandcastle";
-import { GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "@software-factory/repo-git";
+import { checkoutGithubRepo, GitLocalRepos, GitRepo, LocalRepoDocs, LocalRepoHost } from "@software-factory/repo-git";
 import { FileTracker } from "@software-factory/tracker-file";
 import { GitHubRepoDocs, GitHubRepoHost, GitHubTracker } from "@software-factory/tracker-github";
 import { skillSourceFromEnv } from "./skill-source";
@@ -340,6 +340,8 @@ export function getForeman(): Foreman {
   const imageOverride = sandboxImageOverride();
   // Restart when idle: under the always-on service a drain ends with an exit launchd restarts on; elsewhere it is refused.
   const exitForRestart = drainExitFromEnv(process.env);
+  // The factory's own repo, for the Retro's issues about the factory (ADR-0028): the checkout this server runs in.
+  const factoryRepo = checkoutGithubRepo(process.cwd());
   holder.__softwareFactoryForeman = createForeman(
     {
       ...fakes,
@@ -378,6 +380,7 @@ export function getForeman(): Foreman {
       timeZone: hostTimeZone(),
       ...(carried !== undefined && { carriedSettings: carried }),
       ...(exitForRestart !== undefined && { exitForRestart }),
+      ...(factoryRepo !== undefined && { factoryRepo }),
     },
   );
   return holder.__softwareFactoryForeman;

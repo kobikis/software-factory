@@ -399,6 +399,23 @@ describe("the Inbox's detail pane", () => {
     expect(buttons(item).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
   });
 
+  it("shows an issue for the factory's own repo with its exact title and text, the repo, and that anyone may be able to read it", () => {
+    const proposal = { kind: "factory-issue", title: "Ask a Run again", text: "The factory **drops** a proposal.\n\n- It could ask.", repo: "kobikis/software-factory" };
+    const item = { ...SAMPLES.BrainChange.item, proposal, proposedBy: { runId: "r9", role: "retro" } } as InboxItem;
+    const html = renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+
+    expect(render(item)).toContain("Proposed by the RETRO Run. Approving opens an issue in kobikis/software-factory, labelled needs-triage, with exactly the title and text below. It starts no work.");
+    expect(render(item)).toContain("Anyone may be able to read it, so check that it says nothing private.");
+    expect(html).toContain(">Ask a Run again</");
+    // As it will be posted, not rendered.
+    expect(html).toContain("The factory **drops** a proposal.\n\n- It could ask.</pre>");
+    expect(buttons(item).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
+
+    expect(render({ ...item, proposal: { ...proposal, lesson: "2026-11-01-x" }, openedIssue: "https://github.com/kobikis/software-factory/issues/9" } as InboxItem)).toContain(
+      "The issue is open: https://github.com/kobikis/software-factory/issues/9. Approving again only marks the lesson 2026-11-01-x with it.",
+    );
+  });
+
   it("shows a Brain change to an existing page as a line diff, kept, removed and added lines marked", () => {
     const item = {
       ...SAMPLES.BrainChange.item,

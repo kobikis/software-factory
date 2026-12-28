@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
-import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
+import { cannedCost, cannedVerdict, createFakePorts, FakeClock, InMemoryEventLog, InMemoryTracker, type FakePorts } from "./fakes/index.ts";
 import { retroPrompt } from "./retro.ts";
 
 const REPO = "kobikis/example-app";
@@ -809,6 +809,243 @@ describe("A lesson the Retro proposes to retire", () => {
 
     expect(brainChanges(context, orderId)).toEqual([]);
     expect(ignoredIn(order)).toEqual(["Ignored a Brain change from the FRONTEND Run: only the Retro may propose to retire a lesson."]);
+  });
+});
+
+const FACTORY = "kobikis/software-factory";
+
+describe("An issue the Retro proposes for the factory's own repo", () => {
+  const ISSUE = { kind: "factory-issue", title: "Send a malformed proposal back to its Run", text: "The factory drops a proposal it can't read.\n\n- It could ask again." };
+
+  /** A merged Order's Retro on a factory that runs from a checkout of FACTORY, whose issues are a tracker of its own. */
+  async function inRetro(options: ForemanOptions = { factoryRepo: FACTORY }, lesson?: Parameters<typeof seedLesson>[1]) {
+    const issues = new InMemoryTracker();
+    const fakes = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const context = factory(options, Object.assign(fakes, { trackerFor: (repo: string) => (repo === FACTORY ? issues : fakes.tracker) }));
+    if (lesson !== undefined) await seedLesson(context.ports, lesson);
+    const { orderId, order } = await mergedOrder(context);
+    const { runId, request } = lastRunOf(context, orderId);
+    return {
+      context,
+      issues,
+      orderId,
+      prompt: request.prompt,
+      propose: (proposal: unknown) => context.ports.agentRunner.propose(runId, proposal as never),
+      items: () => brainChanges(context, orderId),
+      approve: () => context.foreman.execute({ type: "ResolveInboxItem", itemId: brainChanges(context, orderId)[0]!.id, decision: "approve", from: "slack" }),
+      said: () => order().conversation.map((message) => message.text),
+      ignored: () => order().conversation.map((message) => message.text).filter((text) => text.startsWith("Ignored a Brain change")),
+    };
+  }
+
+  it("is asked for when the fix is in the factory's own code or prompts, about the factory's behaviour only", async () => {
+    const { prompt } = await inRetro();
+
+    expect(prompt).toContain('<brain-proposal>{"kind": "factory-issue", "title": "…", "text": "markdown", "lesson": "<lesson id>"}</brain-proposal>');
+    expect(prompt).toContain(`the factory's own repo (${FACTORY})`);
+    expect(prompt).toContain("a change to the factory's own code or prompts, not something an agent could do differently");
+    expect(prompt).toContain(`Describe the factory's behaviour only: no code, names or details from ${REPO}`);
+    expect(prompt).toContain("Propose at most 3");
+  });
+
+  it("isn't asked for, and is refused, when the factory has no GitHub repo of its own", async () => {
+    const { prompt, propose, items, ignored } = await inRetro({}, { recurrences: 3 });
+
+    expect(prompt).not.toContain("factory-issue");
+    expect(prompt).toContain("Leave out a lesson no such rule could catch.");
+    await propose(ISSUE);
+    expect(items()).toEqual([]);
+    expect(ignored()).toEqual(["Ignored a Brain change from the RETRO Run: the factory doesn't run from a checkout of a GitHub repo, so it has no repo of its own to open an issue in."]);
+  });
+
+  it("is offered for a lesson to enforce that no rule could catch", async () => {
+    const { prompt } = await inRetro({ factoryRepo: FACTORY }, { recurrences: 3 });
+
+    expect(ruleRequest(prompt)).toContain("For a lesson no such rule could catch, because the fix is in the factory's own code or prompts, propose an issue naming it instead");
+  });
+
+  it("opens one issue with exactly the text the item shows once the owner approves, and the conversation links it", async () => {
+    const { issues, propose, items, approve, orderId, said } = await inRetro();
+
+    await propose(ISSUE);
+
+    const [item] = items();
+    expect(item).toMatchObject({ title: `Approve an issue in ${FACTORY}: ${ISSUE.title}`, proposal: { ...ISSUE, repo: FACTORY } });
+    expect(item!.diff).toBeUndefined();
+    expect(await issues.listTickets()).toEqual([]);
+
+    expect(await approve()).toEqual({ ok: true, orderId });
+
+    expect(await issues.listTickets()).toMatchObject([{ title: ISSUE.title, body: ISSUE.text, labels: ["needs-triage"] }]);
+    expect(said()).toContain(`Opened an issue in ${FACTORY}: “${ISSUE.title}” (memory://issues/1).`);
+    expect(items()).toEqual([]);
+  });
+
+  it("posts nothing when the owner rejects it", async () => {
+    const { context, issues, propose, items } = await inRetro();
+    await propose(ISSUE);
+
+    await context.foreman.execute({ type: "ResolveInboxItem", itemId: items()[0]!.id, decision: "reject", from: "ui" });
+
+    expect(await issues.listTickets()).toEqual([]);
+    expect(items()).toEqual([]);
+  });
+
+  it("isn't opened twice when opening it failed after GitHub had it", async () => {
+    const { issues, propose, approve } = await inRetro();
+    await propose(ISSUE);
+    const create = issues.createTicket.bind(issues);
+    issues.createTicket = async (input) => {
+      await create(input);
+      throw new Error("the connection was reset");
+    };
+
+    expect(await approve()).toEqual({ ok: false, error: `Couldn't open the issue in ${FACTORY}: the connection was reset` });
+    issues.createTicket = create;
+    expect(await approve()).toMatchObject({ ok: true });
+
+    expect(await issues.listTickets()).toHaveLength(1);
+  });
+
+  it("isn't opened twice when the Brain couldn't be written after it, nor by a restarted factory", async () => {
+    const { context, issues, propose, items, approve, orderId, said } = await inRetro({ factoryRepo: FACTORY }, {});
+    const { ports } = context;
+    await propose({ ...ISSUE, lesson: LESSON_ID });
+    const commit = ports.brainStore.commit.bind(ports.brainStore);
+    ports.brainStore.commit = async () => {
+      throw new Error("the disk is full");
+    };
+
+    expect(await approve()).toEqual({ ok: false, error: `Opened the issue (memory://issues/1), but couldn't mark the lesson ${LESSON_ID} with it: the disk is full. Approve again to mark it.` });
+    expect(items()[0]).toMatchObject({ openedIssue: "memory://issues/1" });
+    // The owner edits the issue meanwhile, so it no longer looks like the one proposed.
+    issues.listTickets = async () => [];
+    ports.brainStore.commit = commit;
+    const restarted = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() }, { factoryRepo: FACTORY });
+    await restarted.ready();
+    const waiting = restarted.inbox().find((item) => item.kind === "BrainChange")!;
+
+    expect(await restarted.execute({ type: "ResolveInboxItem", itemId: waiting.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+
+    expect(await issues.getTicket("2")).toBeUndefined();
+    expect(await ports.brainStore.read(LESSON_PATH)).toContain("issue: memory://issues/1\n");
+    expect(said().filter((text) => text.startsWith("Opened an issue"))).toHaveLength(1);
+    expect(restarted.orders()[0]!.conversation.filter((message) => message.text.startsWith("Opened an issue"))).toHaveLength(1);
+  });
+
+  it("marks the lesson it names, which is then no longer due a rule and shows its issue to the next Retro", async () => {
+    const { context, propose, approve, ignored } = await inRetro({ factoryRepo: FACTORY }, { recurrences: 3 });
+    await propose({ ...ISSUE, lesson: LESSON_ID });
+    await propose({ ...ISSUE, title: "Again", lesson: LESSON_ID });
+    expect(ignored()).toEqual([`Ignored a Brain change from the RETRO Run: an issue for the lesson ${LESSON_ID} already waits in the Inbox.`]);
+
+    expect(await approve()).toMatchObject({ ok: true });
+
+    const { ports } = context;
+    expect(await ports.brainStore.read(LESSON_PATH)).toMatch(/^---\naudience: everyone\nareas: all\nrecurrences: 3\nissue: memory:\/\/issues\/1\n---\n/);
+    expect(await ports.brainStore.read("lessons/index.md")).toContain("· Recurred 3 times · [Issue](memory://issues/1)");
+    const next = await mergedOrder(context, "Add a footer");
+    const retro = lastRunOf(context, next.orderId);
+    expect(ruleRequest(retro.request.prompt)).toBeUndefined();
+    expect(retro.request.prompt).toContain(`- \`${LESSON_ID}\`: ${LESSON_TITLE} (recurred 3 times), has an issue: memory://issues/1`);
+    await ports.agentRunner.propose(retro.runId, { ...ISSUE, lesson: LESSON_ID } as never);
+    expect(brainChanges(context, next.orderId)).toEqual([]);
+    expect(next.order().conversation.at(-1)!.text).toBe(`Ignored a Brain change from the RETRO Run: the lesson ${LESSON_ID} already has an issue: memory://issues/1.`);
+  });
+
+  it("is kept without a lesson the Brain doesn't have, and marks none that was retired meanwhile", async () => {
+    const { context, issues, propose, items, approve, said } = await inRetro({ factoryRepo: FACTORY }, {});
+
+    await propose({ ...ISSUE, lesson: "2026-01-01-no-such-lesson" });
+    expect(items()[0]!.proposal).toEqual({ ...ISSUE, repo: FACTORY });
+    expect(said()).toContain("The issue the RETRO Run proposes names the lesson 2026-01-01-no-such-lesson, which the Brain doesn't have, so approving it marks no lesson.");
+    await approve();
+
+    await propose({ ...ISSUE, title: "Another", lesson: LESSON_ID });
+    await context.ports.brainStore.commit({ message: "By hand", pages: [], remove: [LESSON_PATH] });
+    expect(await approve()).toMatchObject({ ok: true });
+    expect(await issues.listTickets()).toHaveLength(2);
+  });
+
+  describe("safety: its repo may be public, and the Order's private", () => {
+    it("withholds the text of a Holdout Scenario, in what the owner sees and what is posted", async () => {
+      const { issues, propose, items, approve } = await inRetro();
+
+      await propose({ ...ISSUE, title: `Check: ${SCENARIOS[0]}`, text: `The Verifier found that ${SCENARIOS[1]} It failed.` });
+
+      expect(items()[0]!.proposal).toMatchObject({ title: "Check: [withheld].", text: "The Verifier found that [withheld]. It failed." });
+      await approve();
+      expect(await issues.listTickets()).toMatchObject([{ title: "Check: [withheld].", body: "The Verifier found that [withheld]. It failed." }]);
+    });
+
+    it("is refused when the Holdout Scenarios can't be read, so none can be withheld", async () => {
+      const { context, propose, items, ignored } = await inRetro();
+      const read = context.ports.brainStore.read.bind(context.ports.brainStore);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      context.ports.brainStore.read = async (path) => {
+        if (path.startsWith("holdout/repos/")) throw new Error("no such disk");
+        return read(path);
+      };
+
+      await propose(ISSUE);
+
+      expect(items()).toEqual([]);
+      expect(ignored()).toEqual(["Ignored a Brain change from the RETRO Run: the Holdout Scenarios to keep out of its issue couldn't be read."]);
+    });
+
+    it("is refused with something shaped like a credential in it, without repeating it; a commit's sha isn't one", async () => {
+      const { propose, items, said, ignored } = await inRetro();
+      const planted = ["ghp_", "a1B2".repeat(9)].join("");
+
+      await propose({ ...ISSUE, text: `The gateway logged ${planted}.` });
+      await propose({ ...ISSUE, title: `Hide ${planted}` });
+      expect(items()).toEqual([]);
+      expect(ignored()).toEqual(Array(2).fill("Ignored a Brain change from the RETRO Run: its issue has something shaped like a credential in it."));
+      expect(said().join("\n")).not.toContain(planted);
+
+      await propose({ ...ISSUE, text: `Since ${"0123456789abcdef".repeat(3).slice(0, 40)}.` });
+      expect(items()).toHaveLength(1);
+    });
+
+    it("notifies nobody: every @ is followed by an invisible space, however it is written", async () => {
+      const { propose, items } = await inRetro();
+
+      await propose({ ...ISSUE, title: "Ask @someone", text: "cc @some-org/team, &#64;someone &#x40;someone &commat;someone \\@someone" });
+
+      const { proposal } = items()[0]!;
+      expect(proposal).toMatchObject({
+        title: "Ask @\u200Bsomeone",
+        text: "cc @\u200Bsome-org/team, @\u200Bsomeone @\u200Bsomeone @\u200Bsomeone \\@\u200Bsomeone",
+      });
+    });
+
+    it("comes from the Retro alone, at most three times in one Order, and never too long to show whole", async () => {
+      const { propose, items, ignored } = await inRetro();
+      await propose({ ...ISSUE, text: "x".repeat(2_501) });
+      await propose({ ...ISSUE, title: "x".repeat(151) });
+      for (const n of [1, 2, 3, 4]) await propose({ ...ISSUE, title: `Issue ${n}` });
+
+      expect(items()).toHaveLength(3);
+      expect(ignored()).toEqual([
+        "Ignored a Brain change from the RETRO Run: its issue is longer than the owner can be shown whole (a title of 150 characters, a text of 2500).",
+        "Ignored a Brain change from the RETRO Run: its issue is longer than the owner can be shown whole (a title of 150 characters, a text of 2500).",
+        "Ignored a Brain change from the RETRO Run: a Retro proposes at most 3 issues in one Order.",
+      ]);
+
+      const context = factory({ factoryRepo: FACTORY });
+      const { orderId, order } = await ticketedOrder(context);
+      await context.ports.agentRunner.propose(lastRunOf(context, orderId).runId, ISSUE as never);
+      expect(brainChanges(context, orderId)).toEqual([]);
+      expect(order().conversation.at(-1)!.text).toBe("Ignored a Brain change from the FRONTEND Run: only the Retro may propose an issue for the factory's own repo.");
+    });
+
+    it("never takes the repo it goes to from the agent", async () => {
+      const { propose, items } = await inRetro();
+
+      await propose({ ...ISSUE, repo: "someone/else" });
+
+      expect(items()[0]!.proposal).toMatchObject({ repo: FACTORY });
+    });
   });
 });
 

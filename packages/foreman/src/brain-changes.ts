@@ -3,6 +3,7 @@ import { isBeforeDossier, repoOutcomeLines, repoPagePath, withDossierSection } f
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, InboxItem, NewInboxItem } from "./inbox.ts";
 import { brainChangeDestination, isAimedLesson } from "./inbox-view.ts";
 import { lessonTags, lessonTagsText, parseLessonTags, proposedLessonTags } from "./lesson-tags.ts";
+import type { FactoryIssues } from "./factory-issues.ts";
 import { retirementRefusal } from "./lesson-retirement.ts";
 import { isLessonId, lessonFrontMatter, lessonPagePath, readLessonPage, withLessonCounts, withLessonIndexEntry, withoutLessonIndexEntry } from "./lessons.ts";
 import { lineDiff } from "./line-diff.ts";
@@ -150,6 +151,12 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
       const repo = fields.repo as string | undefined;
       return { ok: true, proposal: { kind: "lesson", title, text, scope, ...(repoPath !== undefined && { path: repoPath }), ...(repo !== undefined && { repo }) } };
     }
+    case "factory-issue": {
+      const title = line("title");
+      if (!title) return { ok: false, error: "an issue needs a title" };
+      if (fields.lesson !== undefined && !isLessonId(fields.lesson)) return { ok: false, error: 'an issue\'s "lesson" names a lesson by its id, as the Retro prompt lists them' };
+      return { ok: true, proposal: { kind: "factory-issue", title, text, ...(fields.lesson !== undefined && { lesson: fields.lesson }) } };
+    }
     default:
       return { ok: false, error: `there is no kind of Brain change called ${JSON.stringify(fields.kind)}` };
   }
@@ -164,6 +171,8 @@ export interface BrainChangesDeps {
   readonly openInboxItem: (fields: NewInboxItem) => Promise<void>;
   /** The open Inbox items and the recently resolved ones, which count towards what one Order's Retro may propose. */
   readonly inboxItems: () => readonly InboxItem[];
+  /** Makes an issue for the factory's own repo safe to post, or refuses it. */
+  readonly prepareIssue: FactoryIssues["prepare"];
   /** Keeps a section proposed before the Order's Dossier is written, which then starts with it. */
   readonly keepForDossier: (orderId: string, section: DossierSection) => void;
 }
@@ -179,6 +188,8 @@ export interface BrainChanges {
   queueFromFactory(order: OrderView, run: RunView, proposal: ApprovableBrainProposal, diff: BrainChangeDiff): Promise<void>;
   /** A Diff check rule enforcing the lesson went to the Target Repo: the lesson says it is enforced there, by `rule` (`pattern <name>` or a lowered limit). Throws if the Brain can't be written. */
   markEnforced(lessonId: string, targetRepo: string, rule: string): Promise<void>;
+  /** The lesson has an issue in the factory's own repo now, at `url`. One no longer in the Brain has nothing to mark. Throws if the Brain can't be written. */
+  markIssue(lessonId: string, url: string): Promise<void>;
 }
 
 export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
@@ -195,7 +206,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
       title: itemTitle(proposal, order),
       proposal,
       proposedBy: { runId: run.id, role: run.role },
-      diff: diff ?? (await diffOf(proposal)),
+      ...(proposal.kind !== "factory-issue" && { diff: diff ?? (await diffOf(proposal)) }),
     });
   }
 
@@ -206,7 +217,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
    * retire with all of its text removed; a decision or new lesson is a new
    * page, so all of its text is added.
    */
-  async function diffOf(proposal: ApprovableBrainProposal): Promise<BrainChangeDiff> {
+  async function diffOf(proposal: Exclude<ApprovableBrainProposal, { kind: "factory-issue" }>): Promise<BrainChangeDiff> {
     const path = brainChangeDestination(proposal);
     if (proposal.kind === "lesson" && proposal.repeats !== undefined) {
       const before = (await brain.read(path)) ?? "";
@@ -254,6 +265,8 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
     const { proposal } = item;
     const order = [...deps.orders()].find((candidate) => candidate.id === item.orderId);
     switch (proposal.kind) {
+      case "factory-issue":
+        throw new Error("an issue goes to the factory's own repo, not the Brain");
       case "decision": {
         const pages = await brain.list(BRAIN_PATHS.decisions);
         const last = Math.max(0, ...pages.map((path) => Number(/^decisions\/(\d{4})-/.exec(path)?.[1] ?? 0)));
@@ -341,6 +354,10 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
       if (!parsed.ok) return refuse(order, run, parsed.error);
       const { proposal } = parsed;
       if (proposal.kind === "dossier") return addDossierSection(order, run, proposal);
+      if (proposal.kind === "factory-issue") {
+        const prepared = await deps.prepareIssue(order, run, proposal);
+        return prepared.ok ? queue(order, run, prepared.proposal) : refuse(order, run, prepared.error);
+      }
       const outside = reposOutside(order, proposal);
       if (outside !== undefined) return refuse(order, run, outside);
       if (proposal.kind === "decision" && proposal.corrects && (await brain.read(proposal.corrects)) === undefined) {
@@ -371,6 +388,11 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
 
     async markEnforced(id, targetRepo, rule) {
       await brain.commit(await countPagesFor(id, { enforcedIn: { targetRepo, rule } }, `Mark a lesson enforced by the Diff check of ${targetRepo}: ${id}`));
+    },
+
+    async markIssue(id, url) {
+      if (!(await hasLesson(id))) return;
+      await brain.commit(await countPagesFor(id, { issue: url }, `Mark a lesson with its issue in the factory's own repo: ${id}`));
     },
 
     async closeDossierOf(order, outcome) {
@@ -463,6 +485,8 @@ export function lessonRepo(proposal: { readonly repo?: string }, order: Pick<Ord
 /** One line saying what the owner is asked to approve. */
 function itemTitle(proposal: ApprovableBrainProposal, order: OrderView): string {
   switch (proposal.kind) {
+    case "factory-issue":
+      return truncate(`Approve an issue in ${proposal.repo}: ${proposal.title}`, TITLE_LIMIT);
     case "decision":
       return truncate(`Approve a new ${proposal.repos ? "cross-repo " : ""}decision: ${proposal.title}`, TITLE_LIMIT);
     case "preference":

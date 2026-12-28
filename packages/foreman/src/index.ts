@@ -299,6 +299,7 @@ export {
   scenarioVerdict,
   mergeGateChangeSize,
   inboxItemSubject,
+  factoryIssueText,
   isAimedLesson,
   lessonChangeNote,
   newestFirst,

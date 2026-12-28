@@ -36,6 +36,7 @@ import {
   sandboxDockerfileOldFormText,
   SANDBOX_IMAGES_DOCS_URL,
   SHORT_FORM_DOCKERFILE_EXAMPLE,
+  factoryIssueText,
   isAimedLesson,
   isAnswerItem,
   isDeliveredItem,
@@ -425,6 +426,19 @@ function inboxDetail(item: InboxItem): string {
     }
     case "BrainChange": {
       const { proposal, proposedBy } = item;
+      const issue = factoryIssueText(item);
+      if (proposal.kind === "factory-issue" && issue !== undefined) {
+        // Whole, never cut: the Foreman refuses an issue too long to show (FACTORY_ISSUE_TEXT_LIMIT).
+        const exact = (text: string) => codeBlock(text, Number.POSITIVE_INFINITY);
+        return [
+          `_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for the factory's own repo._`,
+          escapeMrkdwn(issue.does),
+          `*${escapeMrkdwn(issue.warning)}*`,
+          "",
+          `*Title:*\n${exact(proposal.title)}`,
+          `*Text:*\n${exact(proposal.text)}`,
+        ].join("\n");
+      }
       const repoLesson = proposal.kind === "lesson" && proposal.scope === "repo";
       const destination = repoLesson
         ? `the Target Repo: approving opens a pull request adding it to ${proposal.path ? `\`${escapeMrkdwn(proposal.path)}\`` : "its agent instructions"}`

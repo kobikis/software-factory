@@ -38,6 +38,8 @@ export interface BrainLesson {
    * repo's Run Recipe has it (lesson-rules.ts `shouldEnforce`).
    */
   readonly enforcedRules?: Readonly<Record<string, string>>;
+  /** The issue in the factory's own repo that would fix what it warns about, by URL, when there is one (factory-issues.ts). */
+  readonly issue?: string;
   /** ISO-8601, when the owner approved it, if the page says. */
   readonly learnedAt?: string;
 }
@@ -55,8 +57,9 @@ export const LESSON_LIMIT = 12;
 
 /**
  * The lessons a Run reads: those for its audiences or for everyone, on a
- * Ticket only those for the Ticket's areas or all areas, the most-recurring
- * first, then the newest, at most `limit`.
+ * Ticket only those for the Ticket's areas or all areas, those without an
+ * issue first (the factory's own code will fix the others), then the
+ * most-recurring, then the newest, at most `limit`.
  */
 export function selectLessons(lessons: readonly BrainLesson[], reader: LessonReader, limit = LESSON_LIMIT): BrainLesson[] {
   const audiences = new Set<string>([EVERYONE, ...reader.audiences]);
@@ -67,7 +70,7 @@ export function selectLessons(lessons: readonly BrainLesson[], reader: LessonRea
         candidate.audience.some((audience) => audiences.has(audience)) &&
         (areas === undefined || candidate.areas.some((area) => areas.has(area))),
     )
-    .sort((a, b) => b.recurrences - a.recurrences || (b.learnedAt ?? "").localeCompare(a.learnedAt ?? "") || b.path.localeCompare(a.path))
+    .sort((a, b) => Number(a.issue !== undefined) - Number(b.issue !== undefined) || b.recurrences - a.recurrences || (b.learnedAt ?? "").localeCompare(a.learnedAt ?? "") || b.path.localeCompare(a.path))
     .slice(0, limit);
 }
 
@@ -86,9 +89,9 @@ const FRONT_MATTER = /^---\n([\s\S]*?)\n---\n/;
  * The front matter a lesson page starts with: its tags, how often the
  * mistake it warns about recurred (0 when it's new), the Target Repos whose
  * Run Recipe it is marked enforced in, if any, and the rule each was given
- * (`rules: <repo> = <rule>; …`).
+ * (`rules: <repo> = <rule>; …`), and its issue, if it has one.
  */
-export function lessonFrontMatter(tags: LessonTags, recurrences = 0, enforcedIn: readonly string[] = [], rules: Readonly<Record<string, string>> = {}): string {
+export function lessonFrontMatter(tags: LessonTags, recurrences = 0, enforcedIn: readonly string[] = [], rules: Readonly<Record<string, string>> = {}, issue?: string): string {
   const ruleList = Object.entries(rules).map(([repo, rule]) => `${repo} = ${rule}`);
   return [
     "---",
@@ -97,6 +100,7 @@ export function lessonFrontMatter(tags: LessonTags, recurrences = 0, enforcedIn:
     `recurrences: ${recurrences}`,
     ...(enforcedIn.length > 0 ? [`enforced: ${enforcedIn.join(", ")}`] : []),
     ...(ruleList.length > 0 ? [`rules: ${ruleList.join("; ")}`] : []),
+    ...(issue === undefined ? [] : [`issue: ${issue}`]),
     "---",
     "",
   ].join("\n");
@@ -118,13 +122,13 @@ export function lessonPagePath(id: string): string {
 }
 
 /**
- * The lesson page with its counts changed: one more recurrence, or one more
- * Target Repo that enforces it. Its tags, title and text stay as they are.
+ * The lesson page with its counts changed: one more recurrence, one more
+ * Target Repo that enforces it, or the issue it has. Its tags, title and text stay as they are.
  */
 export function withLessonCounts(
   path: string,
   page: string,
-  change: { readonly recurred?: true; readonly enforcedIn?: { readonly targetRepo: string; readonly rule: string } },
+  change: { readonly recurred?: true; readonly enforcedIn?: { readonly targetRepo: string; readonly rule: string }; readonly issue?: string },
 ): string {
   const lesson = readLessonPage(path, page);
   const enforcedIn = [...(lesson.enforcedIn ?? [])];
@@ -133,14 +137,15 @@ export function withLessonCounts(
     if (!enforcedIn.includes(change.enforcedIn.targetRepo)) enforcedIn.push(change.enforcedIn.targetRepo);
     rules[change.enforcedIn.targetRepo] = change.enforcedIn.rule;
   }
-  return `${lessonFrontMatter(lesson, lesson.recurrences + (change.recurred ? 1 : 0), enforcedIn, rules)}${splitFrontMatter(page).body}`;
+  return `${lessonFrontMatter(lesson, lesson.recurrences + (change.recurred ? 1 : 0), enforcedIn, rules, change.issue ?? lesson.issue)}${splitFrontMatter(page).body}`;
 }
 
-/** What the lessons index says after a lesson's tags: how often it recurred and where it is enforced, e.g. " · Recurred 2 times · Enforced in kobikis/app". */
-export function lessonCountsText(lesson: Pick<BrainLesson, "recurrences" | "enforcedIn">): string {
+/** What the lessons index says after a lesson's tags: how often it recurred, where it is enforced and its issue, e.g. " · Recurred 2 times · Enforced in kobikis/app". */
+export function lessonCountsText(lesson: Pick<BrainLesson, "recurrences" | "enforcedIn" | "issue">): string {
   const recurred = lesson.recurrences > 0 ? ` · Recurred ${plural(lesson.recurrences, "time")}` : "";
   const enforced = lesson.enforcedIn?.length ? ` · Enforced in ${lesson.enforcedIn.join(", ")}` : "";
-  return `${recurred}${enforced}`;
+  const issue = lesson.issue === undefined ? "" : ` · [Issue](${lesson.issue})`;
+  return `${recurred}${enforced}${issue}`;
 }
 
 /** The lessons index with the lesson's line saying its tags and counts as its page now does. A lesson missing from it is added. */
@@ -165,12 +170,13 @@ export function withoutLessonIndexEntry(index: string, path: string): string {
     .join("\n");
 }
 
-/** A lesson for the owner, one row each: who it's for, its areas, how often it recurred and where it is enforced. */
-export function lessonRows(lesson: BrainLesson): readonly { readonly label: string; readonly value: string }[] {
+/** A lesson for the owner, one row each: who it's for, its areas, how often it recurred, where it is enforced and its issue, which links to its page. */
+export function lessonRows(lesson: BrainLesson): readonly { readonly label: string; readonly value: string; readonly href?: string }[] {
   return [
     ...lessonTagRows(lesson),
     { label: "Recurred", value: plural(lesson.recurrences, "time") },
     ...(lesson.enforcedIn?.length ? [{ label: "Enforced", value: `in ${lesson.enforcedIn.join(", ")}` }] : []),
+    ...(lesson.issue === undefined ? [] : [{ label: "Issue", value: lesson.issue, ...(lesson.issue.startsWith("https://") && { href: lesson.issue }) }]),
   ];
 }
 
@@ -221,6 +227,7 @@ export function readLessonPage(path: string, page: string): BrainLesson {
     recurrences: Number.isInteger(recurrences) && recurrences > 0 ? recurrences : 0,
     ...(enforcedIn.length > 0 && { enforcedIn }),
     ...(Object.keys(enforcedRules).length > 0 && { enforcedRules }),
+    ...(/^\S+$/.test(fields.issue ?? "") && { issue: fields.issue! }),
     ...(learnedAt !== undefined && { learnedAt }),
   };
 }

@@ -195,6 +195,10 @@ _Avoid_: Memory, knowledge base, wiki, context store
 The fixed record of one closed Order: its grilling transcript, spec, Tickets, decisions, Run outcomes, cost and retro.
 _Avoid_: Order log, history, report
 
+**Factory issue**:
+An issue the Retro proposes for the factory's own repo (the GitHub `origin` of the checkout the factory runs from) when the fix is a change to the factory's own code or prompts, which no lesson can make. It waits in the Inbox with the exact text that will be posted; the owner's approval opens it, labelled `needs-triage`, and it starts no work. A lesson it names is marked with it, and is then no longer due a Diff check rule.
+_Avoid_: Bug report, feedback, self-improvement Ticket
+
 **Skill**:
 A folder of instructions (a `SKILL.md`, with any reference files and scripts) that an agent loads when its description fits the work at hand. A Skill is read, never run as a service, and comes at a fixed version.
 _Avoid_: Plugin, tool, prompt, recipe

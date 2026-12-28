@@ -10,6 +10,7 @@ import {
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
+  factoryIssueText,
   isAimedLesson,
   isDeliveredItem,
   lessonChangeNote,
@@ -312,6 +313,27 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
     case "BrainChange": {
       const { proposal, proposedBy } = item;
       const destination = brainChangeDestination(proposal);
+      const issue = factoryIssueText(item);
+      if (proposal.kind === "factory-issue" && issue !== undefined) {
+        // The exact words that will be posted, so never rendered as Markdown.
+        return (
+          <div className="flex flex-col gap-3" data-testid="factory-issue">
+            <Para>
+              Proposed by the {proposedBy.role.toUpperCase()} Run. {issue.does}
+            </Para>
+            <p className="m-0 rounded-xl border border-failed/50 bg-failed/8 px-4 py-3">{issue.warning}</p>
+            {[
+              { label: "Title", value: proposal.title },
+              { label: "Text", value: proposal.text },
+            ].map(({ label, value }) => (
+              <section key={label} aria-label={label} className="flex flex-col gap-1">
+                <span className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{label}</span>
+                <pre className="m-0 rounded-xl border border-border bg-muted/40 px-4 py-3 font-mono text-sm break-words whitespace-pre-wrap">{value}</pre>
+              </section>
+            ))}
+          </div>
+        );
+      }
       if (proposal.kind === "lesson" && proposal.retires !== undefined) {
         return (
           <div className="flex flex-col gap-3">

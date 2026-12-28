@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lessonReader, readLessonPage, selectLessons, type BrainLesson } from "./lessons.ts";
+import { lessonReader, lessonRows, readLessonPage, selectLessons, withLessonCounts, type BrainLesson } from "./lessons.ts";
 
 /** A lesson as read from the Brain, tagged as the test says; untagged fields read as everyone and all areas. `learnedAt: undefined` is undated. */
 function lesson(title: string, fields: Omit<Partial<BrainLesson>, "learnedAt"> & { learnedAt?: string | undefined } = {}): BrainLesson {
@@ -70,6 +70,14 @@ describe("selectLessons: which Brain lessons a Run reads", () => {
     ]);
   });
 
+  it("puts a lesson with an issue after the ones without, however often it recurred", () => {
+    const issue = "https://github.com/kobikis/software-factory/issues/9";
+    const lessons = [lesson("with-issue", { recurrences: 9, issue }), lesson("without", { recurrences: 0 })];
+
+    expect(selectLessons(lessons, { audiences: ["pm"] }).map((picked) => picked.title)).toEqual(["without", "with-issue"]);
+    expect(selectLessons(lessons, { audiences: ["pm"] }, 1).map((picked) => picked.title)).toEqual(["without"]);
+  });
+
   it("gives a Run at most 12, dropping the least-recurring and oldest", () => {
     const lessons = Array.from({ length: 15 }, (_, n) =>
       lesson(`Lesson ${n + 1}`, { learnedAt: `2026-11-${String(n + 1).padStart(2, "0")}T10:00:00.000Z` }),
@@ -138,5 +146,25 @@ describe("lessonReader: who each Run is, as lessons are aimed", () => {
     { run: "a Run on a Ticket with no areas", role: "frontend", view: {}, on: { roles: ["frontend"] }, expected: { audiences: ["implementer", "frontend"], areas: [] } },
   ])("$run", ({ role, view, on, expected }) => {
     expect(lessonReader({ role, ...view }, on)).toEqual(expected);
+  });
+});
+
+describe("a lesson's issue in the factory's own repo", () => {
+  const PATH = "lessons/2026-12-01-ask-again.md";
+  const URL = "https://github.com/kobikis/software-factory/issues/9";
+  const PAGE = "---\naudience: pm\nareas: all\nrecurrences: 1\n---\n# Ask again\n\nAlways.\n";
+
+  it("is kept in the front matter, through later counts too, and shown to the owner as a link", () => {
+    const marked = withLessonCounts(PATH, withLessonCounts(PATH, PAGE, { issue: URL }), { recurred: true });
+
+    expect(marked).toBe(PAGE.replace("recurrences: 1\n", `recurrences: 2\nissue: ${URL}\n`));
+    const read = readLessonPage(PATH, marked);
+    expect(read.issue).toBe(URL);
+    expect(lessonRows(read).at(-1)).toEqual({ label: "Issue", value: URL, href: URL });
+    expect(lessonRows(readLessonPage(PATH, PAGE)).map((row) => row.label)).not.toContain("Issue");
+  });
+
+  it("is a link only when it is a web address", () => {
+    expect(lessonRows({ ...readLessonPage(PATH, PAGE), issue: "javascript:alert(1)" }).at(-1)).toEqual({ label: "Issue", value: "javascript:alert(1)" });
   });
 });
