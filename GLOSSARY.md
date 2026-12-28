@@ -37,7 +37,7 @@ What a failed attempt failed on, reduced so the same failure reads the same twic
 _Avoid_: Error fingerprint, failure hash
 
 **Check**:
-An automated verification result on code, such as CI. A Local repo has no CI, so its merge Gate's one Check is `local tests`: the Run Recipe's Test command, run by the factory in a sandbox on the Integration Branch.
+An automated verification result on code, such as CI. A Local repo has no CI, so its merge Gate's one Check is `local tests`: the Run Recipe's Test command, run by the factory in a sandbox on the Integration Branch. When the Run Recipe has a Lint command, the `local tests` Check runs it first, and a Lint failure fails the Check without running the tests.
 _Avoid_: Build, pipeline
 
 **Gate**:

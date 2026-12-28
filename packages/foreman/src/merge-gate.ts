@@ -392,7 +392,7 @@ export function createMergeGate(deps: MergeGateDeps) {
 
   /**
    * Has the agent runner run the Run Recipe's Test command on the Integration
-   * Branch, in a sandbox with no credentials. Only the result of the Gate's
+   * Branch, in a sandbox with no credentials, its Lint first when it has one. Only the result of the Gate's
    * latest preparation counts: a new commit prepares it afresh.
    */
   async function runLocalTests(orderId: string, targetRepo: string, generation: number, test: FinishCheckRequest): Promise<void> {
@@ -418,7 +418,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     };
     try {
       await ports.agentRunner.runTests(
-        { orderId, targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test, image },
+        { orderId, targetRepo, branch: order.integrationBranch!, testBranch: localTestsBranch(orderId), test, image, ...(test.lint !== undefined && { lint: test.lint }) },
         (result) => deps.serially(() => over(result)),
       );
     } catch (error) {
@@ -452,7 +452,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     }
     const check = localTestsCheck(test, result, failures);
     const shown = await showLocalTests(orderId, targetRepo, check);
-    await deps.post(shown, { author: "Factory", text: about(shown, targetRepo, localTestsText(test, check)) });
+    await deps.post(shown, { author: "Factory", text: about(shown, targetRepo, localTestsText(test, check, result.lint)) });
   }
 
   /** The repo's Gate and its open item show the local tests as `check`. */
