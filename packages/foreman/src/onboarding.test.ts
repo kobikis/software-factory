@@ -161,6 +161,19 @@ describe("Onboarding a Target Repo", () => {
     expect(prompt).toMatch(/## Test` \(the one command that runs the repo's tests[^)]*code block[^)]*Time limit: <n> minutes/);
   });
 
+  it("asks for an optional, check-only Lint section the agent ran on the current code, or <no-lint/> without one", async () => {
+    const { ports, start } = factory();
+    await start();
+
+    const prompt = ports.agentRunner.runs[0]!.request.prompt;
+    expect(prompt).toContain("`## Lint` (optional:");
+    expect(prompt).toMatch(/`lint` or `typecheck` scripts.*`tsc --noEmit`.*ruff, flake8 or mypy.*formatter check only if the repo has a script for it/);
+    expect(prompt).toMatch(/joined with `&&`.*never `--fix`.*never a new tool or config/);
+    expect(prompt).toMatch(/"Time limit: <n> minutes" only if it needs more than 2, at most 3/);
+    expect(prompt).toMatch(/Run it yourself: if it fails on the current code, leave `## Lint` out and say why in your summary; don't change the code to make it pass/);
+    expect(prompt).toContain("end your final message with `<no-lint/>` on a line of its own");
+  });
+
   it("tells the Onboarding Run how the Run Recipe installs packages without running their install scripts", async () => {
     const { ports, start } = factory();
     await start();
@@ -173,7 +186,7 @@ describe("Onboarding a Target Repo", () => {
   it("turns the Onboarding Run's branch into one PR that waits in the Inbox", async () => {
     const { ports, foreman, events, start, order } = factory();
     const orderId = await start();
-    const sha = await ports.repo.commit(NEW_REPO, "factory/order-1/devops-1", "Onboard", { "docs/agents/run-recipe.md": CANNED_RUN_RECIPE });
+    const sha = await ports.repo.commit(NEW_REPO, "factory/order-1/devops-1", "Onboard", { "docs/agents/run-recipe.md": `${CANNED_RUN_RECIPE.trimEnd()}\n\n## Lint\n\n\`npm run lint\`\n` });
 
     await ports.agentRunner.finish("run-1", "Configured the skills and drafted a Run Recipe.", {
       branch: "factory/order-1/devops-1",
@@ -224,8 +237,9 @@ describe("Onboarding a Target Repo", () => {
     });
 
     const note = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+    const lintNote = "No lint command set up, so there's no Lint section; the factory will propose one once the repo has a lint command.";
     const [item] = foreman.inbox();
-    expect(item).toMatchObject({ kind: "Onboarding", summary: `Drafted a Run Recipe. The repo has only a README.\n\n${note}` });
+    expect(item).toMatchObject({ kind: "Onboarding", summary: `Drafted a Run Recipe. The repo has only a README.\n\n${note}\n\n${lintNote}` });
     expect(ports.repoHost.pullRequests[0]!.body).toContain(note);
     expect(ports.repoHost.pullRequests[0]!.body).not.toContain("<no-tests/>");
   });
@@ -239,9 +253,43 @@ describe("Onboarding a Target Repo", () => {
     if (ports.agentRunner.testRuns.length > 0) await ports.agentRunner.finishTests({ outcome: "passed" });
   }
 
-  const WITH_TESTS = "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n\n## Test\n\n```sh\nnpm test\n```\n";
-  const WITHOUT_TESTS = "# Run Recipe\n\n## Boot\n\n```sh\nnpm start\n```\n\n## Test\n\nNone\n";
+  const LINTED = "\n## Lint\n\n```sh\nnpm run lint\n```\n";
+  const WITH_TESTS = `# Run Recipe\n\n## Boot\n\n\`\`\`sh\nnpm start\n\`\`\`\n\n## Test\n\n\`\`\`sh\nnpm test\n\`\`\`\n${LINTED}`;
+  const WITHOUT_TESTS = `# Run Recipe\n\n## Boot\n\n\`\`\`sh\nnpm start\n\`\`\`\n\n## Test\n\nNone\n${LINTED}`;
   const NOTE = "No tests yet, so there's no Test section; the factory will propose one once there are tests.";
+  const LINT_NOTE = "No lint command set up, so there's no Lint section; the factory will propose one once the repo has a lint command.";
+
+  it("says in the Inbox item and the PR that a Run Recipe without a Lint command got no Lint section, without the mark", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboardWithRecipe(context, WITH_TESTS.replace(LINTED, ""), "Drafted a Run Recipe. `npm run lint` fails on main.\n\n<no-lint/>");
+
+    expect(context.foreman.inbox()[0]).toMatchObject({ summary: `Drafted a Run Recipe. \`npm run lint\` fails on main.\n\n${LINT_NOTE}` });
+    expect(context.ports.repoHost.pullRequests[0]!.body).toContain(LINT_NOTE);
+    expect(context.ports.repoHost.pullRequests[0]!.body).not.toContain("<no-lint/>");
+  });
+
+  it("reads the Lint section from the Run Recipe itself: a Lint command means no note, mark or no mark; None gets it", async () => {
+    const context = factory();
+    await context.start();
+    await onboardWithRecipe(context, WITH_TESTS, "Drafted a Run Recipe.\n\n<no-lint/>");
+    expect(context.foreman.inbox()[0]).toMatchObject({ summary: "Drafted a Run Recipe." });
+
+    const other = factory();
+    await other.start();
+    await onboardWithRecipe(other, WITH_TESTS.replace(LINTED, "\n## Lint\n\nNone.\n"), "Drafted a Run Recipe.");
+    expect(other.foreman.inbox()[0]).toMatchObject({ summary: `Drafted a Run Recipe.\n\n${LINT_NOTE}` });
+  });
+
+  it("gives both notes, the Test one first, to a Run Recipe with neither", async () => {
+    const context = factory();
+    await context.start();
+
+    await onboardWithRecipe(context, WITHOUT_TESTS.replace(LINTED, ""), "Drafted a Run Recipe.\n\n<no-tests/>\n<no-lint/>");
+
+    expect(context.foreman.inbox()[0]).toMatchObject({ summary: `Drafted a Run Recipe.\n\n${NOTE}\n\n${LINT_NOTE}` });
+  });
 
   it("says nothing about tests when the Onboarding Run wrote a Test section", async () => {
     const context = factory();
@@ -798,6 +846,38 @@ describe("proving the Onboarding's sandbox image before its PR", () => {
     expect(run!.failure).toContain("still failed after 2 tries");
     expect(run!.failure).toContain("uv: not found (2)");
     expect(context.foreman.inbox()).toEqual([expect.objectContaining({ kind: "RunFailed", step: "onboarding" })]);
+  });
+
+  it("runs the Run Recipe's Lint before the tests, and names Lint when it fails, saying the tests didn't run", async () => {
+    const context = factory();
+    await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": `${RECIPE}\n## Lint\n\n\`npm run lint\`\n` });
+
+    const run = await testRun(context);
+    expect(run.request.lint).toEqual({ command: "npm run lint", timeoutSeconds: 120 });
+    await context.ports.agentRunner.finishTests({
+      outcome: "failed",
+      output: "",
+      lint: { outcome: "failed", command: "npm run lint", output: "src/a.ts: 1 problem" },
+    });
+
+    const { prompt } = context.ports.agentRunner.continued[0]!;
+    expect(prompt).toContain("Its Lint command (`npm run lint`) failed in the base image, so its Test command (`npm test`) didn't run.");
+    expect(prompt).toContain("src/a.ts: 1 problem");
+    expect(prompt).not.toContain("Its Test command (`npm test`) failed");
+  });
+
+  it("names Lint's time limit when Lint ran past it", async () => {
+    const context = factory();
+    await context.start();
+    await onboard(context, { "docs/agents/run-recipe.md": `${RECIPE}\n## Lint\n\n\`npm run lint\`\n` });
+
+    await testRun(context);
+    await context.ports.agentRunner.finishTests({ outcome: "failed", lint: { outcome: "failed", command: "npm run lint", timedOut: true, timeLimitSeconds: 120 } });
+
+    expect(context.ports.agentRunner.continued[0]!.prompt).toContain(
+      "Its Lint command (`npm run lint`) ran past its time limit of 2 minutes in the base image, which counts as failing, so its Test command (`npm test`) didn't run.",
+    );
   });
 
   it("refuses an Onboarding Dockerfile in the old full-template form without building it, and resumes the Run to convert it", async () => {
