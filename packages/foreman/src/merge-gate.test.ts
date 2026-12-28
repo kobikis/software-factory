@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
-import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
+import { createForeman, ONBOARDING_FILES, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
+import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, InMemoryTracker, type FakePorts } from "./fakes/index.ts";
 import { CHECKS_POLL_MS, CHECKS_SETTLE_MS, CHECKS_TIMEOUT_MS } from "./merge-gate.ts";
 
 const REPO = "kobikis/example-app";
@@ -523,5 +523,118 @@ describe("Open Orders per Target Repo", () => {
     expect(second.order().conversation.map((message) => message.text)).toContain(
       `Main conflicts with the Integration Branch in src/theme.ts. Filed Ticket #${ticket.id} to merge it in and went back to Building.`,
     );
+  });
+});
+
+describe("A Local repo's local tests Check, with the Run Recipe's Lint", () => {
+  const LOCAL = "local/tools/offline";
+  const LINT_SECTION = "## Lint\n\n```sh\nnpm run lint\n```\n";
+  const LINT = { command: "npm run lint", timeoutSeconds: 120 };
+
+  /** A Foreman with one hand-onboarded Local repo whose Run Recipe is `recipe`, its Order taken to the merge Gate. */
+  async function localAtMergeGate(recipe: string) {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), localReposRoot: "/Users/owner/code" });
+    ports.localRepos.add("/Users/owner/code/tools/offline", LOCAL);
+    ports.repoHost.writeFile(LOCAL, ONBOARDING_FILES.runRecipe, recipe);
+    const localTracker = new InMemoryTracker();
+    const foreman = createForeman({ ...ports, trackerFor: (targetRepo) => (targetRepo.startsWith("local/") ? localTracker : ports.tracker) });
+    const runOf = () => ports.agentRunner.runs.filter((run) => run.request.orderId === orderId).at(-1)!;
+    const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: LOCAL });
+    if (!started.ok) throw new Error(started.error);
+    const { orderId } = started;
+    const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
+    await ports.agentRunner.finish(runOf().runId, `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+    await ports.agentRunner.finish(runOf().runId, SPEC);
+    const specGate = foreman.inbox().find((item) => item.orderId === orderId && item.kind === "SpecGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: specGate.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish(runOf().runId, "```json\n" + JSON.stringify(TICKETS) + "\n```");
+    for (const ticket of order().tickets.filter((candidate) => candidate.state === "Running")) {
+      const branch = `factory/order-${orderId.slice(0, 8)}/ticket-${ticket.id}`;
+      const sha = await ports.repo.commit(LOCAL, branch, `Work on ${ticket.title}`, { [`src/ticket-${ticket.id}.ts`]: "done\n" }, order().integrationBranch);
+      await ports.agentRunner.reportCost(ticket.runId!, cannedCost(0.5));
+      await ports.agentRunner.finishReviewed(ticket.runId!, `Built ${ticket.title}.`, { branch, commits: [sha] });
+    }
+    await ports.agentRunner.finish(runOf().runId, cannedVerdict(runOf().request.prompt));
+    expect(order().phase).toBe("MergeGate");
+    const check = () => foreman.inbox().find((item): item is MergeGateItem => item.kind === "MergeGate" && item.orderId === orderId)!.checks[0]!;
+    const said = () => order().conversation.at(-1)!.text;
+    return { ports, order, check, said };
+  }
+
+  const withLint = () => localAtMergeGate(`${CANNED_RUN_RECIPE}\n${LINT_SECTION}`);
+
+  it("asks the runner to run Lint first, with its own time limit, ahead of the tests", async () => {
+    const { ports } = await withLint();
+
+    expect(ports.agentRunner.testRuns.map((run) => run.request)).toEqual([
+      expect.objectContaining({ test: { command: "npm ci && npm test", timeoutSeconds: 600, lint: LINT }, lint: LINT }),
+    ]);
+  });
+
+  it("fails on a failing Lint, naming it and showing the end of its output; the tests didn't run", async () => {
+    const { ports, check, said } = await withLint();
+    const output = `${"x".repeat(10_000)}\nsrc/a.ts: 'x' is unused`;
+
+    await ports.agentRunner.finishTests({ outcome: "failed", lint: { outcome: "failed", command: "npm run lint", output } });
+
+    const reason = "Lint (`npm run lint`) fails on the Integration Branch, so the local tests (`npm ci && npm test`) didn't run.";
+    expect(check()).toMatchObject({ name: "local tests", state: "failed", reason });
+    expect(check().output!.length).toBeLessThanOrEqual(4000);
+    expect(check().output).toMatch(/src\/a\.ts: 'x' is unused$/);
+    expect(said()).toBe(`${reason} Done stays blocked until they pass.`);
+  });
+
+  it("fails on a Lint past its time limit, saying the limit", async () => {
+    const { ports, check, said } = await withLint();
+
+    await ports.agentRunner.finishTests({ outcome: "failed", lint: { outcome: "failed", command: "npm run lint", output: "still linting", timedOut: true, timeLimitSeconds: 120 } });
+
+    const reason = "Lint (`npm run lint`) ran past its time limit of 2 minutes on the Integration Branch, so the local tests (`npm ci && npm test`) didn't run.";
+    expect(check()).toEqual({ name: "local tests", state: "failed", reason, output: "still linting" });
+    expect(said()).toContain(reason);
+  });
+
+  it("says Lint passed, but the tests failed or ran past their limit, with the tests' output", async () => {
+    const failing = await withLint();
+    await failing.ports.agentRunner.finishTests({ outcome: "failed", output: "1 test failed", lint: { outcome: "passed", command: "npm run lint" } });
+    expect(failing.check()).toEqual({
+      name: "local tests",
+      state: "failed",
+      reason: "Lint passed, but the local tests (`npm ci && npm test`) fail on the Integration Branch.",
+      output: "1 test failed",
+    });
+
+    const slow = await withLint();
+    await slow.ports.agentRunner.finishTests({ outcome: "failed", output: "waiting…", timedOut: true, lint: { outcome: "passed", command: "npm run lint" } });
+    expect(slow.check()).toMatchObject({ reason: "Lint passed, but the local tests (`npm ci && npm test`) ran past their time limit of 10 minutes on the Integration Branch." });
+    expect(slow.said()).toBe("Lint passed, but the local tests (`npm ci && npm test`) ran past their time limit of 10 minutes on the Integration Branch. Done stays blocked until they pass.");
+  });
+
+  it("says Lint and the local tests pass once both do", async () => {
+    const { ports, check, said } = await withLint();
+
+    await ports.agentRunner.finishTests({ outcome: "passed", output: "12 passed", lint: { outcome: "passed", command: "npm run lint" } });
+
+    expect(check()).toEqual({ name: "local tests", state: "passed", output: "12 passed" });
+    expect(said()).toBe("Lint (`npm run lint`) and the local tests (`npm ci && npm test`) pass on the Integration Branch.");
+  });
+
+  it("asks for no Lint, and reads as before, when the Run Recipe has none", async () => {
+    const { ports, said } = await localAtMergeGate(CANNED_RUN_RECIPE);
+
+    expect(ports.agentRunner.testRuns[0]!.request.lint).toBeUndefined();
+    await ports.agentRunner.finishTests({ outcome: "passed", output: "12 passed" });
+    expect(said()).toBe("The local tests (`npm ci && npm test`) pass on the Integration Branch.");
+  });
+
+  it("fails for the missing Test section when the recipe has Lint alone, saying Lint didn't run either", async () => {
+    const { ports, check } = await localAtMergeGate(`${CANNED_RUN_RECIPE.slice(0, CANNED_RUN_RECIPE.indexOf("## Test"))}${LINT_SECTION}`);
+
+    expect(ports.agentRunner.testRuns).toEqual([]);
+    expect(check()).toEqual({
+      name: "local tests",
+      state: "failed",
+      reason: `The Run Recipe (${ONBOARDING_FILES.runRecipe}) on the default branch has no Test section, so there are no local tests to run. Add one (see the README's "Finish check"). Its Lint section didn't run either: Lint only runs before the tests.`,
+    });
   });
 });

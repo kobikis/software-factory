@@ -433,7 +433,9 @@ describe("sandcastleSandbox's commands", () => {
   };
 
   /** Sandcastle's `createSandbox()`, recorded instead of starting Docker; its `exec` answers with `result`. */
-  function fakeCreateSandbox(result: { exitCode: number; stdout: string } | Error) {
+  /** One result per exec, in order; the last repeats. */
+  function fakeCreateSandbox(...results: [{ exitCode: number; stdout: string } | Error, ...{ exitCode: number; stdout: string }[]]) {
+    const result = results[0];
     const created: CreateSandboxOptions[] = [];
     const execs: string[] = [];
     let closed = 0;
@@ -443,7 +445,7 @@ describe("sandcastleSandbox's commands", () => {
       return {
         branch: options.branch,
         worktreePath: "/repo/.sandcastle/worktrees/x",
-        exec: async (command: string) => (execs.push(command), { stderr: "", ...result }),
+        exec: async (command: string) => (execs.push(command), { stderr: "", ...(results[Math.min(execs.length, results.length) - 1] as { exitCode: number; stdout: string }) }),
         close: async () => (closed++, { preservedWorktreePath: "/repo/.sandcastle/worktrees/x" }),
       } as unknown as SandcastleSandboxHandle;
     };
@@ -481,6 +483,35 @@ describe("sandcastleSandbox's commands", () => {
 
     expect(await sandbox.runCommand!({ ...COMMAND, command: "it's slow" })).toEqual({ exitCode: 124, output: "still going", timedOut: true });
     expect(fake.execs[0]).toBe(`setpriv --no-new-privs -- timeout --kill-after=10 600 sh -c 'it'\\''s slow' 2>&1`);
+  });
+
+  it("runs the command before first, in the same sandbox with its own time limit, keeping each one's exit code and output", async () => {
+    const fake = fakeCreateSandbox({ exitCode: 0, stdout: "lint clean" }, { exitCode: 1, stdout: "1 failed" });
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", createSandbox: fake.createSandbox, discardBranch: async () => {} });
+
+    const result = await sandbox.runCommand!({ ...COMMAND, before: { command: "npm run lint", timeoutSeconds: 120 } });
+
+    expect(result).toEqual({ before: { exitCode: 0, output: "lint clean" }, exitCode: 1, output: "1 failed" });
+    expect(fake.created).toHaveLength(1);
+    expect(fake.execs).toEqual([
+      `setpriv --no-new-privs -- timeout --kill-after=10 120 sh -c 'npm run lint' 2>&1`,
+      `setpriv --no-new-privs -- timeout --kill-after=10 600 sh -c 'npm ci && npm test' 2>&1`,
+    ]);
+  });
+
+  it("stops after a command before that fails or runs past its time limit: the command doesn't run", async () => {
+    const failing = fakeCreateSandbox({ exitCode: 2, stdout: "unused x" });
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", createSandbox: failing.createSandbox, discardBranch: async () => {} });
+    expect(await sandbox.runCommand!({ ...COMMAND, before: { command: "npm run lint", timeoutSeconds: 120 } })).toEqual({ before: { exitCode: 2, output: "unused x" } });
+    expect(failing.execs).toHaveLength(1);
+    expect(failing.closed()).toBe(1);
+
+    const slow = fakeCreateSandbox({ exitCode: 124, stdout: "still linting" });
+    const slowSandbox = sandcastleSandbox({ repoDir: async () => "/repo", createSandbox: slow.createSandbox, discardBranch: async () => {} });
+    expect(await slowSandbox.runCommand!({ ...COMMAND, before: { command: "npm run lint", timeoutSeconds: 120 } })).toEqual({
+      before: { exitCode: 124, output: "still linting", timedOut: true },
+    });
+    expect(slow.execs).toHaveLength(1);
   });
 
   it("fails as a sandbox start failure when the sandbox can't start, and still removes the throwaway branch", async () => {

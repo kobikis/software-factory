@@ -65,6 +65,8 @@ import {
   type Sandbox,
   type SandboxCommand,
   type SandboxCommandResult,
+  type SandboxStep,
+  type SandboxStepResult,
   type SandboxInvocation,
 } from "./sandbox.ts";
 
@@ -506,10 +508,16 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         throw new SandboxStartFailed(`The sandbox failed to start, before the command ran: ${errorText(error)}`, { cause: error });
       }
       try {
-        const limit = Math.max(1, Math.round(command.timeoutSeconds));
-        const ran = await handle.exec(`${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${limit} sh -c ${shellQuote(command.command)} 2>&1`);
-        const output = `${ran.stdout}${ran.stderr}`.slice(-MAX_COMMAND_OUTPUT);
-        return { exitCode: ran.exitCode, output, ...(ran.exitCode === TIMED_OUT && { timedOut: true }) };
+        const step = async (run: SandboxStep): Promise<SandboxStepResult> => {
+          const limit = Math.max(1, Math.round(run.timeoutSeconds));
+          const ran = await handle.exec(`${NO_NEW_PRIVILEGES} timeout --kill-after=10 ${limit} sh -c ${shellQuote(run.command)} 2>&1`);
+          const output = `${ran.stdout}${ran.stderr}`.slice(-MAX_COMMAND_OUTPUT);
+          return { exitCode: ran.exitCode, output, ...(ran.exitCode === TIMED_OUT && { timedOut: true }) };
+        };
+        if (command.before === undefined) return await step(command);
+        const before = await step(command.before);
+        if (before.exitCode !== 0 || before.timedOut === true) return { before };
+        return { before, ...(await step(command)) };
       } finally {
         preserved = (await handle.close()).preservedWorktreePath;
       }
