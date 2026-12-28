@@ -580,6 +580,171 @@ describe("A Test section for a Run Recipe that has none", () => {
   }
 });
 
+const LINT_SECTION_LESSON = "Add a Lint section to the Run Recipe";
+const TESTED = recipe("```sh\nnpm test\n```");
+
+describe("A Lint section for a Run Recipe that has no Lint heading", () => {
+  it("asks the Retro Run for a check-only lint command, and proposes it on its own, without the block in the Dossier", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, TESTED);
+    const { orderId, order } = await mergedOrder(context);
+    const retro = lastRunOf(context, orderId);
+
+    expect(retro.request.prompt).toContain("<lint-command>");
+    expect(retro.request.prompt).toContain("never `--fix`");
+    expect(retro.request.prompt).not.toContain("<test-command>");
+    await ports.agentRunner.finish(retro.runId, `${RETRO}\n\n<lint-command>npm run lint</lint-command>`);
+
+    expect(brainChanges(context, orderId)).toEqual([
+      expect.objectContaining({
+        title: `Approve a lesson for ${REPO}: ${LINT_SECTION_LESSON}`,
+        proposal: { kind: "lesson", scope: "repo", path: RECIPE_PATH, title: LINT_SECTION_LESSON, text: "## Lint\n\n```sh\nnpm run lint\n```" },
+      }),
+    ]);
+    expect((await ports.brainStore.read(order().dossier!))!).not.toContain("<lint-command>");
+  });
+
+  for (const [what, recipeText] of [
+    ["has a Lint section saying None, the owner's choice", `${TESTED.trimEnd()}\n\n## Lint\n\nNone.\n`],
+    ["already has a Lint command", `${TESTED.trimEnd()}\n\n## Lint\n\n\`npm run lint\`\n`],
+  ] as const) {
+    it(`doesn't ask when the Run Recipe ${what}`, async () => {
+      const context = factory();
+      context.ports.repoHost.writeFile(REPO, RECIPE_PATH, recipeText);
+      const { orderId } = await mergedOrder(context);
+
+      expect(lastRunOf(context, orderId).request.prompt).not.toContain("<lint-command");
+    });
+  }
+
+  it("proposes nothing for a recipe that has a Lint heading, even one saying None", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, `${TESTED.trimEnd()}\n\n## Lint\n\nNone.\n`);
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command>npm run lint</lint-command>`);
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+  });
+
+  it("ignores a lint command that isn't a plain command, saying so", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, TESTED);
+    const { orderId, order } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command>\n\`\`\`sh\nnpm run lint\n\`\`\`\n</lint-command>`);
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    expect(order().conversation.map((message) => message.text)).toContain("Ignored the lint command the Retro Run named: it isn't a plain command.");
+  });
+
+  it("ignores a lint command for a repo that isn't the Order's, saying so", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, TESTED);
+    const { orderId, order } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command repo="someone/else">npm run lint</lint-command>`);
+
+    expect(brainChanges(context, orderId)).toEqual([]);
+    expect(order().conversation.map((message) => message.text)).toContain(
+      "Ignored the lint command the Retro Run named for someone/else: it isn't one of the Order's Target Repos.",
+    );
+  });
+
+  it("once approved, opens a PR placing the Lint section right after the Test section, which the finish check reads", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, TESTED);
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command>npm run lint && npx tsc --noEmit</lint-command>`);
+    const [item] = brainChanges(context, orderId);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
+
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Lesson: ${LINT_SECTION_LESSON}`)!;
+    const proposed = ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)!;
+    expect(proposed).toContain("## Test\n\n```sh\nnpm test\n```\n\n## Lint\n\n```sh\nnpm run lint && npx tsc --noEmit\n```\n\n## Health check");
+    expect(proposed).not.toContain("## Lesson:");
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, proposed);
+    const next = await ticketedOrder(context, "Add a footer");
+    const implementer = ports.agentRunner.runs.find((run) => run.request.orderId === next.orderId && run.request.ticketId !== undefined)!;
+    expect(implementer.request.finishCheck).toEqual({ command: "npm test", timeoutSeconds: 600, lint: { command: "npm run lint && npx tsc --noEmit", timeoutSeconds: 120 } });
+  });
+
+  it("opens no PR when the default branch got a Lint section before the approval", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, TESTED);
+    const { orderId } = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command>npm run lint</lint-command>`);
+    const [item] = brainChanges(context, orderId);
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, `${TESTED.trimEnd()}\n\n## Lint\n\nNone.\n`);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
+
+    expect(ports.repoHost.pullRequests.filter((candidate) => candidate.title === `Lesson: ${LINT_SECTION_LESSON}`)).toEqual([]);
+  });
+
+  it("asks for a lint command as well as a test command when the Run Recipe has neither section", async () => {
+    const context = factory();
+    context.ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    const { orderId } = await mergedOrder(context);
+
+    const { prompt } = lastRunOf(context, orderId).request;
+    expect(prompt).toContain("<test-command>");
+    expect(prompt).toContain("<lint-command>");
+  });
+
+  it("delivers a lint command named without a test command, after the Run Recipe's other sections", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command>npm run lint</lint-command>`);
+
+    const [item, ...others] = brainChanges(context, orderId);
+    expect(others).toEqual([]);
+    expect(item!.proposal).toMatchObject({ title: LINT_SECTION_LESSON, text: "## Lint\n\n```sh\nnpm run lint\n```" });
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Lesson: ${LINT_SECTION_LESSON}`)!;
+    expect(ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)).toBe(`${recipe().trimEnd()}\n\n## Lint\n\n\`\`\`sh\nnpm run lint\n\`\`\`\n`);
+  });
+
+  it("delivers a lint command approved while the test command named with it is rejected", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<test-command>npm test</test-command>\n<lint-command>npm run lint</lint-command>`);
+
+    const [test, lint] = brainChanges(context, orderId);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: test!.id, decision: "reject", from: "ui" });
+    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: lint!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
+    expect(ports.repoHost.pullRequests.map((candidate) => candidate.title)).toContain(`Lesson: ${LINT_SECTION_LESSON}`);
+    expect(ports.repoHost.pullRequests.map((candidate) => candidate.title)).not.toContain(`Lesson: ${TEST_SECTION_LESSON}`);
+  });
+
+  it("makes a test command and a lint command named together two separate proposals", async () => {
+    const context = factory();
+    const { ports } = context;
+    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
+    const { orderId } = await mergedOrder(context);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<test-command>npm test</test-command>\n<lint-command>npm run lint</lint-command>`);
+
+    expect(brainChanges(context, orderId).map((item) => item.proposal)).toEqual([
+      expect.objectContaining({ title: TEST_SECTION_LESSON, text: "## Test\n\n```sh\nnpm test\n```" }),
+      expect.objectContaining({ title: LINT_SECTION_LESSON, text: "## Lint\n\n```sh\nnpm run lint\n```" }),
+    ]);
+  });
+});
+
 const LESSON_ID = "2026-11-01-keep-console-log-out-of-src";
 const LESSON_PATH = `lessons/${LESSON_ID}.md`;
 const LESSON_TITLE = "Keep console.log out of src";
