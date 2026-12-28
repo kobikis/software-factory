@@ -69,6 +69,12 @@ export interface SmallOrderPlan {
   readonly refusalTold?: true;
 }
 
+/** A section an agent proposed for its Order's Dossier, in markdown. */
+export interface DossierSection {
+  readonly heading: string;
+  readonly text: string;
+}
+
 /** What every Surface sees of an Order. Plain JSON so it can cross the wire. */
 export interface OrderView {
   readonly id: string;
@@ -130,6 +136,8 @@ export interface OrderView {
   readonly integrationBranch?: string;
   /** The Brain path of the Order's Dossier, once the spec Gate approval has started it. */
   readonly dossier?: string;
+  /** The Dossier sections its Runs proposed before then, kept until the Dossier is written with them. */
+  readonly earlyDossierSections?: readonly DossierSection[];
   /** What the Order's Runs have spent so far, in total and by Role (and, for a multi-repo Order, by Target Repo). */
   readonly cost: OrderCost;
   /** The Order's cap in estimated dollars. Reaching it puts the Order on hold until the owner says to continue. */

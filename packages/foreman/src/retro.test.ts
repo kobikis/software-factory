@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createForeman, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { cannedCost, cannedVerdict, createFakePorts, type FakePorts } from "./fakes/index.ts";
+import { retroPrompt } from "./retro.ts";
 
 const REPO = "kobikis/example-app";
 const SCENARIOS = [
@@ -93,6 +94,29 @@ describe("Retro", () => {
     expect(retro.request.prompt).toContain("<brain-proposal>");
     for (const scenario of SCENARIOS) expect(retro.request.prompt).not.toContain(scenario);
     expect(order().runs.at(-1)).toMatchObject({ id: retro.runId, role: "retro", status: "Running" });
+  });
+
+  it("says how to read the Order's Tickets on GitHub from the sandbox, where gh doesn't work", async () => {
+    const context = factory();
+    const { orderId, order } = await mergedOrder(context);
+
+    expect(lastRunOf(context, orderId).request.prompt).toContain(
+      `curl -s -H "Authorization: Bearer $FACTORY_GATEWAY_TOKEN" "$FACTORY_GITHUB_API_URL/repos/${REPO}/issues/<number>"`,
+    );
+    const both = retroPrompt({ ...order(), targetRepos: [REPO, "kobikis/web"] });
+    expect(both).toContain(`/repos/${REPO}/issues/`);
+    expect(both).toContain("/repos/kobikis/web/issues/");
+    // A Local repo's Tickets aren't on GitHub.
+    expect(retroPrompt({ ...order(), targetRepo: "local/offline", targetRepos: ["local/offline"] })).not.toContain("FACTORY_GITHUB_API_URL");
+  });
+
+  it("gives the Order's cost with the tokens read from and written to the prompt cache, which most input is", async () => {
+    const { order } = await mergedOrder(factory());
+    const total = { inputTokens: 78, outputTokens: 23_493, cacheReadInputTokens: 900_000, cacheCreationInputTokens: 60_000, estimatedUsd: 5.67 };
+
+    expect(retroPrompt({ ...order(), cost: { total, byRole: [] } })).toContain(
+      "- Total: $5.67 estimated (78 input tokens besides 900000 read from and 60000 written to the prompt cache, 23493 output tokens)",
+    );
   });
 
   it("asks the Retro Run to aim each Brain lesson: who it's for and which areas it applies to", async () => {

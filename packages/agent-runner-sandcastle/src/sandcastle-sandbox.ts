@@ -374,7 +374,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...(network !== undefined && { network }),
       ...(Object.keys(env).length > 0 && { env }),
     });
-    const refusing = refusingForbiddenMounts(provider, home, (refused) => (refusal = refused));
+    const refusing = refusingForbiddenMounts(lockingWorktree(provider), home, (refused) => (refusal = refused));
     return { provider: options.sandboxes === undefined ? refusing : trackedBy(refusing, options.sandboxes), refusal: () => refusal };
   }
   return {
@@ -1134,6 +1134,45 @@ function holdingCloneLock(provider: SandboxProvider, lock: HeldCloneLock): Sandb
             await lock.take();
           }
           await lock.sandboxClosed((createOptions as { worktreePath?: string } | undefined)?.worktreePath);
+        },
+      };
+    },
+  };
+  return wrapped as unknown as SandboxProvider;
+}
+
+/**
+ * The sandbox provider, keeping each sandbox's worktree locked
+ * (`git worktree lock`) while it runs. The clone's sandboxes share its .git
+ * but not each other's worktree folders, so to a `git worktree prune` in one of
+ * them every other worktree looks stale; git doesn't prune a locked one. It is
+ * unlocked once the sandbox has closed, so that it can be removed.
+ */
+function lockingWorktree(provider: SandboxProvider): SandboxProvider {
+  type Handle = { close(): Promise<void> };
+  const inner = provider as unknown as { create(options: unknown): Promise<Handle> };
+  const wrapped = {
+    ...provider,
+    async create(createOptions: { readonly worktreePath: string; readonly hostRepoPath: string }): Promise<Handle> {
+      const { worktreePath, hostRepoPath } = createOptions;
+      // A worktree a factory that went down left locked stays so, and one that can't be locked runs as it is.
+      const git = (args: readonly string[]) => promisify(execFile)("git", ["worktree", ...args, worktreePath], { cwd: hostRepoPath }).catch(() => undefined);
+      await git(["lock", "--reason", "a Software Factory sandbox is running on it"]);
+      let handle: Handle;
+      try {
+        handle = await inner.create(createOptions);
+      } catch (error) {
+        await git(["unlock"]);
+        throw error;
+      }
+      return {
+        ...handle,
+        async close() {
+          try {
+            await handle.close();
+          } finally {
+            await git(["unlock"]);
+          }
         },
       };
     },

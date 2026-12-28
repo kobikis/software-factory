@@ -41,7 +41,7 @@ import type { McpRefusal, McpServerAccess } from "./mcp-protocol.ts";
 import { createBrainChanges, guardForemanWrites, isRepoLesson, withLessonEdit } from "./brain-changes.ts";
 import { lessonReader, readBrainLessons, selectLessons, withLessons } from "./lessons.ts";
 import { NO_COST, withCostRollup, type CostReport } from "./costs.ts";
-import { dossierPath, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
+import { dossierPath, isBeforeDossier, listDossierOnRepoPage, repoPagePath, startDossier } from "./dossier.ts";
 import type { ForemanEvent } from "./events.ts";
 import { holdoutRequest, readHoldoutPage, type HoldoutScenario } from "./holdout.ts";
 import { PROPOSED_REPO_REQUEST, proposedRepoOf, takeProposedRepo, targetReposFixed } from "./proposed-repo.ts";
@@ -719,6 +719,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orders: () => orders.values(),
     post: (order, message) => post(order, message),
     openInboxItem: (fields) => openInboxItem(fields),
+    keepForDossier(orderId, section) {
+      const order = orders.get(orderId)!;
+      // A section proposed again under the same heading replaces the earlier one, e.g. after the owner sent the spec back.
+      const others = (order.earlyDossierSections ?? []).filter((kept) => kept.heading !== section.heading);
+      save({ ...order, earlyDossierSections: [...others, section] });
+    },
   });
   const search = createKnowledgeSearch({
     brain,
@@ -1430,7 +1436,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       await post(order, { author: "Factory", text: `Couldn't write the Order's Dossier to the Brain: ${errorText(error)}` });
       return;
     }
-    save({ ...orders.get(order.id)!, dossier: dossier.path });
+    dossierWritten(order.id, dossier.path);
+  }
+
+  /** The Order's Dossier is in the Brain at `path`, with the sections proposed before it. */
+  function dossierWritten(orderId: string, path: string): void {
+    const { earlyDossierSections: _written, ...order } = orders.get(orderId)!;
+    save({ ...order, dossier: path });
   }
 
   /** Adds a message to the Order's conversation and tells every Surface. */
@@ -2736,10 +2748,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
   /** The Brain holds the Order's Dossier even if the factory went down before it noted the path. */
   async function deriveDossier(orderId: string): Promise<void> {
     const order = orders.get(orderId)!;
-    if (order.dossier !== undefined || ["Onboarding", "Intake", "Grilling", "SpecGate"].includes(order.phase)) return;
+    if (order.dossier !== undefined || isBeforeDossier(order)) return;
     try {
       const path = dossierPath(order);
-      if ((await brain.read(path)) !== undefined) save({ ...order, dossier: path });
+      if ((await brain.read(path)) !== undefined) dossierWritten(orderId, path);
     } catch (error) {
       console.error(`Foreman could not look for the Dossier of Order ${orderId}`, error);
     }

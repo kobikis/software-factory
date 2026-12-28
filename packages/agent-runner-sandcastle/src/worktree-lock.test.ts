@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
@@ -390,5 +390,39 @@ describe("a Run whose agent finished while a sibling's sandbox still runs on the
     await devopsRun;
     await git(dir, ["worktree", "prune"]);
     expect(await readdir(join(dir, ".git", "worktrees")).catch(() => [])).toEqual([]);
+  });
+});
+
+describe("a Run's worktree while its sandbox runs", () => {
+  it("survives a `git worktree prune` from another sandbox, where its folder doesn't exist, and is gone once the Run ends", async () => {
+    const dir = await clone();
+    const sandcastle = sandcastleWithAgentsAtWork();
+    const sandbox = sandcastleSandbox({ docker: () => fakeDocker(), repoDir: async () => dir, run: sandcastle.run, locks: cloneLocks() });
+    const branch = reviewers[0]!;
+    const run = sandbox.invoke(invocation(branch));
+    await vi.waitFor(() => expect(sandcastle.working).toContain(branch));
+    const worktree = join(dir, ".sandcastle", "worktrees", branch.replaceAll("/", "-"));
+
+    // A sandbox shares the clone's .git, but not the other worktrees' folders.
+    await rename(worktree, `${worktree}-elsewhere`);
+    await git(dir, ["worktree", "prune"]);
+    await rename(`${worktree}-elsewhere`, worktree);
+
+    expect(await git(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])).toBe(`${branch}\n`);
+    sandcastle.finish(branch);
+    await run;
+    expect(existsSync(worktree)).toBe(false);
+    expect(await readdir(join(dir, ".git", "worktrees")).catch(() => [])).toEqual([]);
+  });
+
+  it("isn't left locked when its sandbox fails to start", async () => {
+    const dir = await clone();
+    const sandcastle = sandcastleWithAgentsAtWork();
+    const failing = { ...fakeDocker(), create: async () => Promise.reject(new Error("no such image")) } as unknown as SandboxProvider;
+    const sandbox = sandcastleSandbox({ docker: () => failing, repoDir: async () => dir, run: sandcastle.run, locks: cloneLocks() });
+
+    await expect(sandbox.invoke(invocation(reviewers[0]!))).rejects.toThrow(SandboxStartFailed);
+
+    expect(await git(dir, ["worktree", "list", "--porcelain"])).not.toContain("locked");
   });
 });

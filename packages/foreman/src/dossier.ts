@@ -1,7 +1,7 @@
 import { BRAIN_PATHS } from "./brain.ts";
 import { pullRequestName } from "./delivered-branches.ts";
 import type { OwnerResolution } from "./inbox.ts";
-import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type SpecView } from "./orders.ts";
+import { ORIGIN_NAMES, type ConversationMessage, type DossierSection, type OrderView, type SpecView } from "./orders.ts";
 import type { BrainPage } from "./ports/index.ts";
 import { hasRepoGates, repoGateOf } from "./repo-gates.ts";
 import { smallOrderText } from "./small-order-view.ts";
@@ -51,27 +51,35 @@ function repoUrl(targetRepo: string): string | undefined {
 /**
  * The start of an Order's Dossier, written when its spec is approved: what was
  * asked, a link to the approved spec, whether it was planned as a small Order,
- * and the grilling transcript verbatim.
+ * the grilling transcript verbatim, and the sections Runs proposed before now.
  */
 export function startDossier(order: OrderView, spec: SpecView, approval: OwnerResolution): BrainPage {
   const path = dossierPath(order);
   const small = smallOrderText(order);
-  return {
-    path,
-    content: [
-      `# Dossier: ${order.request}`,
-      "",
-      `- Order: ${order.id}`,
-      `- Target Repo${order.targetRepos.length > 1 ? "s" : ""}: ${order.targetRepos.map((repo) => `${linked(repo, repoUrl(repo))} (Brain page: [${repo}](${relative(path, repoPagePath(repo))}))`).join(", ")}`,
-      `- Started: ${order.createdAt}`,
-      `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
-      ...(small === undefined ? [] : [`- ${small}`]),
-      "",
-      "## Grilling transcript",
-      "",
-      ...order.conversation.flatMap(transcriptEntry),
-    ].join("\n"),
-  };
+  const page = [
+    `# Dossier: ${order.request}`,
+    "",
+    `- Order: ${order.id}`,
+    `- Target Repo${order.targetRepos.length > 1 ? "s" : ""}: ${order.targetRepos.map((repo) => `${linked(repo, repoUrl(repo))} (Brain page: [${repo}](${relative(path, repoPagePath(repo))}))`).join(", ")}`,
+    `- Started: ${order.createdAt}`,
+    `- Spec: [${spec.title}](${spec.url}) (Ticket #${spec.ticketId}), approved ${approval.at} via ${ORIGIN_NAMES[approval.from]}`,
+    ...(small === undefined ? [] : [`- ${small}`]),
+    "",
+    "## Grilling transcript",
+    "",
+    ...order.conversation.flatMap(transcriptEntry),
+  ].join("\n");
+  return { path, content: (order.earlyDossierSections ?? []).reduce(withDossierSection, page) };
+}
+
+/** The Dossier page with one more section at its end. */
+export function withDossierSection(page: string, { heading, text }: DossierSection): string {
+  return `${page.trimEnd()}\n\n## ${heading}\n\n${text}\n`;
+}
+
+/** True until the Order's spec is approved, which is when its Dossier is written. */
+export function isBeforeDossier(order: OrderView): boolean {
+  return order.dossier === undefined && ["Onboarding", "Intake", "Grilling", "SpecGate"].includes(order.phase);
 }
 
 /** One message as the transcript records it: a heading with who and when, then the text exactly as said. */

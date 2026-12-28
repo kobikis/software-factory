@@ -1,11 +1,11 @@
 import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
-import { repoOutcomeLines, repoPagePath } from "./dossier.ts";
+import { isBeforeDossier, repoOutcomeLines, repoPagePath, withDossierSection } from "./dossier.ts";
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
 import { brainChangeDestination, isAimedLesson } from "./inbox-view.ts";
 import { lessonTags, lessonTagsText, parseLessonTags } from "./lesson-tags.ts";
 import { isLessonId, lessonFrontMatter, lessonPagePath, readLessonPage, withLessonCounts, withLessonIndexEntry } from "./lessons.ts";
 import { lineDiff } from "./line-diff.ts";
-import { ORIGIN_NAMES, type ConversationMessage, type OrderView, type RunView, type Surface } from "./orders.ts";
+import { ORIGIN_NAMES, type ConversationMessage, type DossierSection, type OrderView, type RunView, type Surface } from "./orders.ts";
 import type { BrainChange, BrainPage, BrainProposal, BrainStore } from "./ports/index.ts";
 import { errorText, listed } from "./text.ts";
 
@@ -156,6 +156,8 @@ export interface BrainChangesDeps {
   readonly orders: () => Iterable<OrderView>;
   readonly post: (order: OrderView, message: Omit<ConversationMessage, "id" | "at">) => Promise<OrderView>;
   readonly openInboxItem: (fields: NewInboxItem) => Promise<void>;
+  /** Keeps a section proposed before the Order's Dossier is written, which then starts with it. */
+  readonly keepForDossier: (orderId: string, section: DossierSection) => void;
 }
 
 export interface BrainChanges {
@@ -212,7 +214,11 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
 
   async function addDossierSection(order: OrderView, run: RunView, proposal: Extract<BrainProposal, { kind: "dossier" }>) {
     const path = proposal.dossier ?? order.dossier;
-    if (path === undefined) return refuse(order, run, "the Order has no Dossier yet");
+    if (path === undefined) {
+      if (!isBeforeDossier(order)) return refuse(order, run, "the Order has no Dossier");
+      deps.keepForDossier(order.id, { heading: proposal.heading, text: proposal.text });
+      return;
+    }
     const page = await brain.read(path);
     if (page === undefined) return refuse(order, run, `there is no Dossier at ${path}`);
     const about = dossierSubject(page, path);
@@ -227,7 +233,7 @@ export function createBrainChanges(deps: BrainChangesDeps): BrainChanges {
     try {
       await brain.commit({
         message: `Add "${proposal.heading}" to the Dossier for "${about}"`,
-        pages: [{ path, content: `${page.trimEnd()}\n\n## ${proposal.heading}\n\n${proposal.text}\n` }],
+        pages: [{ path, content: withDossierSection(page, proposal) }],
       });
     } catch (error) {
       await deps.post(order, { author: "Factory", text: `Couldn't add "${proposal.heading}" to the Dossier: ${errorText(error)}` });
