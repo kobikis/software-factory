@@ -102,7 +102,7 @@ describe("a second Order on the same commit and image", () => {
     expect(sandboxes(context)).toEqual({ tests: 1, apps: 1 });
     expect(second.said()).toEqual([
       CHECKING,
-      `${REPO} is ready to build on: its tests (\`${TEST}\`) passed on Fri 4 Dec, 10:00 UTC and its app booted healthy on Fri 4 Dec, 10:05 UTC, on the same commit and image, so nothing ran again.`,
+      `${REPO} is ready to build on: its tests passed on Fri 4 Dec, 10:00 UTC and its app booted healthy on Fri 4 Dec, 10:05 UTC, on the same commit and image, so nothing ran again.`,
     ]);
     await second.toBuilding();
     expect(second.implementers()).toHaveLength(1);
@@ -197,7 +197,7 @@ describe("what isn't a pass", () => {
     await agentRunner.finishAppStart(HEALTHY);
 
     expect(second.said().at(-1)).toBe(
-      `${REPO} is ready to build on: its app boots healthy. Its tests (\`${TEST}\`) passed on Fri 4 Dec, 10:00 UTC, on the same commit and image, so that part didn't run again.`,
+      `${REPO} is ready to build on: its app boots healthy. Its tests passed on Fri 4 Dec, 10:00 UTC, on the same commit and image, so that part didn't run again.`,
     );
   });
 });
@@ -283,7 +283,7 @@ describe("an Order right after its repo's Onboarding", () => {
     expect(ports.agentRunner.appStarts[0]!.request).toMatchObject({ commit: order.sha, image: FAKE_BASE_IMAGE });
     await ports.agentRunner.finishAppStart(HEALTHY);
     expect(order.said().at(-1)).toBe(
-      `${LOCAL} is ready to build on: its app boots healthy. Its tests (\`${TEST}\`) passed on Fri 4 Dec, 10:00 UTC, on the same commit and image, so that part didn't run again.`,
+      `${LOCAL} is ready to build on: its app boots healthy. Its tests passed on Fri 4 Dec, 10:00 UTC, on the same commit and image, so that part didn't run again.`,
     );
   });
 

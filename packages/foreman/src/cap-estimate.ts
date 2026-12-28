@@ -1,4 +1,4 @@
-import type { OrderView } from "./orders.ts";
+import type { OrderView, TicketView } from "./orders.ts";
 import { listed, plural, usd } from "./text.ts";
 
 /** How many of a repo's latest closed Orders the estimate looks at. */
@@ -47,6 +47,11 @@ function upToCent(amount: number): number {
   return Math.ceil(Number((amount * 100).toFixed(6))) / 100;
 }
 
+/** Whether the Ticket landed work. One closed on the tracker without any is Done too, but has no commits. */
+function hasLanded(ticket: TicketView): boolean {
+  return ticket.state === "Done" && (ticket.commits?.length ?? 0) > 0;
+}
+
 /**
  * What a closed Order spent on `targetRepo`, and the Tickets it landed there.
  * A one-repo Order's is all of it. A multi-repo Order's is what that repo's
@@ -55,12 +60,12 @@ function upToCent(amount: number): number {
  * add up to the Order's Cost.
  */
 function repoShare(order: OrderView, targetRepo: string): { readonly usd: number; readonly landed: number } {
-  const done = order.tickets.filter((ticket) => ticket.state === "Done");
+  const allLanded = order.tickets.filter(hasLanded);
   const { byRepo, orderWide } = order.cost;
-  if (byRepo === undefined) return { usd: order.cost.total.estimatedUsd, landed: done.length };
-  const landed = done.filter((ticket) => ticket.targetRepo === targetRepo).length;
+  if (byRepo === undefined) return { usd: order.cost.total.estimatedUsd, landed: allLanded.length };
+  const landed = allLanded.filter((ticket) => ticket.targetRepo === targetRepo).length;
   const own = byRepo.find((entry) => entry.targetRepo === targetRepo)?.cost.estimatedUsd ?? 0;
-  const shared = done.length === 0 ? 0 : ((orderWide?.estimatedUsd ?? 0) * landed) / done.length;
+  const shared = allLanded.length === 0 ? 0 : ((orderWide?.estimatedUsd ?? 0) * landed) / allLanded.length;
   return { usd: own + shared, landed };
 }
 

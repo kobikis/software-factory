@@ -314,11 +314,12 @@ describe("anyone else changing the factory", () => {
 
     await slack.receive(threadReply("Use the system theme", thread, COLLEAGUE));
     await slack.receive(mention("cap $500", { user: COLLEAGUE, thread_ts: thread.threadTs }));
+    await slack.receive(threadReply("cap $500", thread, COLLEAGUE));
     await slack.receive(mention("abandon", { user: COLLEAGUE, thread_ts: thread.threadTs }));
 
     expect(commands).toEqual([]);
     expect(foreman.orders()[0]?.phase).toBe("SpecGate");
-    expect(said().map((message) => message.text)).toEqual([CHANGE_REFUSAL, CHANGE_REFUSAL, CHANGE_REFUSAL]);
+    expect(said().map((message) => message.text)).toEqual([CHANGE_REFUSAL, CHANGE_REFUSAL, CHANGE_REFUSAL, CHANGE_REFUSAL]);
   });
 
   it("the owner still can", async () => {

@@ -219,7 +219,7 @@ export function renderSkillsRefusal(error: string): string {
 
 export const ABANDON_OUTSIDE_THREAD = "To abandon an Order, mention me with `abandon` in that Order's thread.";
 
-export const CAP_OUTSIDE_THREAD = "To set an Order's cap, mention me with `cap $<amount>` in that Order's thread.";
+export const CAP_OUTSIDE_THREAD = "To set an Order's cap, reply `cap $<amount>` in that Order's thread.";
 
 export function renderCapSet(capUsd: number): string {
   return `This Order's cap is now ${usd(capUsd)}.`;
