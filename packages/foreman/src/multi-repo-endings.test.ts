@@ -261,6 +261,22 @@ describe("a multi-repo Order's Retro, for each repo's Run Recipe", () => {
     expect(ports.repo.fileAt(WEB, pr.branch, RECIPE_PATH)).toContain("## Test\n\n```sh\nnpm ci && npm test\n```");
   });
 
+  it("asks for a Lint section only for the repo with a Test command and no Lint heading, and proposes it there", async () => {
+    const { ports, foreman, orderId, retro } = await inRetro();
+    expect(retro.request.prompt).toContain(`<lint-command repo="${API}">`);
+    expect(retro.request.prompt).toContain(`The Run Recipe (\`${RECIPE_PATH}\`) of ${API} on main has no Lint section`);
+    expect(retro.request.prompt).not.toContain(`of ${WEB} on main has no Lint section`);
+
+    await ports.agentRunner.finish(retro.runId, `## Retro\n\nFine.\n\n<lint-command repo="${API}">npm run lint</lint-command>`);
+
+    const [item] = items(foreman, orderId);
+    expect(item).toMatchObject({ title: `Approve a lesson for ${API}: Add a Lint section to the Run Recipe`, proposal: { repo: API, path: RECIPE_PATH } });
+    await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
+    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === "Lesson: Add a Lint section to the Run Recipe")!;
+    expect(pr.targetRepo).toBe(API);
+    expect(ports.repo.fileAt(API, pr.branch, RECIPE_PATH)).toContain("## Test\n\n`npm test`\n\n## Lint\n\n```sh\nnpm run lint\n```");
+  });
+
   it("asks for a Diff check rule only where the lesson isn't enforced yet, and delivers it to that repo", async () => {
     const { ports, foreman, orderId, retro } = await inRetro();
     const { prompt } = retro.request;

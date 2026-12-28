@@ -33,9 +33,41 @@ export function section(recipe: string, heading: string): string | undefined {
   return text === "" ? undefined : text;
 }
 
+/** Whether the recipe has a `## <heading>` section at all, even an empty one or one that says None. */
+export function hasSection(recipe: string, heading: string): boolean {
+  return sectionBounds(recipe.split("\n"), heading) !== undefined;
+}
+
+/** A Run Recipe section `## <heading>` that runs `command`. */
+function commandSection(heading: string, command: string): string {
+  return `## ${heading}\n\n\`\`\`sh\n${command.trim()}\n\`\`\``;
+}
+
 /** A Run Recipe's Test section that runs `command`. */
 export function testSection(command: string): string {
-  return `## Test\n\n\`\`\`sh\n${command.trim()}\n\`\`\``;
+  return commandSection("Test", command);
+}
+
+/** A Run Recipe's Lint section that runs `command`, with the default time limit. */
+export function lintSection(command: string): string {
+  return commandSection("Lint", command);
+}
+
+/**
+ * The recipe with `lintSectionText` (a whole `## Lint` section) added right
+ * after its Test section, else at its end. The recipe should have no Lint
+ * section yet: one it has is left as it is, beside the new one.
+ */
+export function withLintSection(recipe: string, lintSectionText: string): string {
+  const lines = recipe.split("\n");
+  const test = sectionBounds(lines, "Test");
+  const after = test === undefined ? [] : lines.slice(test.end);
+  if (test === undefined || after.every((line) => line.trim() === "")) {
+    return recipe.trim() === "" ? `${lintSectionText}\n` : `${recipe.trimEnd()}\n\n${lintSectionText}\n`;
+  }
+  const before = lines.slice(0, test.end);
+  while (before.length > 0 && before.at(-1)!.trim() === "") before.pop();
+  return [...before, "", lintSectionText, "", ...after.slice(after.findIndex((line) => line.trim() !== ""))].join("\n");
 }
 
 /**
