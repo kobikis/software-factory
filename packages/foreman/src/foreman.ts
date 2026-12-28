@@ -76,6 +76,7 @@ import { acceptanceCriteria, describeEvidenceMap } from "./evidence-map.ts";
 import { integrationBranchOf } from "./branches.ts";
 import { createMergeGate } from "./merge-gate.ts";
 import { createRepoQueue } from "./repo-queue.ts";
+import { createFactoryIssues } from "./factory-issues.ts";
 import { createRetro } from "./retro.ts";
 import { createOnboarding, ONBOARDING_FILES } from "./onboarding.ts";
 import { companionsSection } from "./run-recipe-companions.ts";
@@ -501,6 +502,12 @@ export interface ForemanOptions {
    * itself, and Drain is refused.
    */
   readonly exitForRestart?: () => void;
+  /**
+   * The factory's own GitHub repo (`owner/name`), from the `origin` of the
+   * checkout it runs from: where the Retro's issues about the factory go
+   * (ADR-0028). Without it the Retro isn't asked for any.
+   */
+  readonly factoryRepo?: string;
 }
 
 export const DEFAULT_MAX_CONCURRENT_RUNS = DEFAULT_SETTINGS.maxConcurrentRuns;
@@ -719,12 +726,24 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     orders: () => orders.values(),
     post: (order, message) => post(order, message),
     openInboxItem: (fields) => openInboxItem(fields),
+    inboxItems: () => [...inbox.values(), ...resolvedInbox],
+    prepareIssue: (order, run, proposal) => factoryIssues.prepare(order, run, proposal),
     keepForDossier(orderId, section) {
       const order = orders.get(orderId)!;
       // A section proposed again under the same heading replaces the earlier one, e.g. after the owner sent the spec back.
       const others = (order.earlyDossierSections ?? []).filter((kept) => kept.heading !== section.heading);
       save({ ...order, earlyDossierSections: [...others, section] });
     },
+  });
+  /** The Retro's issues for the factory's own repo, which the owner approves (ADR-0028). */
+  const factoryIssues = createFactoryIssues({
+    ...context,
+    factoryRepo: options.factoryRepo,
+    trackerOf: (repo) => ports.trackerFor?.(repo) ?? ports.tracker,
+    brain,
+    markIssue: (lessonId, url) => brainChanges.markIssue(lessonId, url),
+    inboxItems: () => [...inbox.values(), ...resolvedInbox],
+    updateInboxItem: (item) => updateInboxItem(item),
   });
   const search = createKnowledgeSearch({
     brain,
@@ -1506,6 +1525,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     brain,
     brainChanges,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    factoryRepo: options.factoryRepo,
     promoteAfter: () => budget.settings().promoteAfter,
     async startRun(order, request) {
       const started = await launchRun(orders.get(order.id)!, request, {}, "pm");
@@ -3300,13 +3320,18 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
 
   /**
    * Approving a Brain change commits it, a lesson with the audience and areas
-   * the owner set; rejecting it writes nothing. The item stays open if the
-   * Brain can't be written.
+   * the owner set; approving an issue opens it in the factory's own repo.
+   * Rejecting writes and posts nothing. The item stays open if the change
+   * can't be made.
    */
   async function resolveBrainChange(proposed: BrainChangeItem, command: ResolveInboxItem): Promise<CommandResult> {
     const comment = typeof command.comment === "string" ? command.comment.trim() : "";
     let item = proposed;
-    if (command.decision === "approve") {
+    if (command.decision === "approve" && item.proposal.kind === "factory-issue") {
+      const opened = await factoryIssues.open(item, item.proposal, command.from);
+      if (!opened.ok) return opened;
+      await closeInboxItem(opened.item, { outcome: "Approved", from: command.from });
+    } else if (command.decision === "approve") {
       const edited = withLessonEdit(proposed, command);
       if (!edited.ok) return { ok: false, error: `Couldn't take that edit: ${edited.error}.` };
       item = edited.item;

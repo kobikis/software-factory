@@ -373,6 +373,49 @@ describe("the Inbox's detail pane", () => {
     expect(buttons(item)).toEqual([]);
   });
 
+  it("names the tags a Brain lesson asked for that the factory doesn't know", () => {
+    const lesson = { kind: "lesson", title: "Free the port", text: "Always.", audience: ["verifier"], areas: ["all"] };
+    const item = { ...SAMPLES.BrainChange.item, proposal: { ...lesson, unknownTags: { audience: [], areas: ["sandbox", "ports"] } } } as InboxItem;
+
+    expect(render(item)).toContain('Left out, as the factory has no such tag: areas "sandbox", "ports". Check who reads it and its areas before you approve.'.replaceAll('"', "&quot;"));
+    // A lesson saved before the factory kept them.
+    expect(render({ ...item, proposal: lesson } as InboxItem)).not.toContain("Left out");
+  });
+
+  it("shows a lesson to retire with its whole text as removed, why, and what approving does", () => {
+    const item = {
+      ...SAMPLES.BrainChange.item,
+      proposal: { kind: "lesson", title: "Free the port", retires: "2026-11-01-free-the-port", text: "Fixed in **#12**." },
+      proposedBy: { runId: "r9", role: "retro" },
+      diff: { path: "lessons/2026-11-01-free-the-port.md", lines: [{ kind: "removed", text: "# Free the port" }, { kind: "removed", text: "Kill what holds it." }] },
+    } as InboxItem;
+    const text = render(item);
+
+    expect(text).toContain("Proposed by the RETRO Run. Approving deletes this lesson from the Brain: its page and its line in the lessons index. No later Run gets it; git keeps its history.");
+    expect(text).not.toContain("Approving writes it to");
+    expect(text).toMatch(/Why: Fixed in #12 ?\./);
+    expect(text).toContain("Removed: # Free the port");
+    expect(text).toContain("Removed: Kill what holds it.");
+    expect(buttons(item).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
+  });
+
+  it("shows an issue for the factory's own repo with its exact title and text, the repo, and that anyone may be able to read it", () => {
+    const proposal = { kind: "factory-issue", title: "Ask a Run again", text: "The factory **drops** a proposal.\n\n- It could ask.", repo: "kobikis/software-factory" };
+    const item = { ...SAMPLES.BrainChange.item, proposal, proposedBy: { runId: "r9", role: "retro" } } as InboxItem;
+    const html = renderToStaticMarkup(createElement(ItemDetail, { item, orders: [order], onResolved: () => {} }));
+
+    expect(render(item)).toContain("Proposed by the RETRO Run. Approving opens an issue in kobikis/software-factory, labelled needs-triage, with exactly the title and text below. It starts no work.");
+    expect(render(item)).toContain("Anyone may be able to read it, so check that it says nothing private.");
+    expect(html).toContain(">Ask a Run again</");
+    // As it will be posted, not rendered.
+    expect(html).toContain("The factory **drops** a proposal.\n\n- It could ask.</pre>");
+    expect(buttons(item).filter((label) => label !== "Copy")).toEqual(["Approve", "Reject…"]);
+
+    expect(render({ ...item, proposal: { ...proposal, lesson: "2026-11-01-x" }, openedIssue: "https://github.com/kobikis/software-factory/issues/9" } as InboxItem)).toContain(
+      "The issue is open: https://github.com/kobikis/software-factory/issues/9. Approving again only marks the lesson 2026-11-01-x with it.",
+    );
+  });
+
   it("shows a Brain change to an existing page as a line diff, kept, removed and added lines marked", () => {
     const item = {
       ...SAMPLES.BrainChange.item,

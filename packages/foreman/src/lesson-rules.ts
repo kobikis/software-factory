@@ -40,10 +40,11 @@ export function takeDiffCheckRules(summary: string): { retro: string; rules: Pro
  * the lesson is marked enforced there and the recipe still has the rule it
  * was given (its pattern, or a limit at most the rule's). A rule whose pull
  * request was closed unmerged, or that was taken out again, asks again. A
- * mark from before rules were recorded counts as it is.
+ * mark from before rules were recorded counts as it is. A lesson with an
+ * issue is never due a rule: the factory's own code is to fix it.
  */
 export function shouldEnforce(lesson: BrainLesson, targetRepo: string, promoteAfter: number, settings: DiffCheckSettings): boolean {
-  if (lesson.recurrences < promoteAfter) return false;
+  if (lesson.recurrences < promoteAfter || lesson.issue !== undefined) return false;
   if (!(lesson.enforcedIn ?? []).includes(targetRepo)) return true;
   const rule = lesson.enforcedRules?.[targetRepo];
   return rule !== undefined && !recipeHasRule(rule, settings);
@@ -82,6 +83,8 @@ export function ruleRequest(
   promoteAfter: number,
   /** A multi-repo Order's Retro: asked per repo, each rule naming the repo it goes to. */
   multiRepo = false,
+  /** The Retro may propose an issue for the factory's own repo (factory-issues.ts), which fits a lesson no rule can catch. */
+  offersIssue = false,
 ): string[] {
   if (lessons.length === 0) return [];
   return [
@@ -92,7 +95,11 @@ export function ruleRequest(
     `A pattern fails a pass that adds a line matching the JavaScript regex in the files the comma-separated globs name (e.g. \`src/**\`). Its name has only letters, digits, ".", "_" and "-"; its flags are any of i, m, s and u; its regex is at most ${MAX_PATTERN_LENGTH} characters. Make it narrow enough that correct code never trips it.`,
     "A rule may instead lower a limit: `new file lines: <N>` or `change lines: <N>`.",
     `The Diff check of ${targetRepo} today: ${settingsText(settings)}.`,
-    "The owner approves each rule as a pull request against the Run Recipe. Leave out a lesson no such rule could catch.",
+    `The owner approves each rule as a pull request against the Run Recipe. ${
+      offersIssue
+        ? "For a lesson no such rule could catch, because the fix is in the factory's own code or prompts, propose an issue naming it instead (see “Issues for the factory's own repo” above). Leave out any other."
+        : "Leave out a lesson no such rule could catch."
+    }`,
     "",
     ...lessons.map((lesson) => `- \`${lessonId(lesson.path)}\`: ${lesson.title} (recurred ${plural(lesson.recurrences, "time")})`),
     "",

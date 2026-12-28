@@ -99,6 +99,23 @@ describe("GitBrainStore", () => {
     await expect(readFile(join(path, "skills/trip-planner/SKILL.md"))).rejects.toThrow();
   });
 
+  it("deletes a lesson's page and changes the lessons index in one commit, so git keeps the lesson", async () => {
+    const path = join(await tempDir(), "brain");
+    const brain = new GitBrainStore({ path });
+    await brain.commit({ message: "Record a lesson", pages: [{ path: "lessons/2026-12-04-old.md", content: "# Old\n" }] });
+    const index = (await brain.read("lessons/index.md"))!;
+
+    await brain.commit({ message: "Retire a lesson", pages: [{ path: "lessons/index.md", content: `${index}\nOne less.\n` }], remove: ["lessons/2026-12-04-old.md"] });
+
+    expect((await git(path, "show", "--name-status", "--format=%s", "HEAD")).split("\n").filter(Boolean)).toEqual([
+      "Retire a lesson",
+      "D\tlessons/2026-12-04-old.md",
+      "M\tlessons/index.md",
+    ]);
+    expect(await git(path, "show", "HEAD~1:lessons/2026-12-04-old.md")).toBe("# Old\n");
+    expect(await git(path, "status", "--porcelain")).toBe("");
+  });
+
   it("deletes nothing when a change with a deletion fails", async () => {
     const path = join(await tempDir(), "brain");
     const brain = new GitBrainStore({ path });

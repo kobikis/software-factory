@@ -3,6 +3,7 @@ import {
   INBOX_OUTCOME_WORDS,
   isDeliveredItem,
   type ApprovableBrainProposal,
+  type BrainChangeItem,
   type ClaudeAccountItem,
   type InboxItem,
   type MergeGateItem,
@@ -152,23 +153,38 @@ export function brainChangeDestination(proposal: ApprovableBrainProposal): strin
       return BRAIN_PATHS.preferences;
     case "lesson":
       if (proposal.repeats !== undefined) return `${BRAIN_PATHS.lessons}/${proposal.repeats}.md`;
+      if (proposal.retires !== undefined) return `${BRAIN_PATHS.lessons}/${proposal.retires}.md`;
       if (proposal.scope !== "repo") return `${BRAIN_PATHS.lessons}/`;
       return `${proposal.path ?? "CLAUDE.md or AGENTS.md"} in ${proposal.repo ?? "the Target Repo"}`;
+    case "factory-issue":
+      return `a new issue in ${proposal.repo ?? "the factory's own repo"}`;
   }
 }
 
+/** What approving the Retro's issue for the factory's own repo does, and who may read it; undefined for any other Brain change. */
+export function factoryIssueText({ proposal, openedIssue, resolution }: Pick<BrainChangeItem, "proposal" | "openedIssue" | "resolution">): { readonly does: string; readonly warning: string } | undefined {
+  if (proposal.kind !== "factory-issue") return undefined;
+  const marks = proposal.lesson === undefined ? "" : `marks the lesson ${proposal.lesson} with it`;
+  const opens = `Approving opens an issue in ${proposal.repo}, labelled needs-triage, with exactly the title and text below${marks && `, and ${marks}`}. It starts no work.`;
+  const opened = resolution === undefined ? `The issue is open: ${openedIssue}. Approving again only ${marks}.` : `Approving opened the issue: ${openedIssue}`;
+  return {
+    does: openedIssue === undefined ? opens : opened,
+    warning: "Anyone may be able to read it, so check that it says nothing private.",
+  };
+}
 
-/** True for a new Brain lesson, the kind the owner aims (its audience and areas) before approving. A repeat keeps its lesson's tags. */
+/** True for a new Brain lesson, the kind the owner aims (its audience and areas) before approving. A repeat keeps its lesson's tags, and a retired lesson has none left. */
 export function isAimedLesson(
   proposal: ApprovableBrainProposal,
 ): proposal is Extract<ApprovableBrainProposal, { kind: "lesson" }> {
-  return proposal.kind === "lesson" && proposal.scope !== "repo" && proposal.repeats === undefined;
+  return proposal.kind === "lesson" && proposal.scope !== "repo" && proposal.repeats === undefined && proposal.retires === undefined;
 }
 
-/** What approving a repeat or a Diff check rule does, in a sentence; undefined for any other Brain change. */
+/** What approving a repeat, a retirement or a Diff check rule does, in a sentence; undefined for any other Brain change. */
 export function lessonChangeNote(proposal: ApprovableBrainProposal): string | undefined {
   if (proposal.kind !== "lesson") return undefined;
   if (proposal.repeats !== undefined) return "This Order made the mistake this Brain lesson warns about again. Approving counts one more recurrence on it instead of adding a new lesson.";
+  if (proposal.retires !== undefined) return "Approving deletes this lesson from the Brain: its page and its line in the lessons index. No later Run gets it; git keeps its history.";
   if (proposal.enforces !== undefined) {
     return `The lesson's mistake kept recurring, so the Retro proposes a Diff check rule that catches it. Approving opens a pull request adding the rule to the Target Repo's Run Recipe (${proposal.path ?? "docs/agents/run-recipe.md"}), and marks the lesson enforced there.`;
   }

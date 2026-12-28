@@ -36,6 +36,29 @@ describe("acceptanceCriteria", () => {
     expect(acceptanceCriteria("### Acceptance Criteria\n1. One thing\n2) Another\n")).toEqual(["One thing", "Another"]);
     expect(acceptanceCriteria("Remember the theme across visits.")).toEqual([]);
   });
+
+  const criteria = (...lines: string[]) => acceptanceCriteria(["## Acceptance criteria", "", ...lines].join("\n"));
+
+  it.each([
+    ["bullets under bullets", ["- [ ] One", "  - its detail", "    - deeper", "- [ ] Two", "    * its detail"]],
+    ["bullets under numbers", ["1. One", "   - its detail", "2. Two", "  - its detail"]],
+    ["an indented list's own nesting", ["  - One", "    - its detail", "  - Two"]],
+    ["tabs", ["- One", "\t- its detail", "- Two"]],
+    ["a wrapped criterion and a blank line before its detail", ["- One", "  goes on", "", "  - its detail", "- Two"]],
+  ])("counts only the top-level items: %s", (_, lines) => {
+    expect(criteria(...lines)).toEqual(["One", "Two"]);
+  });
+
+  it.each([
+    ["indented", ["   - One", "   - Two"]],
+    ["unevenly indented", [" - One", "- Two", " - Three"]],
+    ["numbers aligned right", [" 9. One", "10. Two"]],
+    ["indented after its first item", ["  - One", "- Two"]],
+    ["of several styles", ["- One", "* Two", "1. Three", "2) Four", "+ [x] Five"]],
+    ["in groups, the second one indented", ["- One", "", "On a phone:", "", "  - Two", "  - Three"]],
+  ])("counts every item of a flat list: %s", (_, lines) => {
+    expect(criteria(...lines)).toEqual(["One", "Two", "Three", "Four", "Five"].slice(0, lines.filter((line) => /One|Two|Three|Four|Five/.test(line)).length));
+  });
 });
 
 describe("checkEvidenceMap", () => {

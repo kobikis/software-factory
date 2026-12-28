@@ -66,6 +66,12 @@ export function redactValues(text: string, values: readonly string[]): string {
   return text.replace(new RegExp(longestFirst.map((form) => form.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&")).join("|"), "g"), "[redacted]");
 }
 
+/** True if anything in `text` is shaped like a credential, as `redactCredentials` sees one. A whole commit sha isn't one. */
+export function hasCredentialShape(text: string): boolean {
+  const plain = text.replace(/\b[0-9a-f]{40}\b/g, "sha");
+  return redactCredentials(plain) !== plain;
+}
+
 /** `text` with every credential-looking value replaced by "[redacted]", for what an agent or a repo's own command printed. */
 export function redactCredentials(text: string): string {
   const known = REDACTED_SHAPES.reduce((redacted, shape) => redacted.replace(shape, "[redacted]"), text);
