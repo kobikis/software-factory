@@ -565,6 +565,27 @@ describe("the Order's conversation in its Slack thread", () => {
     );
   });
 
+  it.each(["cap $40.50", "@factory cap $40.50"])("sets the Order's cap from a plain reply in its thread: %s", async (text) => {
+    const { commands, foreman, slack, thread, orderId } = await grillingFromSlack();
+    const before = commands.length;
+
+    await slack.receive(threadReply(thread, text));
+
+    expect(commands.slice(before)).toEqual([{ type: "SetOrderCap", orderId, capUsd: 40.5, from: "slack" }]);
+    expect(foreman.orders()[0]?.costCapUsd).toBe(40.5);
+    await vi.waitFor(() =>
+      expect(slack.messages().at(-1)).toMatchObject({ ...thread, ts: expect.any(String), text: "This Order's cap is now $40.50." }),
+    );
+  });
+
+  it("takes a reply that only talks about a cap as an answer", async () => {
+    const { commands, slack, thread, orderId } = await grillingFromSlack();
+
+    await slack.receive(threadReply(thread, "cap $40 a month per user"));
+
+    expect(commands.at(-1)).toEqual({ type: "Answer", orderId, text: "cap $40 a month per user", from: "slack" });
+  });
+
   it("refuses a cap outside an Order's thread, or one that isn't a dollar amount", async () => {
     const { commands, slack, thread } = await grillingFromSlack();
     const before = commands.length;

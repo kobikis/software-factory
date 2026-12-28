@@ -26,7 +26,14 @@ function order(fields: Partial<OrderView> = {}): OrderView {
 
 function ticket(state: TicketView["state"], targetRepo = REPO): TicketView {
   nextId += 1;
-  return { id: `${nextId}`, targetRepo, title: "A Ticket", roles: ["backend"], blockedBy: [], state };
+  const commits = state === "Done" ? { commits: [{ sha: `sha-${nextId}`, subject: "Do it" }] } : {};
+  return { id: `${nextId}`, targetRepo, title: "A Ticket", roles: ["backend"], blockedBy: [], state, ...commits };
+}
+
+/** A Ticket the owner closed on the tracker without any work landing: Done, with no commits. */
+function closedWithoutWork(targetRepo = REPO): TicketView {
+  const { commits: _none, ...rest } = ticket("Done", targetRepo);
+  return rest;
 }
 
 /** A closed Order of the repo that landed `landed` Tickets for `usd` in all, closed on `day` of December. */
@@ -47,6 +54,13 @@ describe("the cap estimate at the spec Gate", () => {
     ];
 
     expect(capEstimate(orders, REPO, 20)).toEqual({ targetRepo: REPO, perLandedTicketUsd: 11.5, orders: 5, defaultCapUsd: 20 });
+  });
+
+  it("doesn't count a Ticket closed without work landing as landed", () => {
+    const tickets = [ticket("Done"), ...Array.from({ length: 7 }, () => closedWithoutWork()), { ...closedWithoutWork(), commits: [] }];
+
+    expect(capEstimate([closed(8.52, 1, 1, { tickets })], REPO, 20)).toMatchObject({ perLandedTicketUsd: 8.52, orders: 1 });
+    expect(capEstimate([closed(8.52, 0, 1, { tickets: [closedWithoutWork()] })], REPO, 20)).toEqual({ targetRepo: REPO, orders: 0, defaultCapUsd: 20 });
   });
 
   it("averages the middle two of an even count", () => {

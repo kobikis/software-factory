@@ -177,8 +177,11 @@ const TARGET_REPOS = /(?:^|\s)repo:(\S+)/gi;
 const TARGET_REPO = /(?:^|\s)repo:(\S+)/i;
 const STATUS = /^\s*status\??\s*$/i;
 const ABANDON = /^\s*abandon\s*$/i;
-/** `cap $40` in an Order's thread sets its cap. */
-const CAP = /^\s*cap\s+\$?\s*(-?\d+(?:\.\d+)?)\s*$/i;
+/**
+ * `cap $40` in an Order's thread sets its cap, with or without a mention. A
+ * pasted `@factory` that Slack left as plain words may come before it.
+ */
+const CAP = /^\s*(?:@\S+\s+)?cap\s+\$?\s*(-?\d+(?:\.\d+)?)\s*$/i;
 const SETTINGS = /^\s*settings\??\s*$/i;
 /** `skills` lists the Skill Library. */
 const SKILLS = /^\s*skills\??\s*$/i;
@@ -331,6 +334,12 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
     if (!result.ok) await refused(where, renderDecisionRefusal(decision, result.error, kind));
   }
 
+  /** Sets the Order's cap, and says in its thread what it is now or why it wasn't set. */
+  async function setCap(order: OrderView, capUsd: number, where: { readonly channel: string; readonly threadTs: string }): Promise<void> {
+    const result = await foreman.execute({ type: "SetOrderCap", orderId: order.id, capUsd, from: "slack" });
+    await slack.postMessage({ ...where, text: result.ok ? renderCapSet(capUsd) : renderCapRefusal(result.error) });
+  }
+
   /** Resolve the conflict: its own command, which the Foreman takes only on a Ticket stopped on a repeated conflict. */
   async function resolveConflict(itemId: string, where: { channel?: string | undefined; threadTs?: string | undefined }): Promise<void> {
     const result = await foreman.execute({ type: "ResolveConflict", itemId, from: "slack" });
@@ -476,9 +485,7 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
           await slack.postMessage({ channel: event.channel, threadTs, text: CAP_OUTSIDE_THREAD });
           return;
         }
-        const capUsd = Number(cap[1]);
-        const result = await foreman.execute({ type: "SetOrderCap", orderId: order.id, capUsd, from: "slack" });
-        await slack.postMessage({ channel: event.channel, threadTs, text: result.ok ? renderCapSet(capUsd) : renderCapRefusal(result.error) });
+        await setCap(order, Number(cap[1]), { channel: event.channel, threadTs });
         return;
       }
       if (ABANDON.test(text)) {
@@ -534,12 +541,17 @@ export function createSlackSurface({ foreman, slack: slackApi, factoryChannel, m
         await assistantMoved(event.user, place);
         return;
       }
-      // Anything the owner says in an Order's thread answers its grilling; anything else said in a channel isn't for the factory.
+      // Except for its cap, anything the owner says in an Order's thread answers its grilling; anything else said in a channel isn't for the factory.
       const order = orderInThread(event.channel, event.thread_ts);
       if (!order || event.thread_ts === undefined) return;
       // Files alone in an Order's thread answer nothing: grilling takes words.
       if (said.trim() === "") return;
       if (!(await fromOwner(event.user, "change", { channel: event.channel, threadTs: event.thread_ts }))) return;
+      const cap = CAP.exec(text);
+      if (cap) {
+        await setCap(order, Number(cap[1]), { channel: event.channel, threadTs: event.thread_ts });
+        return;
+      }
       // Only a round proposing a Target Repo reads “accept repo” / “decline repo” as the decision on it.
       const decision = proposedRepoOf(order) === undefined ? undefined : proposedRepoDecision(text);
       const result = await foreman.execute({

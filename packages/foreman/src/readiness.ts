@@ -91,7 +91,7 @@ const NO_APP = "its Run Recipe lacks a Boot or a Health check command";
 function passedText({ targetRepo, test, boot }: RunningCheck, proof: ReadinessProof, ownerTime: ReadinessDeps["ownerTime"]): string {
   if (test === undefined && boot === undefined) return `${targetRepo}'s Readiness check skipped its tests and its app: ${NO_TESTS}, and ${NO_APP}.`;
   const parts = [
-    ...(test === undefined ? [] : [{ proof: proof.tests, now: `its tests (\`${test.command}\`) pass`, before: `its tests (\`${test.command}\`) passed` }]),
+    ...(test === undefined ? [] : [{ proof: proof.tests, now: "its tests pass", before: "its tests passed" }]),
     ...(boot === undefined ? [] : [{ proof: proof.app, now: "its app boots healthy", before: "its app booted healthy" }]),
   ];
   const showed = listed(parts.filter((part) => part.proof?.reused !== true).map((part) => part.now));

@@ -110,7 +110,7 @@ describe("the Readiness check", () => {
 
     expect(order.said()).toEqual([
       `Checking in the background that ${REPO} is ready to build on. Building waits for it.`,
-      `${REPO} is ready to build on: its tests (\`${TEST}\`) pass and its app boots healthy.`,
+      `${REPO} is ready to build on: its tests pass and its app boots healthy.`,
     ]);
     expect(order.item()).toBeUndefined();
   });
@@ -483,7 +483,7 @@ describe("the app of a Readiness check", () => {
     await ports.agentRunner.finishAppStart(HEALTHY);
 
     expect(order.implementers()).toHaveLength(1);
-    expect(order.said()).toContain(`${REPO} is ready to build on: its tests (\`${TEST}\`) pass and its app boots healthy.`);
+    expect(order.said()).toContain(`${REPO} is ready to build on: its tests pass and its app boots healthy.`);
     expect(JSON.stringify(context.events)).not.toContain(devUrl);
   });
 
@@ -494,7 +494,7 @@ describe("the app of a Readiness check", () => {
 
     await library.ports.agentRunner.finishTests(PASSED);
 
-    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its tests (\`${TEST}\`) pass. The check skipped its app: ${lacks}.`);
+    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its tests pass. The check skipped its app: ${lacks}.`);
     await order.toBuilding();
     expect(order.implementers()).toHaveLength(1);
     expect(library.ports.agentRunner.appStarts).toEqual([]);
@@ -518,7 +518,7 @@ describe("the app of a Readiness check", () => {
     expect(ports.agentRunner.testRuns).toHaveLength(1);
     expect(ports.agentRunner.appStarts.map((start) => start.request.appBranch.slice(-2))).toEqual(["-2", "-3"]);
     await ports.agentRunner.finishAppStart(HEALTHY);
-    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its tests (\`${TEST}\`) pass and its app boots healthy.`);
+    expect(order.said().at(-1)).toBe(`${REPO} is ready to build on: its tests pass and its app boots healthy.`);
     await order.toBuilding();
     expect(order.implementers()).toHaveLength(1);
   });
