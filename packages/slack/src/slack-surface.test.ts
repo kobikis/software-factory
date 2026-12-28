@@ -1038,6 +1038,20 @@ describe("the spec Gate in the Order's Slack thread", () => {
     await vi.waitFor(() => expect(message()).toBeDefined());
     expect(blocksText(message()!.blocks)).toContain("For Reviewers, security Lens · Areas: auth");
   });
+
+  it("names the tags a Brain lesson asked for that the factory doesn't know", async () => {
+    const { ports, slack, thread, item: specGate, gateMessage } = await atSpecGate();
+    await slack.receive(buttonClick("inbox_approve", specGate.id, thread, gateMessage()!.ts));
+
+    await ports.agentRunner.propose("run-3", { kind: "lesson", title: "Free the port", text: "Always.", audience: ["wizard"], areas: ["infra", "<sandbox>"] } as never);
+
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("Free the port"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    const detail = blocksText(message()!.blocks);
+    expect(detail).toContain("For everyone · Areas: infra");
+    expect(detail).toContain('Left out, as the factory has no such tag: audience "wizard"; area "&lt;sandbox&gt;".');
+    expect(detail).toContain("To change who reads it or its areas, approve it in the UI.");
+  });
 });
 
 describe("Onboarding in the Order's Slack thread", () => {

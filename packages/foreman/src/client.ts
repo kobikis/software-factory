@@ -67,6 +67,7 @@ export {
   lessonTagRows,
   lessonTags,
   lessonTagsText,
+  unknownLessonTagsNote,
 } from "./lesson-tags.ts";
 export { CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY_CLAUDE_CREDENTIALS } from "./connections.ts";
 export {

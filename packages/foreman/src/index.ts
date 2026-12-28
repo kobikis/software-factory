@@ -255,8 +255,9 @@ export {
   lessonTagRows,
   lessonTags,
   lessonTagsText,
+  unknownLessonTagsNote,
 } from "./lesson-tags.ts";
-export type { LessonArea, LessonAudience, LessonTags } from "./lesson-tags.ts";
+export type { LessonArea, LessonAudience, LessonTags, UnknownLessonTags } from "./lesson-tags.ts";
 export { DEFAULT_SEARCH_LIMIT } from "./search.ts";
 export { pathMatchesAny } from "./path-globs.ts";
 export type { SearchHit, SearchOptions } from "./search.ts";

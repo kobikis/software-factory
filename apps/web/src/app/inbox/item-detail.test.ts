@@ -373,6 +373,15 @@ describe("the Inbox's detail pane", () => {
     expect(buttons(item)).toEqual([]);
   });
 
+  it("names the tags a Brain lesson asked for that the factory doesn't know", () => {
+    const lesson = { kind: "lesson", title: "Free the port", text: "Always.", audience: ["verifier"], areas: ["all"] };
+    const item = { ...SAMPLES.BrainChange.item, proposal: { ...lesson, unknownTags: { audience: [], areas: ["sandbox", "ports"] } } } as InboxItem;
+
+    expect(render(item)).toContain('Left out, as the factory has no such tag: areas "sandbox", "ports". Check who reads it and its areas before you approve.'.replaceAll('"', "&quot;"));
+    // A lesson saved before the factory kept them.
+    expect(render({ ...item, proposal: lesson } as InboxItem)).not.toContain("Left out");
+  });
+
   it("shows a Brain change to an existing page as a line diff, kept, removed and added lines marked", () => {
     const item = {
       ...SAMPLES.BrainChange.item,

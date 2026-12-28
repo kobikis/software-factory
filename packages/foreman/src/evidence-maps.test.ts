@@ -26,7 +26,7 @@ function withMap(summary: string, lines: readonly string[]): string {
 }
 
 /** An Order building TICKETS: "Persist the choice" has its Implementer Run working. */
-async function building() {
+async function building(body = BODY) {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const foreman = createForeman(ports);
   const started = await foreman.execute({ type: "StartOrder", request: "Add a dark mode toggle", targetRepo: TARGET_REPO });
@@ -35,7 +35,7 @@ async function building() {
   await ports.agentRunner.finish("run-1");
   await ports.agentRunner.finish("run-2", "# Dark mode\n\nA toggle.");
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
-  await ports.agentRunner.finish("run-3", ticketsMessage(TICKETS));
+  await ports.agentRunner.finish("run-3", ticketsMessage(TICKETS.map((ticket) => ({ ...ticket, body }))));
   const order = () => foreman.orders().find((candidate) => candidate.id === orderId)!;
   const ticket = () => order().tickets[0]!;
   const integrationBranch = `factory/order-${orderId.slice(0, 8)}/integration`;
@@ -60,6 +60,21 @@ describe("Evidence maps", () => {
 
     expect(request.prompt).toContain("```evidence-map");
     expect(request.prompt).toContain("<criterion>. <file> @ <commit>");
+  });
+
+  it("number the Ticket's top-level criteria alone, in the prompt, the finish check and the check before review", async () => {
+    const nested = BODY.replace("when it changes", "when it changes\n  - in local storage\n  - for each visitor");
+    const { ports, ticket, implement, reviewers } = await building(nested);
+
+    const { request } = ports.agentRunner.runs.find((run) => run.runId === ticket().runId)!;
+    expect(request.prompt).toContain("1. The theme is saved when it changes\n2. A reload shows the saved theme\n");
+    expect(request.prompt).toContain("A list item nested under one of them is part of it, not a criterion of its own.");
+    expect(request.criteriaCount).toBe(2);
+
+    await implement((sha) => withMap("Saved the theme.", [`1. src/store.test.ts @ ${sha}`, `2. src/store.test.ts @ ${sha}`]), { "src/store.test.ts": "test" });
+
+    expect(reviewers()).toHaveLength(1);
+    expect(ticket().evidenceMap!.criteria.map((criterion) => criterion.text)).toEqual(["The theme is saved when it changes", "A reload shows the saved theme"]);
   });
 
   it("a good map reaches the Reviewers, with the map in their prompt, and shows on the Ticket and its landing comment", async () => {

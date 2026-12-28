@@ -42,6 +42,7 @@ import {
   lessonChangeNote,
   lessonTags,
   lessonTagsText,
+  unknownLessonTagsNote,
   ORIGIN_NAMES,
   plannedTicketText,
   plural,
@@ -414,7 +415,11 @@ function inboxDetail(item: InboxItem): string {
         : "the Brain";
       const lines = [`_Proposed by the ${escapeMrkdwn(proposedBy.role.toUpperCase())} Run for ${destination}._`];
       if (proposal.kind === "decision" && proposal.corrects) lines.push(`Corrects \`${escapeMrkdwn(proposal.corrects)}\`.`);
-      if (isAimedLesson(proposal)) lines.push(escapeMrkdwn(lessonTagsText(lessonTags(proposal))));
+      if (isAimedLesson(proposal)) {
+        lines.push(escapeMrkdwn(lessonTagsText(lessonTags(proposal))));
+        const leftOut = unknownLessonTagsNote(proposal.unknownTags);
+        if (leftOut !== undefined) lines.push(escapeMrkdwn(`${leftOut} To change who reads it or its areas, approve it in the UI.`));
+      }
       const note = lessonChangeNote(proposal);
       if (note !== undefined) lines.push(escapeMrkdwn(note));
       // A change to a page that exists shows what it adds and removes there, as the UI's diff does; a new page, its text.

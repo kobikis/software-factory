@@ -348,17 +348,41 @@ describe("aimed lessons: who a lesson is for and where it applies", () => {
     ]);
   });
 
-  it("a lesson for an audience or area the factory doesn't have is refused, and the owner is told", async () => {
+  it("a lesson with an audience or area the factory doesn't have still waits in the Inbox, with the known tags kept and the others named on it", async () => {
     const { foreman, ports, order, runId } = await orderWithDossier();
 
-    await ports.agentRunner.propose(runId, { kind: "lesson", title: "For wizards", text: "x", audience: ["wizard"] } as never);
-    await ports.agentRunner.propose(runId, { kind: "lesson", title: "On the moon", text: "x", areas: ["moon"] } as never);
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Free the port", text: "x", audience: ["verifier", "wizard"], areas: ["infra", "sandbox"] } as never);
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "On the moon", text: "x", areas: ["moon", { at: 1 }] } as never);
 
-    expect(foreman.inbox()).toEqual([]);
-    expect(order().conversation.map((message) => message.text).filter((text) => text.startsWith("Ignored a Brain change"))).toEqual([
-      'Ignored a Brain change from the PM Run: a lesson can\'t be for "wizard"; its audience is any of pm, implementer, reviewer, verifier, backend, frontend, data, devops, security, privacy, doubt, docs, everyone.',
-      'Ignored a Brain change from the PM Run: a lesson can\'t apply to "moon"; its areas are any of auth, data, api, infra, deps, ui, all.',
-    ]);
+    const [free, moon] = brainChangeItems(foreman.inbox());
+    expect(free!.proposal).toEqual({
+      kind: "lesson",
+      title: "Free the port",
+      text: "x",
+      audience: ["verifier"],
+      areas: ["infra"],
+      unknownTags: { audience: ["wizard"], areas: ["sandbox"] },
+    });
+    expect(moon!.proposal).toMatchObject({ audience: ["everyone"], areas: ["all"], unknownTags: { audience: [], areas: ["moon", '{"at":1}'] } });
+    expect(order().conversation.filter((message) => message.text.startsWith("Ignored a Brain change"))).toEqual([]);
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: free!.id, decision: "approve", from: "ui" });
+    const page = (await ports.brainStore.read("lessons/2026-12-04-free-the-port.md"))!;
+    expect(page).toMatch(/^---\naudience: verifier\nareas: infra\nrecurrences: 0\n---\n/);
+  });
+
+  it("the plural of a known tag is that tag", async () => {
+    const { foreman, ports, runId } = await orderWithDossier();
+
+    await ports.agentRunner.propose(runId, { kind: "lesson", title: "Plurals", text: "x", audience: ["Implementers", "verifiers"], areas: ["apis", "deps"] } as never);
+
+    expect(brainChangeItems(foreman.inbox())[0]!.proposal).toEqual({
+      kind: "lesson",
+      title: "Plurals",
+      text: "x",
+      audience: ["implementer", "verifier"],
+      areas: ["api", "deps"],
+    });
   });
 
   it("approving a tagged lesson keeps its tags in the page's front matter and on the lessons index", async () => {

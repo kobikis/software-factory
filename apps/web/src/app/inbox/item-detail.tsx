@@ -15,6 +15,7 @@ import {
   lessonChangeNote,
   lessonTags,
   lessonTagsText,
+  unknownLessonTagsNote,
   plannedTicketText,
   plural,
   readinessFailedText,
@@ -326,6 +327,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
             .
           </Para>
           {isAimedLesson(proposal) && <Para testId="lesson-tags">{lessonTagsText(lessonTags(proposal))}</Para>}
+          {isAimedLesson(proposal) && proposal.unknownTags && <Para testId="lesson-unknown-tags">{unknownLessonTagsNote(proposal.unknownTags)}</Para>}
           {proposal.kind === "lesson" && proposal.repeats !== undefined && <Para testId="lesson-repeat">{lessonChangeNote(proposal)}</Para>}
           {proposal.kind === "lesson" && proposal.enforces !== undefined && <Para testId="lesson-destination">{lessonChangeNote(proposal)}</Para>}
           {proposal.kind === "lesson" && proposal.scope === "repo" && proposal.enforces === undefined && (

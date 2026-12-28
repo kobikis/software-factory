@@ -73,10 +73,44 @@ export function parseLessonTags(raw: { readonly audience?: unknown; readonly are
   return { ok: true, tags: { audience: audience.values, areas: areas.values } };
 }
 
-/** The values of a list (or one string) that `allowed` has, in its order, and the rest. */
-function known<T extends string>(raw: unknown, allowed: readonly T[], whole: T): { values: readonly T[]; unknown: string[] } {
+/** The tags an agent's lesson asked for that the factory doesn't have, as it wrote them. */
+export interface UnknownLessonTags {
+  readonly audience: readonly string[];
+  readonly areas: readonly string[];
+}
+
+/** The longest unknown tag kept whole, for the owner to read. */
+const UNKNOWN_TAG_LIMIT = 40;
+
+/**
+ * The tags of a lesson an agent proposes: its Run ends before it could send
+ * the lesson again, so an unknown tag never costs the lesson. The plural of a
+ * known tag is that tag; any other unknown one is left out, and named so the
+ * owner can aim the lesson.
+ */
+export function proposedLessonTags(raw: { readonly audience?: unknown; readonly areas?: unknown }): { readonly tags: LessonTags; readonly unknown?: UnknownLessonTags } {
+  const audience = known(raw.audience, LESSON_AUDIENCES, EVERYONE, true);
+  const areas = known(raw.areas, LESSON_AREAS, ALL_AREAS, true);
+  const tags = { audience: audience.values, areas: areas.values };
+  if (audience.unknown.length + areas.unknown.length === 0) return { tags };
+  const short = (tag: string) => (tag.length <= UNKNOWN_TAG_LIMIT ? tag : `${tag.slice(0, UNKNOWN_TAG_LIMIT - 1)}…`);
+  return { tags, unknown: { audience: audience.unknown.map(short), areas: areas.unknown.map(short) } };
+}
+
+/** What a lesson's Inbox item says of the tags it asked for that the factory doesn't have; undefined when there are none. */
+export function unknownLessonTagsNote(unknown: UnknownLessonTags | undefined): string | undefined {
+  if (unknown === undefined) return undefined;
+  const named = (noun: string, nouns: string, tags: readonly string[]) => (tags.length === 0 ? [] : [`${tags.length === 1 ? noun : nouns} ${tags.map((tag) => `"${tag}"`).join(", ")}`]);
+  const tags = [...named("audience", "audiences", unknown.audience), ...named("area", "areas", unknown.areas)];
+  return `Left out, as the factory has no such tag: ${tags.join("; ")}. Check who reads it and its areas before you approve.`;
+}
+
+/** The values of a list (or one string) that `allowed` has, in its order, and the rest. `plurals`: a known value's plural is that value. */
+function known<T extends string>(raw: unknown, allowed: readonly T[], whole: T, plurals = false): { values: readonly T[]; unknown: string[] } {
   const items: readonly unknown[] = raw === undefined ? [] : Array.isArray(raw) ? raw : [raw];
-  const named = new Set(items.map((value) => (typeof value === "string" ? value.trim().toLowerCase() : JSON.stringify(value))));
+  const pluralOf = (value: string) => (plurals ? allowed.find((tag) => value === `${tag}s` || value === tag.replace(/y$/, "ies")) : undefined);
+  const written = items.map((value) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().toLowerCase() : JSON.stringify(value)));
+  const named = new Set(written.map((value) => pluralOf(value) ?? value));
   named.delete("");
   const values = allowed.filter((value) => named.has(value));
   const unknown = [...named].filter((value) => !(allowed as readonly string[]).includes(value));

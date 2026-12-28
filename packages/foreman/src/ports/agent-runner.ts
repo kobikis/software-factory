@@ -1,5 +1,5 @@
 import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
-import type { LessonArea, LessonAudience } from "../lesson-tags.ts";
+import type { LessonArea, LessonAudience, UnknownLessonTags } from "../lesson-tags.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
 
 /** One MCP call as a Run's activity and its view keep it: never a token or the result. */
@@ -706,6 +706,8 @@ export type BrainProposal =
       readonly audience?: readonly LessonAudience[];
       /** Which areas of code a Brain lesson applies to; untagged means all. */
       readonly areas?: readonly LessonArea[];
+      /** Only from the Foreman: the tags a Brain lesson asked for that the factory doesn't have, for the owner to aim it (lesson-tags.ts). */
+      readonly unknownTags?: UnknownLessonTags;
       /**
        * The id of a Brain lesson whose mistake this Order made again: approving
        * counts one more recurrence on that lesson instead of adding a new one.

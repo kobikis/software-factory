@@ -53,17 +53,40 @@ const CRITERION = /^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)(.+?)\s*$/;
 const MAP_BLOCK = new RegExp(String.raw`^\`\`\`${EVIDENCE_MAP_FENCE}[^\S\n]*\n([\s\S]*?)^\`\`\`[^\S\n]*$`, "gm");
 const PROOF = /^(\d+)[.):]?\s+`?([^\s`]+)`?\s+@\s*([0-9a-fA-F]{7,40})(?:\s+(?:—|–|--?)\s+(.+?))?\s*$/;
 
-/** The Ticket's acceptance criteria, in order: the list items under its "Acceptance criteria" heading. */
+/** How much deeper than a criterion a list item sits, in columns, when it is nested under it. */
+const NESTED_BY = 2;
+
+/**
+ * The Ticket's acceptance criteria, in order: the top-level list items under
+ * its "Acceptance criteria" heading. An item nested under one belongs to it.
+ */
 export function acceptanceCriteria(body: string): string[] {
   const criteria: string[] = [];
   let inSection = false;
+  /** The indentation of the last top-level item, none before a list starts. */
+  let top: number | undefined;
+  let afterBlank = false;
   for (const line of body.split("\n")) {
     if (HEADING.test(line)) {
       inSection = CRITERIA_HEADING.test(line.trim());
+      top = undefined;
       continue;
     }
-    const item = inSection ? CRITERION.exec(line) : null;
-    if (item) criteria.push(item[1]!);
+    if (!inSection) continue;
+    if (line.trim() === "") {
+      afterBlank = true;
+      continue;
+    }
+    const indent = /^\s*/.exec(line)![0].replaceAll("\t", "    ").length;
+    if (top === undefined || indent < top + NESTED_BY) {
+      const item = CRITERION.exec(line);
+      if (item) {
+        criteria.push(item[1]!);
+        top = indent;
+        // A paragraph after the list ends it, so the next list has its own indentation.
+      } else if (afterBlank) top = undefined;
+    }
+    afterBlank = false;
   }
   return criteria;
 }

@@ -2,7 +2,7 @@ import { BRAIN_PATHS, BRAIN_SKELETON, isBrainPagePath } from "./brain.ts";
 import { isBeforeDossier, repoOutcomeLines, repoPagePath, withDossierSection } from "./dossier.ts";
 import type { ApprovableBrainProposal, BrainChangeDiff, BrainChangeItem, NewInboxItem } from "./inbox.ts";
 import { brainChangeDestination, isAimedLesson } from "./inbox-view.ts";
-import { lessonTags, lessonTagsText, parseLessonTags } from "./lesson-tags.ts";
+import { lessonTags, lessonTagsText, parseLessonTags, proposedLessonTags } from "./lesson-tags.ts";
 import { isLessonId, lessonFrontMatter, lessonPagePath, readLessonPage, withLessonCounts, withLessonIndexEntry } from "./lessons.ts";
 import { lineDiff } from "./line-diff.ts";
 import { ORIGIN_NAMES, type ConversationMessage, type DossierSection, type OrderView, type RunView, type Surface } from "./orders.ts";
@@ -130,9 +130,8 @@ export function parseBrainProposal(value: unknown): { ok: true; proposal: BrainP
       if (scope === "factory") {
         if (fields.path !== undefined) return { ok: false, error: "only a repo lesson names a file in the repo" };
         if (fields.repo !== undefined) return { ok: false, error: "only a repo lesson names a repo" };
-        const tags = parseLessonTags(fields);
-        if (!tags.ok) return tags;
-        return { ok: true, proposal: { kind: "lesson", title, text, ...tags.tags } };
+        const { tags, unknown } = proposedLessonTags(fields);
+        return { ok: true, proposal: { kind: "lesson", title, text, ...tags, ...(unknown && { unknownTags: unknown }) } };
       }
       if (fields.path !== undefined && !isRepoMarkdownPath(fields.path)) {
         return { ok: false, error: "a repo lesson's path must be a markdown file in the repo, like CODING_STANDARDS.md" };
