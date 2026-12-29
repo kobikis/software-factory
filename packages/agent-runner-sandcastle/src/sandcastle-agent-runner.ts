@@ -36,6 +36,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, FINISH_CHECK_PROTOCOL, interpretReply, ISSUES_PROTOCOL, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
+import { CodexTranscript } from "./codex-agent.ts";
 import { syncProtocol } from "./sync-at-start.ts";
 import { CITED_TESTS_ERRORS, citedTestsResult, citedTestsScript } from "./cited-tests.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult, type SandboxStepResult } from "./sandbox.ts";
@@ -88,6 +89,8 @@ export interface SandcastleAgentRunnerOptions {
    * Foreman gives Runs no connection otherwise.
    */
   readonly reachesMcpConnections?: boolean;
+  /** Whether its sandboxes have a gateway that adds a Second-vendor Reviewer's key (ADR-0024): only the locked network's does. */
+  readonly reachesSecondVendor?: boolean;
 }
 
 /** Why a Run isn't started without a Claude credential: what to do, naming the card and the env variable. */
@@ -176,6 +179,7 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #claudeCredential: (() => ClaudeCredential | undefined) | undefined;
   readonly #skillsDir: string;
   readonly reachesMcpConnections: boolean;
+  readonly reachesSecondVendor: boolean;
   readonly #runs = new Map<string, Run>();
   /** The turns at work, a stopped Run's too until its sandbox is gone. */
   readonly #atWork = new Set<Promise<void>>();
@@ -197,6 +201,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#store = options.store;
     this.#skillsDir = options.skillsDir ?? join(tmpdir(), "software-factory-run-skills");
     this.reachesMcpConnections = options.reachesMcpConnections === true;
+    this.reachesSecondVendor = options.reachesSecondVendor === true;
     this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
   }
 
@@ -304,6 +309,9 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (rest.plainSession === true && (skills.length > 0 || (rest.mcpConnections ?? []).length > 0 || rest.finishCheck !== undefined || rest.diffCheck !== undefined)) {
       throw new Error("A plain session gets no Skills, MCP connections, finish check or Diff check.");
     }
+    if (rest.secondVendor !== undefined && (rest.readOnly !== true || skills.length > 0 || (rest.mcpConnections ?? []).length > 0 || rest.secrets !== undefined)) {
+      throw new Error("A Second-vendor Reviewer is read-only and gets no Skills, MCP connections or secrets.");
+    }
     const id = randomUUID();
     // The folder exists before the sandbox starts, so it can be mounted; a Run that can't keep evidence doesn't start.
     const evidenceDir =
@@ -326,7 +334,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       reports: Promise.resolve(),
     };
     this.#runs.set(id, run);
-    this.#takeClaudeCredential(run);
+    if (rest.secondVendor === undefined) this.#takeClaudeCredential(run);
     this.#turn(run, request.prompt);
     return { runId: id };
   }
@@ -545,7 +553,9 @@ export class SandcastleAgentRunner implements AgentRunner {
   /** Starts one agent turn in the background; the Run reports how it went. */
   #turn(run: Run, prompt: string, resumeSession?: string, turnSecrets?: Readonly<Record<string, string>>): void {
     const env = { ...run.request.secrets, ...turnSecrets };
-    const turn = this.#play(run, prompt, resumeSession, Object.keys(env).length > 0 ? env : undefined)
+    const { secondVendor } = run.request;
+    const played = secondVendor === undefined ? this.#play(run, prompt, resumeSession, Object.keys(env).length > 0 ? env : undefined) : this.#playSecondVendor(run, secondVendor);
+    const turn = played
       .catch((error: unknown) => console.error(`Run ${run.id} could not report its turn`, error))
       .finally(() => this.#atWork.delete(turn));
     this.#atWork.add(turn);
@@ -633,18 +643,7 @@ export class SandcastleAgentRunner implements AgentRunner {
       delete run.sessionId;
       return this.#play(run, startOverPrompt(run.request.prompt, run.work?.tail, prompt), undefined, env, { startsOver: true });
     }
-    if (failure instanceof SandboxGatewayDown) {
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, gatewayDown: true });
-      return;
-    }
-    if (failure instanceof SandboxRefused) {
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, retry: false });
-      return;
-    }
-    if (failure instanceof SandboxStartFailed && run.interruption === undefined) {
-      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: failure.message, sandbox: true });
-      return;
-    }
+    if (this.#agentNotStarted(run, failure)) return;
 
     const sessionId = transcript.sessionId ?? result?.sessionId ?? run.sessionId;
     if (sessionId !== undefined) run.sessionId = sessionId;
@@ -684,12 +683,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
 
     if (run.request.readOnly === true && run.commits.length > 0) {
-      const count = run.commits.length;
-      this.#end(run, "Failed", {
-        type: "RunFailed",
-        runId: run.id,
-        reason: `The Run is read-only, but it made ${count} commit${count === 1 ? "" : "s"} (${run.commits.join(", ")}).`,
-      });
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: readOnlyBroken(run.commits) });
       return;
     }
 
@@ -797,6 +791,68 @@ export class SandcastleAgentRunner implements AgentRunner {
     }
   }
 
+  /** Ends a Run whose agent the sandbox never started, saying which kind of failure that was. False: that isn't what happened. */
+  #agentNotStarted(run: Run, failure: unknown): boolean {
+    const failed = (kind: { gatewayDown: true } | { retry: false } | { sandbox: true }) => {
+      this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason: errorText(failure), ...kind });
+      return true;
+    };
+    if (failure instanceof SandboxGatewayDown) return failed({ gatewayDown: true });
+    if (failure instanceof SandboxRefused) return failed({ retry: false });
+    return failure instanceof SandboxStartFailed && run.interruption === undefined && failed({ sandbox: true });
+  }
+
+  /**
+   * A Second-vendor Reviewer's one turn (ADR-0024), with the vendor's agent.
+   * Its last words are its review; it asks nothing and is never resumed. Its
+   * Cost is reported as it spends, so the Foreman holds it to its limits
+   * while it works.
+   */
+  async #playSecondVendor(run: Run, vendor: NonNullable<RunRequest["secondVendor"]>): Promise<void> {
+    const transcript = new CodexTranscript();
+    const controller = new AbortController();
+    run.controller = controller;
+    const { targetRepo, image, baseBranch, budgetUsd, sync, prompt } = run.request;
+    let result: SandboxResult | undefined;
+    let failure: unknown;
+    try {
+      result = await this.#sandbox.invoke({
+        runId: run.id,
+        targetRepo,
+        image,
+        branch: run.branch,
+        ...(baseBranch !== undefined && { baseBranch }),
+        readOnly: true,
+        model: vendor.model,
+        prompt,
+        appendSystemPrompt: "",
+        ...(budgetUsd !== undefined && { maxBudgetUsd: budgetUsd }),
+        ...(sync !== undefined && { sync }),
+        secondVendor: {
+          ...vendor,
+          onCost: (cost) => {
+            run.cost = cost;
+            this.#report(run, { type: "RunCostUpdated", runId: run.id, cost, models: [vendor.model] });
+          },
+        },
+        signal: controller.signal,
+        onStreamEvent: (event) => {
+          if (event.type === "raw") transcript.read(event.line);
+          else this.#onAgentEvent(run, event);
+        },
+      });
+    } catch (error) {
+      failure = error;
+    }
+    if (run.state !== "Running" || this.#agentNotStarted(run, failure)) return;
+    const failed = (reason: string, more: { readonly budgetReached?: true } = {}) => this.#end(run, "Failed", { type: "RunFailed", runId: run.id, reason, ...more });
+    if (budgetUsd !== undefined && run.cost.estimatedUsd >= budgetUsd && !transcript.completed) return failed(`It reached its per-Run budget of ${usd(budgetUsd)}.`, { budgetReached: true });
+    if (failure !== undefined || !transcript.completed) return failed(transcript.failure(failure === undefined ? "Codex stopped without finishing its review." : errorText(failure)));
+    const commits = result?.commits ?? [];
+    if (commits.length > 0) return failed(readOnlyBroken(commits));
+    this.#end(run, "Finished", { type: "RunFinished", runId: run.id, ...(transcript.finalText !== undefined && { summary: transcript.finalText.trim() }), branch: run.branch, commits });
+  }
+
   /**
    * How a plain session ended: finished once Claude Code gave its result,
    * whatever its last words, which are never read as a question or a proposal.
@@ -869,6 +925,11 @@ export class SandcastleAgentRunner implements AgentRunner {
       }
       return;
     }
+    this.#onAgentEvent(run, event);
+  }
+
+  /** What the agent said or did joins the Run's activity. */
+  #onAgentEvent(run: Run, event: Exclude<AgentStreamEvent, { type: "raw" }>): void {
     if (run.state !== "Running") return;
     // A call to one of its MCP connections is in its activity as the gateway reports it, shortened.
     if (event.type === "toolCall" && isConnectionTool(event.name, run.request.mcpConnections)) return;
@@ -922,6 +983,11 @@ export class SandcastleAgentRunner implements AgentRunner {
     if (!run) throw new Error(`No Run ${runId}`);
     return run;
   }
+}
+
+/** Why a read-only Run that committed fails. */
+function readOnlyBroken(commits: readonly string[]): string {
+  return `The Run is read-only, but it made ${commits.length} commit${commits.length === 1 ? "" : "s"} (${commits.join(", ")}).`;
 }
 
 /** Why Claude Code's turn failed: the plan's limit, its account, or its own words. */

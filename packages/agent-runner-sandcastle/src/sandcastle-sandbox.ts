@@ -40,6 +40,7 @@ import {
   type SyncStep,
   timeLimitWords,
 } from "@software-factory/foreman";
+import { codexReviewer } from "./codex-agent.ts";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import { keepPlainWork, SKILLS_PLUGIN_ID } from "./plain-session.ts";
 import type { FactorySandboxes } from "./factory-sandboxes.ts";
@@ -386,10 +387,48 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     const refusing = refusingForbiddenMounts(lockingWorktree(provider), home, (refused) => (refusal = refused));
     return { provider: options.sandboxes === undefined ? refusing : trackedBy(refusing, options.sandboxes), refusal: () => refusal };
   }
+  /**
+   * A Second-vendor Reviewer's turn (ADR-0024): Codex with a key of its own
+   * at the gateway, and nothing else in its environment. No Brain, Skills,
+   * MCP connections, secrets, Companions or other repos: what it reads goes to
+   * another company.
+   */
+  async function secondVendorTurn(invocation: SandboxInvocation, vendor: NonNullable<SandboxInvocation["secondVendor"]>) {
+    const cwd = await options.repoDir(invocation.targetRepo);
+    await refuseSandcastleEnvFile(cwd);
+    if (options.network === undefined) throw new SandboxRefused("A Second-vendor Reviewer runs only behind the locked sandbox network, whose gateway adds its key.");
+    const admitted = options.network.admitSecondVendor(vendor, vendor.onCost, invocation.maxBudgetUsd);
+    if (admitted === undefined) throw new SandboxRefused("The factory has no OpenAI API key, so the Second-vendor Reviewer was not started.");
+    let secretsFolder: string | undefined;
+    try {
+      secretsFolder = await writeSecretsFolder(admitted.agentEnv, options.secretsDir ?? tmpdir());
+      const { runId, targetRepo, image, branch, baseBranch, model, prompt, readOnly, sync, signal, onStreamEvent } = invocation;
+      const alone = {
+        targetRepo,
+        image,
+        branch,
+        model,
+        prompt,
+        appendSystemPrompt: "",
+        signal,
+        onStreamEvent,
+        ...(runId !== undefined && { runId }),
+        ...(baseBranch !== undefined && { baseBranch }),
+        ...(readOnly !== undefined && { readOnly }),
+        ...(sync !== undefined && { sync }),
+      };
+      return await turn(alone, cwd, secretsFolder, undefined, [], [], codexReviewer(model, admitted.baseUrl));
+    } finally {
+      admitted.release();
+      if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });
+    }
+  }
+
   return {
     async invoke(invocation) {
       // Fails closed: no sandbox starts while the gateway, its only way out, is down.
       await options.network?.ready();
+      if (invocation.secondVendor !== undefined) return secondVendorTurn(invocation, invocation.secondVendor);
       refuseUnlockingSecrets(invocation.env ?? {}, options.network);
       const cwd = await options.repoDir(invocation.targetRepo);
       await refuseSandcastleEnvFile(cwd);
@@ -743,6 +782,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     joining?: string,
     readOnlyMounts: NonNullable<DockerOptions["mounts"]> = [],
     mcpServers: readonly McpServerEntry[] = [],
+    /** Another vendor's agent to run instead of Claude Code. */
+    otherAgent?: AgentProvider,
   ) {
     const env = {
       ...(invocation.evidenceDir !== undefined && { [EVIDENCE_DIR_VAR]: SANDBOX_EVIDENCE_DIR }),
@@ -755,7 +796,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       ...readOnlyMounts,
     ];
     const sandbox = await hardenedDocker(invocation.image, mounts, invocation.runId, joining);
-    const claude = claudeCode(invocation.model, {
+    const chosen = otherAgent ?? claudeCode(invocation.model, {
       ...(Object.keys(env).length > 0 && { env }),
       ...(invocation.maxBudgetUsd !== undefined && { maxBudgetUsd: invocation.maxBudgetUsd }),
       // Deny rules hold even with skipped permission prompts. Only the Foreman lands work, on the host.
@@ -780,7 +821,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
               ...(options.extraArgs ?? []),
             ],
     });
-    const sessions = options.sessions ?? claude.sessionStorage;
+    const sessions = otherAgent !== undefined ? undefined : (options.sessions ?? chosen.sessionStorage);
     // Told apart from a sandbox that fails to start, which would lose what the turn is resumed with.
     if (invocation.resumeSession !== undefined && sessions !== undefined && !(await sessions.existsOnHost(cwd, invocation.resumeSession))) {
       throw new SessionLost(`Claude Code's session ${invocation.resumeSession} isn't on the host.`);
@@ -792,7 +833,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     await lock.take();
     let agentStarted = false;
     // Sourcing the secrets file runs only shell builtins (`export K='v'`), so it may come before no_new_privs.
-    const hardened = underNoNewPrivileges(claude);
+    const hardened = underNoNewPrivileges(chosen);
     const agent = startingAgent(secretsFolder === undefined ? hardened : sourcingSecrets(hardened), () => (agentStarted = true));
     let result: RunResult;
     let notKept: WorkNotKept | undefined;

@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { promisify } from "node:util";
-import { errorText } from "@software-factory/foreman";
+import { errorText, type Cost, type SecondVendorRequest } from "@software-factory/foreman";
+import { CODEX_KEY_VAR } from "./codex-agent.ts";
+import { costOfUsage } from "./openai-requests.ts";
 import type { GatewayMcp } from "./mcp-route.ts";
 import { startSandboxGateway, type SandboxGateway, type SandboxGatewayOptions, type GatewayCredentials, type TurnKey } from "./sandbox-gateway.ts";
 import type { AgentUser } from "./sandbox-hardening.ts";
 import { SandboxGatewayDown, type ClaudeCredential } from "./sandbox.ts";
+import { addCost, NO_COST } from "./transcript.ts";
 
 /** What one factory's sandbox network is made of in Docker. Another factory on the same Docker needs a name of its own, since starting a relay removes the one of its name. */
 export interface SandboxNetworkNames {
@@ -76,6 +79,8 @@ export interface LockedSandboxNetworkOptions {
   readonly brainMcpUrl?: string;
   /** Runs' MCP connections (ADR-0023), which sandboxes reach at the gateway's `/mcp/<name>`. Without it, none. */
   readonly mcp?: GatewayMcp;
+  /** The Second-vendor Reviewer's OpenAI API key as it is now (ADR-0024). Without it, or when it gives none, no second vendor is admitted. */
+  readonly openAiApiKey?: () => string | undefined;
   /** An image with Node for the relay: the sandbox image. */
   readonly relayImage: string;
   /** The uid:gid the relay runs as, never root. */
@@ -121,6 +126,14 @@ export interface LockedSandboxNetwork {
    * `FACTORY_GATEWAY_TOKEN` is the key).
    */
   admit(claude: ClaudeCredential, runId?: string): AdmittedTurn;
+  /**
+   * A Second-vendor Reviewer's turn's way out (ADR-0024): a key of its own
+   * that opens OpenAI's API at `baseUrl` for `request.model`, and none of
+   * the factory's other credentials, nor any Run's MCP connections. `onCost`
+   * gets what it has spent after each answer; past `budgetUsd` its next
+   * request is refused. Undefined while the factory has no OpenAI API key.
+   */
+  admitSecondVendor(request: SecondVendorRequest, onCost: (cost: Cost) => void, budgetUsd?: number): (AdmittedTurn & { readonly baseUrl: string }) | undefined;
 }
 
 /** A locked network whose owner can take it down: a command that ends, as a Benchmark does, unlike the live factory. */
@@ -277,12 +290,27 @@ export function lockedSandboxNetwork(options: LockedSandboxNetworkOptions): Clos
     brainMcpUrl: `${GATEWAY_URL}/brain-mcp`,
     mcpUrl: (name) => `${GATEWAY_URL}/mcp/${name}`,
     reservedNames,
-    holdsCredential: (value) => credentials.includes(value) || [...turnKeys.values()].some((turn) => turn.anthropicApiKey === value || turn.claudeOAuthToken === value),
+    holdsCredential: (value) => credentials.includes(value) || value === options.openAiApiKey?.() || [...turnKeys.values()].some((turn) => turn.anthropicApiKey === value || turn.claudeOAuthToken === value),
     admit(claude, runId) {
       const turnKey = `sf-gateway-turn-${randomBytes(32).toString("hex")}`;
       const apiKey = claude.name === "ANTHROPIC_API_KEY";
       turnKeys.set(turnKey, { ...(apiKey ? { anthropicApiKey: claude.value } : { claudeOAuthToken: claude.value }), ...(runId !== undefined && { runId }) });
       return { agentEnv: agentEnvFor(turnKey, apiKey), release: () => void turnKeys.delete(turnKey) };
+    },
+    admitSecondVendor(request, onCost, budgetUsd) {
+      const apiKey = options.openAiApiKey?.();
+      if (!apiKey) return undefined;
+      const turnKey = `sf-gateway-turn-${randomBytes(32).toString("hex")}`;
+      let cost = NO_COST;
+      turnKeys.set(turnKey, {
+        openAi: {
+          apiKey,
+          model: request.model,
+          onUsage: (usage) => onCost((cost = addCost(cost, costOfUsage(usage, request.prices)))),
+          spent: () => budgetUsd !== undefined && cost.estimatedUsd >= budgetUsd,
+        },
+      });
+      return { agentEnv: { [CODEX_KEY_VAR]: turnKey }, baseUrl: `${GATEWAY_URL}/openai/v1`, release: () => void turnKeys.delete(turnKey) };
     },
     ready() {
       // One check at a time: Runs that start together share one gateway and one relay.
