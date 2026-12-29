@@ -275,6 +275,17 @@ You can change all of these in **Factory settings**, and **Pause new Runs** in t
 - **Agents don't hold the factory's keys.** Each sandbox gets placeholder keys. The gateway checks them and swaps in the real Claude or GitHub token on the way out.
 - **Sandboxes can't push.** They fetch and read GitHub through the gateway. The factory itself, outside the sandboxes, pushes branches and opens pull requests, and only you merge.
 
+### From a request to a merged pull request
+
+The green path is the one your change takes. Agents only commit to a branch in a clone on your Mac; the factory pushes it, opens the pull request and merges it once you approve. The dashed red path is a sandbox's only way out.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/request-to-merge-dark.svg">
+    <img src="docs/images/request-to-merge-light.svg" alt="How a request becomes a merged pull request: the owner sends a request, answers and approvals through the web UI or Slack to the Foreman, which starts a Run through the agent runner. Claude Code works in a Docker sandbox and commits to the Run's branch in a clone on the Mac. The factory pushes the Order's branch to GitHub, opens the pull request and merges it once the owner approves. The sandbox's only way out is a relay container to the sandbox gateway, which swaps in the real Claude key, allows only reads from GitHub and refuses writes." width="100%">
+  </picture>
+</p>
+
 The code is an npm workspaces monorepo:
 
 | Folder | What's in it |
