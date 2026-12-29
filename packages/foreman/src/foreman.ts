@@ -143,7 +143,7 @@ import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { failureSignature, previousAttemptSignature, sameSignature, type RepeatedFailure } from "./failure-signatures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
 import { createSandboxImages, type SandboxImageView } from "./sandbox-images.ts";
-import { implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
+import { GITHUB_IS_READ_ONLY, implementerPassRequest, implementerPrompt, type ImplementerPass } from "./roles.ts";
 import { createSpecGate } from "./spec-gate.ts";
 import { mayBeSmall, readSmallOrderPlan, smallOrderRequest, takeSmallOrderPlan } from "./small-orders.ts";
 import { orderCapEstimate } from "./cap-estimate.ts";
@@ -235,6 +235,7 @@ function specPrompt(order: OrderView): string {
     transcript(order),
     "",
     ...(order.targetRepos.length > 1 ? mergeOrderRequest(order) : []),
+    NO_GITHUB_WRITES,
     "Don't publish the spec yourself. End with the full spec in markdown as your final message, starting with a `# Title` line.",
   ].join("\n");
 }
@@ -251,8 +252,15 @@ function mergeOrderRequest(order: OrderView): string[] {
   ];
 }
 
-/** What a PM is told of the Tickets it writes, whichever Run it writes them in: Roles, risk, areas and touches. */
+/** What a PM is told of work only a GitHub write could do, in the spec and in the Tickets: every sandbox's GitHub is read-only (ADR-0012). */
+const NO_GITHUB_WRITES =
+  `${GITHUB_IS_READ_ONLY} So neither a spec nor a Ticket may ask an agent for any of that, or for something that needs it first, such as the number of an issue still to be filed. ` +
+  "If later work is worth an issue, the spec lists it, with a title and a short text for each, in a `## Follow-ups for the owner to file` section, and no Ticket covers it. " +
+  "This is only about what the agents do themselves: a Ticket for code that calls GitHub is fine.";
+
+/** What a PM is told of the Tickets it writes, whichever Run it writes them in: what no Ticket may ask for, Roles, risk, areas and touches. */
 const TICKET_RULES: readonly string[] = [
+  NO_GITHUB_WRITES,
   "Don't publish the Tickets yourself. Give each Ticket one or more Roles from: " + TICKET_ROLES.join(", ") + ".",
   `Rate each Ticket's risk (${TICKET_RISKS.join(", ")}): how much harm wrong work could do. High risk brings the security and doubt Lenses, and the privacy Lens when the Ticket touches data; other Tickets normally go to their Role Reviewers alone. So rate with that in mind: work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high.`,
   `Name the areas each Ticket touches, any of: ${TICKET_AREAS.join(", ")}. At high risk, data brings the privacy Lens, and in a repo whose Run Recipe names its docs, api and ui bring the docs Lens at any risk.`,

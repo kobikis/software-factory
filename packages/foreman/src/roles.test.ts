@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createFakePorts } from "./fakes/index.ts";
 import { createForeman } from "./index.ts";
-import { implementerPermissions, mayChange, REVIEWER_PERMISSIONS, ROLE_PERMISSIONS } from "./roles.ts";
+import { implementerPermissions, implementerPrompt, mayChange, REVIEWER_PERMISSIONS, ROLE_PERMISSIONS } from "./roles.ts";
 
 describe("Role permission profiles", () => {
   it("keep a devops Implementer to infra paths", () => {
@@ -51,5 +51,13 @@ describe("a Ticket's Implementer Run", () => {
     expect(request("CI pipeline").editablePaths).toEqual(implementerPermissions(["devops"]).editablePaths);
     expect(request("Health check").editablePaths).toBeUndefined();
     expect(request("CI pipeline").readOnly).toBeUndefined();
+  });
+
+  it("is told to finish the rest and ask the owner once when its Ticket needs a GitHub write", () => {
+    const ticket = { id: "7", title: "Copy the skill", body: "Copy it, then file two issues.", labels: [], blockedBy: [], state: "open" as const, url: "https://example.com/7" };
+    const prompt = implementerPrompt(ticket, ["backend"]);
+
+    expect(prompt).toContain("No agent of the factory can write to GitHub");
+    expect(prompt).toContain("do everything else first, then ask the owner once, with the exact commands to run");
   });
 });

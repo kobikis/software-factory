@@ -15,7 +15,7 @@ When you need the owner's input, end your turn with your questions in one block,
 <questions>
 [{"question": "…", "recommendedAnswer": "…"}]
 </questions>
-The block holds a JSON array. Give each question the answer you would pick yourself as "recommendedAnswer". Ask one round at a time.
+The block holds a JSON array. Give each question the answer you would pick yourself as "recommendedAnswer". The owner may send it as it is, so never let it claim that something was done, or give a number or result, that you haven't seen: when only the owner can supply the answer, leave "recommendedAnswer" out. Ask one round at a time.
 
 When your work is completely done, end your turn with ${COMPLETE}
 
