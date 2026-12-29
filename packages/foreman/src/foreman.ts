@@ -1525,6 +1525,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     brain,
     brainChanges,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
+    orderClosed: (orderId) => budget.orderClosed(orderId),
     factoryRepo: options.factoryRepo,
     promoteAfter: () => budget.settings().promoteAfter,
     async startRun(order, request) {
@@ -2588,6 +2589,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       else for (const run of lost) await startWorkAgain(order.id, run);
       await resumeHeldSteps(order.id);
     }
+    // An Order an earlier factory closed at its cap may still ask whether to continue.
+    for (const order of [...orders.values()]) if (order.phase === "Closed") await budget.orderClosed(order.id);
     // Also of Orders that closed with a Question left open.
     for (const orderId of [...orders.keys()]) await withdrawForDoneTickets(orderId);
     await pauses.restore(checkpoint.pauses);

@@ -38,7 +38,7 @@ export const TEST_SECTION_LESSON = "Add a Test section to the Run Recipe";
 /** The block in which a Retro Run names the test command the Order's work left the repo with (a multi-repo Order's naming the repo). */
 const TEST_COMMAND_BLOCK = /<test-command((?:\s+[a-z]+\s*=\s*"[^"]*")*)\s*>([\s\S]*?)<\/test-command>/g;
 
-/** The title of the Retro's proposal to give a Run Recipe with no Lint heading a Lint section. */
+/** The title of the Retro's proposal to give a Run Recipe with tests but no Lint heading a Lint section. */
 export const LINT_SECTION_LESSON = "Add a Lint section to the Run Recipe";
 
 /** The block in which a Retro Run names the check-only lint command the merged code has (a multi-repo Order's naming the repo). */
@@ -62,12 +62,12 @@ function lacksTestSection(recipe: string | undefined): recipe is string {
 }
 
 /**
- * True if the Run Recipe has no Lint heading at all, so the Retro asks for a
- * lint command, whether or not the recipe has a Test command. A Lint section
- * that says None is the owner's choice, and isn't asked about.
+ * True if the Run Recipe runs tests but has no Lint heading at all, so the
+ * Retro asks for a lint command. A Lint section that says None is the owner's
+ * choice, and isn't asked about.
  */
 function asksForLint(recipe: string | undefined): recipe is string {
-  return recipe !== undefined && !hasSection(recipe, "Lint");
+  return recipe !== undefined && testCommand(recipe) !== undefined && !hasSection(recipe, "Lint");
 }
 
 /** True for the Retro's proposal of a Lint section, which is written into the Run Recipe after its Test section, not as a lesson. */
@@ -89,6 +89,8 @@ export interface RetroDeps extends Pick<ForemanContext, "now" | "order" | "save"
   /** Starts the Retro Run when the Order may start Runs (caps, plan limits, Coding Hours). Undefined if it couldn't start. */
   startRun(order: OrderView, request: { readonly role: string; readonly prompt: string; readonly readOnly: true }): Promise<string | undefined>;
   startWhenAllowed(order: OrderView, start: () => Promise<void>): Promise<void>;
+  /** The Order closed: what it held, and the question whether to continue past its cap, go. */
+  orderClosed(orderId: string): Promise<void>;
   /** The factory's own GitHub repo, if it runs from a checkout of one. */
   readonly factoryRepo: string | undefined;
   /** The Setting: how many recurrences make a lesson a Diff check rule. */
@@ -239,9 +241,9 @@ export interface RetroPromptOptions {
   readonly enforce?: { readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number };
   /** A multi-repo Order's: the repos whose Run Recipe has no Test section, for each of which the Retro is asked for the test command. */
   readonly testCommandRepos?: readonly string[];
-  /** The Run Recipe has no Lint heading, so the Retro is asked for a lint command. */
+  /** The Run Recipe has a Test command but no Lint heading, so the Retro is asked for a lint command. */
   readonly asksForLintCommand?: boolean;
-  /** A multi-repo Order's: the repos whose Run Recipe has no Lint heading. */
+  /** A multi-repo Order's: the repos whose Run Recipe has a Test command but no Lint heading. */
   readonly lintCommandRepos?: readonly string[];
   /** A multi-repo Order's `enforce`, per repo: the lessons due a rule there, against that repo's Run Recipe's settings. */
   readonly enforceIn?: readonly { readonly targetRepo: string; readonly lessons: readonly BrainLesson[]; readonly settings: DiffCheckSettings; readonly promoteAfter: number }[];
@@ -292,12 +294,12 @@ function testCommandsRequest(repos: readonly string[]): string[] {
 const LINT_RULES =
   "Name only a check-only command the merged code really has set up (its `lint` or `typecheck` scripts, `tsc --noEmit` with its tsconfig, a configured ruff, flake8 or mypy; a formatter check only if it has a script for it), joining several with `&&`: never `--fix`, never a new tool or config.";
 
-/** Asks the Retro Run for the lint command to put in a Run Recipe that has no Lint section. */
+/** Asks the Retro Run for the lint command to put in a Run Recipe that has a Test section but no Lint section. */
 function lintCommandRequest(): string[] {
   return [
     "## The Run Recipe's Lint section",
     "",
-    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) on main has no Lint section, so the factory's finish check doesn't lint or typecheck.`,
+    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) on main has no Lint section, so the factory's finish check runs only the tests.`,
     "If the merged code has a way to lint or typecheck it, name the command in a block of its own in your final message:",
     "<lint-command>npm run lint && npm run typecheck</lint-command>",
     `${LINT_RULES} Leave the block out if it has none. The owner approves adding it to the Run Recipe as its Lint section, which runs before the tests.`,
@@ -305,12 +307,12 @@ function lintCommandRequest(): string[] {
   ];
 }
 
-/** Asks a multi-repo Order's Retro Run for the lint command of each of `repos`, whose Run Recipes have no Lint section. */
+/** Asks a multi-repo Order's Retro Run for the lint command of each of `repos`, whose Run Recipes have a Test section but no Lint section. */
 function lintCommandsRequest(repos: readonly string[]): string[] {
   return [
     "## The Run Recipes' Lint sections",
     "",
-    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) of ${listed(repos)} on main has no Lint section, so the factory's finish check doesn't lint or typecheck there.`,
+    `The Run Recipe (\`${ONBOARDING_FILES.runRecipe}\`) of ${listed(repos)} on main has no Lint section, so the factory's finish check runs only the tests there.`,
     "For each of them whose merged code has a way to lint or typecheck it, name the command in a block of its own in your final message naming the repo:",
     `<lint-command repo="${repos[0]}">npm run lint && npm run typecheck</lint-command>`,
     `${LINT_RULES} Leave the block out for a repo that has none. The owner approves adding it to that repo's Run Recipe as its Lint section, which runs before the tests.`,
@@ -567,8 +569,9 @@ export function createRetro(deps: RetroDeps) {
     );
     const closed = deps.save({ ...deps.order(orderId), phase: "Closed", closedAt: deps.now() });
     await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: closed });
+    await deps.orderClosed(orderId);
     const suite = joinedText(joined);
-    await deps.post(closed, { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });
+    await deps.post(deps.order(orderId), { author: "Factory", text: `Order closed. Its Dossier is final and frozen.${suite}` });
   }
 
   /** Appends the Dossier's final sections in one commit: Tickets, decisions, Run outcomes, Verifying evidence, Cost, where the time went and the retro. */

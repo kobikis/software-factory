@@ -258,6 +258,19 @@ export function createBudget(host: BudgetHost, initial: Settings) {
       await host.post(current, { author: "Factory", text: heldNotice(current) });
     },
 
+    /**
+     * The Order closed: nothing it held will start, and its cap question, if
+     * its last Run's Cost asked one, is withdrawn, since there is nothing to
+     * continue or stop.
+     */
+    async orderClosed(orderId: string): Promise<void> {
+      held.delete(orderId);
+      const { hold, ...order } = host.order(orderId)!;
+      if (hold !== undefined) host.save(order);
+      const item = openCapItem(orderId);
+      if (item) await host.closeInboxItem(item, { outcome: "Withdrawn", comment: "The Order closed." });
+    },
+
     /** The Order is gone for good: nothing it held will start. */
     forget(orderId: string): void {
       held.delete(orderId);
