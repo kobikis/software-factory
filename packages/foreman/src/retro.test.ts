@@ -195,6 +195,52 @@ describe("Retro", () => {
     expect(order().conversation.filter((message) => message.text.startsWith("Ignored a Brain change from the RETRO Run"))).toHaveLength(3);
   });
 
+  it("withdraws the question whether to continue past the cap when the Order closes, as nothing is left to continue", async () => {
+    const context = factory();
+    const { ports, foreman, events } = context;
+    const { orderId, order } = await mergedOrder(context);
+    const capItems = () => foreman.inbox().filter((item) => item.kind === "OrderCap");
+    // The Retro Run's own Cost takes the Order over its cap, as its last step.
+    await foreman.execute({ type: "SetOrderCap", orderId, capUsd: order().cost.total.estimatedUsd + 0.2, from: "ui" });
+    expect(capItems()).toEqual([]);
+    await ports.agentRunner.reportCost(lastRunOf(context, orderId).runId, cannedCost(0.3));
+    expect(capItems()).toHaveLength(1);
+
+    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, RETRO);
+
+    expect(order().phase).toBe("Closed");
+    expect(order().hold).toBeUndefined();
+    expect(capItems()).toEqual([]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "InboxItemResolved",
+        item: expect.objectContaining({ kind: "OrderCap", orderId, resolution: expect.objectContaining({ outcome: "Withdrawn", comment: "The Order closed." }) }),
+      }),
+    );
+  });
+
+  it("withdraws, at its next start, a cap question an earlier factory left on a closed Order, and keeps an open Order's", async () => {
+    const context = factory();
+    const { ports } = context;
+    const closed = await mergedOrder(context);
+    await ports.agentRunner.finish(lastRunOf(context, closed.orderId).runId, RETRO);
+    const open = await mergedOrder(context, "Add a footer");
+    await context.foreman.execute({ type: "SetOrderCap", orderId: open.orderId, capUsd: 0.01, from: "ui" });
+    // As the factory before this rule saved it: closed, on hold, its question still in the Inbox.
+    const saved: any = structuredClone(await ports.stateStore.load());
+    const question = saved.inbox.find((item: InboxItem) => item.kind === "OrderCap");
+    saved.inbox.push({ ...question, id: "left-over", orderId: closed.orderId });
+    saved.orders.find((order: { id: string }) => order.id === closed.orderId).hold = { reason: "OrderCap", since: "2026-12-04T10:00:00.000Z" };
+    await ports.stateStore.save(saved);
+    ports.agentRunner.restart();
+
+    const restarted = createForeman({ ...ports, clock: new FakeClock(ports.clock.now()), eventLog: new InMemoryEventLog() }, { reconcileEveryMs: 0 });
+    await restarted.ready();
+
+    expect(restarted.inbox().filter((item) => item.kind === "OrderCap").map((item) => item.orderId)).toEqual([open.orderId]);
+    expect(restarted.orders().find((order) => order.id === closed.orderId)!.hold).toBeUndefined();
+  });
+
   it("closes the Order when the Retro Run ends: the Dossier gets its final sections and is frozen", async () => {
     const context = factory();
     const { ports, foreman } = context;
@@ -583,7 +629,7 @@ describe("A Test section for a Run Recipe that has none", () => {
 const LINT_SECTION_LESSON = "Add a Lint section to the Run Recipe";
 const TESTED = recipe("```sh\nnpm test\n```");
 
-describe("A Lint section for a Run Recipe that has no Lint heading", () => {
+describe("A Lint section for a Run Recipe that has tests but no Lint", () => {
   it("asks the Retro Run for a check-only lint command, and proposes it on its own, without the block in the Dossier", async () => {
     const context = factory();
     const { ports } = context;
@@ -606,6 +652,7 @@ describe("A Lint section for a Run Recipe that has no Lint heading", () => {
   });
 
   for (const [what, recipeText] of [
+    ["has no Test command", recipe()],
     ["has a Lint section saying None, the owner's choice", `${TESTED.trimEnd()}\n\n## Lint\n\nNone.\n`],
     ["already has a Lint command", `${TESTED.trimEnd()}\n\n## Lint\n\n\`npm run lint\`\n`],
   ] as const) {
@@ -687,47 +734,6 @@ describe("A Lint section for a Run Recipe that has no Lint heading", () => {
     await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" });
 
     expect(ports.repoHost.pullRequests.filter((candidate) => candidate.title === `Lesson: ${LINT_SECTION_LESSON}`)).toEqual([]);
-  });
-
-  it("asks for a lint command as well as a test command when the Run Recipe has neither section", async () => {
-    const context = factory();
-    context.ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
-    const { orderId } = await mergedOrder(context);
-
-    const { prompt } = lastRunOf(context, orderId).request;
-    expect(prompt).toContain("<test-command>");
-    expect(prompt).toContain("<lint-command>");
-  });
-
-  it("delivers a lint command named without a test command, after the Run Recipe's other sections", async () => {
-    const context = factory();
-    const { ports, foreman } = context;
-    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
-    const { orderId } = await mergedOrder(context);
-
-    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<lint-command>npm run lint</lint-command>`);
-
-    const [item, ...others] = brainChanges(context, orderId);
-    expect(others).toEqual([]);
-    expect(item!.proposal).toMatchObject({ title: LINT_SECTION_LESSON, text: "## Lint\n\n```sh\nnpm run lint\n```" });
-    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: item!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
-    const pr = ports.repoHost.pullRequests.find((candidate) => candidate.title === `Lesson: ${LINT_SECTION_LESSON}`)!;
-    expect(ports.repo.fileAt(REPO, pr.branch, RECIPE_PATH)).toBe(`${recipe().trimEnd()}\n\n## Lint\n\n\`\`\`sh\nnpm run lint\n\`\`\`\n`);
-  });
-
-  it("delivers a lint command approved while the test command named with it is rejected", async () => {
-    const context = factory();
-    const { ports, foreman } = context;
-    ports.repoHost.writeFile(REPO, RECIPE_PATH, recipe());
-    const { orderId } = await mergedOrder(context);
-
-    await ports.agentRunner.finish(lastRunOf(context, orderId).runId, `${RETRO}\n\n<test-command>npm test</test-command>\n<lint-command>npm run lint</lint-command>`);
-
-    const [test, lint] = brainChanges(context, orderId);
-    await foreman.execute({ type: "ResolveInboxItem", itemId: test!.id, decision: "reject", from: "ui" });
-    expect(await foreman.execute({ type: "ResolveInboxItem", itemId: lint!.id, decision: "approve", from: "ui" })).toEqual({ ok: true, orderId });
-    expect(ports.repoHost.pullRequests.map((candidate) => candidate.title)).toContain(`Lesson: ${LINT_SECTION_LESSON}`);
-    expect(ports.repoHost.pullRequests.map((candidate) => candidate.title)).not.toContain(`Lesson: ${TEST_SECTION_LESSON}`);
   });
 
   it("makes a test command and a lint command named together two separate proposals", async () => {
