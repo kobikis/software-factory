@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { interpretReply } from "./reply.ts";
+import { interpretReply, REPLY_PROTOCOL } from "./reply.ts";
+
+describe("the reply protocol", () => {
+  it("keeps guesses out of the recommended answer, which the owner may send as it is", () => {
+    expect(REPLY_PROTOCOL).toContain("never let it claim that something was done, or give a number or result, that you haven't seen");
+    expect(REPLY_PROTOCOL).toContain('leave "recommendedAnswer" out');
+  });
+});
 
 describe("interpretReply", () => {
   it("finishes on the completion signal, with the rest as the summary", () => {

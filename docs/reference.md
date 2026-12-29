@@ -682,6 +682,8 @@ Tickets that edit the same lines conflict when the second one lands, so Tickets 
 
 Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches. The Ticket a small Order was planned with gets none (see "Small Orders and the spec Gate"). Lenses add Reviewers chosen by risk and by what the change touches, so risky work, or a change to sign-in files, gets eyes of its own.
 
+**No GitHub writes in a Ticket.** A sandbox's GitHub is read-only, whatever the token allows, so no agent can file, label or close an issue. The spec, to-tickets and small-Order prompts say so (`NO_GITHUB_WRITES` in `packages/foreman/src/foreman.ts`): issues worth filing go in the spec's "Follow-ups for the owner to file" section, never in a Ticket. An Implementer whose Ticket still needs a write does everything else first, then asks the owner once.
+
 **Risk and areas.** The to-tickets PM rates each Ticket's `risk` (`low`, `medium`, `high`) and names the `areas` it touches (any of `auth`, `data`, `api`, `infra`, `deps`, `ui`) in its JSON. The prompt says what high risk decides, and that work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high. A Ticket without a rating, such as a Verifier's fix Ticket, is medium risk, touching no named area, so it gets no security, privacy or doubt Lens unless it changes auth files; an unknown value is refused like an unknown Role. Both are kept on the Ticket (`TicketView.risk`, `.areas`) and shown on its card in the Order page's Tickets tab.
 
 **The four Lenses** (`LENS_PACKS` in `packages/foreman/src/roles.ts`, beside `ROLE_PACKS`), each a read-only Reviewer Run with its own review focus:

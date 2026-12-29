@@ -256,6 +256,10 @@ export function conflictPassInstructions({ integrationBranch, paths, tickets, ag
   ];
 }
 
+/** What every sandbox's GitHub is, as the agents are told: the gateway refuses every write, whatever the token allows (ADR-0012). */
+export const GITHUB_IS_READ_ONLY =
+  "No agent of the factory can write to GitHub: its sandbox only reads it, so it can't file, edit, label, comment on or close an issue or pull request, or push. The factory itself pushes the work and opens the pull request.";
+
 /**
  * The prompt for a Ticket's Implementer Run: the Ticket as the tracker holds
  * it, the skill packs of its Roles less the Role-pack skills the owner
@@ -313,6 +317,7 @@ export function implementerPrompt(
       : [`Change only infrastructure files matching ${editablePaths.join(", ")}: the Run fails if your commits change anything else.`, ""]),
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
     ...evidenceMapInstructions(ticket),
+    `${GITHUB_IS_READ_ONLY} If the Ticket needs such a write, don't look for a way around it: do everything else first, then ask the owner once, with the exact commands to run and what you need back.`,
     "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");
 }
