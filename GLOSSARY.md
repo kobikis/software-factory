@@ -45,7 +45,7 @@ A point where an Order stops until a human approves: the spec Gate, once per Ord
 _Avoid_: Approval step
 
 **Holdout Scenario**:
-An acceptance scenario written during grilling and kept from implementers, used to judge whether an Order's result satisfies the request. It names the Target Repos it needs running.
+An acceptance scenario written during grilling and kept from implementers, used to judge whether an Order's result satisfies the request. It names the Target Repos it needs running. One that contradicts the approved spec is a spec conflict: the Owner keeps the spec, which sets the scenario aside, or changes it.
 _Avoid_: Test, acceptance test
 
 **Holdout Suite**:

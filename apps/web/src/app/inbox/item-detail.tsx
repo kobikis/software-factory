@@ -7,6 +7,7 @@ import {
   claudeAccountText,
   createRepoText,
   mcpAskText,
+  specConflictText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -144,6 +145,16 @@ function Para({ children, testId }: { children: ReactNode; testId?: string }) {
   );
 }
 
+/** A piece of the item with a small label over it. */
+function Labelled({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 rounded-xl border border-border-subtle bg-card px-4 py-3">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 function When({ at, testId }: { at: string; testId?: string }) {
   return (
     <time dateTime={at} data-testid={testId}>
@@ -270,6 +281,22 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         <Para>
           The Verifier couldn&apos;t judge Verifying round {item.round} ({plural(item.attempts, "failed attempt")}): {item.reason}
         </Para>
+      );
+    case "SpecConflict":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para>{specConflictText(item)}</Para>
+          <Labelled label="The spec, as the Verifier quotes it">
+            <Markdown source={item.point} renderLink={webLink} compact className="leading-relaxed" />
+          </Labelled>
+          <Labelled label="What the Verifier saw">
+            <Markdown source={item.evidence} renderLink={webLink} compact className="leading-relaxed" />
+          </Labelled>
+          <Labelled label="What Change the spec builds">
+            <strong>{item.fix.title}</strong>
+            <Markdown source={item.fix.body} renderLink={webLink} compact className="leading-relaxed" />
+          </Labelled>
+        </div>
       );
     case "OrderCap":
       return (

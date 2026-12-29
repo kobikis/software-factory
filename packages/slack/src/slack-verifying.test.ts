@@ -20,8 +20,13 @@ const FAILED_VERDICT = [
   "```",
 ].join("\n");
 
-/** An Order started from Slack whose Verifying failed three rounds in a row, so it waits in the Inbox. */
-async function escalated() {
+const PASSED_VERDICTS = [
+  { scenario: "H2", passed: true, evidence: "Dark on first visit." },
+  { scenario: "H3", passed: true, evidence: "Form text kept." },
+];
+
+/** An Order started from Slack whose first Verifying round is under way. */
+async function verifying() {
   const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
   const real = createForeman(ports);
   const commands: ForemanCommand[] = [];
@@ -47,8 +52,15 @@ async function escalated() {
   await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
   await ports.agentRunner.finish("run-3", "```json\n" + JSON.stringify(TICKETS) + "\n```");
   const order = () => foreman.orders()[0]!;
+  await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Built it.");
+  return { ports, foreman, commands, slack, order };
+}
+
+/** An Order started from Slack whose Verifying failed three rounds in a row, so it waits in the Inbox. */
+async function escalated() {
+  const { ports, foreman, commands, slack, order } = await verifying();
   for (let round = 1; round <= 3; round++) {
-    await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Built it.");
+    if (round > 1) await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Built it.");
     await ports.agentRunner.finish(order().holdout!.rounds.at(-1)!.runId!, FAILED_VERDICT);
   }
   const item = foreman.inbox()[0]!;
@@ -70,6 +82,23 @@ function tryAgainClick(itemId: string, messageTs: string) {
     actions: [{ type: "button", action_id: "inbox_approve", block_id: `inbox:${itemId}`, value: itemId, action_ts: "1" }],
   };
 }
+
+describe("a Holdout Scenario that contradicts the spec, in the Order's Slack thread", () => {
+  it("shows the point of the spec, what the Verifier saw and what a change would build, with a button for each choice", async () => {
+    const { ports, foreman, slack, order } = await verifying();
+    const point = "The choice lasts for the visit only.";
+    const conflict = { scenario: "H1", passed: false, contradicts_spec: point, evidence: "Light again after a reload.", fix: { title: "Keep the theme on reload", body: "It is lost." } };
+    await ports.agentRunner.finish(order().holdout!.rounds.at(-1)!.runId!, "```json\n" + JSON.stringify([conflict, ...PASSED_VERDICTS]) + "\n```");
+
+    const message = () => slack.messages().find((candidate) => candidate.text.includes("Keep or change the spec"));
+    await vi.waitFor(() => expect(message()).toBeDefined());
+    const said = blocksText(message()!.blocks);
+    for (const text of [point, "Light again after a reload.", "Keep the theme on reload", "It is lost.", INBOX_CHOICE_TEXT.SpecConflict]) expect(said).toContain(text);
+
+    await slack.receive(tryAgainClick(foreman.inbox()[0]!.id, message()!.ts));
+    await vi.waitFor(() => expect(order().phase).toBe("MergeGate"));
+  });
+});
 
 describe("Verifying in the Order's Slack thread", () => {
   it("reports each round, and never the Holdout Scenarios themselves", async () => {

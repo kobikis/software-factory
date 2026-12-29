@@ -1586,17 +1586,36 @@ function scenarioIdsIn(prompt: string): string[] {
   return [...prompt.matchAll(/^([HS]\d+): /gm)].map((match) => match[1]!);
 }
 
-/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt passes. */
+/**
+ * Words in an Order's request that make the canned Verifier find the first
+ * scenario contradicting the approved spec (#354), until the owner has decided.
+ */
+export const CANNED_SPEC_CONFLICT = "(the canned Verifier finds a spec conflict)";
+
+const CANNED_CONFLICT = {
+  scenario: "H1",
+  passed: false,
+  contradicts_spec: "What the owner asked for, as agreed during grilling.",
+  evidence: "Canned conflict: the app does what the spec says, and H1 expects something else.",
+  fix: { title: "Do what the scenario expects", body: "The change should show without a reload." },
+};
+
+/** The canned Verifier's verdict: the app booted, and every scenario named in its prompt passes (but see CANNED_SPEC_CONFLICT). */
 export function cannedVerdict(prompt: string): string {
+  const conflict = prompt.includes(CANNED_SPEC_CONFLICT) && !prompt.includes("The owner has since changed");
   const verdicts = [
     { scenario: "boot", passed: true, evidence: "Canned boot: started the app from the Run Recipe and its health check passed." },
-    ...scenarioIdsIn(prompt).map((scenario) => ({
-      scenario,
-      passed: true,
-      evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described (see ${scenario}/screenshot.png).`,
-    })),
+    ...scenarioIdsIn(prompt).map((scenario) =>
+      conflict && scenario === CANNED_CONFLICT.scenario
+        ? CANNED_CONFLICT
+        : {
+            scenario,
+            passed: true,
+            evidence: `Canned check: exercised ${scenario} against the Integration Branch and it behaved as described (see ${scenario}/screenshot.png).`,
+          },
+    ),
   ];
-  return ["Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
+  return [conflict ? "One scenario contradicts the spec." : "Every scenario passes.", "", "```json", JSON.stringify(verdicts, null, 2), "```"].join("\n");
 }
 
 /** A 1×1 PNG, the canned Verifier's screenshot of every scenario. */

@@ -2802,6 +2802,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       "PostMergeChecks",
       "VerifyingEscalation",
       "VerifierFailed",
+      "SpecConflict",
       "CreateRepo",
       // A Run of the Order's own the sandbox gateway kept from starting starts again only on the owner's Retry.
       "SandboxGatewayDown",
@@ -3142,6 +3143,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     SpecGate: (item, command, comment) => specGate.resolve(item, command, comment),
     VerifyingEscalation: (item, command) => holdout.resolveEscalation(item, command),
     VerifierFailed: (item, command) => holdout.resolveVerifierFailed(item, command),
+    SpecConflict: (item, command) => holdout.resolveSpecConflict(item, command),
     MergeGate: (item, command) => mergeGate.resolve(item, command),
     CreateRepo: (item, command) => repoCreation.resolve(item, command),
     DeliveryRefused: (item, command) => mergeGate.resolveDeliveryRefused(item, command),

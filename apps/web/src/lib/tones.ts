@@ -127,6 +127,8 @@ export const SCENARIO_VERDICTS: Readonly<Record<ReturnType<typeof scenarioVerdic
   passed: { word: "Pass", tone: "done" },
   failed: { word: "Fail", tone: "failed" },
   outdated: { word: "Outdated", tone: "needsYou" },
+  "contradicts the spec": { word: "Contradicts the spec", tone: "needsYou" },
+  "set aside": { word: "Set aside", tone: "muted" },
 };
 
 /**
@@ -144,6 +146,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   FailedTicket: "failed",
   VerifyingEscalation: "failed",
   VerifierFailed: "failed",
+  SpecConflict: "needsYou",
   RunFailed: "failed",
   CredentialRequest: "needsYou",
   McpAsk: "needsYou",

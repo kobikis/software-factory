@@ -81,6 +81,9 @@ function itemMove(item: InboxItem, view: OwnersView): OwnersMove {
       // Go on anyway. The task's tests passed on this commit when `check` ran them, and the other sides work on it as it is,
       // with an app that doesn't come up too: one that needs a dev secret can't, since there are none here.
       return decide("reject");
+    case "SpecConflict":
+      // Keep the spec: it is what this owner approved.
+      return decide("approve");
     case "MergeGate":
       return { ending: { kind: "finished" } };
     case "OrderCap":

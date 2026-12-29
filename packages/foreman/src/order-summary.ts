@@ -245,6 +245,8 @@ function waitingOn(item: InboxItem, order: OrderView): string {
       return `Verifying · ${plural(item.failedRounds, "round")} failed, ${item.passed} of ${item.scenarioCount} Holdout Scenarios passed`;
     case "VerifierFailed":
       return `Verifying · the Verifier failed round ${item.round}`;
+    case "SpecConflict":
+      return `Verifying · ${item.scenarioId} contradicts the spec`;
     case "CredentialRequest":
       return `Real credentials requested · ${item.secrets.join(", ")}`;
     case "McpAsk":
