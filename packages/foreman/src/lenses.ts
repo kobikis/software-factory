@@ -4,7 +4,7 @@ import { DEFAULT_DIFF_CHECK_RULES, LOCKFILE_GLOBS } from "./diff-check.ts";
 import { diffCheckAreaLines } from "./diff-check-settings.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
-import { SECOND_VENDOR_ROLE } from "./second-vendor.ts";
+import { SECOND_VENDOR_ROLE, secondVendorMissedText } from "./second-vendor.ts";
 import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
 /**
@@ -230,6 +230,15 @@ const VERDICT_WORDS: Readonly<Record<ReviewerState, LensVerdict["verdict"]>> = {
 /** A Lens's latest Run in words, from where the review round says it stands. */
 function verdictOf(run: RunView | undefined): LensVerdict["verdict"] {
   return run === undefined ? "Not run yet" : VERDICT_WORDS[reviewerState(run)];
+}
+
+/** How the Ticket's Second-vendor Reviewer stands (ADR-0024), for its card: its latest Run's verdict, or why it didn't review. Undefined: it had none. */
+export function secondVendorVerdict(order: Pick<OrderView, "runs">, ticket: Pick<TicketView, "id" | "secondVendor">): { readonly verdict: LensVerdict["verdict"] } | { readonly missed: string } | undefined {
+  if (ticket.secondVendor === undefined) return undefined;
+  if (ticket.secondVendor.state === "missed") return { missed: secondVendorMissedText(ticket.secondVendor.reason) };
+  const run = order.runs.findLast((candidate) => candidate.ticketId === ticket.id && candidate.secondVendor !== undefined);
+  // Failed once, and about to be tried again.
+  return { verdict: run?.status === "Failed" ? "Starting again" : verdictOf(run) };
 }
 
 /** Each of the Ticket's Lenses, with why it runs and how its latest Run went. None before its first review. */

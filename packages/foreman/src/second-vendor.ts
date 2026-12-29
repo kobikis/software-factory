@@ -1,5 +1,5 @@
 import type { ConnectionView } from "./connections.ts";
-import type { OrderView, RunView, TicketView } from "./orders.ts";
+import type { TicketView } from "./orders.ts";
 import { DEFAULT_TICKET_RISK } from "./tickets.ts";
 
 /**
@@ -103,7 +103,7 @@ export interface SecondVendorSituation {
 export function secondVendorPlan(ticket: Pick<TicketView, "risk" | "targetRepo">, { settings, connection, reachable }: SecondVendorSituation): SecondVendorPlan | undefined {
   if ((ticket.risk ?? DEFAULT_TICKET_RISK) !== "high" || !allowsSecondVendor(settings, ticket.targetRepo)) return undefined;
   if (connection?.state === "needs-attention") return { problem: connection.problem ?? "its OpenAI API key needs attention" };
-  if (connection?.state !== "connected") return { problem: "no OpenAI API key is connected on Factory settings" };
+  if (connection?.state !== "connected" && connection?.state !== "from-env") return { problem: "no OpenAI API key is connected on Factory settings" };
   if (settings.model === "") return { problem: "no model is chosen for it on Factory settings" };
   if (settings.prices.input <= 0 || settings.prices.output <= 0) return { problem: `the prices of ${settings.model} are missing on Factory settings, so its Cost couldn't be counted` };
   if (!reachable) return { problem: "it runs only behind the locked sandbox network, and FACTORY_SANDBOX_EGRESS is open" };
@@ -121,12 +121,4 @@ export type SecondVendorReview = { readonly state: "reviewing" } | { readonly st
 /** What a Ticket says when the round went on without it: on its tracker Ticket, its card and the merge Gate. */
 export function secondVendorMissedText(reason: string): string {
   return `The second vendor (Codex) didn't review this work: ${reason.trim().replace(/\.$/, "")}.`;
-}
-
-/** How the Ticket's Second-vendor Reviewer stands, for its card. Undefined: it had none. */
-export function secondVendorVerdict(order: Pick<OrderView, "runs">, ticket: Pick<TicketView, "id" | "secondVendor">): { readonly run?: RunView; readonly missed?: string } | undefined {
-  if (ticket.secondVendor === undefined) return undefined;
-  if (ticket.secondVendor.state === "missed") return { missed: secondVendorMissedText(ticket.secondVendor.reason) };
-  const run = order.runs.findLast((candidate) => candidate.ticketId === ticket.id && candidate.secondVendor !== undefined);
-  return run === undefined ? undefined : { run };
 }

@@ -11,11 +11,11 @@ import {
 } from "@software-factory/foreman";
 
 /**
- * The connections this server resolves and reports: Claude for the factory
- * and Slack. The Assistant's (its model, GitHub for the Assistant, Telegram)
+ * The connections this server resolves and reports: Claude for the factory,
+ * Codex and Slack. The Assistant's (its model, GitHub for the Assistant, Telegram)
  * moved to kobikis/qbot (spec #275), so their values are never read here.
  */
-export const FACTORY_CONNECTIONS = ["factory-claude", "slack"] as const satisfies readonly ConnectionName[];
+export const FACTORY_CONNECTIONS = ["factory-claude", "codex", "slack"] as const satisfies readonly ConnectionName[];
 
 export type FactoryConnectionName = (typeof FACTORY_CONNECTIONS)[number];
 
@@ -25,6 +25,9 @@ interface ConnectionValue {
   /** None for a value only the env file sets, like CLAUDE_CODE_OAUTH_TOKEN. */
   readonly secret?: ConnectionSecretName;
 }
+
+/** The env variable of the Second-vendor Reviewer's OpenAI API key. */
+export const OPENAI_KEY_VARIABLE = "FACTORY_OPENAI_API_KEY";
 
 /**
  * Each connection's values, by the env-file variable that sets them today
@@ -36,6 +39,8 @@ export const CONNECTION_VALUES: Readonly<Record<FactoryConnectionName, readonly 
   // The factory's own Claude credential, for its coding agents (through the sandbox gateway) and its Supervisor. The env file's
   // ANTHROPIC_API_KEY wins, then its CLAUDE_CODE_OAUTH_TOKEN (env file only), then the card's key.
   "factory-claude": [{ env: "ANTHROPIC_API_KEY", secret: "factory-anthropic-api-key" }, { env: "CLAUDE_CODE_OAUTH_TOKEN" }],
+  // The Second-vendor Reviewer's OpenAI API key (ADR-0024). Not OPENAI_API_KEY, which may be in the env for something else: that company reads code only with a key meant for it.
+  codex: [{ env: OPENAI_KEY_VARIABLE, secret: "factory-openai-api-key" }],
   slack: [
     { env: "SLACK_BOT_TOKEN", secret: "slack-bot" },
     { env: "SLACK_APP_TOKEN", secret: "slack-app" },
@@ -64,6 +69,7 @@ export type ResolvedSlackOwner =
 /** The variables a connection needs all of to work. */
 const REQUIRED: Readonly<Record<FactoryConnectionName, readonly string[]>> = {
   "factory-claude": [],
+  codex: [],
   slack: ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_FACTORY_CHANNEL"],
 };
 
@@ -247,6 +253,17 @@ export function factoryClaudeState(connection: ResolvedConnection, check?: Token
   }
   const details = { credential: "api-key" as const, ...(check !== undefined && { keyCheckedAt: check.at, keyWorks: check.works }) };
   return { name, ...common(name, connection, details, check?.works === false ? FACTORY_KEY_REFUSED_PROBLEM : undefined) };
+}
+
+/** What Codex's card says when OpenAI refused its key at the owner's last check. */
+export const OPENAI_KEY_REFUSED_PROBLEM = "OpenAI refused the API key at the last check, so the second vendor can't review. Make a new one on OpenAI's platform and connect it.";
+
+/** Codex's state: the env file's key, or the card's with the owner's last check of it. Never the key. */
+export function codexState(connection: ResolvedConnection, check?: TokenCheck): ConnectionReport {
+  const name = "codex" as const;
+  if (connection.source === "env") return { name, ...common(name, connection, {}) };
+  const details = check === undefined ? {} : { keyCheckedAt: check.at, keyWorks: check.works };
+  return { name, ...common(name, connection, details, check?.works === false ? OPENAI_KEY_REFUSED_PROBLEM : undefined) };
 }
 
 /** What every connection's state has in common, from where its values come from. */

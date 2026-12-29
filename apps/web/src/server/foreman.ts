@@ -60,6 +60,7 @@ import { skillSourceFromEnv } from "./skill-source";
 import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { connectionEnv } from "./connection-env";
+import { OPENAI_KEY_VARIABLE } from "./connections";
 import { sandboxImagesFromEnv } from "./sandbox-images";
 import { realAgents } from "./factory-agents";
 import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
@@ -170,6 +171,8 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
           localRepoClones,
           claude,
           gatewayMcp(),
+          // Read when a Second-vendor Reviewer starts, so a key saved on the Codex card needs no restart (ADR-0024).
+          () => connectionEnv()[OPENAI_KEY_VARIABLE],
         ),
     });
     // Once at start: with no credential yet, or a setup on the subscription token, which keeps working.

@@ -40,6 +40,8 @@ export function codexReviewer(model: string, baseUrl: string): AgentProvider {
       analytics: { enabled: false },
       check_for_update_on_startup: false,
       history: { persistence: "none" },
+      // Both look things up outside at start, which the gateway refuses.
+      features: { plugins: false, apps: false },
     },
     extraArgs: ["--ephemeral"],
   });

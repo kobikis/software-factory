@@ -58,6 +58,10 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
     case "codex": {
       const { keyCheckedAt, keyWorks } = connection.details;
       if (connection.state === "not-connected") break;
+      if (connection.state === "from-env") {
+        add("Credential", "An OpenAI API key, from the env file");
+        break;
+      }
       add("Credential", "An OpenAI API key, kept in the Keychain");
       add("Key check", keyCheckedAt === undefined ? "Not checked yet" : `${keyWorks ? "Worked" : "Refused"} on ${dayAndTime(keyCheckedAt, timeZone)}`);
       break;

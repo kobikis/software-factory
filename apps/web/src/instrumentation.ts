@@ -22,12 +22,13 @@ export async function register(): Promise<void> {
     // Each connection's values come from the env file, else the Keychain, and are handed on before the Foreman
     // starts. The Foreman recovers from its checkpoint first (ADR-0009), so every Surface sees the state it
     // left off in; then Slack attaches and each connection's card says where it stands.
-    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, factoryClaude] = await Promise.all([
+    const [{ getForeman }, { startFactory }, { setConnectionEnv }, { attachSlack, FAKE_FACTORY_CHANNEL }, factoryClaude, codex] = await Promise.all([
       import("./server/foreman"),
       import("./server/start-connections"),
       import("./server/connection-env"),
       import("./server/slack"),
       import("./server/factory-claude-connection"),
+      import("./server/codex-connection"),
     ]);
     await startFactory({
       env: process.env,
@@ -35,7 +36,7 @@ export async function register(): Promise<void> {
       setConnectionEnv,
       foreman: getForeman,
       attachSlack: (foreman, env, { describe }) => attachSlack(foreman, env, { secrets: getConnectionSecrets(), describe }),
-      connectors: () => ({ factoryClaude: factoryClaude.getFactoryClaudeConnection() }),
+      connectors: () => ({ factoryClaude: factoryClaude.getFactoryClaudeConnection(), codex: codex.getCodexConnection() }),
       fakeSlackChannel: FAKE_FACTORY_CHANNEL,
     });
   }

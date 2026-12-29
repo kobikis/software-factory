@@ -71,7 +71,7 @@ if (!enabled) {
         expect(await run("claude --version")).toMatch(/\d+\.\d+/);
         // The record the last stage checks every repo's image against: where PATH finds each command the factory starts, and its SHA-256.
         const record = (await run("cat /opt/factory/commands")).split("\n").map((line) => line.split(" "));
-        expect(record.map(([name]) => name)).toEqual(["claude", "node", "setpriv", "tini"]);
+        expect(record.map(([name]) => name)).toEqual(["claude", "codex", "node", "setpriv", "tini"]);
         for (const [name, path, sum] of record) {
           expect(await run(`command -v ${name}`)).toBe(path);
           expect(await run(`sha256sum < ${path} | cut -d ' ' -f 1`)).toBe(sum);
