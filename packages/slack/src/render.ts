@@ -59,6 +59,7 @@ import {
   changeSizeText,
   mergeGateChangeSize,
   outdatedScenariosText,
+  needsReviewText,
   scenarioVerdict,
   INBOX_DECISION_LABELS,
   type DecisionItemKind,
@@ -630,6 +631,7 @@ function mergeGateDetail(item: MergeGateItem): string {
     pullRequest.delivered
       ? mrkdwnOf(mergeGateDeliveredText(pullRequest.delivered))
       : `${link(pullRequest.url, `PR #${pullRequest.number}`)} from the Integration Branch to ${item.targetRepo === undefined ? "main" : `\`${escapeMrkdwn(item.targetRepo)}\`'s main`}.`,
+    ...(item.needsReview ? [mrkdwnOf(needsReviewText(pullRequest))] : []),
     ...(size ? [`*Change:* ${changeSizeText(size)}`] : []),
     checks.length === 0
       ? "*Checks:* none on this repo."

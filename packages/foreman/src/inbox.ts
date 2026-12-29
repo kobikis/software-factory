@@ -329,6 +329,8 @@ export interface MergeGateItem extends InboxItemBase {
   };
   /** What deserves the owner's attention first (look-here-first.ts), as the PR's description opens with; empty when there is nothing. Items opened before it was kept have none. */
   readonly lookHereFirst?: readonly LookHere[];
+  /** True when the PR needs an approving review before the host merges it (`needsReviewText`), as last read. */
+  readonly needsReview?: true;
   /** What the Order's Runs spent in all. */
   readonly cost: Cost;
 }
@@ -371,6 +373,8 @@ export interface OnboardingItem extends InboxItemBase {
   readonly targetRepo: string;
   /** The Onboarding PR. None when the repo already had everything, so approving only confirms it. */
   readonly pullRequest?: RepoPullRequest;
+  /** True once approving it showed that the PR needs an approving review before the host merges it. */
+  readonly needsReview?: true;
   /** What the Onboarding Run said it found and wrote. */
   readonly summary: string;
 }
@@ -997,6 +1001,20 @@ export function deliveredBranchText(delivered: DeliveredBranch): InboxText {
 /** What a merge Gate's Delivered branch holds. */
 export function mergeGateDeliveredText(delivered: DeliveredBranch): InboxText {
   return ["Branch ", { code: delivered.branch }, " holds the Integration Branch, to merge into ", { code: delivered.defaultBranch }, "."];
+}
+
+/** Why the factory can't merge a pull request that needs a review, and what the owner can do. */
+export function needsReviewText(pullRequest: Pick<RepoPullRequest, "url">): InboxText {
+  return [
+    "It needs an approving review before it can merge, and GitHub doesn't let you approve a pull request opened from your own account. If the repo lets you merge past that rule, do it on GitHub or with ",
+    { code: `gh pr merge ${pullRequest.url} --merge --admin` },
+    ": the factory notices within a minute and carries on. If someone else approves it, merge it from here.",
+  ];
+}
+
+/** An `InboxText` as one string, its code parts in backticks. */
+export function inboxTextString(text: InboxText): string {
+  return text.map((part) => (typeof part === "string" ? part : `\`${part.code}\``)).join("");
 }
 
 /** An Onboarding or merge Gate item whose pull request is a Delivered branch. */

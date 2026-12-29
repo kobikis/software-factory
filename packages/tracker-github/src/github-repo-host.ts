@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { PullRequestBehindError, type ChangeSize, type Check, type CheckState, type NewRepo, type ProposedBranch, type PullRequestChecks, type RepoFileEntry, type RepoHost, type RepoPullRequest } from "@software-factory/foreman";
+import { PullRequestBehindError, PullRequestNeedsReviewError, type ChangeSize, type Check, type CheckState, type NewRepo, type ProposedBranch, type PullRequestChecks, type RepoFileEntry, type RepoHost, type RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -125,20 +125,23 @@ export class GitHubRepoHost implements RepoHost {
    * A PR GitHub reports BEHIND (main moved past it, and main requires
    * branches up to date before merging) rejects with PullRequestBehindError
    * without trying; so does a merge gh refuses because the head branch is not
-   * up to date, for when GitHub hadn't worked the merge state out yet.
+   * up to date, for when GitHub hadn't worked the merge state out yet. A PR
+   * whose rules want a review it doesn't have rejects with
+   * PullRequestNeedsReviewError, also without trying: gh would refuse it.
    */
   async mergePullRequest(targetRepo: string, number: string): Promise<void> {
     const repo = checkRepo(targetRepo);
-    const { state, mergeStateStatus } = await this.#json<{ state: string; mergeStateStatus?: string }>([
+    const { state, mergeStateStatus, reviewDecision } = await this.#json<{ state: string; mergeStateStatus?: string; reviewDecision?: string }>([
       "pr",
       "view",
       prNumber(number),
       "--repo",
       repo,
       "--json",
-      "state,mergeStateStatus",
+      "state,mergeStateStatus,reviewDecision",
     ]);
     if (state === "MERGED") return;
+    if (reviewDecision === "REVIEW_REQUIRED") throw new PullRequestNeedsReviewError(`PR #${number} of ${repo} needs an approving review`);
     if (mergeStateStatus === "BEHIND") throw new PullRequestBehindError(`PR #${number} of ${repo} is not up to date with the base branch`);
     const args = ["pr", "merge", prNumber(number), "--repo", repo, "--merge"];
     const result = await this.#gh(args);
@@ -159,17 +162,21 @@ export class GitHubRepoHost implements RepoHost {
     return state === "MERGED";
   }
 
-  /** The status rollup of the PR's head commit, with that commit's sha, which the merge Gate matches against what it pushed. */
+  /**
+   * The status rollup of the PR's head commit, with that commit's sha, which
+   * the merge Gate matches against what it pushed, and whether the base
+   * branch's rules still want a review (`reviewDecision`).
+   */
   async checks(targetRepo: string, number: string): Promise<PullRequestChecks> {
     const repo = checkRepo(targetRepo);
-    const { headRefOid, statusCheckRollup } = await this.#json<{ headRefOid?: string; statusCheckRollup: RollupEntry[] | null }>([
+    const { headRefOid, statusCheckRollup, reviewDecision } = await this.#json<{ headRefOid?: string; statusCheckRollup: RollupEntry[] | null; reviewDecision?: string }>([
       "pr",
       "view",
       prNumber(number),
       "--repo",
       repo,
       "--json",
-      "headRefOid,statusCheckRollup",
+      "headRefOid,statusCheckRollup,reviewDecision",
     ]);
     const checks = (statusCheckRollup ?? []).map((entry): Check => {
       const url = entry.__typename === "StatusContext" ? entry.targetUrl : entry.detailsUrl;
@@ -179,7 +186,7 @@ export class GitHubRepoHost implements RepoHost {
         ...(url && { url }),
       };
     });
-    return { checks, ...(headRefOid && { head: headRefOid }) };
+    return { checks, ...(headRefOid && { head: headRefOid }), ...(reviewDecision === "REVIEW_REQUIRED" && { needsReview: true as const }) };
   }
 
   /**

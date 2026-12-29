@@ -581,7 +581,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       deps.later(CHECKS_POLL_MS, () => readChecks(orderId, targetRepo, generation));
       return;
     }
-    await open(withGate(deps.order(orderId), targetRepo, { ...gate, checks, checking: false }), targetRepo);
+    await open(withGate(deps.order(orderId), targetRepo, { ...gate, checks, checking: false }), targetRepo, read?.needsReview);
   }
 
   /** "Look here first" for the repo's Gate, with the repo's own idea of a test file (its Diff check's). */
@@ -601,11 +601,11 @@ export function createMergeGate(deps: MergeGateDeps) {
   }
 
   /** The Gate opens in the Inbox with everything the owner decides on. A multi-repo Order's names its repo. */
-  async function open(order: OrderView, targetRepo: string): Promise<void> {
+  async function open(order: OrderView, targetRepo: string, needsReview?: true): Promise<void> {
     const { pullRequest, checks } = mergeGateIn(order, targetRepo)!;
     const text = isDelivered(pullRequest)
       ? `The merge Gate is open: ${pullRequestName(pullRequest)}, ${localTestsPhrase(checks)}. Merge it yourself with \`${pullRequest.delivered.mergeCommand}\`, then press Done (or let the factory notice).`
-      : `The merge Gate is open: ${pullRequestName(pullRequest)} has ${checksSummary(checks)}.`;
+      : `The merge Gate is open: ${pullRequestName(pullRequest)} has ${checksSummary(checks)}.${needsReview ? " It needs an approving review before it can merge." : ""}`;
     const told = await deps.post(order, { author: "Factory", text: about(order, targetRepo, text) });
     const size = await sizeOf(targetRepo, pullRequest);
     const multi = hasRepoGates(told);
@@ -619,6 +619,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       checks,
       holdout: lastVerdicts(told),
       lookHereFirst: await lookFirst(told, targetRepo),
+      ...(needsReview && { needsReview }),
       cost: told.cost.total,
     });
   }
@@ -740,7 +741,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     const delivered = isDelivered(item.pullRequest);
     if (!delivered) {
       // One behind main is brought up to date first and merges once its Checks pass; the item stays open meanwhile.
-      const { number } = item.pullRequest;
+      const { number, url } = item.pullRequest;
       const refusal = behindMerges.refusal(item.id);
       if (refusal !== undefined) return { ok: false, error: refusal };
       const outcome = await behindMerges.merge({
@@ -748,6 +749,7 @@ export function createMergeGate(deps: MergeGateDeps) {
         orderId: order.id,
         targetRepo,
         number,
+        url,
         ...(from && { from }),
         approveAgain: async () => {
           const latest = deps.inbox().find((open): open is MergeGateItem => open.id === item.id && open.kind === "MergeGate");

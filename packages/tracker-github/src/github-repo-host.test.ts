@@ -1,4 +1,4 @@
-import { PullRequestBehindError } from "@software-factory/foreman";
+import { PullRequestBehindError, PullRequestNeedsReviewError } from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
 import { GitHubRepoHost, type GitExec } from "./index.ts";
 import { FakeGitHub } from "./fake-github.ts";
@@ -135,6 +135,18 @@ describe("GitHubRepoHost", () => {
 
     await expect(merging).rejects.toBeInstanceOf(PullRequestBehindError);
     await expect(merging).rejects.toThrow(/not up to date with the base branch/);
+    expect(github.pull(1)?.state).toBe("open");
+  });
+
+  it("says a PR needs a review, without trying to merge it, even when it is also behind", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    expect((await host.checks(REPO, "1")).needsReview).toBeUndefined();
+    github.requireReview(1);
+    github.fallBehind(1);
+
+    await expect(host.mergePullRequest(REPO, "1")).rejects.toBeInstanceOf(PullRequestNeedsReviewError);
+    expect((await host.checks(REPO, "1")).needsReview).toBe(true);
     expect(github.pull(1)?.state).toBe("open");
   });
 

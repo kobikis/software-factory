@@ -80,7 +80,7 @@ import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
-import { PullRequestBehindError } from "../ports/repo-host.ts";
+import { PullRequestBehindError, PullRequestNeedsReviewError } from "../ports/repo-host.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
@@ -659,6 +659,10 @@ export class InMemoryRepoHost implements RepoHost {
   readonly #heads = new Map<string, string>();
   /** Pull requests behind their base branch, by `repo#number`: merging them throws PullRequestBehindError until they are updated. */
   readonly #behind = new Set<string>();
+  /** Repos whose main takes only reviewed pull requests. */
+  readonly #reviewed = new Set<string>();
+  /** Pull requests someone approved on the host, by `repo#number`. */
+  readonly #approved = new Set<string>();
   /** Why bringing a pull request up to date fails, by `repo#number`, as a conflict would. */
   readonly #updateRefusals = new Map<string, string>();
   /** The head a pull request's branch was given by bringing it up to date, by `repo#number`, until the next push. */
@@ -704,7 +708,7 @@ export class InMemoryRepoHost implements RepoHost {
       throw new Error(`${branch} is checked out in your folder, so the factory won't ${doing} it: it never changes a branch checked out in your repo.`);
     }
   }
-  /** The owner merges the Delivered branch into their default branch, as `git merge` in their folder would. */
+  /** The owner merges the Delivered branch into their default branch, as `git merge` in their folder would, or the pull request on the host. */
   ownerMerges(targetRepo: string, number: string): void {
     const pr = this.#require(targetRepo, number);
     pr.state = "merged";
@@ -820,6 +824,18 @@ export class InMemoryRepoHost implements RepoHost {
     this.#require(targetRepo, number);
     this.#behind.add(`${targetRepo}#${number}`);
   }
+  /** The repo's main takes only reviewed pull requests, as a code-owner rule asks: merging one throws PullRequestNeedsReviewError until `review`. */
+  requireReviews(targetRepo: string): void {
+    this.#reviewed.add(targetRepo);
+  }
+  /** Someone approves the pull request on the host. */
+  review(targetRepo: string, number: string): void {
+    this.#require(targetRepo, number);
+    this.#approved.add(`${targetRepo}#${number}`);
+  }
+  #needsReview(targetRepo: string, number: string): boolean {
+    return this.#reviewed.has(targetRepo) && !this.#approved.has(`${targetRepo}#${number}`);
+  }
   /** Makes bringing the pull request up to date fail with `reason`, as a merge conflict with main would. */
   refuseUpdate(targetRepo: string, number: string, reason: string): void {
     this.#updateRefusals.set(`${targetRepo}#${number}`, reason);
@@ -876,7 +892,11 @@ export class InMemoryRepoHost implements RepoHost {
   async checks(targetRepo: string, number: string): Promise<PullRequestChecks> {
     this.#require(targetRepo, number);
     const head = this.#heads.get(`${targetRepo}#${number}`);
-    return { checks: this.#checks.get(`${targetRepo}#${number}`) ?? [], ...(head !== undefined && { head }) };
+    return {
+      checks: this.#checks.get(`${targetRepo}#${number}`) ?? [],
+      ...(head !== undefined && { head }),
+      ...(this.#needsReview(targetRepo, number) && { needsReview: true as const }),
+    };
   }
   /**
    * Gives the repo CI on its default branch: every merged pull request's
@@ -956,6 +976,7 @@ export class InMemoryRepoHost implements RepoHost {
     if (pr.state === "closed") throw new Error(`Pull request #${number} is closed`);
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) throw new Error(refusal);
+    if (this.#needsReview(targetRepo, number)) throw new PullRequestNeedsReviewError();
     if (this.#behind.has(`${targetRepo}#${number}`)) throw new PullRequestBehindError(`Pull request #${number} is not mergeable: the head branch is not up to date with the base branch`);
     pr.state = "merged";
     this.#repo?.landOnDefault(targetRepo, pr.branch);
@@ -988,6 +1009,8 @@ export class InMemoryRepoHost implements RepoHost {
       contents: [...this.#contents].map(([repo, files]) => [repo, [...files]]),
       unmergeable: [...this.#unmergeable],
       behind: [...this.#behind],
+      reviewed: [...this.#reviewed],
+      approved: [...this.#approved],
       updateRefusals: [...this.#updateRefusals],
       updatedHeads: [...this.#updatedHeads],
       branchUpdates: this.branchUpdates,
@@ -1005,6 +1028,8 @@ export class InMemoryRepoHost implements RepoHost {
       contents: [string, [string, string][]][];
       unmergeable: [string, string][];
       behind?: string[];
+      reviewed?: string[];
+      approved?: string[];
       updateRefusals?: [string, string][];
       updatedHeads?: [string, string][];
       branchUpdates?: string[];
@@ -1023,6 +1048,10 @@ export class InMemoryRepoHost implements RepoHost {
     for (const [number, reason] of state.unmergeable) this.#unmergeable.set(number, reason);
     this.#behind.clear();
     for (const key of state.behind ?? []) this.#behind.add(key);
+    this.#reviewed.clear();
+    for (const repo of state.reviewed ?? []) this.#reviewed.add(repo);
+    this.#approved.clear();
+    for (const key of state.approved ?? []) this.#approved.add(key);
     this.#updateRefusals.clear();
     for (const [key, reason] of state.updateRefusals ?? []) this.#updateRefusals.set(key, reason);
     this.#updatedHeads.clear();

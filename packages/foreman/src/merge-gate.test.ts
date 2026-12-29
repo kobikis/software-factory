@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, ONBOARDING_FILES, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, ONBOARDING_FILES, type ForemanEvent, type ForemanOptions, type InboxItem } from "./index.ts";
 import { CANNED_RUN_RECIPE, cannedCost, cannedVerdict, createFakePorts, InMemoryTracker, type FakePorts } from "./fakes/index.ts";
 import { CHECKS_POLL_MS, CHECKS_SETTLE_MS, CHECKS_TIMEOUT_MS } from "./merge-gate.ts";
 
@@ -297,6 +297,68 @@ describe("The merge Gate", () => {
 
     expect(ports.repoHost.pullRequests[0]).toMatchObject({ state: "closed", closingComment: "The Order was abandoned from the UI." });
     expect(foreman.inbox()).toEqual([]);
+  });
+});
+
+describe("A merge Gate whose PR needs a review", () => {
+  const COMMAND = `gh pr merge memory://${REPO}/pull/1 --merge --admin`;
+
+  /** An Order at its open Gate, on a repo whose main takes only reviewed PRs. */
+  async function reviewedAtGate() {
+    const context = factory();
+    context.ports.repoHost.requireReviews(REPO);
+    const { orderId, order } = await atMergeGate(context);
+    return { ...context, orderId, order, gate: gateOf(context, orderId)! };
+  }
+
+  it("says so when it opens, on the item and in the conversation, and not on a repo that needs none", async () => {
+    const { gate, order } = await reviewedAtGate();
+    expect(gate.needsReview).toBe(true);
+    expect(order().conversation.map((message) => message.text)).toContain("The merge Gate is open: PR #1 has no Checks. It needs an approving review before it can merge.");
+
+    const plain = factory();
+    const { orderId } = await atMergeGate(plain);
+    expect(gateOf(plain, orderId)!.needsReview).toBeUndefined();
+  });
+
+  it("says what to do when the owner approves it, without merging it or bringing it up to date", async () => {
+    const { ports, foreman, order, orderId, gate } = await reviewedAtGate();
+    ports.repoHost.fallBehind(REPO, "1");
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/^Couldn't merge PR #1: It needs an approving review/) });
+    expect((result as { error: string }).error).toContain(`\`${COMMAND}\``);
+    expect(ports.repoHost.branchUpdates).toEqual([]);
+    expect(order().phase).toBe("MergeGate");
+    expect(gateOf({ foreman } as Factory, orderId)?.id).toBe(gate.id);
+  });
+
+  it("closes as approved, and the Order goes on, once the owner merged the PR on the host", async () => {
+    const { ports, foreman, order, gate } = await reviewedAtGate();
+    ports.repoHost.ownerMerges(REPO, "1");
+
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+
+    expect(order().phase).toBe("Retro");
+    expect(foreman.resolvedInbox().find((resolved) => resolved.id === gate.id)?.resolution).toMatchObject({ outcome: "Approved" });
+    expect(order().conversation.map((message) => message.text)).toContain("PR #1 is merged into main.");
+  });
+
+  it("learns it from an approval when the rule came after the Gate opened, and merges once someone reviewed the PR", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    const { orderId, order } = await atMergeGate(context);
+    const { id } = gateOf(context, orderId)!;
+    ports.repoHost.requireReviews(REPO);
+    const approve = () => foreman.execute({ type: "ResolveInboxItem", itemId: id, decision: "approve", from: "ui" });
+
+    expect(await approve()).toMatchObject({ ok: false });
+    expect(gateOf(context, orderId)!.needsReview).toBe(true);
+
+    ports.repoHost.review(REPO, "1");
+    expect(await approve()).toEqual({ ok: true, orderId });
+    expect(order().phase).toBe("Retro");
   });
 });
 
