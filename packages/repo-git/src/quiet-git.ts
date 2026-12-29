@@ -9,6 +9,9 @@ export const FACTORY_IDENTITY = {
   GIT_COMMITTER_EMAIL: "factory@software-factory.invalid",
 };
 
+/** The Developer Certificate of Origin's line for a commit the factory wrote itself. Never the owner's name: that is theirs to give. */
+export const FACTORY_SIGN_OFF = `Signed-off-by: ${FACTORY_IDENTITY.GIT_AUTHOR_NAME} <${FACTORY_IDENTITY.GIT_AUTHOR_EMAIL}>`;
+
 /** None of the owner's or the repo's hooks, no signing, no clean-up in the background. */
 const QUIET = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 

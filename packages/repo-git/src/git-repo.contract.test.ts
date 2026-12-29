@@ -103,6 +103,22 @@ describe("GitRepo deleting an Order's branches", () => {
   });
 });
 
+describe("GitRepo committing the Foreman's own files", () => {
+  it("signs the commit off in the factory's own name, as its author, for repos that ask for a sign-off", { timeout: 20_000 }, async () => {
+    const { root, clone } = await cloneWithKeptWorktree();
+    const repo = new GitRepo({ repoDir: async (name) => join(root, "repos", name) });
+    const change = { branch: "factory/order-1/lesson-1", message: "Add a lesson: one", files: { "CLAUDE.md": "# App\n" } };
+
+    const commit = await repo.commitFiles("kobikis/example-app", change);
+
+    expect(commit.subject).toBe("Add a lesson: one");
+    const [subject, author, signedOff] = (await git(clone, ["log", "-1", "--format=%s%n%an <%ae>%n%(trailers:key=Signed-off-by,valueonly)", change.branch])).split("\n");
+    expect(subject).toBe("Add a lesson: one");
+    expect(author).toBe("Software Factory <factory@software-factory.invalid>");
+    expect(signedOff).toBe(author);
+  });
+});
+
 /** A Target Repo's clone with an Order's Integration Branch and a Ticket branch that a kept sandbox worktree has checked out, with uncommitted work. */
 async function cloneWithKeptWorktree() {
   const root = await mkdtemp(join(tmpdir(), "sf-repo-git-"));
