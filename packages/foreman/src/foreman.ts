@@ -1388,6 +1388,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       goOnToGrilling(order, order.conversation.some((message) => message.round) ? grillingWithAddedRepoPrompt(order, order.targetRepos.at(-1)!) : grillingPrompt(order)),
     sandboxBase: () => sandboxImages.buildBase(),
     testsPassed: (proven) => readiness.remember(proven, "tests"),
+    updateInboxItem: (item) => updateInboxItem(item),
     continueRun: continueFinishedRun,
     failRun: (runId, reason) => failRun(runId, reason),
     later: (delayMs, task) => {
@@ -2947,7 +2948,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     );
   }
 
-  /** On the same timer: a Delivered branch the owner merged closes its Inbox item as approved. */
+  /** On the same timer: a Delivered branch, or a PR that needs a review, closes its Inbox item as approved once the owner merged it. */
   const mergeDetection = createMergeDetection({
     repoHost: ports.repoHost,
     inbox: () => [...inbox.values()],

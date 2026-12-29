@@ -1,7 +1,7 @@
-import type { InboxItem } from "./inbox.ts";
+import { inboxTextString, needsReviewText, type InboxItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
-import type { Check, ForemanPorts, PullRequestChecks } from "./ports/index.ts";
-import { isPullRequestBehind } from "./ports/repo-host.ts";
+import type { Check, ForemanPorts, PullRequestChecks, RepoPullRequest } from "./ports/index.ts";
+import { isPullRequestBehind, isPullRequestUnreviewed } from "./ports/repo-host.ts";
 import { hasRepoGates } from "./repo-gates.ts";
 import { duration } from "./retries.ts";
 import { errorText, plural } from "./text.ts";
@@ -26,6 +26,8 @@ export interface BehindMergesDeps {
   readonly ports: Pick<ForemanPorts, "repoHost" | "clock">;
   order(id: string): OrderView | undefined;
   inbox(): readonly InboxItem[];
+  /** Replaces an open Inbox item with `item`, its newer self, on every Surface. */
+  updateInboxItem(item: InboxItem): Promise<void>;
   post(order: OrderView, message: { readonly author: "Factory"; readonly text: string; readonly from?: Surface }): Promise<OrderView>;
   /** Runs `task` after `delayMs`, in turn with the Foreman's commands and Run events. */
   later(delayMs: number, task: () => Promise<void>): void;
@@ -38,6 +40,7 @@ export interface ApprovedMerge {
   readonly targetRepo: string;
   /** The PR's number on the host. */
   readonly number: string;
+  readonly url: RepoPullRequest["url"];
   /** The Surface the owner approved on; approving again once the Checks pass is from it too. */
   readonly from?: Surface;
   /**
@@ -105,6 +108,13 @@ export function createBehindMerges(deps: BehindMergesDeps) {
     }
   }
 
+  /** The PR needs a review: its item says so from now on, which has the factory watch for the owner merging it on the host. */
+  async function needsReview({ itemId, url }: ApprovedMerge): Promise<string> {
+    const item = deps.inbox().find((open) => open.id === itemId);
+    if ((item?.kind === "MergeGate" || item?.kind === "Onboarding") && !item.needsReview) await deps.updateInboxItem({ ...item, needsReview: true });
+    return inboxTextString(needsReviewText({ url }));
+  }
+
   /**
    * Merges the PR. One behind main is brought up to date with it and waits
    * for its Checks: the item stays open. The error says why it couldn't
@@ -116,6 +126,7 @@ export function createBehindMerges(deps: BehindMergesDeps) {
       await ports.repoHost.mergePullRequest(merge.targetRepo, merge.number);
       return { merged: true };
     } catch (error) {
+      if (isPullRequestUnreviewed(error)) return { error: await needsReview(merge) };
       if (!isPullRequestBehind(error)) return { error: errorText(error) };
     }
     if (updates >= MAX_BRANCH_UPDATES) {

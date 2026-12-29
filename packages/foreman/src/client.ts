@@ -10,6 +10,7 @@ export {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  needsReviewText,
   issueRequestText,
   mcpAskText,
   specConflictText,

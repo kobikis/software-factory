@@ -121,6 +121,8 @@ describe("The merge Gate in the Order's Slack thread", () => {
     expect(detail.indexOf("Look here first")).toBeLessThan(detail.indexOf("Checks"));
     expect(blocksText(renderInboxItem({ ...item, lookHereFirst: [] }).blocks)).toContain("Nothing the factory knows of.");
     expect(blocksText(renderInboxItem(item).blocks)).not.toContain("Look here first");
+    expect(blocksText(renderInboxItem(item).blocks)).not.toContain("approving review");
+    expect(blocksText(renderInboxItem({ ...item, needsReview: true }).blocks)).toContain("`gh pr merge https://example.com/1 --merge --admin`");
   });
 
   it("shows the PR, its Checks, its size, the Holdout pass rate and evidence, and the Cost, with Merge and Reject buttons", async () => {
