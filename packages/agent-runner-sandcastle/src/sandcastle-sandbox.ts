@@ -614,7 +614,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     await refuseSandcastleEnvFile(cwd);
     let baseBranch: string;
     try {
-      const base = await appBase(options.git ?? hostGit, cwd, app.ref);
+      const base = await branchBase(options.git ?? hostGit, cwd, app.ref);
       baseBranch = app.commit ?? base;
     } catch (error) {
       throw new SandboxStartFailed(`${app.called}'s default branch couldn't be brought up to date: ${errorText(error)}`, { cause: error });
@@ -696,7 +696,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         const path = join(folder, "repo");
         const lock = cloneLock(locks, cwd, () => false);
         try {
-          const at = readOnly.commit ?? (await appBase(git, cwd, readOnly.branch));
+          const at = readOnly.commit ?? (await branchBase(git, cwd, readOnly.branch));
           await lock.take();
           await git(cwd, ["worktree", "add", "--detach", path, at]);
         } catch (error) {
@@ -715,6 +715,23 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       mounts: repos.map((readOnly, index) => ({ hostPath: copies[index]!.path, sandboxPath: readOnlyRepoPath(readOnly.repo), readonly: true })),
       remove,
     };
+  }
+
+  /**
+   * Where a Run without a base branch (a PM, Retro or Onboarding Run) starts:
+   * its repo's default branch as its host has it now, fetched first. The
+   * clone's own checkout stays at the commit it was cloned at, which may be
+   * weeks old. A turn that goes on in its session has its branch already.
+   * Undefined for a clone without a remote default branch: its HEAD.
+   */
+  async function freshBase(invocation: SandboxInvocation, cwd: string): Promise<string | undefined> {
+    if (invocation.resumeSession !== undefined) return undefined;
+    try {
+      const base = await branchBase(options.git ?? hostGit, cwd, undefined);
+      return base === "HEAD" ? undefined : base;
+    } catch (error) {
+      throw new SandboxStartFailed(`${invocation.targetRepo}'s default branch couldn't be brought up to date: ${errorText(error)}`, { cause: error });
+    }
   }
 
   async function turn(
@@ -766,6 +783,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     if (invocation.resumeSession !== undefined && sessions !== undefined && !(await sessions.existsOnHost(cwd, invocation.resumeSession))) {
       throw new SessionLost(`Claude Code's session ${invocation.resumeSession} isn't on the host.`);
     }
+    const baseBranch = invocation.baseBranch ?? (await freshBase(invocation, cwd));
     // The clone's lock is held from the start of run() until the Run's worktree is registered (the sandbox starts on
     // it), and again from the sandbox's close until run() is over, which covers the worktree's removal.
     const lock = cloneLock(locks, cwd, () => invocation.signal.aborted);
@@ -807,7 +825,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         branchStrategy: {
           type: "branch",
           branch: invocation.branch,
-          ...(invocation.baseBranch !== undefined && { baseBranch: invocation.baseBranch }),
+          ...(baseBranch !== undefined && { baseBranch }),
         },
         ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
         ...(invocation.mergeAtStart !== undefined && {
@@ -906,12 +924,12 @@ const COMPANION_OUTPUT = 4000;
 const PORT_PROBE = 'const s = require("net").connect(Number(process.argv[1]), "127.0.0.1"); s.on("connect", () => process.exit(0)); s.on("error", () => process.exit(1));';
 
 /**
- * Where the throwaway branch of a repo's app (or of a read-only copy) is cut
- * from: `ref`, a branch of its clone (e.g. the Order's Integration Branch,
+ * Where the throwaway branch of a repo's app (or of a read-only copy, or a
+ * Run's that names no base) is cut from: `ref`, a branch of its clone (e.g. the Order's Integration Branch,
  * #212), else its default branch as its host has it now, fetched first. A
  * clone without a remote default branch: its HEAD.
  */
-async function appBase(git: (cwd: string, args: readonly string[]) => Promise<string>, cwd: string, ref: string | undefined): Promise<string> {
+async function branchBase(git: (cwd: string, args: readonly string[]) => Promise<string>, cwd: string, ref: string | undefined): Promise<string> {
   if (ref !== undefined) return `refs/heads/${ref}`;
   let remoteHead: string;
   try {
