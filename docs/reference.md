@@ -697,6 +697,7 @@ Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches.
 
 - **File them** opens the issues in the Ticket's Target Repo, in order, from the account the factory's `gh` uses, and resumes the Run with their numbers and links. If GitHub fails partway, the item stays open and keeps what was filed (`IssueRequestItem.filed`), and approving again files only the rest. An issue already there with the same title and text counts as filed.
 - **Don't file** resumes the Run without them, with your note if you leave one.
+- The Ticket keeps what was filed and what you decided against (`TicketView.issues`), and its later passes (a review fix, a conflict, a retry) are told, so none asks again.
 - Before you are asked, quotes of Holdout Scenarios are withheld, an `@` can't notify anybody, and labels that would set the factory to work (`ready-for-agent`, `order:…`, `role:…`, `holdout-fix`) are left out. An issue left with no label gets `needs-triage`.
 - A request the factory won't show you goes straight back to the Run with the reason: more than 10 issues, a title over 150 characters, a text over 2,500, more than 10,000 characters together, or something shaped like a credential.
 

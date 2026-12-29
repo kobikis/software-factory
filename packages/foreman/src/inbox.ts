@@ -6,7 +6,7 @@ import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts"
 import type { FixTicket } from "./holdout.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { RequestedIssue } from "./ports/agent-runner.ts";
-import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { BootResult, FiledIssue, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type { ProposedTicket } from "./tickets.ts";
 import type {
   AgentQuestion,
@@ -103,6 +103,13 @@ export type DecisionItemKind = Exclude<InboxItemKind, AnswerItemKind>;
 /** Whether the owner answers this item in words (AnswerQuestion), rather than approving or rejecting it. */
 export function isAnswerItem(item: InboxItem): item is QuestionItem | SeamCheckItem {
   return item.kind === "Question" || item.kind === "SeamCheck";
+}
+
+/** An item a Ticket's Run opened and waits on: it is withdrawn when the Run is lost or its Ticket is done. */
+export type TicketRunItem = QuestionItem | CredentialRequestItem | McpAskItem | IssueRequestItem;
+
+export function isTicketRunItem(item: InboxItem): item is TicketRunItem {
+  return item.kind === "Question" || item.kind === "CredentialRequest" || item.kind === "McpAsk" || item.kind === "IssueRequest";
 }
 
 /** An Inbox item's own fields, before the Foreman gives it an id and an opening time. */
@@ -401,7 +408,7 @@ export interface IssueRequestItem extends InboxItemBase {
   /** Exactly what is posted, in order: mentions and scenario quotes are already out. */
   readonly issues: readonly RequestedIssue[];
   /** The first of them that are filed already, after a try that failed partway. */
-  readonly filed?: readonly { readonly id: string; readonly title: string; readonly url: string }[];
+  readonly filed?: readonly FiledIssue[];
 }
 
 /**

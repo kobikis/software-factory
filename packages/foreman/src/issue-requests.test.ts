@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createForeman, type InboxItem } from "./index.ts";
+import { CHANGES_VERDICT, createForeman, type InboxItem } from "./index.ts";
 import { createFakePorts, type FakePorts } from "./fakes/index.ts";
 
 // An Implementer whose Ticket asks for follow-up issues hands them to the
@@ -125,12 +125,30 @@ describe("an Implementer's request to file issues", () => {
     expect(issue!.labels).toEqual(["bug"]);
   });
 
+  it("are told to the Ticket's later passes, filed or not, so none asks again", async () => {
+    const { ports, order, runId, decide, filed } = await implementing();
+    await ports.agentRunner.requestIssues(runId, ISSUES);
+    await decide("approve");
+    await ports.agentRunner.requestIssues(runId, [{ title: "A third", body: "Later.", labels: [] }]);
+    await decide("reject");
+    await ports.agentRunner.finish(runId, "Wrote it.");
+    await ports.agentRunner.finish(ports.agentRunner.runs.at(-1)!.runId, `1. [blocking] A typo.\n\n${CHANGES_VERDICT}`);
+
+    const again = ports.agentRunner.runs.at(-1)!;
+    expect(again.runId).toBe(order().tickets[0]!.runId);
+    const [first] = await filed();
+    expect(again.request.prompt).toContain(`- filed as #${first!.id}: Move to the new model (${first!.url})`);
+    expect(again.request.prompt).toContain("- the owner chose not to file: A third");
+  });
+
   it.each([
     ["none", [], /no issue/],
     ["one without a title", [{ title: " ", body: "Text.", labels: [] }], /needs a title and a text/],
     ["too many", Array.from({ length: 11 }, (_, index) => ({ title: `Issue ${index}`, body: "Text.", labels: [] })), /at most 10/],
     ["one too long to show whole", [{ title: "Long", body: "word ".repeat(501), labels: [] }], /2,500 characters/],
     ["too much text together", Array.from({ length: 5 }, () => ({ title: "Long", body: "word ".repeat(450), labels: [] })), /10,000 characters/],
+    ["too long a label", [{ title: "A", body: "B", labels: ["x".repeat(51)] }], /50 characters/],
+    ["a credential for a label", [{ title: "A", body: "B", labels: [["ghp_", "a".repeat(36)].join("")] }], /credential/],
     ["something shaped like a credential", [{ title: "Rotate it", body: ["ghp_", "a".repeat(36)].join(""), labels: [] }], /credential/],
   ])("tells the Run at once why it won't ask the owner for %s", async (_, issues, why) => {
     const { ports, foreman, runId, run, replies } = await implementing();

@@ -3,7 +3,7 @@ import { alreadyOpened, checkedScenarios, FACTORY_ISSUE_LABEL, FACTORY_ISSUE_TEX
 import { HOLDOUT_FIX, withholdScenarioText } from "./holdout.ts";
 import type { InboxItem, IssueRequestItem } from "./inbox.ts";
 import { READY_FOR_AGENT } from "./labels.ts";
-import { ticketRepo, type OrderView, type RunView, type Surface } from "./orders.ts";
+import { ticketRepo, type FiledIssue, type OrderView, type RunView, type Surface, type TicketIssues } from "./orders.ts";
 import type { ForemanPorts, RequestedIssue, RunEvent, Tracker } from "./ports/index.ts";
 import { hasCredentialShape } from "./secret-shapes.ts";
 import { errorText, plural } from "./text.ts";
@@ -41,6 +41,20 @@ export interface IssueRequests {
   resolve(item: IssueRequestItem, decision: { approve: boolean; from: Surface; comment: string }): Promise<{ error?: string }>;
 }
 
+/** The most labels one issue may have, and the longest one GitHub takes. */
+const LABELS_LIMIT = 10;
+const LABEL_LENGTH_LIMIT = 50;
+
+/** What a Ticket's later Implementer passes are told of the issues it already asked for; undefined when it asked for none. */
+export function issuesSoFar(issues: TicketIssues | undefined): string | undefined {
+  if (issues === undefined || (issues.filed.length === 0 && issues.declined.length === 0)) return undefined;
+  return [
+    "An earlier pass on this Ticket already asked for its issues, so don't ask for these again, in any words:",
+    ...issues.filed.map((issue) => `- filed as #${issue.id}: ${issue.title} (${issue.url})`),
+    ...issues.declined.map((title) => `- the owner chose not to file: ${title}`),
+  ].join("\n");
+}
+
 /** A label that would set the factory to work on the issue, or say it is one of an Order's Tickets. */
 function startsWork(label: string): boolean {
   return label === READY_FOR_AGENT || label === HOLDOUT_FIX || /^(order|role):/.test(label);
@@ -56,12 +70,24 @@ export function createIssueRequests(deps: IssueRequestsDeps): IssueRequests {
     if (issues.length > REQUESTED_ISSUES_LIMIT) return `one block may hold at most ${REQUESTED_ISSUES_LIMIT} issues. Ask for the rest once these are filed`;
     if (issues.some(({ title, body }) => title.trim() === "" || body.trim() === "")) return "every issue needs a title and a text";
     if (issues.some(({ title }) => title.length > FACTORY_ISSUE_TITLE_LIMIT)) return `a title may be at most ${FACTORY_ISSUE_TITLE_LIMIT} characters`;
+    if (issues.some(({ labels }) => labels.length > LABELS_LIMIT || labels.some((label) => label.length > LABEL_LENGTH_LIMIT))) return `an issue may have at most ${LABELS_LIMIT} labels of ${LABEL_LENGTH_LIMIT} characters`;
     if (issues.some(({ body }) => body.length > FACTORY_ISSUE_TEXT_LIMIT)) return `a text may be at most ${FACTORY_ISSUE_TEXT_LIMIT.toLocaleString("en-US")} characters`;
     if (issues.reduce((sum, { title, body }) => sum + title.length + body.length, 0) > REQUESTED_ISSUES_TEXT_LIMIT) {
       return `the owner must be able to read them whole, so one block may hold at most ${REQUESTED_ISSUES_TEXT_LIMIT.toLocaleString("en-US")} characters. Shorten them, or ask in two rounds`;
     }
-    if (issues.some(({ title, body }) => hasCredentialShape(`${title}\n${body}`))) return "one has something shaped like a credential in it";
+    if (issues.some(({ title, body, labels }) => hasCredentialShape([title, body, ...labels].join("\n")))) return "one has something shaped like a credential in it";
     return undefined;
+  }
+
+  /** Keeps on the Ticket what became of the issues, for its later passes. */
+  function remember({ orderId, ticketId }: IssueRequestItem, filed: readonly FiledIssue[], declined: readonly string[]): void {
+    const order = deps.order(orderId)!;
+    deps.save({
+      ...order,
+      tickets: order.tickets.map((ticket) =>
+        ticket.id === ticketId ? { ...ticket, issues: { filed: [...(ticket.issues?.filed ?? []), ...filed], declined: [...(ticket.issues?.declined ?? []), ...declined] } } : ticket,
+      ),
+    });
   }
 
   async function resume(orderId: string, runId: string, reply: string): Promise<void> {
@@ -85,7 +111,7 @@ export function createIssueRequests(deps: IssueRequestsDeps): IssueRequests {
       }
       const safe = (text: string) => withoutMentions(withholdScenarioText(text.trim(), scenarios));
       const issues = event.issues.map(({ title, body, labels }): RequestedIssue => {
-        const kept = [...new Set(labels.map((label) => label.trim()).filter((label) => label !== "" && !startsWork(label)))];
+        const kept = [...new Set(labels.map((label) => safe(label)).filter((label) => label !== "" && !startsWork(label)))];
         return { title: safe(title), body: safe(body), labels: kept.length > 0 ? kept : [FACTORY_ISSUE_LABEL] };
       });
       const ticket = order.tickets.find((candidate) => candidate.id === run.ticketId);
@@ -106,6 +132,7 @@ export function createIssueRequests(deps: IssueRequestsDeps): IssueRequests {
       const { orderId, runId, targetRepo, issues } = item;
       if (!approve) {
         await deps.closeInboxItem(item, { outcome: "Rejected", from, ...(comment !== "" && { comment }) });
+        remember(item, item.filed ?? [], issues.slice(item.filed?.length ?? 0).map((issue) => issue.title));
         const some = item.filed === undefined ? "" : ` These were filed before that: ${item.filed.map((issue) => `#${issue.id} ${issue.title} (${issue.url})`).join("; ")}.`;
         await resume(
           orderId,
@@ -130,6 +157,7 @@ export function createIssueRequests(deps: IssueRequestsDeps): IssueRequests {
       }
       const filed = current.filed ?? [];
       await deps.closeInboxItem(current, { outcome: "Approved", from });
+      remember(current, filed, []);
       await deps.post(deps.order(orderId)!, { author: "Factory", text: `Filed ${plural(filed.length, "issue")} in ${targetRepo}: ${filed.map((issue) => `#${issue.id}`).join(", ")}.`, from });
       await resume(orderId, runId, ["The owner approved them and the factory filed them, in your order:", "", ...filed.map((issue) => `- #${issue.id} ${issue.title} (${issue.url})`), "", "Use these numbers where the Ticket needs them, and go on."].join("\n"));
       return {};

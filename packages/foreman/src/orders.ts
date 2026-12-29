@@ -446,6 +446,8 @@ export interface TicketView {
   readonly cost?: Cost;
   /** The latest Implementer pass's checked evidence map: each acceptance criterion and the committed files that prove it. */
   readonly evidenceMap?: EvidenceMap;
+  /** The issues it asked for (#362): those the owner had filed, and what they decided against. Its later passes are told, so none asks twice. */
+  readonly issues?: TicketIssues;
   /**
    * A conflict pass that is due but hasn't started (held while the Order may
    * not start Runs): the paths where the Ticket's branch conflicts with the
@@ -791,4 +793,19 @@ export function withOrderRepos(saved: OrderView): OrderView {
   const tickets = legacy.tickets.map((ticket): TicketView => (ticket.targetRepo === undefined ? { ...ticket, targetRepo: legacy.targetRepo } : (ticket as TicketView)));
   const unchanged = targetRepos === legacy.targetRepos && tickets.every((ticket, index) => ticket === legacy.tickets[index]);
   return unchanged ? saved : { ...legacy, targetRepos, tickets };
+}
+
+/** An issue filed for a Ticket. */
+export interface FiledIssue {
+  /** Its number in the Ticket's Target Repo's tracker. */
+  readonly id: string;
+  readonly title: string;
+  readonly url: string;
+}
+
+/** What became of the issues a Ticket asked for. */
+export interface TicketIssues {
+  readonly filed: readonly FiledIssue[];
+  /** The titles the owner chose not to file. */
+  readonly declined: readonly string[];
 }

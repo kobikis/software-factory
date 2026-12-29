@@ -48,6 +48,7 @@ import { PROPOSED_REPO_REQUEST, proposedRepoOf, takeProposedRepo, targetReposFix
 import { readOrderSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
+  isTicketRunItem,
   withRecentlyResolved,
   isDeliveredItem,
   type DeliveredItem,
@@ -119,7 +120,7 @@ import type {
   Tracker,
 } from "./ports/index.ts";
 import { syncStep } from "./run-recipe.ts";
-import { createIssueRequests } from "./issue-requests.ts";
+import { createIssueRequests, issuesSoFar } from "./issue-requests.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
@@ -1238,7 +1239,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } catch (error) {
       console.error("Foreman could not read which Built-in skills are disabled; the Implementer gets its full Role packs", error);
     }
-    return implementerPrompt(ticket, roles, pass, disabled, ticketName(order, ticket.id));
+    const asked = issuesSoFar(order.tickets.find((candidate) => candidate.id === ticket.id)?.issues);
+    return [implementerPrompt(ticket, roles, pass, disabled, ticketName(order, ticket.id)), ...(asked === undefined ? [] : [asked])].join("\n\n");
   }
 
   /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
@@ -2076,7 +2078,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const current = orders.get(orderId)!;
     save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
     const asked = [...inbox.values()].filter(
-      (item) => (item.kind === "Question" || item.kind === "CredentialRequest" || item.kind === "McpAsk" || item.kind === "IssueRequest") && working.includes(item.runId),
+      (item) => isTicketRunItem(item) && working.includes(item.runId),
     );
     for (const item of asked) await closeInboxItem(item, { outcome: "Withdrawn", comment: REVIEW_ENDED_REASON });
     if (asked.some((item) => item.kind === "Question")) await untagNeedsInfo(orders.get(orderId)!, ticketId);
@@ -2105,7 +2107,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       save({ ...current, runs: current.runs.map((run) => (left.some(({ id }) => id === run.id) ? { ...run, status: "Stopped" } : run)) });
     }
     for (const item of [...inbox.values()]) {
-      if (item.kind !== "Question" && item.kind !== "CredentialRequest" && item.kind !== "McpAsk" && item.kind !== "IssueRequest") continue;
+      if (!isTicketRunItem(item)) continue;
       if (item.orderId !== orderId || !isDone(item.ticketId)) continue;
       await closeInboxItem(item, { outcome: "Withdrawn", comment: TICKET_DONE_REASON });
       if (item.kind === "Question") await untagNeedsInfo(orders.get(orderId)!, item.ticketId);
@@ -2690,7 +2692,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       );
       await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
       for (const item of [...inbox.values()]) {
-        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest" || item.kind === "McpAsk" || item.kind === "IssueRequest") && item.runId === run.id) {
+        if ((isTicketRunItem(item) || item.kind === "SeamCheck") && item.runId === run.id) {
           await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
           if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
         }
