@@ -7,7 +7,7 @@ import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunM
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
-import { citedTestsForReviewers, type CitedTests } from "./cited-tests.ts";
+import { citedTestsForReviewers, type CitedTests } from "./cited-test-marks.ts";
 import { specAsAgreed } from "./holdout.ts";
 import { reviewingRoles } from "./small-orders.ts";
 import { FINDING_MARKS, nonBlockingFindings, verdictContradiction } from "./verdict-consistency.ts";

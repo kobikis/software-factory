@@ -39,14 +39,23 @@ export function passedBefore(map: EvidenceMap, cited: Pick<CitedTests, "files">)
   );
 }
 
-/** What the Reviewers are told, below the evidence map: which criteria nothing but an already passing test proves. */
+/** What the Reviewers are told, below the evidence map: how each cited test did on the old code, and what to make of one that already passed there. */
 export function citedTestsForReviewers(map: EvidenceMap, cited: CitedTests | undefined): readonly string[] {
   if (cited === undefined) return [];
-  const passed = passedBefore(map, cited);
-  if (passed.length === 0) return [];
+  const lines = map.criteria.flatMap((criterion) =>
+    [...new Set(criterion.proofs.map((proof) => proof.path))].map((path) => ({
+      mark: Object.hasOwn(cited.files, path) ? cited.files[path]! : ("not checked" as const),
+      text: `criterion ${criterion.number} (${criterion.text}): ${path}`,
+    })),
+  );
+  const alreadyPassed = lines.some(({ mark }) => mark === "passed before");
   return [
     "",
-    "The factory ran the cited tests against the code from before this Ticket. These already passed there, so they don't show that the change works. That is right for a refactor, or for a test that pins behaviour which was there before. Otherwise the criterion has no real proof yet; judge which it is:",
-    ...passed.map(({ criterion, paths }) => `- criterion ${criterion.number} (${criterion.text}): ${paths.join(", ")}`),
+    "Before this review, the factory ran the cited tests against the code from before this Ticket:",
+    ...lines.map(({ mark, text }) => `- ${mark}: ${text}`),
+    ...(cited.problem === undefined ? [] : [cited.problem]),
+    ...(alreadyPassed
+      ? ["A test that passed before doesn't show that the change works. That is right for a refactor, or for a test that pins behaviour which was there before. Otherwise its criterion needs another proof; judge which it is."]
+      : []),
   ];
 }

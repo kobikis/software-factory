@@ -1,7 +1,7 @@
 import { pathMatchesAny } from "./path-globs.ts";
 import { diffCheckFindingText } from "./diff-check.ts";
 import { withoutMentions } from "./mentions.ts";
-import { passedBefore } from "./cited-tests.ts";
+import { passedBefore } from "./cited-test-marks.ts";
 import { countScenarios } from "./inbox-view.ts";
 import { lastVerifiedRound, ticketRepo, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { repoReadiness } from "./readiness-view.ts";

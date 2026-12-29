@@ -1,4 +1,4 @@
-import type { CitedTestsRequest, CitedTestsResult } from "@software-factory/foreman";
+import type { CitedTestOutcome, CitedTestsRequest, CitedTestsResult } from "@software-factory/foreman";
 import { shellQuote } from "./sandbox-hardening.ts";
 import { syncCommand } from "./sync-at-start.ts";
 
@@ -15,13 +15,14 @@ export const CITED_TESTS_ERRORS: Readonly<Record<number, string>> = {
  * Reads one JUnit report into a word: `failed` when a test ran and failed,
  * `passed` when every test that ran passed, else `unknown`. A runner that
  * couldn't load the file reports that as an `<error>` (pytest), or as a failed
- * test named after the file itself, as its class is (vitest), so neither
- * counts as a test that ran. Tags inside a test's own output are escaped in XML.
+ * test named after the file itself, by its path from the root of its project
+ * (vitest), so neither counts as a test that ran. Tags inside a test's own output are escaped in XML.
  */
 const READ_REPORT = String.raw`tr '\n' ' ' < "$report" | grep -oE '<testcase( [^>]*)?>|<failure|<error|<skipped' | awk -v file="$file" '
 function attr(name,   at, rest) { at = index($0, " " name "=\""); if (!at) return ""; rest = substr($0, at + length(name) + 3); return substr(rest, 1, index(rest, "\"") - 1) }
+function isfile(name,   from) { if (name == "") return 0; if (name == file) return 1; from = length(file) - length(name); return from > 0 && substr(file, from) == "/" name }
 function settle() { if (state == "failed") failed++; else if (state == "passed") passed++ }
-/^<testcase/ { settle(); state = "passed"; name = attr("name"); loading = (name != "" && (name == attr("classname") || name == file)); next }
+/^<testcase/ { settle(); state = "passed"; name = attr("name"); loading = isfile(name); next }
 /^<failure/ { if (state != "none") state = loading ? "none" : "failed"; next }
 { if (state != "failed") state = "none" }
 END { settle(); print failed ? "failed" : passed ? "passed" : "unknown" }'`;
@@ -63,10 +64,10 @@ export function citedTestsScript({ integrationBranch, files, keep, test, sync }:
 
 /** The script's result lines, as far as it got. */
 export function citedTestsResult(output: string, files: readonly string[]): CitedTestsResult["files"] {
-  const found: Record<string, "failed" | "passed" | "unknown"> = {};
+  const found: Record<string, CitedTestOutcome> = {};
   for (const [, index, outcome] of output.matchAll(new RegExp(`^${RESULT} (\\d+) (failed|passed|unknown)$`, "gm"))) {
     const file = files[Number(index)];
-    if (file !== undefined) found[file] = outcome as "failed" | "passed" | "unknown";
+    if (file !== undefined) found[file] = outcome as CitedTestOutcome;
   }
   return found;
 }

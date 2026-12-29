@@ -7,7 +7,7 @@
  * map through `@software-factory/foreman/client`.
  */
 
-import { criterionMark, type CitedTests } from "./cited-tests.ts";
+import { criterionMark, type CitedTests } from "./cited-test-marks.ts";
 
 /** The info string of the fenced block an Implementer ends with. */
 export const EVIDENCE_MAP_FENCE = "evidence-map";

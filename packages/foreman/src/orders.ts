@@ -12,7 +12,7 @@ import type { Lens, RoutedLens } from "./lenses.ts";
 import type { RepoReadiness } from "./readiness-view.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { ProposedTicket, TicketArea, TicketRisk } from "./tickets.ts";
-import type { CitedTests } from "./cited-tests.ts";
+import type { CitedTests } from "./cited-test-marks.ts";
 import { ticketRef } from "./ticket-ids.ts";
 
 /**

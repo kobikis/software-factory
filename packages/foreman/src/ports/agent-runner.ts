@@ -187,10 +187,13 @@ export interface CitedTestsRequest {
   readonly sync?: SyncStep;
 }
 
+/** `failed`: a test in the file ran and failed; `passed`: every test that ran passed; `unknown`: it couldn't be loaded, or ran no test. */
+export type CitedTestOutcome = "failed" | "passed" | "unknown";
+
 /** How each cited test file did on the old code. */
 export interface CitedTestsResult {
-  /** `failed`: a test in it ran and failed; `passed`: every test that ran passed; `unknown`: it couldn't be loaded, or ran no test. A file it didn't get to is left out. */
-  readonly files: Readonly<Record<string, "failed" | "passed" | "unknown">>;
+  /** By path. A file it didn't get to is left out. */
+  readonly files: Readonly<Record<string, CitedTestOutcome>>;
   readonly timedOut?: boolean;
   /** Set when they couldn't be run at all, saying why. */
   readonly error?: string;

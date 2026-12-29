@@ -1,5 +1,5 @@
 import { citedTestsBranch } from "./branches.ts";
-import type { CitedTestMark, CitedTests } from "./cited-tests.ts";
+import type { CitedTestMark, CitedTests } from "./cited-test-marks.ts";
 import type { ForemanContext } from "./context.ts";
 import { readDiffCheckSettings } from "./diff-checks.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";

@@ -45,6 +45,8 @@ afterEach(() => rm(folder, { recursive: true, force: true }));
 const RUNNER = [
   "echo set up >> set-up.txt",
   `if grep -q LOAD {file}; then printf '<testsuites><testsuite><testcase classname="%s" name="%s"><failure message="no module"></failure></testcase></testsuite></testsuites>' {file} {file} > {report}`,
+  `elif grep -q PROJECT {file}; then printf '<testsuites><testsuite><testcase classname="a.test" name="a.test"><failure message="no module"></failure></testcase></testsuite></testsuites>' > {report}`,
+  `elif grep -q JEST {file}; then printf '<testsuites><testsuite><testcase classname="theme turns dark" name="theme turns dark"><failure>light</failure></testcase><testcase classname="theme b" name="theme b"/></testsuite></testsuites>' > {report}`,
   `elif grep -q ERROR {file}; then printf '<testsuites><testsuite errors="1"><testcase classname="" name="x"><error message="collection failure">boom</error></testcase></testsuite></testsuites>' > {report}`,
   `elif grep -q NONE {file}; then printf '<testsuites><testsuite tests="0"/></testsuites>' > {report}`,
   `elif grep -q SKIP {file}; then printf '<testsuites><testsuite><testcase classname="a" name="b"><skipped/></testcase></testsuite></testsuites>' > {report}`,
@@ -97,7 +99,14 @@ describe("running cited tests on the code from before a Ticket", () => {
     expect(await check(["tests/a.test"])).toEqual({ "tests/a.test": "passed" });
   });
 
-  it.each(["LOAD", "ERROR", "NONE", "SKIP", "CRASH"])("can't tell from a file that ends in %s", async (how) => {
+  it("tells a failure in a report whose tests are named as their class is, as jest-junit does by default", async () => {
+    await write("tests/a.test", "# JEST\n");
+    await commit("Its test");
+
+    expect(await check(["tests/a.test"])).toEqual({ "tests/a.test": "failed" });
+  });
+
+  it.each(["LOAD", "PROJECT", "ERROR", "NONE", "SKIP", "CRASH"])("can't tell from a file that ends in %s", async (how) => {
     await write("tests/a.test", `# ${how}\n`);
     await commit("Its test");
 

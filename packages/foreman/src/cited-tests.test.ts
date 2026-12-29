@@ -82,8 +82,10 @@ describe("the tests an Implementer cites", () => {
     expect(ticket().citedTests).toMatchObject({ files: { "src/save.test.ts": "failed before", "src/reload.test.ts": "passed before", "docs/theme.md": "not a test" } });
     expect(ticket().state).toBe("InReview");
     const { prompt } = reviewers()[0]!.request;
-    expect(prompt).toContain("- criterion 2 (A reload shows it): src/reload.test.ts");
-    expect(prompt).not.toContain("- criterion 1 (It is saved): src/save.test.ts");
+    expect(prompt).toContain("- failed before: criterion 1 (It is saved): src/save.test.ts");
+    expect(prompt).toContain("- passed before: criterion 2 (A reload shows it): src/reload.test.ts");
+    expect(prompt).toContain("- not a test: criterion 3 (The docs say so): docs/theme.md");
+    expect(prompt).toContain("A test that passed before doesn't show that the change works.");
 
     await ports.agentRunner.passReviews();
     const comments = (await ports.tracker.listComments(ticket().id)).map(({ body }) => body).join("\n");
@@ -103,7 +105,8 @@ describe("the tests an Implementer cites", () => {
 
     expect(ticket().citedTests!.files).toEqual({ "src/save.test.ts": "couldn't tell", "src/reload.test.ts": "couldn't tell", "docs/theme.md": "not a test" });
     expect(reviewers()).toHaveLength(1);
-    expect(reviewers()[0]!.request.prompt).not.toContain("already passed there");
+    expect(reviewers()[0]!.request.prompt).toContain("- couldn't tell: criterion 1 (It is saved): src/save.test.ts");
+    expect(reviewers()[0]!.request.prompt).not.toContain("A test that passed before");
   });
 
   it("don't run in a repo whose Run Recipe doesn't say how, and the Ticket says so", async () => {
@@ -113,6 +116,7 @@ describe("the tests an Implementer cites", () => {
 
     expect(checks()).toEqual([]);
     expect(reviewers()).toHaveLength(1);
+    expect(reviewers()[0]!.request.prompt).toContain("- not checked: criterion 1 (It is saved): src/save.test.ts");
     expect(ticket().citedTests).toMatchObject({ files: { "docs/theme.md": "not a test" }, problem: expect.stringContaining("no Test (one file) section") });
     await ports.agentRunner.passReviews();
     expect((await ports.tracker.listComments(ticket().id)).map(({ body }) => body).join("\n")).toContain("no Test (one file) section");

@@ -586,12 +586,12 @@ npx vitest run {file} --reporter=junit --outputFile={report}
 Time limit: 10 minutes
 ````
 
-For pytest: `pytest {file} --junitxml={report}`. Lines before the first that names `{file}` run once, the rest once per file. The time limit is for all the files together, 5 minutes by default and 10 at most. Without the section, or without both places, the check doesn't run, and the Ticket says so.
+For pytest: `pytest {file} --junitxml={report}`. A report from any runner will do; vitest's and pytest's are the ones tried for real. Lines before the first that names `{file}` run once, the rest once per file. The time limit is for all the files together, 5 minutes by default and 10 at most. Without the section, or without both places, the check doesn't run, and the Ticket says so.
 
 - **Where.** In a sandbox of the factory's own (`AgentRunner.runCitedTests`), with no agent, no tokens and no secrets, on a throwaway branch cut from the Ticket's. The Ticket's branch and worktree are never touched.
 - **The old code** is the commit where the Ticket's branch left the Integration Branch. Every file the Ticket changed goes back to it, but for the cited tests and what matches the repo's test paths (its Diff check's), so new fixtures stay. The repo's Sync step, if it has one, runs next, as the old code may need other packages.
 - **The marks** (`TicketView.citedTests`): `failed before` when a test in the file ran and failed there; `passed before` when all that ran passed; `couldn't tell` when the file couldn't be loaded, ran no test, or the check ran out of time or broke; `not a test` for a cited file outside the repo's test paths, which isn't run. A criterion with one test that failed before is proved.
-- **Where you see them**: beside each criterion in the Order page's Tickets tab and in the Ticket's landing comment. The Reviewers are told which criteria only have tests that already passed, and "Look here first" lists them.
+- **Where you see them**: beside each criterion in the Order page's Tickets tab and in the Ticket's landing comment. The Reviewers get every cited test's mark, and "Look here first" lists the criteria that only tests which already passed prove.
 - **It only warns.** A refactor, or a test that pins what was there before, rightly passes on the old code. Nothing the check finds, and no way it breaks, fails or sends back a pass: at worst the review starts after the time limit and 5 minutes more.
 - **Later passes** check only the tests that commits since the last check changed, and those nobody could tell about.
 - The tests are the agent's own code, so one written to mislead the check could. It is a hint for the Reviewers and you, not a guard.
