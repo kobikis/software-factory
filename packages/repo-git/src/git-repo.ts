@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { branchPrefixRefusal, type BranchDeletion, type CommitSummary, type FileChange, type MergeOutcome, type MergeRequest, type Repo } from "@software-factory/foreman";
-import { FACTORY_IDENTITY } from "./quiet-git.ts";
+import { FACTORY_IDENTITY, FACTORY_SIGN_OFF } from "./quiet-git.ts";
 
 /** Runs one git command in `dir` and returns its stdout. Rejects with git's stderr when it exits non-zero. */
 export function git(dir: string, args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<string> {
@@ -153,7 +153,8 @@ export class GitRepo implements Repo {
   /**
    * Builds the commit in a throwaway index (`read-tree`, `update-index`,
    * `write-tree`, `commit-tree`), so the clone's own index and checkout are
-   * never touched.
+   * never touched. The commit is signed off as its author, the factory, since
+   * some repos take no commit without a sign-off.
    */
   async commitFiles(targetRepo: string, change: FileChange): Promise<CommitSummary> {
     const dir = await this.#repoDir(targetRepo);
@@ -173,7 +174,7 @@ export class GitRepo implements Repo {
       }
       const tree = (await git(dir, ["write-tree"], index)).trim();
       const commit = (
-        await git(dir, ["commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", change.message], FACTORY_IDENTITY)
+        await git(dir, ["commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", change.message, "-m", FACTORY_SIGN_OFF], FACTORY_IDENTITY)
       ).trim();
       // Only moves the branch if nothing else moved it since we read it.
       await git(dir, ["update-ref", "-m", change.message, `refs/heads/${change.branch}`, commit, parent]);
