@@ -97,6 +97,16 @@ export interface AgentRunner {
    */
   runTests(request: TestRunRequest, onResult: (result: TestRunResult) => Promise<void>): Promise<void>;
   /**
+   * Runs the test files a Ticket's evidence map cites, one by one, against
+   * the code from before the Ticket (#358): in a sandbox of `request.image`,
+   * on a throwaway branch cut from the Ticket's, with every file the Ticket
+   * changed but `keep` put back to how it was where its branch left the
+   * Integration Branch. No agent, no tokens and no credentials, and nothing is
+   * committed. Returns once it has begun; `onResult` gets how each file did.
+   * A runner without it can't check cited tests.
+   */
+  runCitedTests?(request: CitedTestsRequest, onResult: (result: CitedTestsResult) => Promise<void>): Promise<void>;
+  /**
    * Starts a Target Repo's app once on its own, outside any Run, as a
    * Verifier's Companion repo is started (its Run Recipe's Boot, Seed, then
    * the health check until its time limit), in a sandbox of `request.image`
@@ -155,6 +165,35 @@ export interface TestRunResult {
   readonly sandbox?: true;
   /** How Lint went, set only when the request asked for it and it ran: when it failed, the tests didn't run. */
   readonly lint?: FinishCheckLintResult;
+}
+
+/** One check of the tests a Ticket cites. */
+export interface CitedTestsRequest {
+  readonly orderId: string;
+  readonly targetRepo: string;
+  /** The Ticket's branch, whose tip has the cited tests. */
+  readonly branch: string;
+  /** The throwaway branch the tests run on, cut from `branch` and removed after. */
+  readonly testBranch: string;
+  readonly integrationBranch: string;
+  /** The cited test files to run, relative to the repo root. */
+  readonly files: readonly string[];
+  /** The files to leave as the Ticket has them: its tests, and what matches the repo's test paths, such as fixtures. */
+  readonly keep: readonly string[];
+  /** The Run Recipe's Test (one file) command, with its `{file}` and `{report}` places, and the time limit for all the files. */
+  readonly test: { readonly command: string; readonly timeoutSeconds: number };
+  readonly image: string;
+  /** The repo's Sync step, run first: the old code may need other packages than the image has. */
+  readonly sync?: SyncStep;
+}
+
+/** How each cited test file did on the old code. */
+export interface CitedTestsResult {
+  /** `failed`: a test in it ran and failed; `passed`: every test that ran passed; `unknown`: it couldn't be loaded, or ran no test. A file it didn't get to is left out. */
+  readonly files: Readonly<Record<string, "failed" | "passed" | "unknown">>;
+  readonly timedOut?: boolean;
+  /** Set when they couldn't be run at all, saying why. */
+  readonly error?: string;
 }
 
 /** One start of a Target Repo's app outside any Run. */

@@ -1,4 +1,5 @@
 import type {
+  CitedTestMark,
   ConnectionState,
   GlanceSummary,
   InboxItemKind,
@@ -129,6 +130,14 @@ export const SCENARIO_VERDICTS: Readonly<Record<ReturnType<typeof scenarioVerdic
   outdated: { word: "Outdated", tone: "needsYou" },
   "contradicts the spec": { word: "Contradicts the spec", tone: "needsYou" },
   "set aside": { word: "Set aside", tone: "muted" },
+};
+
+/** How a criterion's cited tests did on the code from before its Ticket: failing there is what proves the change. */
+export const CITED_MARK_TONES: Readonly<Record<CitedTestMark, Tone>> = {
+  "failed before": "done",
+  "passed before": "needsYou",
+  "couldn't tell": "muted",
+  "not a test": "muted",
 };
 
 /**

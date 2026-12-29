@@ -1,6 +1,7 @@
 import { pathMatchesAny } from "./path-globs.ts";
 import { diffCheckFindingText } from "./diff-check.ts";
 import { withoutMentions } from "./mentions.ts";
+import { passedBefore } from "./cited-tests.ts";
 import { countScenarios } from "./inbox-view.ts";
 import { lastVerifiedRound, ticketRepo, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { repoReadiness } from "./readiness-view.ts";
@@ -16,7 +17,7 @@ import { trackerTicketId } from "./ticket-ids.ts";
  */
 
 /** What a line is about, in the order the kinds are shown. */
-export type LookHereKind = "scenarios" | "proofs" | "findings" | "warnings" | "skipped" | "choices";
+export type LookHereKind = "scenarios" | "proofs" | "passedBefore" | "findings" | "warnings" | "skipped" | "choices";
 
 /** The lines of one kind, one plain-text or Markdown line each. */
 export interface LookHere {
@@ -35,6 +36,7 @@ const LINE_LIMIT = 240;
 export const LOOK_HERE_KINDS: Readonly<Record<LookHereKind, { readonly title: string; readonly rest: string }>> = {
   scenarios: { title: "Holdout Scenarios that didn't simply pass", rest: "on the merge Gate" },
   proofs: { title: "Proved by a file that isn't a test", rest: "in the evidence maps on the Order's Tickets tab" },
+  passedBefore: { title: "Tests that already passed before the change", rest: "in the evidence maps on the Order's Tickets tab" },
   findings: { title: "Left as they are by the Reviewers", rest: "in the Tickets' comments" },
   warnings: { title: "Diff check warnings", rest: "in the Tickets' comments" },
   skipped: { title: "Steps that were skipped", rest: "on the Order's Tickets and Runs tabs" },
@@ -47,6 +49,10 @@ export const NOTHING_KNOWN = "Nothing the factory knows of.";
 function oneLine(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length <= LINE_LIMIT ? line : `${line.slice(0, LINE_LIMIT - 1)}…`;
+}
+
+function shortened(criterion: string): string {
+  return criterion.length > 80 ? `${criterion.slice(0, 79)}…` : criterion;
 }
 
 /** The Implementer pass whose work landed, and the Reviewers that passed it. */
@@ -82,7 +88,7 @@ function scenarioLines(order: OrderView): string[] {
  */
 export function lookHereFirst(order: OrderView, targetRepo: string, testFiles: readonly string[]): readonly LookHere[] {
   const multi = order.targetRepos.length > 1;
-  const lines: Record<LookHereKind, string[]> = { scenarios: scenarioLines(order), proofs: [], findings: [], warnings: [], skipped: [], choices: [] };
+  const lines: Record<LookHereKind, string[]> = { scenarios: scenarioLines(order), proofs: [], passedBefore: [], findings: [], warnings: [], skipped: [], choices: [] };
   if (repoReadiness(order, targetRepo)?.state === "allowed") lines.skipped.push(`You sent the Order on past ${targetRepo}'s failed Readiness check.`);
   for (const ticket of order.tickets) {
     if (ticket.state !== "Done" || ticketRepo(order, ticket.id) !== targetRepo) continue;
@@ -91,7 +97,10 @@ export function lookHereFirst(order: OrderView, targetRepo: string, testFiles: r
     const { run, reviewers } = landedPass(order, ticket);
     for (const { number, text, proofs } of ticket.evidenceMap?.criteria ?? []) {
       if (proofs.some((proof) => pathMatchesAny(proof.path, testFiles))) continue;
-      add("proofs", `criterion ${number} (${text.length > 80 ? `${text.slice(0, 79)}…` : text}) is proved by ${[...new Set(proofs.map((proof) => proof.path))].join(", ")}`);
+      add("proofs", `criterion ${number} (${shortened(text)}) is proved by ${[...new Set(proofs.map((proof) => proof.path))].join(", ")}`);
+    }
+    for (const { criterion, paths } of ticket.evidenceMap && ticket.citedTests ? passedBefore(ticket.evidenceMap, ticket.citedTests) : []) {
+      add("passedBefore", `criterion ${criterion.number} (${shortened(criterion.text)}): ${paths.join(", ")}`);
     }
     for (const finding of reviewers.flatMap((reviewer) => reviewer.leftFindings ?? [])) add("findings", finding);
     for (const finding of run?.diffCheck?.findings ?? []) if (finding.severity === "warn") add("warnings", diffCheckFindingText(finding));

@@ -7,6 +7,8 @@
  * map through `@software-factory/foreman/client`.
  */
 
+import { criterionMark, type CitedTests } from "./cited-tests.ts";
+
 /** The info string of the fenced block an Implementer ends with. */
 export const EVIDENCE_MAP_FENCE = "evidence-map";
 
@@ -140,6 +142,13 @@ export function proofText(proof: EvidenceProof): string {
   return `\`${proof.path}\` @ ${proof.commit}${proof.note === undefined ? "" : ` — ${proof.note}`}`;
 }
 
+/** " (passed before the change)", or nothing for a criterion whose tests weren't checked. */
+function markText(criterion: EvidenceCriterion, cited: CitedTests | undefined): string {
+  const mark = cited === undefined ? undefined : criterionMark(criterion, cited);
+  if (mark === undefined) return "";
+  return mark === "failed before" || mark === "passed before" ? ` (${mark} the change)` : mark === "not a test" ? " (proved by a file, not a test)" : " (couldn't tell whether it failed before the change)";
+}
+
 /** The map in a Reviewer's prompt: each criterion, and under it the proofs to check. */
 export function evidenceMapForReviewers(map: EvidenceMap): readonly string[] {
   return [
@@ -151,7 +160,12 @@ export function evidenceMapForReviewers(map: EvidenceMap): readonly string[] {
   ];
 }
 
-/** The map as Markdown, for the Ticket's landing comment: one numbered line per criterion, with its proofs. */
-export function describeEvidenceMap(map: EvidenceMap): string {
-  return ["**Evidence map**", "", ...map.criteria.map((criterion) => `${criterion.number}. ${criterion.text}: ${criterion.proofs.map(proofText).join("; ")}`)].join("\n");
+/** The map as Markdown, for the Ticket's landing comment: one numbered line per criterion, with its proofs and how its tests did on the old code. */
+export function describeEvidenceMap(map: EvidenceMap, cited?: CitedTests): string {
+  return [
+    "**Evidence map**",
+    "",
+    ...map.criteria.map((criterion) => `${criterion.number}. ${criterion.text}${markText(criterion, cited)}: ${criterion.proofs.map(proofText).join("; ")}`),
+    ...(cited?.problem === undefined ? [] : ["", cited.problem]),
+  ].join("\n");
 }

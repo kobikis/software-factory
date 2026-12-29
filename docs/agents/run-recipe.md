@@ -56,6 +56,17 @@ Typecheck and unit tests, about 6 minutes from a fresh clone (most of it `npm ci
 tests (`npm run test:e2e`) are left out: they take longer than the time limit in one sandbox, so CI runs
 them, in 4 shards, on every PR. The git settings are for the tests' temp repos, set for this command only.
 
+## Test (one file)
+
+```sh
+export PATH="/opt/node26/bin:$PATH"
+export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=Factory GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=factory@example.invalid GIT_CONFIG_KEY_2=init.defaultBranch GIT_CONFIG_VALUE_2=main
+npm ci
+npx vitest run {file} --reporter=junit --outputFile={report}
+```
+
+Time limit: 10 minutes. An end-to-end test (`apps/web/e2e/*.spec.ts`) isn't Vitest's, so the check can't tell about one.
+
 ## Lesson: Verifier: the canned runner never runs the finish-check hook, so test it outside Docker
 
 On kobikis/software-factory, the canned agent runner always reports a passing finish check and never runs the Stop hook, and real sandboxes need Docker. To check finish-check behaviour from the Verifier sandbox:

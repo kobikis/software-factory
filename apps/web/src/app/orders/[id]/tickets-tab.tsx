@@ -1,8 +1,9 @@
 "use client";
 
-import type { OrderView, TicketProgress, TicketView } from "@software-factory/foreman";
+import type { CitedTestMark, OrderView, TicketProgress, TicketView } from "@software-factory/foreman";
 import {
   clockTime,
+  criterionMark,
   lensVerdicts,
   plural,
   ticketAttempts,
@@ -15,7 +16,7 @@ import {
   usd,
 } from "@software-factory/foreman/client";
 import { Eyebrow } from "@/components/eyebrow";
-import { LENS_VERDICT_TONES, RISK_TONES, TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
+import { CITED_MARK_TONES, LENS_VERDICT_TONES, RISK_TONES, TICKET_TONES, TONE_CLASSES } from "@/lib/tones";
 import { cn } from "@/lib/utils";
 import { Card } from "./parts";
 
@@ -154,7 +155,7 @@ function EvidenceMaps({ order }: { order: OrderView }) {
         <h2 id="evidence-maps-heading" className="m-0 text-sm font-semibold text-muted-foreground">
           Evidence maps
         </h2>
-        <p className="m-0 text-xs text-muted-foreground">Each acceptance criterion, and the committed test or file the Implementer cites as its proof. The factory checked every file and commit before review.</p>
+        <p className="m-0 text-xs text-muted-foreground">Each acceptance criterion, and the committed test or file the Implementer cites as its proof. The factory checked every file and commit before review, and ran each cited test on the code from before the Ticket: one that already passed there doesn&apos;t show that the change works.</p>
         {mapped.map((ticket) => (
           <div key={ticket.id} id={`evidence-${ticket.id}`} className="flex scroll-mt-4 flex-col gap-1">
             <h3 className="m-0 text-xs font-medium">
@@ -165,6 +166,7 @@ function EvidenceMaps({ order }: { order: OrderView }) {
                 <li key={criterion.number} className="flex flex-col gap-0.5">
                   <span>
                     {criterion.number}. {criterion.text}
+                    <CitedMark mark={ticket.citedTests && criterionMark(criterion, ticket.citedTests)} />
                   </span>
                   <ul className="m-0 flex list-none flex-col gap-0.5 p-0 pl-4 text-muted-foreground">
                     {criterion.proofs.map((proof) => (
@@ -180,10 +182,21 @@ function EvidenceMaps({ order }: { order: OrderView }) {
                 </li>
               ))}
             </ol>
+            {ticket.citedTests?.problem !== undefined && <p className="m-0 text-xs text-muted-foreground">{ticket.citedTests.problem}</p>}
           </div>
         ))}
       </section>
     </Card>
+  );
+}
+
+/** How a criterion's tests did on the code from before the Ticket; nothing when they weren't checked. */
+function CitedMark({ mark }: { mark: CitedTestMark | undefined }) {
+  if (mark === undefined) return null;
+  return (
+    <span data-testid="cited-mark" className={cn("ml-1.5", TONE_CLASSES[CITED_MARK_TONES[mark]].text)}>
+      {mark}
+    </span>
   );
 }
 

@@ -195,7 +195,8 @@ export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-
 export { READ_ONLY_REPOS_DIR, readOnlyRepoPath } from "./read-only-repos.ts";
 export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, isReadinessBranch, orderBranchPrefix, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
-export { syncStep, warmInputPath, warmStep } from "./run-recipe.ts";
+export { oneFileTestCommand, syncStep, warmInputPath, warmStep } from "./run-recipe.ts";
+export { criterionMark, passedBefore, type CitedTestMark, type CitedTests } from "./cited-tests.ts";
 export type { WarmStep } from "./run-recipe.ts";
 export { docsSection, finishCheckCommand } from "./run-recipe-docs.ts";
 export type { DocsSection, DocsSectionRead } from "./run-recipe-docs.ts";

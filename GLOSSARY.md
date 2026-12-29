@@ -116,6 +116,10 @@ _Avoid_: Summary, risk report
 The new issues a Ticket's Implementer wants filed in its Target Repo, handed to the factory because no sandbox can write to GitHub. The Owner sees each one whole in the Inbox, and approving has the factory file them and give the Run their numbers.
 _Avoid_: Issue proposal (the Retro's, for the factory's own repo), ticket request
 
+**Cited test check**:
+The run of each test file an Evidence map cites against the code from before its Ticket, by the factory, before review. A test that failed there shows that the change works; one that already passed doesn't. It only warns.
+_Avoid_: Mutation test, red check
+
 **Sandbox gateway**:
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012).
 _Avoid_: Credential gateway, proxy, egress proxy

@@ -60,6 +60,11 @@ export function localTestsBranch(orderId: string): string {
   return `${orderPrefix(orderId)}/local-tests-${randomUUID().slice(0, 8)}`;
 }
 
+/** A throwaway branch a Ticket's cited tests run on, cut from the Ticket's branch; a new one each run. */
+export function citedTestsBranch(orderId: string): string {
+  return `${orderPrefix(orderId)}/cited-tests-${randomUUID().slice(0, 8)}`;
+}
+
 /** A throwaway branch an Onboarding's Test command runs on before its PR, cut from the Onboarding Run's branch; a new one each run. */
 export function onboardingTestsBranch(orderId: string): string {
   return `${orderPrefix(orderId)}/onboarding-tests-${randomUUID().slice(0, 8)}`;
