@@ -6,11 +6,12 @@ import type { ForemanContext } from "./context.ts";
 /**
  * The services the owner connects the factory to, in the order the
  * Connections page shows them: Claude for the factory (the Anthropic API key its
- * coding agents and Supervisor run on) and Slack (a Surface). The Assistant's
+ * coding agents and Supervisor run on), Codex (the OpenAI API key its
+ * Second-vendor Reviewer runs on, ADR-0024) and Slack (a Surface). The Assistant's
  * connections (Telegram, GitHub for the Assistant, its model) moved with it to
  * kobikis/qbot (spec #275).
  */
-export const CONNECTION_NAMES = ["factory-claude", "slack"] as const;
+export const CONNECTION_NAMES = ["factory-claude", "codex", "slack"] as const;
 
 export type ConnectionName = (typeof CONNECTION_NAMES)[number];
 
@@ -38,6 +39,9 @@ export interface FactoryClaudeConnectionDetails {
   /** Whether Claude took the key at that check. */
   readonly keyWorks?: boolean;
 }
+
+/** Codex's non-secret details: the owner's last check of its OpenAI API key. Never the key. */
+export type CodexConnectionDetails = Pick<FactoryClaudeConnectionDetails, "keyCheckedAt" | "keyWorks">;
 
 /** Slack's non-secret details: where the factory's messages go. */
 export interface SlackConnectionDetails {
@@ -71,6 +75,7 @@ export interface SlackConnectionDetails {
 
 export interface ConnectionDetailsByName {
   readonly "factory-claude": FactoryClaudeConnectionDetails;
+  readonly codex: CodexConnectionDetails;
   readonly slack: SlackConnectionDetails;
 }
 
@@ -150,6 +155,7 @@ const DETAIL_CHECKS: { readonly [N in ConnectionName]: Readonly<Record<keyof Con
     keyCheckedAt: time,
     keyWorks: flag,
   },
+  codex: { keyCheckedAt: time, keyWorks: flag },
   slack: {
     workspace: text,
     bot: text,

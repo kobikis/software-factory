@@ -84,7 +84,8 @@ export function repeatedStopText(ticketId: string, repeated: RepeatedFailure, na
 export function failedAttempts(runs: readonly RunView[], ticketId: string): FailedTicketItem["attempts"] {
   const firstFailures = new Map<number, RunView>();
   for (const run of runs) {
-    if (run.ticketId !== ticketId || run.status !== "Failed") continue;
+    // A second vendor that couldn't review failed no attempt.
+    if (run.ticketId !== ticketId || run.status !== "Failed" || run.secondVendor !== undefined) continue;
     if (!firstFailures.has(run.attempt ?? 1)) firstFailures.set(run.attempt ?? 1, run);
   }
   return [...firstFailures.values()]

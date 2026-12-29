@@ -5,6 +5,7 @@ import { passedBefore } from "./cited-test-marks.ts";
 import { countScenarios } from "./inbox-view.ts";
 import { lastVerifiedRound, ticketRepo, type OrderView, type RunView, type TicketView } from "./orders.ts";
 import { repoReadiness } from "./readiness-view.ts";
+import { secondVendorMissedText } from "./second-vendor.ts";
 import { reviewingRoles } from "./small-orders.ts";
 import { plural } from "./text.ts";
 import { trackerTicketId } from "./ticket-ids.ts";
@@ -105,6 +106,7 @@ export function lookHereFirst(order: OrderView, targetRepo: string, testFiles: r
     for (const finding of reviewers.flatMap((reviewer) => reviewer.leftFindings ?? [])) add("findings", finding);
     for (const finding of run?.diffCheck?.findings ?? []) if (finding.severity === "warn") add("warnings", diffCheckFindingText(finding));
     if (reviewingRoles(order, ticket).length === 0) add("skipped", "no Role Reviewer read it, only its Lenses, if it had any");
+    if (ticket.secondVendor?.state === "missed") add("skipped", secondVendorMissedText(ticket.secondVendor.reason));
     if (run?.finishCheck?.outcome === "skipped") add("skipped", "the factory didn't run the repo's tests before review");
     for (const choice of ticket.choices ?? []) add("choices", choice);
   }

@@ -1,3 +1,4 @@
+import type { SecondVendorRequest, SecondVendorReview } from "./second-vendor.ts";
 import type { OrderCost } from "./costs.ts";
 import type { DiffCheckResult } from "./diff-check.ts";
 import type { FailureSignature } from "./failure-signatures.ts";
@@ -423,6 +424,8 @@ export interface TicketView {
   readonly areas?: readonly TicketArea[];
   /** The Lenses its work goes through, and why, once it was first reviewed (see lenses.ts). */
   readonly lenses?: readonly RoutedLens[];
+  /** What its latest review round's Second-vendor Reviewer came to (ADR-0024). None: it had none. */
+  readonly secondVendor?: SecondVendorReview;
   /** Repo-relative paths or globs the PM expects it to touch (see touches.ts). */
   readonly touches?: readonly string[];
   /** Ids of the Tickets that block this one: the PM's blockers and the ones its touches added. */
@@ -547,6 +550,8 @@ export interface RunView {
   readonly reviewer?: boolean;
   /** Set on a Reviewer Run that is one of its Ticket's Lenses rather than a Role Reviewer. */
   readonly lens?: Lens;
+  /** Set on the Second-vendor Reviewer's Runs (ADR-0024): whose agent it is. */
+  readonly secondVendor?: SecondVendorRequest["vendor"];
   /** A finished Reviewer Run's verdict. */
   readonly verdict?: ReviewVerdict;
   /** The findings a Reviewer Run that passed the work marked as ones the Implementer may leave, each one's first line, without its mark. */

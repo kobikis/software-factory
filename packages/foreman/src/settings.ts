@@ -1,4 +1,5 @@
 import { applyCodingHours, NO_CODING_HOURS, type CodingHours } from "./coding-hours.ts";
+import { applySecondVendorSettings, DEFAULT_SECOND_VENDOR_SETTINGS, type SecondVendorSettings, type SecondVendorSettingsChange } from "./second-vendor.ts";
 import { ACTED_CHECKS, DEFAULT_SUPERVISOR_SETTINGS, type ActedCheck, type SupervisorSettings } from "./supervisor-policy.ts";
 
 /**
@@ -45,6 +46,8 @@ export interface Settings {
   readonly newRunsPaused: boolean;
   /** Whether the Supervisor watches working Runs, and when it acts. */
   readonly supervisor: SupervisorSettings;
+  /** The Second-vendor Reviewer's model, its prices, and the Target Repos it may read (ADR-0024). Off for every repo by default. */
+  readonly secondVendor: SecondVendorSettings;
   /**
    * How many recurrences make a Brain lesson a Diff check rule: once a
    * lesson's mistake came back this often, the Retro proposes a rule for the
@@ -77,17 +80,20 @@ export const DEFAULT_SETTINGS: Settings = {
   codingHours: NO_CODING_HOURS,
   newRunsPaused: false,
   supervisor: DEFAULT_SUPERVISOR_SETTINGS,
+  secondVendor: DEFAULT_SECOND_VENDOR_SETTINGS,
   promoteAfter: 3,
   agentMode: "pretend",
 };
 
 /** A change to some Settings. Models not named keep their current value. */
-export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours" | "supervisor">> & {
+export type SettingsChange = Partial<Omit<Settings, "models" | "codingHours" | "supervisor" | "secondVendor">> & {
   readonly models?: Partial<Record<ModelRole, string>>;
   /** Fields not named keep their current value. */
   readonly codingHours?: Partial<CodingHours>;
   /** Fields and thresholds not named keep their current value. */
   readonly supervisor?: SupervisorSettingsChange;
+  /** Fields not named keep their current value; a new model comes with its prices. */
+  readonly secondVendor?: SecondVendorSettingsChange;
 };
 
 /** A change to the Supervisor's Settings. */
@@ -113,6 +119,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
     codingHours,
     newRunsPaused,
     supervisor,
+    secondVendor,
     promoteAfter,
     agentMode,
   } = change as Record<string, unknown>;
@@ -156,6 +163,8 @@ export function applySettings(current: Settings, change: unknown): { settings: S
   }
   const nextSupervisor = applySupervisorSettings(current.supervisor, supervisor);
   if ("error" in nextSupervisor) return { error: nextSupervisor.error };
+  const nextSecondVendor = applySecondVendorSettings(current.secondVendor, secondVendor);
+  if ("error" in nextSecondVendor) return { error: nextSecondVendor.error };
   return {
     settings: {
       runBudgetUsd: (runBudgetUsd as number | undefined) ?? current.runBudgetUsd,
@@ -167,6 +176,7 @@ export function applySettings(current: Settings, change: unknown): { settings: S
       codingHours: nextCodingHours,
       newRunsPaused: (newRunsPaused as boolean | undefined) ?? current.newRunsPaused,
       supervisor: nextSupervisor.supervisor,
+      secondVendor: nextSecondVendor.secondVendor,
       promoteAfter: (promoteAfter as number | undefined) ?? current.promoteAfter,
       agentMode: (agentMode as AgentMode | undefined) ?? current.agentMode,
     },
@@ -230,9 +240,11 @@ export function mergeSettingsChanges(earlier: SettingsChange, later: SettingsCha
     ...later.supervisor,
     ...(Object.keys(thresholds).length > 0 && { thresholds }),
   };
+  const secondVendor = { ...earlier.secondVendor, ...later.secondVendor };
   return {
     ...earlier,
     ...later,
+    ...(Object.keys(secondVendor).length > 0 && { secondVendor }),
     ...(Object.keys(models).length > 0 && { models }),
     ...(Object.keys(codingHours).length > 0 && { codingHours }),
     ...(Object.keys(supervisor).length > 0 && { supervisor }),

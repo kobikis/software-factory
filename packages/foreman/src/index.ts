@@ -7,6 +7,8 @@ export type * from "./connections.ts";
 export {
   ANTHROPIC_LEGAL_URL,
   CLAUDE_CONSOLE_KEYS_URL,
+  OPENAI_KEYS_URL,
+  OPENAI_PRICING_URL,
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
   CONNECTION_TITLES,
@@ -155,6 +157,8 @@ export type * from "./ports/index.ts";
 export { DEFAULT_TICKET_RISK, orderLabel, roleLabel, TICKET_AREAS, TICKET_RISKS, TICKET_ROLES } from "./tickets.ts";
 export { DEFAULT_AREA_GLOBS, LENSES, lensAreaGlobs, lensVerdicts, routeLenses, ticketRating } from "./lenses.ts";
 export type { AreaGlobs, Lens, LensRouting, LensVerdict, RoutedLens } from "./lenses.ts";
+export { allowsSecondVendor, DEFAULT_SECOND_VENDOR_SETTINGS, SECOND_VENDOR_ROLE, SECOND_VENDOR_TRIES, secondVendorMissedText, secondVendorVerdict } from "./second-vendor.ts";
+export type { SecondVendorRequest, SecondVendorReview, SecondVendorSettings, SecondVendorSettingsChange, TokenPrices } from "./second-vendor.ts";
 export { MAX_ATTEMPTS, STALL_TIMEOUT_MS } from "./retries.ts";
 export { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 export type { ProposedTicket, TicketArea, TicketRisk, TicketRole } from "./tickets.ts";

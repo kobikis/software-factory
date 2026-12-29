@@ -301,8 +301,12 @@ export interface SupervisorOptions {
   readonly limits?: ObservationLimits;
 }
 
-/** A Run the Supervisor watches: a working Ticket Run (Implementer or Reviewer) or Verifier Run it hasn't given up on. */
+/**
+ * A Run the Supervisor watches: a working Ticket Run (Implementer or Reviewer) or Verifier Run it hasn't given up on.
+ * Not a Second-vendor Reviewer's: only Claude Code's session can be steered or held.
+ */
 export function isSupervised(run: RunView): boolean {
+  if (run.secondVendor !== undefined) return false;
   return run.status === "Running" && (run.ticketId !== undefined || run.role === VERIFIER_ROLE) && run.supervision?.off === undefined;
 }
 

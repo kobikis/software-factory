@@ -1280,11 +1280,14 @@ export class ScriptedAgentRunner implements AgentRunner {
   readonly #prefix: string;
   /** Whether its Runs reach MCP connections, as the real runner's do. Off unless a test (or the end-to-end server's fake MCP) says so. */
   readonly reachesMcpConnections: boolean;
+  /** Whether it starts Second-vendor Reviewers, as the real runner does behind the locked network. */
+  readonly reachesSecondVendor: boolean;
 
   /** Runs are named `<runIdPrefix>-1`, `-2`, …; a runner after a restart needs a prefix of its own. */
-  constructor(options: { readonly runIdPrefix?: string; readonly reachesMcpConnections?: boolean } = {}) {
+  constructor(options: { readonly runIdPrefix?: string; readonly reachesMcpConnections?: boolean; readonly reachesSecondVendor?: boolean } = {}) {
     this.#prefix = options.runIdPrefix ?? "run";
     this.reachesMcpConnections = options.reachesMcpConnections === true;
+    this.reachesSecondVendor = options.reachesSecondVendor !== false;
   }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {

@@ -20,7 +20,7 @@ export interface BudgetHost extends Pick<ForemanContext, "now" | "save" | "emit"
   clock(): Date;
   order(orderId: string): OrderView | undefined;
   stopRun(runId: string): Promise<void>;
-  failRun(runId: string, reason: string): Promise<void>;
+  failRun(runId: string, reason: string, options?: { readonly retry?: false }): Promise<void>;
   abandon(order: OrderView, from: Surface): Promise<void>;
   /** Dispatches every Order's Frontier that may start Runs. */
   reconcile(): Promise<void>;
@@ -294,7 +294,8 @@ export function createBudget(host: BudgetHost, initial: Settings) {
         } catch (error) {
           console.error(`Foreman could not stop Run ${run.id} at its budget`, error);
         }
-        await host.failRun(run.id, `It reached its per-Run budget of ${usd(settings.runBudgetUsd)}.`);
+        // A second vendor's review would only spend as much once more; it never fails the Ticket (ADR-0024).
+        await host.failRun(run.id, `It reached its per-Run budget of ${usd(settings.runBudgetUsd)}.`, run.secondVendor === undefined ? {} : { retry: false });
       }
       await checkOrderCap(order.id);
       await checkCeiling();

@@ -4,6 +4,7 @@ import { DEFAULT_DIFF_CHECK_RULES, LOCKFILE_GLOBS } from "./diff-check.ts";
 import { diffCheckAreaLines } from "./diff-check-settings.ts";
 import type { DocsSection } from "./run-recipe-docs.ts";
 import { reviewerState, type OrderView, type ReviewerState, type RunView, type TicketView } from "./orders.ts";
+import { SECOND_VENDOR_ROLE } from "./second-vendor.ts";
 import { DEFAULT_TICKET_RISK, isTicketArea, TICKET_AREAS, type TicketArea, type TicketRisk } from "./tickets.ts";
 
 /**
@@ -19,8 +20,9 @@ export function isLens(value: unknown): value is Lens {
   return (LENSES as readonly unknown[]).includes(value);
 }
 
-/** How a Reviewer is named on its Ticket: "the backend Reviewer", or "the security Lens" for a Lens. */
+/** How a Reviewer is named on its Ticket: "the backend Reviewer", "the security Lens" for a Lens, or "the Second-vendor Reviewer". */
 export function reviewerName(role: string): string {
+  if (role === SECOND_VENDOR_ROLE) return "Second-vendor Reviewer";
   return isLens(role) ? `${role} Lens` : `${role} Reviewer`;
 }
 

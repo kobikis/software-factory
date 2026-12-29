@@ -53,6 +53,16 @@ describe("connection views", () => {
 
 
 
+  it("names the second vendor's key and its last check, never the key", () => {
+    const saved = { name: "codex", state: "connected", details: { keyCheckedAt: "2026-12-04T09:30:00.000Z", keyWorks: false } } as const;
+    expect(connectionDetailRows(saved, { timeZone: "Asia/Jerusalem" })).toEqual([
+      { label: "Credential", value: "An OpenAI API key, kept in the Keychain" },
+      { label: "Key check", value: "Refused on 4 Dec at 11:30" },
+    ]);
+    expect(connectionSummary(saved)).toBe("Codex, the second vendor: Connected");
+    expect(connectionDetailRows({ name: "codex", state: "not-connected", details: {} })).toEqual([]);
+  });
+
   it("names the factory's Claude credential and its last key check, on the card and in the one-line summary, never the key", () => {
     const saved = { name: "factory-claude", state: "connected", details: { credential: "api-key", keyCheckedAt: "2026-12-04T09:30:00.000Z", keyWorks: true } } as const;
     expect(connectionDetailRows(saved, { timeZone: "Asia/Jerusalem" })).toEqual([

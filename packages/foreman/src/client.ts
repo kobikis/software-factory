@@ -76,6 +76,8 @@ export { CONNECTION_CHANGE_REASONS, CONNECTION_NAMES, CONNECTION_STATES, FACTORY
 export {
   ANTHROPIC_LEGAL_URL,
   CLAUDE_CONSOLE_KEYS_URL,
+  OPENAI_KEYS_URL,
+  OPENAI_PRICING_URL,
   CONNECTION_PURPOSES,
   CONNECTION_STATE_LABELS,
   CONNECTION_TITLES,
@@ -163,6 +165,7 @@ export type { TargetRepoDiffCheckSettings } from "./diff-checks.ts";
 export { AGENT_MODE_HINTS, AGENT_MODE_LABELS, AGENT_MODE_LINES, agentModeLines, agentModeNotice, agentModeSourceLabel, agentModeSummary, sandboxImageOverrideText } from "./agent-mode-view.ts";
 export type { AgentModeNotice, AgentModeSource, AgentModeSummary, RunningAgentMode } from "./agent-mode-view.ts";
 export { lensVerdicts, ticketRating } from "./lenses.ts";
+export { secondVendorVerdict } from "./second-vendor.ts";
 export { ticketSequence } from "./touches.ts";
 export { plannedTicketText, smallOrderText } from "./small-order-view.ts";
 export { capEstimateText } from "./cap-estimate.ts";

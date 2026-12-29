@@ -12,8 +12,9 @@ export const SETTINGS_PAGES = {
 
 export type SettingsPageName = keyof typeof SETTINGS_PAGES;
 
-/** The Settings page each connection's card is on: Claude for the factory on Factory settings, Slack on General. */
+/** The Settings page each connection's card is on: Claude for the factory and Codex on Factory settings, Slack on General. */
 export const CONNECTION_SETTINGS_PAGES: Readonly<Record<ConnectionName, SettingsPageName>> = {
   "factory-claude": "factory",
+  codex: "factory",
   slack: "general",
 };
