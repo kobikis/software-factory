@@ -1,7 +1,7 @@
 "use client";
 
 import type { ConnectionView, SecondVendorSettings, TokenPrices } from "@software-factory/foreman";
-import { OPENAI_KEYS_URL, OPENAI_PRICING_URL } from "@software-factory/foreman/client";
+import { allowsSecondVendor, OPENAI_KEYS_URL, OPENAI_PRICING_URL } from "@software-factory/foreman/client";
 import { ExternalLink } from "lucide-react";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -210,11 +210,13 @@ function draftOf({ model, prices }: SecondVendorSettings): Draft {
 function ReviewerSettings() {
   const { settings, orders } = useForemanOrders();
   if (settings === undefined || settings === null) return null;
-  const known = [...new Set([...orders.flatMap((order) => order.targetRepos), ...settings.secondVendor.repos])].sort();
+  const { repos } = settings.secondVendor;
+  // As the owner allowed them, then the factory's other repos: one row each, whatever their case.
+  const known = [...repos, ...new Set(orders.flatMap((order) => order.targetRepos).filter((repo) => !allowsSecondVendor(settings.secondVendor, repo)))].sort();
   return (
     <section aria-label="The Second-vendor Reviewer" className="flex flex-col gap-5 border-t border-border-subtle pt-4">
       <ModelForm current={settings.secondVendor} />
-      <AllowedRepos allowed={settings.secondVendor.repos} known={known} />
+      <AllowedRepos allowed={repos} known={known} />
     </section>
   );
 }
@@ -322,7 +324,7 @@ function AllowedRepos({ allowed, known }: { allowed: readonly string[]; known: r
           Target Repos OpenAI may read
         </legend>
         <Hint>
-          Allowing a repo sends OpenAI its code and the text of its high-risk Tickets (for a fix, the Order&apos;s spec too) whenever one is reviewed. That can&apos;t be undone. Nothing from your Brain,
+          Allowing a repo sends OpenAI its code and the text of its high-risk Tickets (for a fix in a one-repo Order, the spec too) whenever one is reviewed. That can&apos;t be undone. Nothing from your Brain,
           your MCP connections or other repos is sent.
         </Hint>
         {known.length === 0 ? (

@@ -36,7 +36,7 @@ afterEach(async () => {
 const listen = (server: Server) => new Promise<number>((resolve) => server.listen(0, "127.0.0.1", () => resolve((server.address() as AddressInfo).port)));
 
 /** A fake OpenAI, and a locked network whose real gateway forwards to it. */
-async function lockedWithOpenAi({ keyless = false, sealed = false } = {}) {
+async function lockedWithOpenAi({ keyless = false, sealed = false, slow = false } = {}) {
   const received: { url: string; host: string | undefined; headers: IncomingHttpHeaders; body: Record<string, unknown> }[] = [];
   const upstream = createServer((req, res) => {
     let text = "";
@@ -48,7 +48,7 @@ async function lockedWithOpenAi({ keyless = false, sealed = false } = {}) {
       res.write(`data: ${JSON.stringify({ type: "response.created", response: { usage: null } })}\n\n`);
       // The usage may arrive in two pieces.
       res.write(ending.slice(0, 60));
-      setTimeout(() => res.end(ending.slice(60)), 5);
+      setTimeout(() => res.end(ending.slice(60)), slow ? 150 : 5);
     });
   });
   const upstreamPort = await listen(upstream);
@@ -76,7 +76,19 @@ async function lockedWithOpenAi({ keyless = false, sealed = false } = {}) {
       headers: { authorization: `Bearer ${placeholder}`, "content-type": "application/json", "accept-encoding": "gzip" },
       ...(method === "POST" && { body: JSON.stringify(body) }),
     }).then(async (response) => ({ status: response.status, text: await response.text() }));
-  return { network, received, send };
+  /** The sandbox's Codex goes away in the middle of the answer. */
+  const hangUp = async (placeholder: string, body: unknown) => {
+    const abort = new AbortController();
+    const response = await fetch(`http://127.0.0.1:${port}/openai/v1/responses`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${placeholder}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: abort.signal,
+    });
+    await response.body!.getReader().read();
+    abort.abort();
+  };
+  return { network, received, send, hangUp };
 }
 
 /** A request as Codex 0.180.0 sends it, cut down. */
@@ -125,6 +137,15 @@ describe("the gateway's route to the second vendor", () => {
 
     expect(over).toMatchObject({ status: 403, text: expect.stringContaining("spent its budget") });
     expect(context.received).toHaveLength(1);
+  });
+
+  it("counts an answer the sandbox hung up on, since OpenAI finishes it", async () => {
+    const context = await lockedWithOpenAi({ slow: true });
+    const { costs, placeholder } = admitted(context);
+
+    await context.hangUp(placeholder, REQUEST);
+
+    await vi.waitFor(() => expect(costs).toHaveLength(1));
   });
 
   it("opens to nothing but such a turn's own key, and only while the turn works", async () => {

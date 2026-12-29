@@ -1,4 +1,4 @@
-import type { ConnectionView } from "./connections.ts";
+import { redactCredentials } from "./secret-shapes.ts";
 import type { TicketView } from "./orders.ts";
 import { DEFAULT_TICKET_RISK } from "./tickets.ts";
 
@@ -87,26 +87,18 @@ export interface SecondVendorRequest {
 /** The Second-vendor Reviewer of a round: how to start it, or why it can't review. */
 export type SecondVendorPlan = { readonly request: SecondVendorRequest } | { readonly problem: string };
 
-export interface SecondVendorSituation {
-  readonly settings: SecondVendorSettings;
-  readonly connection: ConnectionView | undefined;
-  /** Whether the agent runner can start one (`AgentRunner.reachesSecondVendor`). */
-  readonly reachable: boolean;
-}
-
 /**
  * Whether the Ticket gets a Second-vendor Reviewer: only a Ticket rated high
  * risk, in a Target Repo the owner allowed. Undefined: it gets none, which
  * nobody needs to hear. A `problem`: it should have had one, so the Ticket and
- * the merge Gate say why it didn't.
+ * the merge Gate say why it didn't. `runnerProblem`: why the agent runner
+ * can't start one now, if it can't (`AgentRunner.secondVendorProblem`).
  */
-export function secondVendorPlan(ticket: Pick<TicketView, "risk" | "targetRepo">, { settings, connection, reachable }: SecondVendorSituation): SecondVendorPlan | undefined {
+export function secondVendorPlan(ticket: Pick<TicketView, "risk" | "targetRepo">, settings: SecondVendorSettings, runnerProblem: string | undefined): SecondVendorPlan | undefined {
   if ((ticket.risk ?? DEFAULT_TICKET_RISK) !== "high" || !allowsSecondVendor(settings, ticket.targetRepo)) return undefined;
-  if (connection?.state === "needs-attention") return { problem: connection.problem ?? "its OpenAI API key needs attention" };
-  if (connection?.state !== "connected" && connection?.state !== "from-env") return { problem: "no OpenAI API key is connected on Factory settings" };
+  if (runnerProblem !== undefined) return { problem: runnerProblem };
   if (settings.model === "") return { problem: "no model is chosen for it on Factory settings" };
   if (settings.prices.input <= 0 || settings.prices.output <= 0) return { problem: `the prices of ${settings.model} are missing on Factory settings, so its Cost couldn't be counted` };
-  if (!reachable) return { problem: "it runs only behind the locked sandbox network, and FACTORY_SANDBOX_EGRESS is open" };
   return { request: { vendor: "codex", model: settings.model, prices: settings.prices } };
 }
 
@@ -117,6 +109,23 @@ export function allowsSecondVendor(settings: Pick<SecondVendorSettings, "repos">
 
 /** What the last review round's Second-vendor Reviewer came to, kept on the Ticket. */
 export type SecondVendorReview = { readonly state: "reviewing" } | { readonly state: "reviewed" } | { readonly state: "missed"; readonly reason: string };
+
+/** The longest reason a Ticket is told. */
+const REASON_LIMIT = 240;
+
+/**
+ * Why the second vendor didn't review, fit for a Ticket that anyone may read:
+ * the first line of an error, without credentials (or what a company shows of
+ * one, `sk-ab…yz`) and without folders of the owner's Mac.
+ */
+export function publicReason(why: string): string {
+  const line = why.trim().split("\n", 1)[0]!;
+  const plain = redactCredentials(line.replace(/\bsk-[\w*.…-]+/g, "[redacted]")).replace(/(?:\/(?:Users|home|private|var|tmp|opt|run)\b)[^\s'",;:)]*/g, "[a folder]");
+  return plain.length <= REASON_LIMIT ? plain : `${plain.slice(0, REASON_LIMIT - 1)}…`;
+}
+
+/** Why the agent runner can't start one without a key, for the runners to say (`AgentRunner.secondVendorProblem`). */
+export const NO_SECOND_VENDOR_KEY = "no OpenAI API key is connected on Factory settings";
 
 /** What a Ticket says when the round went on without it: on its tracker Ticket, its card and the merge Gate. */
 export function secondVendorMissedText(reason: string): string {

@@ -3,7 +3,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { isLocalRepo, type StateStore } from "@software-factory/foreman";
+import { isLocalRepo, NO_SECOND_VENDOR_KEY, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { dockerCpus, factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
@@ -283,8 +283,11 @@ export function sandcastleAgentRunnerFromEnv(
     skillsDir: config.skillsDir,
     // Its Runs reach their MCP connections when the factory wired the gateway to the Foreman (ADR-0023).
     reachesMcpConnections: mcp !== undefined,
-    // Only the locked network's gateway adds the second vendor's key (ADR-0024).
-    reachesSecondVendor: network !== undefined && openAiApiKey !== undefined,
+    // Only the locked network's gateway adds the second vendor's key (ADR-0024), as it is when one starts.
+    secondVendorProblem: () => {
+      if (network === undefined) return "it runs only behind the locked sandbox network, and FACTORY_SANDBOX_EGRESS is open";
+      return openAiApiKey?.() ? undefined : NO_SECOND_VENDOR_KEY;
+    },
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir, realHost, localRepoClones),

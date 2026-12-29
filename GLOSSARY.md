@@ -175,7 +175,7 @@ The single agent allowed to write code for a Ticket during a Run.
 _Avoid_: Developer agent, coder
 
 **Reviewer**:
-A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Role Reviewer, one per Role on the Ticket, but none for the Ticket a small Order was planned with), or through a Lens. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
+A read-only agent that judges an Implementer's work on a Ticket before it lands: from one Role's perspective (a Role Reviewer, one per Role on the Ticket, but none for the Ticket a small Order was planned with), through a Lens, or as the Second-vendor Reviewer. Any Reviewer can send the work back, within one shared round limit. It sees only work that passed its Diff check. It marks each finding blocking or non-blocking, and its verdict must agree: requesting changes needs a blocking finding, and passing allows none. A verdict that contradicts its findings is asked again once, then counts as a failed review.
 _Avoid_: QA agent
 
 **Lens**:
@@ -258,7 +258,7 @@ Everything currently waiting on the human: open Gates, agent questions, holds an
 _Avoid_: Notifications, queue
 
 **Connection**:
-An outside service the owner links to the factory from a connection card on the Settings pages: Claude for the factory (its Anthropic API key) and MCP connections on Factory settings, and Slack on General settings. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
+An outside service the owner links to the factory from a connection card on the Settings pages: Claude for the factory (its Anthropic API key), Codex (the Second-vendor Reviewer's OpenAI API key) and MCP connections on Factory settings, and Slack on General settings. Each is connected, not connected, needs attention, or set in the env file, which wins. Its secrets live in the Keychain, never in an event, a log or the Brain.
 _Avoid_: Integration, credential (a credential is one of its secrets)
 
 **MCP connection**:

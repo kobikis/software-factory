@@ -38,7 +38,8 @@ const logs: SqliteEventLog[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const log of logs.splice(0)) log.close();
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+  // The Foreman may still be saving its checkpoint there.
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 async function factoryDir(): Promise<string> {

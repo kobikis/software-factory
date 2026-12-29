@@ -730,6 +730,11 @@ export function latestAttempt(order: OrderView, ticketId: string): number {
   return Math.max(0, ...order.runs.filter((run) => run.ticketId === ticketId).map((run) => run.attempt ?? 1));
 }
 
+/** Whether the Run failed, and its attempt at the Ticket with it: a Second-vendor Reviewer that couldn't review fails no attempt (ADR-0024). */
+export function failedItsAttempt(run: Pick<RunView, "status" | "secondVendor">): boolean {
+  return run.status === "Failed" && run.secondVendor === undefined;
+}
+
 /** Where a Reviewer Run (a Role Reviewer or a Lens) stands in its review round. */
 export type ReviewerState = "reviewing" | "starting again" | "passed" | "changes requested" | "failed" | "stopped";
 

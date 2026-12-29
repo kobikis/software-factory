@@ -89,8 +89,8 @@ export interface SandcastleAgentRunnerOptions {
    * Foreman gives Runs no connection otherwise.
    */
   readonly reachesMcpConnections?: boolean;
-  /** Whether its sandboxes have a gateway that adds a Second-vendor Reviewer's key (ADR-0024): only the locked network's does. */
-  readonly reachesSecondVendor?: boolean;
+  /** Why a Second-vendor Reviewer (ADR-0024) can't start now, or undefined when it can: asked before each one. Without it, none can. */
+  readonly secondVendorProblem?: () => string | undefined;
 }
 
 /** Why a Run isn't started without a Claude credential: what to do, naming the card and the env variable. */
@@ -179,7 +179,7 @@ export class SandcastleAgentRunner implements AgentRunner {
   readonly #claudeCredential: (() => ClaudeCredential | undefined) | undefined;
   readonly #skillsDir: string;
   readonly reachesMcpConnections: boolean;
-  readonly reachesSecondVendor: boolean;
+  readonly #secondVendorProblem: () => string | undefined;
   readonly #runs = new Map<string, Run>();
   /** The turns at work, a stopped Run's too until its sandbox is gone. */
   readonly #atWork = new Set<Promise<void>>();
@@ -201,8 +201,13 @@ export class SandcastleAgentRunner implements AgentRunner {
     this.#store = options.store;
     this.#skillsDir = options.skillsDir ?? join(tmpdir(), "software-factory-run-skills");
     this.reachesMcpConnections = options.reachesMcpConnections === true;
-    this.reachesSecondVendor = options.reachesSecondVendor === true;
+    this.#secondVendorProblem = options.secondVendorProblem ?? (() => "this factory's sandboxes have no way to a second vendor");
     this.#loaded = this.#load().catch((error: unknown) => console.error("The agent runner could not read its saved Runs", error));
+  }
+
+  /** Why a Second-vendor Reviewer can't start now, if it can't. */
+  secondVendorProblem(): string | undefined {
+    return this.#secondVendorProblem();
   }
 
   /**

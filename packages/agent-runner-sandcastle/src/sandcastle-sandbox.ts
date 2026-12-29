@@ -40,7 +40,7 @@ import {
   type SyncStep,
   timeLimitWords,
 } from "@software-factory/foreman";
-import { codexReviewer } from "./codex-agent.ts";
+import { secondVendorAgent } from "./codex-agent.ts";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import { keepPlainWork, SKILLS_PLUGIN_ID } from "./plain-session.ts";
 import type { FactorySandboxes } from "./factory-sandboxes.ts";
@@ -417,7 +417,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
         ...(readOnly !== undefined && { readOnly }),
         ...(sync !== undefined && { sync }),
       };
-      return await turn(alone, cwd, secretsFolder, undefined, [], [], codexReviewer(model, admitted.baseUrl));
+      return await turn(alone, cwd, secretsFolder, undefined, [], [], secondVendorAgent(model, admitted.baseUrl));
     } finally {
       admitted.release();
       if (secretsFolder !== undefined) await rm(secretsFolder, { recursive: true, force: true });

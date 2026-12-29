@@ -8,6 +8,7 @@ import {
   sandboxImageProblem,
   FileStateStore,
   isLocalRepo,
+  NO_SECOND_VENDOR_KEY,
   ONBOARDING_FILES,
   SqliteEventLog,
   defaultCodingHours,
@@ -195,6 +196,8 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
       // Canned Runs die with the server, so the ones started after a restart need names of their own.
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
       refusals: cannedRefusals(process.env.FACTORY_FAKE_CLAUDE_REFUSALS),
+      // A canned second vendor needs the Codex card's key, as the real one does.
+      secondVendorProblem: () => (connectionEnv()[OPENAI_KEY_VARIABLE] ? undefined : NO_SECOND_VENDOR_KEY),
       // Test-only: with the fake MCP servers, canned Runs reach their connections through the gateway's MCP route,
       // as real ones do, so the end-to-end tests see a Run's connections and calls. Otherwise canned Runs get none.
       ...(fakeMcpOn() && { mcp: async (runId: string, connection: string, message: Readonly<Record<string, unknown>>) => (await answerMcpMessage(gatewayMcp(), runId, connection, message)).body }),

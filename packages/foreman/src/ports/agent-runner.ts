@@ -126,11 +126,12 @@ export interface AgentRunner {
    */
   readonly reachesMcpConnections?: boolean;
   /**
-   * Whether it can start a Second-vendor Reviewer's Run (`RunRequest.secondVendor`,
-   * ADR-0024): the real runner can only behind the locked sandbox network,
-   * whose gateway adds the vendor's key. Unset: it can't.
+   * Why it can't start a Second-vendor Reviewer's Run (`RunRequest.secondVendor`,
+   * ADR-0024) as things are now, or undefined when it can: the real runner
+   * needs the locked sandbox network, whose gateway adds the vendor's key,
+   * and that key. A runner without this method can't.
    */
-  readonly reachesSecondVendor?: boolean;
+  secondVendorProblem?(): string | undefined;
 }
 
 /** One run of a Target Repo's tests outside any agent's Run. */

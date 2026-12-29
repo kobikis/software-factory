@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cannedVerdict, createFakePorts, ScriptedAgentRunner, type FakePorts } from "./fakes/index.ts";
-import { createForeman, type ForemanOptions, type MergeGateItem, type SettingsChange } from "./index.ts";
+import { createForeman, NO_SECOND_VENDOR_KEY, type ForemanOptions, type MergeGateItem, type SettingsChange } from "./index.ts";
 import { HOLDOUTS } from "./testing/small-orders.ts";
 
 // The Second-vendor Reviewer (ADR-0024, #291): one extra Reviewer by another
@@ -14,16 +14,16 @@ const PRICES = { input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10 };
 const ALLOWED: SettingsChange = { secondVendor: { model: "gpt-6.2-sol", prices: PRICES, repos: [REPO] } };
 const TICKET = { key: "T1", title: "Persist the choice", body: "Remember the theme.", roles: ["backend"], risk: "high", blockedBy: [] };
 
+const withRunner = (options: ConstructorParameters<typeof ScriptedAgentRunner>[0]) => createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), agentRunner: new ScriptedAgentRunner(options) });
+
 interface Setup extends ForemanOptions {
   readonly risk?: string;
-  readonly connected?: boolean;
   readonly ports?: FakePorts;
 }
 
 /** An Order building one Ticket, whose Implementer has just finished. */
-async function reviewing({ risk = "high", connected = true, ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") }), settings = ALLOWED, ...options }: Setup = {}) {
+async function reviewing({ risk = "high", ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") }), settings = ALLOWED, ...options }: Setup = {}) {
   const foreman = createForeman(ports, { ...options, settings });
-  if (connected) await foreman.setConnectionState({ name: "codex", state: "connected", details: {} }, "connected");
   const started = await foreman.execute({ type: "StartOrder", request: "Remember the theme", targetRepo: REPO });
   if (!started.ok) throw new Error(started.error);
   const { orderId } = started;
@@ -164,10 +164,9 @@ describe("a Ticket the second vendor doesn't get", () => {
 
 describe("a second vendor that can't review", () => {
   it.each([
-    ["no key is connected", { connected: false }, "no OpenAI API key"],
+    ["the agent runner has no key for it", { ports: withRunner({ secondVendorProblem: () => NO_SECOND_VENDOR_KEY }) }, "no OpenAI API key"],
     ["no model is chosen", { settings: { secondVendor: { repos: [REPO] } } }, "no model"],
     ["its prices are missing", { settings: { secondVendor: { ...ALLOWED.secondVendor, prices: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 } } } }, "prices"],
-    ["the sandboxes are open", { ports: createFakePorts({ now: new Date("2026-12-04T10:00:00Z"), agentRunner: new ScriptedAgentRunner({ reachesSecondVendor: false }) }) }, "FACTORY_SANDBOX_EGRESS"],
   ] as const)("isn't started when %s, and the Ticket and the merge Gate say why", async (_, setup, why) => {
     const { foreman, ports, ticket, comments, othersPass, working } = await reviewing(setup as Setup);
     expect(roles(working())).not.toContain("second-vendor");
@@ -222,6 +221,29 @@ describe("a second vendor that can't review", () => {
     expect(ticket()).toMatchObject({ state: "Done", secondVendor: { state: "reviewed" } });
   });
 
+  it("waits for nobody when only its Run can't reach the sandbox gateway", async () => {
+    const { ports, vendor, ticket, othersPass, foreman } = await reviewing();
+    await othersPass();
+
+    await ports.agentRunner.failGatewayDown(vendor()!.runId, "The sandbox gateway isn't running");
+    await ports.agentRunner.failGatewayDown(vendor()!.runId, "The sandbox gateway isn't running");
+
+    expect(ticket()).toMatchObject({ state: "Done", secondVendor: { state: "missed" } });
+    expect(foreman.inbox().filter((item) => item.kind === "SandboxGatewayDown")).toEqual([]);
+  });
+
+  it("says why on the Ticket without a key, part of one, or a folder of the owner's Mac", async () => {
+    const { ports, vendor, comments, ticket } = await reviewing();
+    const reason = "The sandbox failed: no such file /Users/owner/.local/share/repos/x/.git, key sk-proj-ab12****wxYZ\nsecond line";
+
+    await ports.agentRunner.failWithoutRetry(vendor()!.runId, reason);
+
+    for (const text of [await comments(), JSON.stringify(ticket().secondVendor)]) {
+      expect(text).toContain("The sandbox failed: no such file [a folder], key [redacted]");
+      for (const hidden of ["/Users", "ab12", "wxYZ", "second line"]) expect(text).not.toContain(hidden);
+    }
+  });
+
   it("isn't tried again after a failure a retry can't fix", async () => {
     const { ports, vendor, ticket } = await reviewing();
 
@@ -243,6 +265,25 @@ describe("a second vendor that can't review", () => {
 });
 
 describe("a restart of the factory", () => {
+  it.each(["second-vendor", "security"])("starts the %s Reviewer again when it went down while that waited to retry its sandbox", async (role) => {
+    const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
+    const { working, ticket, orderId } = await reviewing({ ports });
+    const waiting = working().find((run) => run.request.role === role)!;
+    // Another Reviewer, asked again, is the last to start and finishes.
+    const backend = working().find((run) => run.request.role === "backend")!;
+    await ports.agentRunner.finish(backend.runId, "- [blocking] It loses data.\n\n<verdict>pass</verdict>");
+    await ports.agentRunner.failSandbox(waiting.runId, "worktree is locked");
+    for (const run of working()) await ports.agentRunner.finish(run.runId, PASS);
+    expect(ticket().state).toBe("InReview");
+
+    const restarted = createForeman(ports, { settings: ALLOWED });
+    await restarted.ready();
+
+    expect(roles(working())).toEqual([role]);
+    await ports.agentRunner.finish(working()[0]!.runId, PASS);
+    expect(restarted.orders().find((order) => order.id === orderId)!.tickets[0]!.state).toBe("Done");
+  });
+
   it("tries the second vendor again when it went down between its two tries", async () => {
     const ports = createFakePorts({ now: new Date("2026-12-04T10:00:00Z") });
     const { vendor, othersPass, order, ticket, foreman, orderId } = await reviewing({ ports, settings: { ...ALLOWED, orderCapUsd: 4 } });
@@ -257,7 +298,6 @@ describe("a restart of the factory", () => {
 
     const restarted = createForeman(ports, { settings: { ...ALLOWED, orderCapUsd: 4 } });
     await restarted.ready();
-    await restarted.setConnectionState({ name: "codex", state: "connected", details: {} }, "start");
     await restarted.execute({ type: "SetOrderCap", orderId, capUsd: 50, from: "ui" });
 
     const running = ports.agentRunner.runs.filter((run) => ports.agentRunner.state(run.runId) === "Running").map((run) => run.request.role);

@@ -3,13 +3,13 @@ import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, reviewerName, type Lens } from "./lenses.ts";
 import { mcpCallsForReviewers } from "./mcp-run-access.ts";
-import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunMcpCall, type RunView, type TicketView } from "./orders.ts";
+import { reviewerPending, reviewerState, withRun, type OrderView, type ReviewVerdict, type RunMcpCall, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 import { citedTestsForReviewers, type CitedTests } from "./cited-test-marks.ts";
 import { specAsAgreed } from "./holdout.ts";
-import { SECOND_VENDOR_ROLE, SECOND_VENDOR_TRIES, secondVendorMissedText, type SecondVendorPlan } from "./second-vendor.ts";
+import { publicReason, SECOND_VENDOR_ROLE, SECOND_VENDOR_TRIES, secondVendorMissedText, type SecondVendorPlan, type SecondVendorRequest } from "./second-vendor.ts";
 import { reviewingRoles } from "./small-orders.ts";
 import { FINDING_MARKS, nonBlockingFindings, verdictContradiction } from "./verdict-consistency.ts";
 import { ticketName } from "./ticket-ids.ts";
@@ -266,7 +266,7 @@ export function createReviews(deps: ReviewsDeps) {
     let missed: string | undefined;
     if (secondVendor !== undefined && "problem" in secondVendor) missed = secondVendor.problem;
     else if (secondVendor !== undefined) {
-      const runId = await startReviewer(orderId, SECOND_VENDOR_ROLE, tracked, review);
+      const runId = await startSecondVendor(deps.order(orderId), tracked, review, secondVendor.request);
       if (runId === undefined) missed = COULD_NOT_START;
       else {
         reviewerRunIds.push(runId);
@@ -280,7 +280,8 @@ export function createReviews(deps: ReviewsDeps) {
   }
 
   /** The round goes on without the Second-vendor Reviewer (its last Run, if it had one): the Ticket and its tracker Ticket say why, and the round ends if nobody else is at work. */
-  async function withoutSecondVendor(orderId: string, ticketId: string, runId: string | undefined, reason: string): Promise<void> {
+  async function withoutSecondVendor(orderId: string, ticketId: string, runId: string | undefined, why: string): Promise<void> {
+    const reason = publicReason(why);
     const order = await deps.changeTicket(deps.order(orderId), ticketId, { secondVendor: { state: "missed", reason } });
     await comment(order, ticketId, `${secondVendorMissedText(reason)} The Ticket goes on with its other Reviewers.`);
     const review = reviews.get(key(orderId, ticketId));
@@ -307,7 +308,6 @@ export function createReviews(deps: ReviewsDeps) {
   function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review, contradiction?: string): Promise<string | undefined> {
     const { implementerRunId, branch, summary } = review;
     const order = deps.order(orderId);
-    if (role === SECOND_VENDOR_ROLE) return startSecondVendor(order, tracked, review);
     // The pass under review is one Implementer Run: its own calls, never an earlier pass's.
     const implementer = order.runs.find((run) => run.id === implementerRunId);
     return deps.startReviewer(
@@ -334,17 +334,16 @@ export function createReviews(deps: ReviewsDeps) {
     );
   }
 
-  /** The review's Second-vendor Reviewer starts, as the owner's Settings have it now. Returns its Run's id, or undefined if it couldn't start. */
-  async function startSecondVendor(order: OrderView, tracked: Ticket, { implementerRunId, branch, summary }: Review): Promise<string | undefined> {
+  /** The review's Second-vendor Reviewer starts. Returns its Run's id, or undefined if it couldn't start. */
+  function startSecondVendor(order: OrderView, tracked: Ticket, { implementerRunId, branch, summary }: Review, request: SecondVendorRequest): Promise<string | undefined> {
     const ticket = order.tickets.find((candidate) => candidate.id === tracked.id)!;
-    const plan = deps.secondVendorFor(ticket);
-    if (plan === undefined || "problem" in plan) return undefined;
     const material = {
       ticket: tracked,
       summary,
       finishCheck: order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
       evidenceMap: ticket.evidenceMap,
-      spec: ticket.fixesVerifyingRound !== undefined ? specAsAgreed(order) : [],
+      // A multi-repo Order's spec tells of its other repos too, which the owner may not have allowed.
+      spec: ticket.fixesVerifyingRound !== undefined && order.targetRepos.length === 1 ? specAsAgreed(order) : [],
       citedTests: ticket.citedTests,
     };
     return deps.startReviewer(
@@ -353,10 +352,10 @@ export function createReviews(deps: ReviewsDeps) {
         role: SECOND_VENDOR_ROLE,
         ticketId: tracked.id,
         prompt: secondVendorPrompt(material, order.integrationBranch ?? "the default branch", ticketName(order, tracked.id)),
-        secondVendor: plan.request,
+        secondVendor: request,
         ...(branch !== undefined && { baseBranch: branch }),
       },
-      { role: SECOND_VENDOR_ROLE, ticketId: tracked.id, reviewer: true, secondVendor: plan.request.vendor },
+      { role: SECOND_VENDOR_ROLE, ticketId: tracked.id, reviewer: true, secondVendor: request.vendor },
     );
   }
 
@@ -378,7 +377,9 @@ export function createReviews(deps: ReviewsDeps) {
   /**
    * The same Role's Reviewer starts again in the Reviewer Run's place, for the
    * same round, unless the attempt's review ended meanwhile; with
-   * `contradiction`, because its verdict contradicted its findings.
+   * `contradiction`, because its verdict contradicted its findings. The
+   * Second-vendor Reviewer starts as the owner's Settings have it now, and
+   * when it can't, the round goes on without it.
    */
   async function startReviewerAgain(orderId: string, ticketId: string, previousRunId: string, contradiction?: string): Promise<void> {
     const current = () => reviews.get(key(orderId, ticketId));
@@ -387,13 +388,17 @@ export function createReviews(deps: ReviewsDeps) {
     await deps.startWhenAllowed(deps.order(orderId), async () => {
       const review = current();
       if (!review?.reviewerRunIds.includes(previousRunId) || !inReview()) return;
-      const role = deps.order(orderId).runs.find((run) => run.id === previousRunId)!.role;
+      const { role, secondVendor } = deps.order(orderId).runs.find((run) => run.id === previousRunId)!;
       const tracked = await published(deps.order(orderId), ticketId);
-      const runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
-      if (!runId && role === SECOND_VENDOR_ROLE) {
-        await withoutSecondVendor(orderId, ticketId, previousRunId, deps.order(orderId).runs.find((run) => run.id === previousRunId)?.failure ?? COULD_NOT_START);
-        return;
-      }
+      let runId: string | undefined;
+      if (secondVendor !== undefined) {
+        const plan = deps.secondVendorFor(deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId)!) ?? { problem: "it is no longer allowed to read this Target Repo" };
+        runId = tracked && "request" in plan ? await startSecondVendor(deps.order(orderId), tracked, review, plan.request) : undefined;
+        if (runId === undefined) {
+          await withoutSecondVendor(orderId, ticketId, previousRunId, "problem" in plan ? plan.problem : COULD_NOT_START);
+          return;
+        }
+      } else runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
       if (!runId) {
         await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket ${ticketName(deps.order(orderId), ticketId)} again.`);
         return;
@@ -501,7 +506,7 @@ export function createReviews(deps: ReviewsDeps) {
     /**
      * After a restart: the step a review round was due to take, held or about
      * to start when the factory went down, is taken again. A contradicted
-     * Reviewer is asked again; a round whose Reviewers have all given their
+     * Reviewer is asked again, and one whose sandbox failed starts again; a round whose Reviewers have all given their
      * verdicts ends (the work lands, or its findings go to a new Implementer
      * pass). Reviewers still at work, or starting again, carry on as they are.
      */
@@ -510,7 +515,8 @@ export function createReviews(deps: ReviewsDeps) {
       if (!review) return;
       const order = deps.order(orderId);
       const reviewers = review.reviewerRunIds.map((runId) => order.runs.find((run) => run.id === runId));
-      const askAgain = reviewers.filter((run) => run !== undefined && ((run.status === "Finished" && run.verdict === undefined) || secondVendorFailed(run)));
+      // One whose sandbox failed to start waited out a backoff that went with the factory.
+      const askAgain = reviewers.filter((run) => run !== undefined && (reviewerState(run) === "starting again" || secondVendorFailed(run)));
       for (const run of askAgain) await startReviewerAgain(orderId, ticketId, run!.id, askingAgain.get(run!.id)?.[1]);
       if (askAgain.length === 0 && reviewers.every((run) => run !== undefined && run.status === "Finished")) await endRound(order, ticketId, review);
     },

@@ -486,6 +486,8 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
         res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers, how.rewriteFrom, how.rewriteTo));
         if (how.onChunk !== undefined) answer.on("data", how.onChunk);
         answer.pipe(res);
+        // Read to its end even once the sandbox hung up, which ends the pipe: OpenAI finishes the answer, and charges for it.
+        if (how.onChunk !== undefined) res.on("close", () => answer.resume());
         answer.on("end", resolve);
         answer.on("error", () => (res.destroy(), resolve()));
       });

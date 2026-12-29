@@ -18,7 +18,7 @@ const COMPACT_AT_TOKENS = 250_000;
  * CLAUDE.md where there is no AGENTS.md. Subagents it may start are held to
  * the same model and budget by the gateway.
  */
-export function codexReviewer(model: string, baseUrl: string): AgentProvider {
+export function secondVendorAgent(model: string, baseUrl: string): AgentProvider {
   return codex(model, {
     effort: "high",
     captureSessions: false,
