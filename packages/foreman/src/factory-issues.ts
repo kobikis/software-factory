@@ -6,7 +6,7 @@ import type { BrainChangeItem, InboxItem } from "./inbox.ts";
 import { lessonPagePath, readLessonPage } from "./lessons.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import { RETRO_ROLE } from "./phase-roles.ts";
-import type { BrainProposal, BrainStore, Tracker } from "./ports/index.ts";
+import type { BrainProposal, BrainStore, Ticket, Tracker } from "./ports/index.ts";
 import { hasCredentialShape } from "./secret-shapes.ts";
 import { errorText, listed } from "./text.ts";
 
@@ -73,6 +73,34 @@ export interface FactoryIssues {
   open(item: BrainChangeItem, proposal: FactoryIssueProposal, from: Surface): Promise<{ ok: true; item: BrainChangeItem } | { ok: false; error: string }>;
 }
 
+/** Every Holdout Scenario the Order was checked against, or undefined if any page of them can't be read. */
+export async function checkedScenarios(brain: Pick<BrainStore, "read">, order: OrderView): Promise<readonly HoldoutScenario[] | undefined> {
+  let unread = false;
+  const read = async (path: string) => {
+    try {
+      return await brain.read(path);
+    } catch (error) {
+      unread = true;
+      throw error;
+    }
+  };
+  try {
+    const own = order.holdout ? readHoldoutPage((await read(order.holdout.path)) ?? "") : [];
+    const { scenarios } = await readOrderSuite(read, order.targetRepos);
+    return unread ? undefined : [...own, ...scenarios];
+  } catch (error) {
+    console.error(`Foreman could not read the Holdout Scenarios of Order ${order.id}`, error);
+    return undefined;
+  }
+}
+
+/** The issue as posted by an earlier try that failed after GitHub had it: the one with this title and text. */
+export async function alreadyOpened(tracker: Tracker, { title, body }: { readonly title: string; readonly body: string }): Promise<Ticket | undefined> {
+  // GitHub may keep line ends or invisible characters its own way.
+  const plain = (words: string) => words.replaceAll("\r\n", "\n").replaceAll("\u200B", "").trim();
+  return (await tracker.listTickets()).find((issue) => plain(issue.title) === plain(title) && plain(issue.body) === plain(body));
+}
+
 export function createFactoryIssues(deps: FactoryIssuesDeps): FactoryIssues {
   const { brain } = deps;
 
@@ -94,34 +122,6 @@ export function createFactoryIssues(deps: FactoryIssuesDeps): FactoryIssues {
     return undefined;
   }
 
-  /** Every Holdout Scenario the Order was checked against, or undefined if any page of them can't be read. */
-  async function scenariosOf(order: OrderView): Promise<readonly HoldoutScenario[] | undefined> {
-    let unread = false;
-    const read = async (path: string) => {
-      try {
-        return await brain.read(path);
-      } catch (error) {
-        unread = true;
-        throw error;
-      }
-    };
-    try {
-      const own = order.holdout ? readHoldoutPage((await read(order.holdout.path)) ?? "") : [];
-      const { scenarios } = await readOrderSuite(read, order.targetRepos);
-      return unread ? undefined : [...own, ...scenarios];
-    } catch (error) {
-      console.error(`Foreman could not read the Holdout Scenarios of Order ${order.id}`, error);
-      return undefined;
-    }
-  }
-
-  /** The issue as posted by an earlier try that failed after GitHub had it: the one with this title and text. */
-  async function alreadyOpened(tracker: Tracker, { title, text }: FactoryIssueProposal): Promise<string | undefined> {
-    // GitHub may keep line ends or invisible characters its own way.
-    const plain = (words: string) => words.replaceAll("\r\n", "\n").replaceAll("\u200B", "").trim();
-    return (await tracker.listTickets()).find((issue) => plain(issue.title) === plain(title) && plain(issue.body) === plain(text))?.url;
-  }
-
   return {
     async prepare(order, run, proposal) {
       const refused = refusal(order, run, proposal);
@@ -130,7 +130,7 @@ export function createFactoryIssues(deps: FactoryIssuesDeps): FactoryIssues {
       const page = lesson === undefined ? undefined : await brain.read(lessonPagePath(lesson));
       const known = page === undefined ? undefined : readLessonPage(lessonPagePath(lesson!), page);
       if (known?.issue !== undefined) return { ok: false, error: `the lesson ${lesson} already has an issue: ${known.issue}` };
-      const scenarios = await scenariosOf(order);
+      const scenarios = await checkedScenarios(brain, order);
       if (scenarios === undefined) return { ok: false, error: "the Holdout Scenarios to keep out of its issue couldn't be read" };
       if (lesson !== undefined && known === undefined) {
         await deps.post(order, {
@@ -149,7 +149,7 @@ export function createFactoryIssues(deps: FactoryIssuesDeps): FactoryIssues {
         let url: string;
         try {
           const tracker = deps.trackerOf(repo);
-          url = (await alreadyOpened(tracker, proposal)) ?? (await tracker.createTicket({ title: proposal.title, body: proposal.text, labels: [FACTORY_ISSUE_LABEL] })).url;
+          url = (await alreadyOpened(tracker, { title: proposal.title, body: proposal.text }))?.url ?? (await tracker.createTicket({ title: proposal.title, body: proposal.text, labels: [FACTORY_ISSUE_LABEL] })).url;
         } catch (error) {
           return { ok: false, error: `Couldn't open the issue in ${repo}: ${errorText(error)}` };
         }

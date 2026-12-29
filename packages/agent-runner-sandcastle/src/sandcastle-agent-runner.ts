@@ -33,7 +33,7 @@ import {
   type TestRunResult,
   type WorkInProgress,
 } from "@software-factory/foreman";
-import { CREDENTIALS_PROTOCOL, extractBrainProposals, FINISH_CHECK_PROTOCOL, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
+import { CREDENTIALS_PROTOCOL, extractBrainProposals, FINISH_CHECK_PROTOCOL, interpretReply, ISSUES_PROTOCOL, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
 import { syncProtocol } from "./sync-at-start.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult, type SandboxStepResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
@@ -149,6 +149,11 @@ interface Run {
   work?: WorkLog;
   /** The factory's Claude credential it started with, for every turn and the Supervisor. In memory only: never saved. */
   claude?: ClaudeCredential;
+}
+
+/** Whether the Run is a Ticket's Implementer, the only one whose issues the factory files (#362). */
+function mayFileIssues(request: RunRequest): boolean {
+  return request.ticketId !== undefined && request.readOnly !== true && request.plainSession !== true;
 }
 
 /**
@@ -568,6 +573,7 @@ export class SandcastleAgentRunner implements AgentRunner {
                 REPLY_PROTOCOL,
                 ...(run.request.finishCheck !== undefined ? [FINISH_CHECK_PROTOCOL] : []),
                 ...(run.request.sync !== undefined ? [syncProtocol(run.request.sync)] : []),
+                ...(mayFileIssues(run.request) ? [ISSUES_PROTOCOL] : []),
                 ...(run.request.role === CREDENTIALS_ROLE ? [CREDENTIALS_PROTOCOL] : []),
                 ...((run.request.mcpConnections ?? []).length > 0 ? [MCP_ASK_PROTOCOL] : []),
               ].join("\n\n"),
@@ -679,7 +685,7 @@ export class SandcastleAgentRunner implements AgentRunner {
     for (const proposal of proposals) {
       this.#report(run, { type: "RunProposedBrainChange", runId: run.id, proposal: proposal as BrainProposal });
     }
-    const reply = interpretReply(rest);
+    const reply = interpretReply(rest, { mayFileIssues: mayFileIssues(run.request) });
     switch (reply.kind) {
       case "asked":
         if (run.sessionId === undefined) {
@@ -696,6 +702,17 @@ export class SandcastleAgentRunner implements AgentRunner {
           questions: reply.questions,
           ...(reply.preamble !== undefined && { preamble: reply.preamble }),
         });
+        return;
+      case "issues":
+        if (run.sessionId === undefined) {
+          this.#end(run, "Failed", {
+            type: "RunFailed",
+            runId: run.id,
+            reason: "The agent asked for issues to be filed, but its session was not captured, so it could not be resumed.",
+          });
+          return;
+        }
+        this.#end(run, "WaitingOnOwner", { type: "RunRequestedIssues", runId: run.id, issues: reply.issues });
         return;
       case "credentials":
         if (run.sessionId === undefined) {

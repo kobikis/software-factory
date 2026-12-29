@@ -581,6 +581,14 @@ export interface ClaudeAccountRefusal {
   readonly message: string;
 }
 
+/** An issue a Run wants filed. */
+export interface RequestedIssue {
+  readonly title: string;
+  /** Markdown. */
+  readonly body: string;
+  readonly labels: readonly string[];
+}
+
 export type RunEvent =
   | {
       /** The Run asks the owner these questions, in order, and waits for one reply. */
@@ -602,6 +610,17 @@ export type RunEvent =
       readonly secrets: readonly string[];
       /** Why it needs them, in the agent's words. */
       readonly reason: string;
+    }
+  | {
+      /**
+       * An Implementer Run wants issues filed in its Ticket's Target Repo
+       * (#362), which no sandbox can do itself, and waits, like a Run that
+       * asked, until the owner decides. The reply that resumes it has their numbers.
+       */
+      readonly type: "RunRequestedIssues";
+      readonly runId: string;
+      /** As the agent wrote them; none when its block couldn't be read. */
+      readonly issues: readonly RequestedIssue[];
     }
   | {
       readonly type: "RunFinished";

@@ -691,7 +691,16 @@ Tickets that edit the same lines conflict when the second one lands, so Tickets 
 
 Role Reviewers judge a Ticket from its Roles' perspectives, whatever it touches. The Ticket a small Order was planned with gets none (see "Small Orders and the spec Gate"). Lenses add Reviewers chosen by risk and by what the change touches, so risky work, or a change to sign-in files, gets eyes of its own.
 
-**No GitHub writes in a Ticket.** A sandbox's GitHub is read-only, whatever the token allows, so no agent can file, label or close an issue. The spec, to-tickets and small-Order prompts say so (`NO_GITHUB_WRITES` in `packages/foreman/src/foreman.ts`): issues worth filing go in the spec's "Follow-ups for the owner to file" section, never in a Ticket. An Implementer whose Ticket still needs a write does everything else first, then asks the owner once.
+**No GitHub writes in a Ticket, but new issues.** A sandbox's GitHub is read-only, whatever the token allows, so no agent can file, label or close an issue. The spec, to-tickets and small-Order prompts say so (`NO_GITHUB_WRITES` in `packages/foreman/src/foreman.ts`), with one exception: a Ticket may ask for new issues in its own Target Repo, and the factory files them (see below). An Implementer whose Ticket needs any other write does everything else first, then asks the owner once.
+
+**Issues a Ticket asks for** (#362; `packages/foreman/src/issue-requests.ts`). The Implementer ends its turn with one block, `<issues>[{"title": "…", "body": "markdown", "labels": ["…"]}]</issues>` (`ISSUES_PROTOCOL` in `packages/agent-runner-sandcastle/src/reply.ts`, given to Implementers only), and waits. An **Issues to file** item opens in the Inbox, in the UI and in Slack, with every title, text and label exactly as they would be posted.
+
+- **File them** opens the issues in the Ticket's Target Repo, in order, from the account the factory's `gh` uses, and resumes the Run with their numbers and links. If GitHub fails partway, the item stays open and keeps what was filed (`IssueRequestItem.filed`), and approving again files only the rest. An issue already there with the same title and text counts as filed.
+- **Don't file** resumes the Run without them, with your note if you leave one.
+- Before you are asked, quotes of Holdout Scenarios are withheld, an `@` can't notify anybody, and labels that would set the factory to work (`ready-for-agent`, `order:…`, `role:…`, `holdout-fix`) are left out. An issue left with no label gets `needs-triage`.
+- A request the factory won't show you goes straight back to the Run with the reason: more than 10 issues, a title over 150 characters, a text over 2,500, more than 10,000 characters together, or something shaped like a credential.
+
+With the canned agents, an Order whose request contains `(the canned Implementer files issues)` asks for two (`CANNED_FILES_ISSUES`).
 
 **Risk and areas.** The to-tickets PM rates each Ticket's `risk` (`low`, `medium`, `high`) and names the `areas` it touches (any of `auth`, `data`, `api`, `infra`, `deps`, `ui`) in its JSON. The prompt says what high risk decides, and that work on sign-in, permissions, secrets, personal data, payments or irreversible data changes is high. A Ticket without a rating, such as a Verifier's fix Ticket, is medium risk, touching no named area, so it gets no security, privacy or doubt Lens unless it changes auth files; an unknown value is refused like an unknown Role. Both are kept on the Ticket (`TicketView.risk`, `.areas`) and shown on its card in the Order page's Tickets tab.
 

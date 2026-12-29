@@ -1406,6 +1406,10 @@ export class ScriptedAgentRunner implements AgentRunner {
   requestCredentials(runId: string, secrets: readonly string[], reason: string): Promise<void> {
     return this.#emit({ type: "RunRequestedCredentials", runId, secrets, reason }, "WaitingOnOwner");
   }
+  /** The working Implementer Run asks for issues to be filed and waits for the owner. */
+  requestIssues(runId: string, issues: RunEventOf<"RunRequestedIssues">["issues"]): Promise<void> {
+    return this.#emit({ type: "RunRequestedIssues", runId, issues }, "WaitingOnOwner");
+  }
   /**
    * The Run finishes. A Run whose request has Diff check rules reports
    * `work.diffCheck`, or a clean check of the files it says it changed (none).
@@ -1591,6 +1595,14 @@ function scenarioIdsIn(prompt: string): string[] {
  * scenario contradicting the approved spec (#354), until the owner has decided.
  */
 export const CANNED_SPEC_CONFLICT = "(the canned Verifier finds a spec conflict)";
+
+/** Words in an Order's request that make its canned Implementers ask for CANNED_ISSUES to be filed (#362) before they finish. */
+export const CANNED_FILES_ISSUES = "(the canned Implementer files issues)";
+
+export const CANNED_ISSUES = [
+  { title: "Canned follow-up: tidy the header", body: "The header has two rules for one thing.", labels: ["enhancement"] },
+  { title: "Canned follow-up: measure it", body: "Nobody knows how long the switch takes.", labels: [] },
+];
 
 const CANNED_CONFLICT = {
   scenario: "H1",
@@ -1970,6 +1982,8 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
   readonly #proposing = new Map<string, string>();
   /** Grilling Runs that end by planning their Order as a small one (CANNED_SMALL_ORDER). */
   readonly #planningSmall = new Set<string>();
+  /** Orders whose Implementers ask for issues to be filed (CANNED_FILES_ISSUES). */
+  readonly #filingIssues = new Set<string>();
   readonly #pmTurns = new Map<string, number>();
   /** Orders whose first grilling Run failed on purpose (CANNED_FAILING_PM). */
   readonly #failedPms = new Set<string>();
@@ -2044,7 +2058,10 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
       this.#later(runId, () => this.progress(runId, { kind: "text", text: `Working on Ticket **#${ticketId}**.` }));
       for (const connection of request.mcpConnections ?? []) this.#later(runId, () => this.#lookUp(runId, connection, ticketId));
       const title = Object.keys(this.#ticketQuestions).find((candidate) => request.prompt.includes(`: ${candidate}\n`));
-      if (title === undefined) {
+      if (this.#filingIssues.has(request.orderId)) {
+        this.#ticketRunsAsking.set(runId, finish);
+        this.#later(runId, () => this.requestIssues(runId, CANNED_ISSUES));
+      } else if (title === undefined) {
         this.#later(runId, finish, this.#ticketRunMs);
       } else {
         const { questions, preamble } = this.#ticketQuestions[title]!;
@@ -2088,6 +2105,7 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     } else {
       const proposing = CANNED_PROPOSE_REPO.exec(request.prompt)?.[1];
       if (proposing !== undefined) this.#proposing.set(runId, proposing);
+      if (request.prompt.includes(CANNED_FILES_ISSUES)) this.#filingIssues.add(request.orderId);
       if (request.prompt.includes(CANNED_SMALL_ORDER) && request.prompt.includes("<small-order>")) this.#planningSmall.add(runId);
       this.#next(runId);
     }

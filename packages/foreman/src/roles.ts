@@ -317,7 +317,7 @@ export function implementerPrompt(
       : [`Change only infrastructure files matching ${editablePaths.join(", ")}: the Run fails if your commits change anything else.`, ""]),
     "Work on this Ticket only. Commit your work, and end with a short summary of what you changed.",
     ...evidenceMapInstructions(ticket),
-    `${GITHUB_IS_READ_ONLY} If the Ticket needs such a write, don't look for a way around it: do everything else first, then ask the owner once, with the exact commands to run and what you need back.`,
+    `${GITHUB_IS_READ_ONLY} If the Ticket asks for new issues, hand them to the factory in an <issues> block, as you were told. If it needs any other such write, don't look for a way around it: do everything else first, then ask the owner once, with the exact commands to run and what you need back.`,
     "If you are genuinely stuck on something only the owner can decide, ask the owner rather than guess.",
   ].join("\n");
 }

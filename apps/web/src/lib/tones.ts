@@ -150,6 +150,7 @@ export const INBOX_KIND_TONES: Readonly<Record<InboxItemKind, Tone>> = {
   RunFailed: "failed",
   CredentialRequest: "needsYou",
   McpAsk: "needsYou",
+  IssueRequest: "needsYou",
   PlanLimit: "needsYou",
   ClaudeAccount: "needsYou",
   MergeGate: "needsYou",

@@ -106,7 +106,7 @@ export function orderLeash({ runner, supervisor, clock, runBudgetUsd, capUsd, sp
       failures.set(runId, failure);
       working.delete(runId);
       if (failure.costUnknown === true) unreported += 1;
-    } else if (event.type === "RunAsked" || event.type === "RunFinished" || event.type === "RunRequestedCredentials") working.delete(event.runId);
+    } else if (event.type === "RunAsked" || event.type === "RunFinished" || event.type === "RunRequestedCredentials" || event.type === "RunRequestedIssues") working.delete(event.runId);
     tellSpent();
   }
 

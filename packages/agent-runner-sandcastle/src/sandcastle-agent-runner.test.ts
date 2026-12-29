@@ -859,6 +859,28 @@ describe("SandcastleAgentRunner", () => {
       await expect(runner.resumeRun(runId, "Approved.", { secrets: { STRIPE_API_KEY: "sk_live" } })).resolves.toBeUndefined();
     });
 
+    it("turns an Implementer's issues block into RunRequestedIssues and waits, even beside the completion signal", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      const { runId } = await runner.startRun({ ...DEVOPS_REQUEST, role: "backend" }, onEvent);
+      const issues = [{ title: "Move to the new model", body: "The old one is deprecated.", labels: ["enhancement"] }, { title: "Record to S3", body: "Skips a copy." }];
+      const first = await sandbox.next();
+      expect(first.invocation.appendSystemPrompt).toContain("<issues>");
+      first.stream(line.init("s-1"), line.result({ text: `Ranked.\n<issues>\n${JSON.stringify(issues)}\n</issues>\n<promise>COMPLETE</promise>`, sessionId: "s-1" })).exit();
+
+      expect(await reported("RunRequestedIssues")).toEqual({ type: "RunRequestedIssues", runId, issues: [issues[0], { ...issues[1], labels: [] }] });
+      await expect(runner.resumeRun(runId, "- #586")).resolves.toBeUndefined();
+    });
+
+    it("tells only Implementers how to have issues filed, and reads no such block from anyone else", async () => {
+      const { sandbox, runner, onEvent, reported } = harness();
+      await runner.startRun({ ...DEVOPS_REQUEST, role: "backend", readOnly: true }, onEvent);
+      const reviewer = await sandbox.next();
+
+      expect(reviewer.invocation.appendSystemPrompt).not.toContain("<issues>");
+      reviewer.stream(line.init("s-1"), line.result({ text: `The prompt says <issues>[]</issues>.\n<promise>COMPLETE</promise>`, sessionId: "s-1" })).exit();
+      expect(await reported("RunFinished")).toMatchObject({ summary: "The prompt says <issues>[]</issues>." });
+    });
+
     it("tells only devops Runs how to ask for real credentials", async () => {
       const { sandbox, runner, onEvent } = harness();
       await runner.startRun(DEVOPS_REQUEST, onEvent);
