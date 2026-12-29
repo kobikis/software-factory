@@ -44,6 +44,7 @@ describe("a Run Recipe's Diff check settings", () => {
         maxNewFileLines: 400,
         maxChangeLines: 1200,
         sizeMode: "warn",
+        changeMode: "warn",
         patternMode: "warn",
         ignoredFiles: ["vendor/**", "third_party/**"],
         generatedFiles: [...DEFAULT_DIFF_CHECK_RULES.generatedFiles, "src/gen/**", "**/*.pb.go"],
@@ -68,6 +69,7 @@ describe("a Run Recipe's Diff check settings", () => {
   it("take keys in any case, with or without a bullet or bold", () => {
     expect(diffCheckSettings(recipe(["* **New file lines**: 300", "Mode: fail", "+ `ignore`: build/**"].join("\n"))).rules).toEqual({
       ...DEFAULT_DIFF_CHECK_RULES,
+      changeMode: "fail",
       maxNewFileLines: 300,
       ignoredFiles: ["build/**"],
     });
@@ -146,6 +148,13 @@ describe("a Run Recipe's Diff check settings", () => {
 });
 
 describe("a Target Repo's Diff check settings, as Settings shows them", () => {
+  it("say it in one line when the recipe makes every size finding fail", () => {
+    const settings = diffCheckSettings(recipe("- mode: fail"));
+
+    expect(settings.rules).toMatchObject({ sizeMode: "fail", changeMode: "fail", patternMode: "fail" });
+    expect(diffCheckSettingsView(settings).rows).toContainEqual({ label: "Size and pattern findings", value: "Fail" });
+  });
+
   it("say where they come from, and list what the recipe changed beside the defaults", () => {
     const view = diffCheckSettingsView(
       diffCheckSettings(
@@ -174,7 +183,8 @@ describe("a Target Repo's Diff check settings, as Settings shows them", () => {
       source: "The defaults: the Run Recipe has no Diff check section.",
       problem: false,
       rows: expect.arrayContaining([
-        { label: "Size and pattern findings", value: "Fail" },
+        { label: "Long new files and pattern findings", value: "Fail" },
+        { label: "Large changes", value: "Warn" },
         { label: "Forbidden patterns", value: "None" },
         { label: "Ignored files", value: "None" },
         { label: "Generated files", value: "The defaults" },

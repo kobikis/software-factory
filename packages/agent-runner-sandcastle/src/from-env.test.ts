@@ -266,8 +266,8 @@ describe("Runs' MCP connections from the env (ADR-0023)", () => {
 });
 
 describe("sandboxLimitsFromEnv", () => {
-  it("defaults to 2048 processes, 6g of memory and 2 CPUs per sandbox", () => {
-    expect(sandboxLimitsFromEnv({})).toEqual({ pidsLimit: 2048, memory: "6g", cpus: 2 });
+  it("defaults to 2048 processes and 6g of memory per sandbox, and leaves the CPUs to what Docker has", () => {
+    expect(sandboxLimitsFromEnv({})).toEqual({ pidsLimit: 2048, memory: "6g" });
   });
 
   it("reads each sandbox's process, memory and CPU limits", () => {
@@ -276,7 +276,7 @@ describe("sandboxLimitsFromEnv", () => {
       memory: "12g",
       cpus: 3.5,
     });
-    expect(sandboxLimitsFromEnv({ FACTORY_SANDBOX_MEMORY: "512m" })).toEqual({ pidsLimit: 2048, memory: "512m", cpus: 2 });
+    expect(sandboxLimitsFromEnv({ FACTORY_SANDBOX_MEMORY: "512m" })).toEqual({ pidsLimit: 2048, memory: "512m" });
   });
 
   it.each([

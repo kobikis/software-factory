@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { isLocalRepo, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
-import { factorySandboxes } from "./factory-sandboxes.ts";
+import { dockerCpus, factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
 import { DEFAULT_EGRESS_ALLOW, isAllowlistEntry, type GatewayCredentials } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv, type AgentUser } from "./sandbox-hardening.ts";
@@ -288,6 +288,7 @@ export function sandcastleAgentRunnerFromEnv(
       ...(mcpGateway !== undefined && { mcpGateway }),
       brainMcpUrl,
       limits,
+      dockerCpus: () => dockerCpus(),
       ...(brainMcpToken !== undefined && { brainMcpToken }),
       sandboxes: factorySandboxes({ instance: config.reposDir }),
     }),

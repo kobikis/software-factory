@@ -27,6 +27,13 @@ You can't write the Brain. To propose a change, put one block per change in your
 Kinds: "decision" (a new cross-repo decision; add "corrects": "<Brain path>" when it corrects an earlier page, and in an Order with several Target Repos "repos": ["owner/a", "owner/b"] when it is about the contract between them), "preference" ("text" only: how the owner likes to work), "lesson" ("title" and "text"; add "scope": "repo" for a lesson about this Target Repo alone, which becomes a pull request against its agent instructions or the markdown file named in "path" (in an Order with several Target Repos, name which one with "repo": "owner/name"), else it is kept in the Brain, where "audience" and "areas" lists aim it at the agents and areas of code it is for), and "dossier" ("heading" and "text": a section for this Order's Dossier). A Dossier section is recorded at once; everything else waits for the owner's approval. A closed Dossier never changes: propose a decision that corrects it instead.`;
 
 /**
+ * Appended after REPLY_PROTOCOL for Runs with a finish check: the factory runs
+ * the repo's whole Test command itself when the agent is done, so the agent
+ * doesn't spend its Run on full suites that will run again.
+ */
+export const FINISH_CHECK_PROTOCOL = `When you end your work, the factory runs the repo's whole Test command itself, from a fresh install, and gives you back anything that fails. So while you work, run only the tests that cover what you change, and the typecheck or lint if it is quick. Don't run the whole test suite to finish: that check is the factory's. From a browser or end-to-end suite, which the Test command may leave out, run the files your change touches, never the whole suite. If a command needs more than a few minutes, narrow it rather than wait for it.`;
+
+/**
  * Appended after REPLY_PROTOCOL for devops Runs only: the one Role that may ask
  * for real (production) credentials. Each request waits for the owner in the
  * Inbox, and an approval covers one turn (ADR-0007).

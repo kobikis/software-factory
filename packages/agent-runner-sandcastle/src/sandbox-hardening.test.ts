@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
+import { cpusForSandbox } from "./sandbox-hardening.ts";
 import { sandcastleSandbox, type SandcastleSandboxOptions } from "./index.ts";
 import type { SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
@@ -215,6 +216,44 @@ describe("every sandbox the runner starts is hardened", () => {
     await sandbox.runCommand!(COMMAND);
 
     for (const options of dockers) expect(options).toMatchObject({ pidsLimit: 512, memory: "12g", cpus: 3.5 });
+  });
+
+  it("without a CPU limit from the owner, gives a sandbox most of the CPUs Docker says it has, asking until it says", async () => {
+    const answers = [undefined, 8];
+    let asked = 0;
+    const { sandbox, dockers } = recorded({ dockerCpus: async () => answers[asked++] });
+
+    await sandbox.invoke(invocation());
+    await sandbox.invoke(invocation());
+    await sandbox.runCommand!(COMMAND);
+
+    expect(dockers.map((options) => options.cpus)).toEqual([2, 6, 6]);
+    expect(asked).toBe(2);
+  });
+
+  it("never asks Docker when the owner set a CPU limit", async () => {
+    const { sandbox, dockers } = recorded({
+      limits: { pidsLimit: 512, memory: "12g", cpus: 3.5 },
+      dockerCpus: () => Promise.reject(new Error("not asked")),
+    });
+
+    await sandbox.invoke(invocation());
+
+    expect(dockers[0]!.cpus).toBe(3.5);
+  });
+
+  it.each([
+    [undefined, 2],
+    [Number.NaN, 2],
+    [0, 2],
+    [1, 1],
+    [2, 2],
+    [3, 2],
+    [4, 2],
+    [8, 6],
+    [16, 14],
+  ])("of %s Docker CPUs, a sandbox may use %s: never more than there are", (docker, cpus) => {
+    expect(cpusForSandbox(docker)).toBe(cpus);
   });
 
   it("refuses to start any sandbox as root, without a retry", async () => {

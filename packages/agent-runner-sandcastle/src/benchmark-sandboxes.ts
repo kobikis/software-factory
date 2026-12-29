@@ -1,7 +1,7 @@
 import { join, resolve, sep } from "node:path";
 import { isLocalRepo } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
-import { factorySandboxes } from "./factory-sandboxes.ts";
+import { dockerCpus, factorySandboxes } from "./factory-sandboxes.ts";
 import { anthropicCredentialsFromEnv, claudeCredentialFromEnv, RELAY_IMAGE, sandcastleConfigFromEnv, type LocalRepoClones } from "./from-env.ts";
 import { BENCHMARK_EGRESS_ALLOW } from "./sandbox-gateway.ts";
 import { hostAgentUser, sandboxLimitsFromEnv } from "./sandbox-hardening.ts";
@@ -85,6 +85,7 @@ export function benchmarkSandboxes(options: BenchmarkSandboxesOptions): Benchmar
     network,
     ...(brain !== undefined && { brainMcpUrl: network.brainMcpUrl, ...(brain.token !== undefined && { brainMcpToken: brain.token }) }),
     limits: sandboxLimitsFromEnv(env),
+    dockerCpus: () => dockerCpus(options.docker),
     sandboxes: factorySandboxes({ instance: own.repos, unmarked: "leave", ...(options.docker !== undefined && { docker: options.docker }) }),
   });
   const evidence = new DirectoryEvidenceStore({ root: own.evidence });
