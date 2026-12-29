@@ -1,3 +1,4 @@
+import { syncCommand } from "./sync-at-start.ts";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,6 +105,17 @@ describe("a Verifier turn with Companion repos", () => {
       "setpriv --no-new-privs -- timeout --kill-after=10 600 sh -c 'npm run seed' 2>&1",
       expect.stringContaining("curl -fsS localhost:9000"),
     ]);
+  });
+
+  it("syncs a Companion's packages before its Boot, when it has a Sync step", async () => {
+    const fake = fakeDocker();
+    const sync = { command: "uv sync --frozen", timeoutSeconds: 240, inputs: ["uv.lock"] };
+
+    await sandcastleSandbox(fake.options).invoke(verifierTurn({ companions: [{ ...API_APP, ref: "factory/order-1/integration", sync }] }));
+
+    const commands = fake.execs.map((exec) => exec.command);
+    expect(commands[0]).toBe(syncCommand(sync));
+    expect(commands[1]).toContain("uv run uvicorn");
   });
 
   it("runs a Companion from the branch it names, without fetching", async () => {

@@ -37,6 +37,7 @@ import {
   passHistoryArgs,
   readOnlyRepoPath,
   type ReadOnlyRepo,
+  type SyncStep,
   timeLimitWords,
 } from "@software-factory/foreman";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
@@ -70,7 +71,7 @@ import {
   type SandboxStepResult,
   type SandboxInvocation,
 } from "./sandbox.ts";
-import { syncHook } from "./sync-at-start.ts";
+import { syncCommand, syncHook } from "./sync-at-start.ts";
 
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
@@ -895,6 +896,8 @@ interface AppToStart {
   /** The commit of that branch to cut it from. None: its tip. */
   readonly commit?: string;
   readonly boot: CompanionBoot;
+  /** Its Sync step, run first when its branch's packages may not be its image's. */
+  readonly sync?: SyncStep;
   /** Where something must listen before it counts as up. None: passing its health check is enough. */
   readonly port?: number;
   readonly secrets?: Readonly<Record<string, string>>;
@@ -948,14 +951,15 @@ async function branchBase(git: (cwd: string, args: readonly string[]) => Promise
 }
 
 /**
- * Brings an app up in its sandbox, as its Run Recipe says: Boot in the
+ * Brings an app up in its sandbox, as its Run Recipe says: its Sync, if it
+ * may need one, then Boot in the
  * background (its output in APP_LOG), then Seed, then its health check tried
  * every 2 seconds until it passes and something listens on its port, if it
  * has one, within its time limit. Each command runs from the repo's root
  * under no_new_privs, after sourcing its secrets file when it has one.
  * Rejects with `AppDown`.
  */
-async function bootApp(handle: SandcastleSandboxHandle, app: Pick<AppToStart, "boot" | "port">, sourcesSecrets: boolean): Promise<void> {
+async function bootApp(handle: SandcastleSandboxHandle, app: Pick<AppToStart, "boot" | "port" | "sync">, sourcesSecrets: boolean): Promise<void> {
   const source = sourcesSecrets ? `. ${SANDBOX_SECRETS_DIR}/env && ` : "";
   const { boot, seed, healthCheck, healthCheckSeconds } = app.boot;
   const log = async () => {
@@ -965,6 +969,8 @@ async function bootApp(handle: SandcastleSandboxHandle, app: Pick<AppToStart, "b
       return "";
     }
   };
+  // With none of its secrets, as Sync has none before a Run's agent; a failing one leaves it to the app to come up or not.
+  if (app.sync !== undefined) await handle.exec(syncCommand(app.sync));
   const started = await handle.exec(`${NO_NEW_PRIVILEGES} sh -c ${shellQuote(`${source}nohup sh -c ${shellQuote(boot)} > ${APP_LOG} 2>&1 < /dev/null &`)}`);
   if (started.exitCode !== 0) throw new AppDown(`Boot couldn't start (exit ${started.exitCode})`, `${started.stdout}${started.stderr}`);
   if (seed !== undefined) {

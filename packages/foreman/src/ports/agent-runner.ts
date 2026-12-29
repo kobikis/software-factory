@@ -392,6 +392,8 @@ export interface CompanionApp {
   readonly image: string;
   /** The port its app must listen on, from the Companions section. */
   readonly port: number;
+  /** Its own Sync step, run before Boot as before a Run's agent (`RunRequest.sync`): the Order may have changed its packages. None on its default branch, which its image was built from. */
+  readonly sync?: SyncStep;
   /** How its app is started, from its own Run Recipe on its default branch. */
   readonly boot: CompanionBoot;
   /**
