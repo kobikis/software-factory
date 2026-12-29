@@ -67,6 +67,66 @@ describe("sandcastleSandbox", () => {
     });
   });
 
+  it("cuts a Run's branch from the repo's default branch as its host has it now, when it is given no base", async () => {
+    const { run, calls } = fakeRun();
+    const asked: string[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      // By the time Sandcastle cuts the branch, the fetch is done.
+      run: (options) => (asked.push("run"), run(options)),
+      git: async (cwd, args) => (asked.push([cwd, ...args].join(" ")), args[0] === "symbolic-ref" ? "refs/remotes/origin/trunk\n" : ""),
+    });
+
+    await sandbox.invoke(invocation());
+
+    expect(asked).toEqual([
+      "/repo symbolic-ref --quiet refs/remotes/origin/HEAD",
+      "/repo fetch --quiet --no-tags origin +refs/heads/trunk:refs/remotes/origin/trunk",
+      "run",
+    ]);
+    expect(calls[0]!.branchStrategy).toEqual({ type: "branch", branch: "factory/order-1/pm-2", baseBranch: "refs/remotes/origin/trunk" });
+  });
+
+  it("fetches nothing for a Run given its base, a turn that goes on in its session, or a clone without a remote", async () => {
+    const { run, calls } = fakeRun();
+    const fetched: string[] = [];
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      sessions: { existsOnHost: async () => true, captureToHost: async () => {} } as never,
+      git: async (_, args) => {
+        if (args[0] === "fetch") fetched.push(args.join(" "));
+        if (args[0] === "symbolic-ref") throw new Error("ref refs/remotes/origin/HEAD is not a symbolic ref");
+        return "";
+      },
+    });
+
+    await sandbox.invoke(invocation({ baseBranch: "factory/order-1/integration" }));
+    await sandbox.invoke(invocation({ resumeSession: "session-1" }));
+    await sandbox.invoke(invocation());
+
+    expect(fetched).toEqual([]);
+    expect(calls.map((call) => (call.branchStrategy as { baseBranch?: string }).baseBranch)).toEqual(["factory/order-1/integration", undefined, undefined]);
+  });
+
+  it("starts no agent on old code when the default branch can't be fetched", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({
+      repoDir: async () => "/repo",
+      run,
+      git: async (_, args) => {
+        if (args[0] === "fetch") throw new Error("Could not resolve host: github.com");
+        return "refs/remotes/origin/main\n";
+      },
+    });
+
+    await expect(sandbox.invoke(invocation())).rejects.toMatchObject({
+      name: "SandboxStartFailed",
+      message: "kobikis/example-app's default branch couldn't be brought up to date: Could not resolve host: github.com",
+    });
+    expect(calls).toEqual([]);
+  });
+
   it("gives the agent the Run's secrets through a private file it sources, never through any process's arguments", async () => {
     const secretsRoot = mkdtempSync(join(tmpdir(), "sf-sandbox-test-"));
     const dockers: DockerOptions[] = [];
@@ -413,7 +473,7 @@ describe("sandcastleSandbox's conflict pass", () => {
     });
 
     const result = await sandbox.invoke(
-      invocation({ branch: "factory/order-1/ticket-3", mergeAtStart: "factory/order-1/integration", editablePaths: ["infra/**"] }),
+      invocation({ branch: "factory/order-1/ticket-3", baseBranch: "factory/order-1/integration", mergeAtStart: "factory/order-1/integration", editablePaths: ["infra/**"] }),
     );
 
     expect(asked).toEqual([{ cwd: "/repo", args: ["rev-list", "refs/heads/factory/order-1/ticket-3", "--not", "refs/heads/factory/order-1/integration", "--"] }]);

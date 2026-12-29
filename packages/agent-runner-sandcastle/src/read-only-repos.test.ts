@@ -61,7 +61,9 @@ function fakeDocker(failing?: string) {
   };
   const root = mkdtempSync(join(tmpdir(), "sf-read-only-test-"));
   const options = { repoDir: async (repo: string) => `/repos/${repo}`, docker: provider, run, git, readOnlyReposDir: root };
-  return { options, dockers, runs, gitCalls, seen, root };
+  /** The git calls in the other repos' clones: the turn's own clone is brought up to date too. */
+  const elsewhere = () => gitCalls.filter(([cwd]) => cwd !== `/repos/${API}`);
+  return { options, dockers, runs, gitCalls, elsewhere, seen, root };
 }
 
 describe("a turn with read-only repos", () => {
@@ -71,7 +73,7 @@ describe("a turn with read-only repos", () => {
 
     await sandbox.invoke(pmTurn());
 
-    const [fetchRef, fetch, add, remove] = fake.gitCalls;
+    const [fetchRef, fetch, add, remove] = fake.elsewhere();
     expect(fetchRef).toEqual([`/repos/${WEB}`, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]]);
     expect(fetch).toEqual([`/repos/${WEB}`, ["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]]);
     expect(add![0]).toBe(`/repos/${WEB}`);
@@ -80,7 +82,7 @@ describe("a turn with read-only repos", () => {
     expect(fake.dockers[0]!.mounts).toEqual([{ hostPath: copy, sandboxPath: `/home/agent/repos/${WEB}`, readonly: true }]);
     expect(fake.seen).toEqual([[`/home/agent/repos/${WEB}`, true]]);
     expect(remove).toEqual([`/repos/${WEB}`, ["worktree", "remove", "--force", copy]]);
-    expect(fake.gitCalls).toHaveLength(4);
+    expect(fake.elsewhere()).toHaveLength(4);
     expect(readdirSync(fake.root)).toEqual([]);
   });
 
@@ -102,7 +104,7 @@ describe("a turn with read-only repos", () => {
       [`/repos/${WEB}`, "refs/heads/factory/order-1/integration"],
       ["/repos/kobikis/turncall-auth", "0123abc"],
     ]);
-    expect(fake.gitCalls.some(([, args]) => args[0] === "fetch")).toBe(false);
+    expect(fake.elsewhere().some(([, args]) => args[0] === "fetch")).toBe(false);
     expect(fake.dockers[0]!.mounts!.map((mount) => [mount.sandboxPath, mount.readonly])).toEqual([
       [`/home/agent/repos/${WEB}`, true],
       ["/home/agent/repos/kobikis/turncall-auth", true],
@@ -128,7 +130,7 @@ describe("a turn with read-only repos", () => {
     const { readOnlyRepos: _, ...alone } = pmTurn();
     await sandbox.invoke(alone);
 
-    expect(fake.gitCalls).toEqual([]);
+    expect(fake.elsewhere()).toEqual([]);
     expect(fake.dockers[0]!.mounts).toBeUndefined();
   });
 });
