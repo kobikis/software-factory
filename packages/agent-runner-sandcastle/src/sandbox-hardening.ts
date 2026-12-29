@@ -105,12 +105,31 @@ export interface SandboxLimits {
   readonly pidsLimit: number;
   /** A hard memory cap with no swap on top (`--memory`, `--memory-swap`), as Docker writes it: `6g`, `512m`. */
   readonly memory: string;
-  /** At most this many CPUs (`--cpus`); fractions allowed. Docker refuses more than the machine (or Docker Desktop's VM) has. */
-  readonly cpus: number;
+  /**
+   * At most this many CPUs (`--cpus`); fractions allowed. Docker refuses more than the machine (or Docker Desktop's
+   * VM) has. Left out: most of what Docker has (`cpusForSandbox`).
+   */
+  readonly cpus?: number;
 }
 
 /** Enough for a Run's test suite plus a headless Chromium for the Verifier, with room for three Runs at once. */
-export const DEFAULT_SANDBOX_LIMITS: SandboxLimits = { pidsLimit: 2048, memory: "6g", cpus: 2 };
+export const DEFAULT_SANDBOX_LIMITS: SandboxLimits = { pidsLimit: 2048, memory: "6g" };
+
+/** A sandbox's CPUs when nobody says how many Docker has. */
+export const FALLBACK_SANDBOX_CPUS = 2;
+
+/**
+ * How many CPUs a sandbox may use when the owner sets no limit: all Docker has
+ * but two, which stay free for the factory and the rest of the machine, and
+ * at least two where there are two. It is a ceiling, not a share: sandboxes
+ * at work together split the CPUs evenly. A tight ceiling makes test suites
+ * fail that pass elsewhere, since tools such as Playwright start as many
+ * workers as the machine has CPUs, whatever the ceiling.
+ */
+export function cpusForSandbox(dockerCpus: number | undefined): number {
+  if (dockerCpus === undefined || !Number.isInteger(dockerCpus) || dockerCpus < 1) return FALLBACK_SANDBOX_CPUS;
+  return Math.min(dockerCpus, Math.max(2, dockerCpus - 2));
+}
 
 /**
  * Runs the command that follows with the kernel's no_new_privs set, which it
@@ -139,17 +158,19 @@ export function shellQuote(text: string): string {
 /**
  * The limits from FACTORY_SANDBOX_PIDS_LIMIT (a whole number), FACTORY_SANDBOX_MEMORY
  * (Docker's form with a unit: `512m`, `6g`) and FACTORY_SANDBOX_CPUS (a
- * number, fractions allowed), each defaulting to DEFAULT_SANDBOX_LIMITS. A
+ * number, fractions allowed), the first two defaulting to
+ * DEFAULT_SANDBOX_LIMITS and the CPUs to what Docker has (`cpusForSandbox`). A
  * value that isn't one throws, so no sandbox runs without its limit.
  */
 export function sandboxLimitsFromEnv(env: Readonly<Record<string, string | undefined>>): SandboxLimits {
-  const read = <T>(name: string, fallback: T, parse: (value: string) => T | undefined, form: string): T => {
+  const read = <T, F = T>(name: string, fallback: F, parse: (value: string) => T | undefined, form: string): T | F => {
     const value = env[name]?.trim();
     if (value === undefined || value === "") return fallback;
     const parsed = parse(value);
     if (parsed === undefined) throw new Error(`${name}=${JSON.stringify(value)} is not ${form}`);
     return parsed;
   };
+  const cpus = read("FACTORY_SANDBOX_CPUS", undefined, (value) => (/^\d+(\.\d+)?$/.test(value) && Number(value) > 0 ? Number(value) : undefined), "a number of CPUs above 0, such as 2 or 1.5");
   return {
     pidsLimit: read("FACTORY_SANDBOX_PIDS_LIMIT", DEFAULT_SANDBOX_LIMITS.pidsLimit, (value) => (/^[1-9]\d*$/.test(value) ? Number(value) : undefined), "a whole number of processes above 0"),
     memory: read(
@@ -158,7 +179,7 @@ export function sandboxLimitsFromEnv(env: Readonly<Record<string, string | undef
       (value) => (/^[1-9]\d*[kmg]$/i.test(value) ? value.toLowerCase() : undefined),
       "an amount of memory with a unit, such as 512m or 6g",
     ),
-    cpus: read("FACTORY_SANDBOX_CPUS", DEFAULT_SANDBOX_LIMITS.cpus, (value) => (/^\d+(\.\d+)?$/.test(value) && Number(value) > 0 ? Number(value) : undefined), "a number of CPUs above 0, such as 2 or 1.5"),
+    ...(cpus !== undefined && { cpus }),
   };
 }
 
@@ -180,7 +201,7 @@ export function hostAgentUser(): AgentUser {
  * `--init` it has not, so `noNewPrivileges` wraps each command and the image
  * runs tini as PID 1 instead (see the README's "Sandbox hardening").
  */
-export function hardenedDockerOptions(limits: SandboxLimits, user: AgentUser): DockerOptions {
+export function hardenedDockerOptions(limits: SandboxLimits & { readonly cpus: number }, user: AgentUser): DockerOptions {
   if (user.uid === 0) {
     throw new SandboxRefused(
       "The factory runs as root, so its agents would run as root in their sandboxes: the Run was not started. Run the factory as a normal user.",

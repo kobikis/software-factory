@@ -33,7 +33,7 @@ import {
   type TestRunResult,
   type WorkInProgress,
 } from "@software-factory/foreman";
-import { CREDENTIALS_PROTOCOL, extractBrainProposals, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
+import { CREDENTIALS_PROTOCOL, extractBrainProposals, FINISH_CHECK_PROTOCOL, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult, type SandboxStepResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
@@ -565,6 +565,7 @@ export class SandcastleAgentRunner implements AgentRunner {
             ? ""
             : [
                 REPLY_PROTOCOL,
+                ...(run.request.finishCheck !== undefined ? [FINISH_CHECK_PROTOCOL] : []),
                 ...(run.request.role === CREDENTIALS_ROLE ? [CREDENTIALS_PROTOCOL] : []),
                 ...((run.request.mcpConnections ?? []).length > 0 ? [MCP_ASK_PROTOCOL] : []),
               ].join("\n\n"),

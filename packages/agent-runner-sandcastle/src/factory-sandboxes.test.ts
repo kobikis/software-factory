@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { dockerCpus } from "./factory-sandboxes.ts";
 import { factorySandboxes } from "./index.ts";
 
 /** A container as Docker would show it. */
@@ -214,5 +215,19 @@ describe("factorySandboxes: a Benchmark's, beside the live factory's", () => {
     await factorySandboxes({ instance: "/Users/owner/.local/share/software-factory/repos", docker, log: () => {} }).stopLeftovers();
 
     expect(removed).toEqual([]);
+  });
+});
+
+describe("how many CPUs Docker has", () => {
+  it("is what `docker info` says", async () => {
+    const calls: (readonly string[])[] = [];
+
+    expect(await dockerCpus(async (args) => (calls.push(args), "8\n"))).toBe(8);
+    expect(calls).toEqual([["info", "--format", "{{.NCPU}}"]]);
+  });
+
+  it("is unknown when Docker is down or says something else", async () => {
+    expect(await dockerCpus(async () => Promise.reject(new Error("Cannot connect to the Docker daemon")))).toBeUndefined();
+    for (const said of ["", "0\n", "<no value>\n"]) expect(await dockerCpus(async () => said)).toBeUndefined();
   });
 });

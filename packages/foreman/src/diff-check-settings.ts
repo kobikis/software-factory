@@ -20,7 +20,8 @@ import { section } from "./run-recipe.ts";
  * ```
  *
  * Limits replace the defaults; ignored, generated, test and prose globs add
- * to them; `mode` makes size and pattern findings fail or warn. `- area …`
+ * to them; `mode` makes size and pattern findings fail or warn (without it, a
+ * change over its limit only warns, and the rest fail). `- area …`
  * lines belong to the Lenses (lenses.ts) and are skipped here, and so is any
  * line that isn't a setting or a bullet. Nothing here touches the credential
  * rule. A section with any line it can't read fails closed: the whole
@@ -273,6 +274,7 @@ const SETTING_READERS: Readonly<Record<SettingName, (value: string, rules: Mutab
     const mode = value.replace(/^`+|`+$/g, "").toLowerCase();
     if (mode !== "fail" && mode !== "warn") return `mode must be fail or warn, not “${value}”`;
     rules.sizeMode = mode satisfies DiffCheckSeverity;
+    rules.changeMode = mode;
     rules.patternMode = mode;
   },
   ignored: (value, rules) => addGlobs("ignored", value, (more) => (rules.ignoredFiles = [...rules.ignoredFiles, ...more])),
@@ -317,8 +319,13 @@ export function diffCheckSettingsView(settings: DiffCheckSettings): DiffCheckSet
     problem: settings.problem !== undefined,
     rows: [
       { label: "Limits", value: `New files up to ${rules.maxNewFileLines} lines; a pass up to ${rules.maxChangeLines} changed lines` },
-      // The recipe's one mode sets both.
-      { label: "Size and pattern findings", value: mode(rules.sizeMode) },
+      // The recipe's one mode sets them all; without it, a change over its limit only warns.
+      ...(rules.changeMode === undefined || rules.changeMode === rules.sizeMode
+        ? [{ label: "Size and pattern findings", value: mode(rules.sizeMode) }]
+        : [
+            { label: "Long new files and pattern findings", value: mode(rules.sizeMode) },
+            { label: "Large changes", value: mode(rules.changeMode) },
+          ]),
       { label: "Credentials", value: "Always fail" },
       rules.patterns.length === 0
         ? { label: "Forbidden patterns", value: "None" }

@@ -716,6 +716,17 @@ describe("SandcastleAgentRunner", () => {
       expect(appendSystemPrompt).toContain("<promise>COMPLETE</promise>");
     });
 
+    it("tells an agent with a finish check to leave the whole suite to the factory, and no other agent", async () => {
+      const { sandbox, runner, onEvent } = harness();
+      await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "8", finishCheck: { command: "npm test", timeoutSeconds: 600 } }, onEvent);
+      await runner.startRun(PM_REQUEST, onEvent);
+
+      const [implementer, pm] = [await sandbox.next(), await sandbox.next()];
+      expect(implementer.invocation.appendSystemPrompt).toContain("the factory runs the repo's whole Test command itself");
+      expect(implementer.invocation.appendSystemPrompt).toContain("run only the tests that cover what you change");
+      expect(pm.invocation.appendSystemPrompt).not.toContain("Test command");
+    });
+
     it("tells the agent it can't write the Brain, only propose changes, and can search it", async () => {
       const { sandbox, runner, onEvent } = harness();
       await runner.startRun(PM_REQUEST, onEvent);

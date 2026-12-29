@@ -129,6 +129,8 @@ describe("a Benchmark's sandboxes", () => {
 
     expect(dockers).toHaveLength(1);
     expect(dockers[0]!.network).toBe("sf-benchmark");
+    // The Benchmark's own Docker is asked how many CPUs it has.
+    expect(commands).toContainEqual(["info", "--format", "{{.NCPU}}"]);
     expect(dockers[0]!.env).toMatchObject({ HTTPS_PROXY: "http://sf-gateway:8080" });
     expect(JSON.stringify(commands)).not.toContain("sf-sandbox");
   });

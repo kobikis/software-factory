@@ -213,10 +213,21 @@ describe("the Diff check's size rules", () => {
     expect(await check(diff(added("src/ok.ts", lines(500))))).toEqual([]);
   });
 
-  it("fail a change over 800 lines, added and removed, over all files", async () => {
+  it("warn about a change over 800 lines, added and removed, over all files: its Implementer can't split its Ticket", async () => {
     const text = diff(changed("src/a.ts", 1, lines(400), lines(1)), added("src/b.ts", lines(400)));
+    const result = await checkDiff(text, DEFAULT_DIFF_CHECK_RULES);
 
-    expect(await check(text)).toEqual([{ rule: "change-too-large", severity: "fail", detail: "801 changed lines; the limit is 800" }]);
+    expect(result.findings).toEqual([{ rule: "change-too-large", severity: "warn", detail: "801 changed lines; the limit is 800" }]);
+    expect(diffCheckFailed(result)).toBe(false);
+  });
+
+  it("fail such a change when the rules say so, or for a Run from before changes had a mode of their own", async () => {
+    const text = diff(added("src/a.ts", lines(400)), added("src/b.ts", lines(401)));
+    const { changeMode: _, ...before } = DEFAULT_DIFF_CHECK_RULES;
+
+    for (const rules of [{ ...DEFAULT_DIFF_CHECK_RULES, changeMode: "fail" as const }, before]) {
+      expect(await check(text, rules)).toEqual([expect.objectContaining({ rule: "change-too-large", severity: "fail" })]);
+    }
   });
 
   it("don't count generated files, such as lockfiles and snapshots", async () => {

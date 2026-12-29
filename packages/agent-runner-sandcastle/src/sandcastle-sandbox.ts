@@ -43,6 +43,7 @@ import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import { keepPlainWork, SKILLS_PLUGIN_ID } from "./plain-session.ts";
 import type { FactorySandboxes } from "./factory-sandboxes.ts";
 import {
+  cpusForSandbox,
   DEFAULT_SANDBOX_LIMITS,
   hardenedDockerOptions,
   hostAgentUser,
@@ -75,6 +76,8 @@ export interface SandcastleSandboxOptions {
   readonly repoDir: (targetRepo: string) => Promise<string>;
   /** How many processes, how much memory and how many CPUs each sandbox may use. Default: `DEFAULT_SANDBOX_LIMITS`. */
   readonly limits?: SandboxLimits;
+  /** How many CPUs Docker has, for `limits` that name none: asked before a sandbox starts, until it answers. Default: nobody asks. */
+  readonly dockerCpus?: () => Promise<number | undefined>;
   /** The uid:gid the agent runs as in the sandbox, never root. Default: the factory's own user. */
   readonly agentUser?: AgentUser;
   /** The owner's home folder, which no sandbox may mount, nor the credentials in it. Default: the OS's. */
@@ -345,6 +348,9 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
   const dockerProvider = options.docker ?? docker;
   const locks = options.locks ?? CLONE_LOCKS;
   const home = options.home ?? homedir();
+  const limits = options.limits ?? DEFAULT_SANDBOX_LIMITS;
+  /** How many CPUs Docker said it has. */
+  let cpusOfDocker: number | undefined;
   /**
    * Sandcastle's Docker provider for one sandbox with these mounts, hardened
    * (sandbox-hardening.ts): refused straight away when its mounts would expose
@@ -353,7 +359,8 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
    * `joining` is another container's network (`container:<name>`) the sandbox shares instead of its own.
    */
   async function hardenedDocker(imageName: string, mounts: NonNullable<DockerOptions["mounts"]> = [], runId?: string, joining?: string) {
-    const hardening = hardenedDockerOptions(options.limits ?? DEFAULT_SANDBOX_LIMITS, options.agentUser ?? hostAgentUser());
+    if (limits.cpus === undefined) cpusOfDocker ??= await options.dockerCpus?.();
+    const hardening = hardenedDockerOptions({ ...limits, cpus: limits.cpus ?? cpusForSandbox(cpusOfDocker) }, options.agentUser ?? hostAgentUser());
     await refuseForbiddenMounts(
       mounts.map((mount) => mount.hostPath),
       home,

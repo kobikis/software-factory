@@ -85,8 +85,14 @@ export interface DiffCheckRules {
   readonly maxNewFileLines: number;
   /** A pass may add and remove at most this many lines in all. */
   readonly maxChangeLines: number;
-  /** Whether size findings fail the pass or only warn. Credentials fail whatever this says. */
+  /** Whether a new file over its limit fails the pass or only warns. Credentials fail whatever this says. */
   readonly sizeMode: DiffCheckSeverity;
+  /**
+   * Whether a pass over the change limit fails or only warns. It warns unless the Run Recipe says otherwise: an
+   * Implementer can't split its Ticket, so sent back it cuts tests and undoes its own design to get under the limit
+   * (ADR-0029). A Run that started before this rule has none, and keeps `sizeMode`.
+   */
+  readonly changeMode?: DiffCheckSeverity;
   /** The Run Recipe's own forbidden patterns. */
   readonly patterns: readonly DiffCheckPattern[];
   /** Whether pattern findings fail the pass or only warn. */
@@ -129,6 +135,7 @@ export const DEFAULT_DIFF_CHECK_RULES: DiffCheckRules = {
   maxNewFileLines: 500,
   maxChangeLines: 800,
   sizeMode: "fail",
+  changeMode: "warn",
   patterns: [],
   patternMode: "fail",
   testFiles: [
@@ -316,7 +323,7 @@ export async function checkDiffWith(scanPatterns: PatternScanner, diff: string, 
   }
   if (matched.slow !== undefined) findings.push({ rule: "slow-pattern", severity: rules.patternMode, detail: matched.slow });
   if (changeLines > rules.maxChangeLines) {
-    findings.push({ rule: "change-too-large", severity: sizeSeverity, detail: `${changeLines} changed lines; the limit is ${rules.maxChangeLines}` });
+    findings.push({ rule: "change-too-large", severity: rules.changeMode ?? rules.sizeMode, detail: `${changeLines} changed lines; the limit is ${rules.maxChangeLines}` });
   }
   return { findings, files: files.length };
 }

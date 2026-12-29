@@ -86,6 +86,16 @@ export interface FactorySandboxes {
 
 const realDocker: DockerCli = async (args) => (await promisify(execFile)("docker", [...args], { timeout: LEFTOVER_SANDBOXES_TIMEOUT_MS })).stdout;
 
+/** How many CPUs Docker (Docker Desktop: its VM) has, or undefined when it doesn't say. */
+export async function dockerCpus(docker: DockerCli = realDocker): Promise<number | undefined> {
+  try {
+    const cpus = Number((await docker(["info", "--format", "{{.NCPU}}"])).trim());
+    return Number.isInteger(cpus) && cpus > 0 ? cpus : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const realDockerSync = (args: readonly string[]) => {
   execFileSync("docker", [...args], { stdio: "ignore", timeout: SHUTDOWN_TIMEOUT_MS });
 };
