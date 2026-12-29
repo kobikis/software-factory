@@ -332,6 +332,20 @@ export interface ScenarioResult {
    * and merging retires it from the suite.
    */
   readonly outdated?: true;
+  /**
+   * Set for one of the Order's own scenarios that didn't pass because the app
+   * does what the approved spec says and the scenario expects otherwise: the
+   * point of the spec, as the Verifier quotes it. The owner decides
+   * (`SpecConflictItem`) before anything is filed.
+   */
+  readonly contradictsSpec?: string;
+  /**
+   * What the owner decided about `contradictsSpec`. Kept: the spec stands, the
+   * scenario counts neither as passed nor as failed, no later round checks it
+   * and it never joins the Holdout Suite. Changed: the scenario is right, so
+   * it got a fix Ticket. None while the owner hasn't decided.
+   */
+  readonly specDecision?: "kept" | "changed";
   /** The fix Ticket filed for a failed scenario. */
   readonly fixTicketId?: string;
   /** The evidence files the Verifier kept for this scenario (its `H1/…` folder), served from the EvidenceStore under the round's Run. */

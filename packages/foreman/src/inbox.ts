@@ -43,6 +43,7 @@ export type InboxItem =
   | FailedTicketItem
   | VerifyingEscalationItem
   | VerifierFailedItem
+  | SpecConflictItem
   | RunFailedItem
   | CredentialRequestItem
   | McpAskItem
@@ -72,6 +73,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   FailedTicket: "Failed Ticket",
   VerifyingEscalation: "Verifying",
   VerifierFailed: "Verifier failed",
+  SpecConflict: "Spec conflict",
   RunFailed: "Run failed",
   CredentialRequest: "Real credentials",
   McpAsk: "MCP call",
@@ -200,6 +202,28 @@ export interface VerifierFailedItem extends InboxItemBase {
   readonly reason: string;
 }
 
+/**
+ * The app does what the approved spec says, but one of the Order's Holdout
+ * Scenarios expects otherwise, the Verifier says. Only the owner knows which
+ * is right, so nothing is filed until they decide, and the Order stays in
+ * Verifying. Approving (Keep the spec) sets the scenario aside; rejecting
+ * (Change the spec) files `fix` as a fix Ticket and records the change on the
+ * spec's issue.
+ */
+export interface SpecConflictItem extends InboxItemBase {
+  readonly kind: "SpecConflict";
+  readonly orderId: string;
+  /** The Verifying round's number. */
+  readonly round: number;
+  readonly scenarioId: string;
+  /** The point of the spec the scenario contradicts, as the Verifier quotes it. */
+  readonly point: string;
+  /** What the Verifier did and saw. */
+  readonly evidence: string;
+  /** The fix Ticket that Change the spec files, with no quote of the scenario in it. */
+  readonly fix: { readonly title: string; readonly body: string; readonly roles: readonly string[]; readonly targetRepo: string };
+}
+
 /** The Order-level steps whose failed Run opens a Run failed item: the PM's three, and Onboarding. */
 export type RunFailedStep = "grilling" | "spec" | "tickets" | "onboarding";
 
@@ -281,6 +305,8 @@ export interface MergeGateItem extends InboxItemBase {
     readonly scenarioCount: number;
     /** How many Holdout Suite scenarios are outdated (`ScenarioResult.outdated`), if any: merging retires them. */
     readonly outdated?: number;
+    /** How many of the Order's own scenarios the owner set aside in that round by keeping the spec (`ScenarioResult.specDecision`), if any. */
+    readonly setAside?: number;
     readonly results: readonly ScenarioResult[];
     /** The round's Verifier Run, under which the EvidenceStore serves its evidence files. */
     readonly runId?: string;
@@ -770,6 +796,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   MonthlyCeiling: { approve: "Continue", reject: "Stay paused" },
   VerifyingEscalation: { approve: "Try again", reject: "Stop" },
   VerifierFailed: { approve: "Retry", reject: "Stop" },
+  SpecConflict: { approve: "Keep the spec", reject: "Change the spec" },
   RunFailed: { approve: "Retry", reject: "Abandon" },
   CredentialRequest: { approve: "Approve", reject: "Deny" },
   McpAsk: { approve: "Approve", reject: "Reject" },
@@ -808,6 +835,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   FailedTicket: "choose",
   VerifyingEscalation: "choose",
   VerifierFailed: "choose",
+  SpecConflict: "choose",
   RunFailed: "choose",
   CredentialRequest: "choose",
   McpAsk: "choose",
@@ -837,6 +865,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   FailedTicket: "Retry it with fresh attempts, or take it over yourself.",
   VerifyingEscalation: "Try again builds the last round's fix Tickets and verifies once more; Stop abandons the Order.",
   VerifierFailed: "Retry starts the round again; Stop abandons the Order.",
+  SpecConflict: "Keep the spec sets the scenario aside for good, and nothing is changed; Change the spec builds the fix below and notes the change on the spec's issue.",
   RunFailed: "Retry starts the step again once the Order may start Runs; Abandon abandons the Order.",
   CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
   McpAsk: "Approve has the factory make exactly this call, once, and resumes the Run with the result; Reject resumes it with your note, the call not made.",
@@ -1056,6 +1085,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   MonthlyCeiling: { Approved: "Continued", Rejected: "Stayed paused" },
   VerifyingEscalation: { Approved: "Tried again", Rejected: "Stopped" },
   VerifierFailed: { Approved: "Retried", Rejected: "Stopped" },
+  SpecConflict: { Approved: "Kept the spec", Rejected: "Changed the spec" },
   RunFailed: { Approved: "Retried", Rejected: "Abandoned" },
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   McpAsk: { Approved: "Approved", Rejected: "Rejected" },

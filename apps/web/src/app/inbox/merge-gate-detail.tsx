@@ -2,7 +2,7 @@
 
 import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
 import { checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, outdatedScenariosText, plural, scenarioVerdict, usd } from "@software-factory/foreman/client";
-import { CheckCircle2, CircleDashed, History, XCircle } from "lucide-react";
+import { CheckCircle2, CircleDashed, History, Scale, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { Markdown, webLink } from "@/components/markdown";
 import { GLANCE_TONES, SCENARIO_VERDICTS, TONE_CLASSES } from "@/lib/tones";
@@ -17,6 +17,8 @@ const VERDICT_ICONS: Readonly<Record<ReturnType<typeof scenarioVerdict>, ReactNo
   passed: <CheckCircle2 aria-hidden className="size-3.5 text-done" />,
   failed: <XCircle aria-hidden className="size-3.5 text-failed" />,
   outdated: <History aria-hidden className="size-3.5 text-needs-you" />,
+  "contradicts the spec": <Scale aria-hidden className="size-3.5 text-needs-you" />,
+  "set aside": <Scale aria-hidden className="size-3.5 text-muted-foreground" />,
 };
 
 /**

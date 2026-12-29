@@ -372,6 +372,7 @@ function inboxHeadline(item: InboxItem): string {
     case "SeamCheck":
     case "VerifyingEscalation":
     case "VerifierFailed":
+    case "SpecConflict":
     case "RunFailed":
     case "Onboarding":
     case "OrderCap":
@@ -489,6 +490,16 @@ function inboxDetail(item: InboxItem): string {
     case "VerifierFailed":
       return truncate(
         `The Verifier couldn't judge Verifying round ${item.round} (${item.attempts} failed attempts): ${escapeMrkdwn(item.reason)}`,
+        SECTION_LIMIT,
+      );
+    case "SpecConflict":
+      return truncate(
+        [
+          `The app does what the approved spec says, but Holdout Scenario ${item.scenarioId} expects otherwise.`,
+          `*The spec, as the Verifier quotes it:* ${escapeMrkdwn(item.point)}`,
+          `*What it saw:* ${escapeMrkdwn(item.evidence)}`,
+          `*Change the spec builds:* ${escapeMrkdwn(item.fix.title)}`,
+        ].join("\n"),
         SECTION_LIMIT,
       );
     case "CredentialRequest": {

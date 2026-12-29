@@ -7,6 +7,7 @@ import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunM
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
+import { specAsAgreed } from "./holdout.ts";
 import { reviewingRoles } from "./small-orders.ts";
 import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
 import { ticketName } from "./ticket-ids.ts";
@@ -35,7 +36,9 @@ export function parseReview(summary: string): { readonly verdict: ReviewVerdict;
 /**
  * The prompt for one Role's Reviewer of a Ticket, or one of its Lenses: Matt
  * Pocock's code-review of the work since the Integration Branch, with how the
- * Implementer's finish check went and the MCP calls it made in the pass.
+ * Implementer's finish check went and the MCP calls it made in the pass. For
+ * a Verifier's fix Ticket, `spec` is the Order's approved spec: the Ticket
+ * alone can't show that a fix undoes something the owner agreed (#354).
  */
 export function reviewerPrompt(
   role: string,
@@ -47,6 +50,7 @@ export function reviewerPrompt(
   contradiction?: string,
   name = `#${ticket.id}`,
   mcpCalls?: readonly RunMcpCall[],
+  spec: readonly string[] = [],
 ): string {
   const calls = mcpCallsForReviewers(mcpCalls);
   const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
@@ -58,6 +62,16 @@ export function reviewerPrompt(
     "",
     "The Ticket, which is the spec for this review:",
     ticket.body,
+    ...(spec.length === 0
+      ? []
+      : [
+          "",
+          "This Ticket fixes something found after the Order's work was built. The Order's approved spec still holds:",
+          "",
+          ...spec,
+          "",
+          "Request changes for a fix that reverses something this spec states, naming the point, unless the Ticket says the owner changed it.",
+        ]),
     ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
     ...(finishCheck === undefined ? [] : ["", "The Implementer's finish check, when it said it was done:", describeFinishCheck(finishCheck)]),
     ...(evidenceMap === undefined ? [] : ["", ...evidenceMapForReviewers(evidenceMap)]),
@@ -218,6 +232,7 @@ export function createReviews(deps: ReviewsDeps) {
           contradiction,
           ticketName(order, tracked.id),
           implementer?.mcpCalls,
+          !isLens(role) && order.tickets.find((ticket) => ticket.id === tracked.id)?.fixesVerifyingRound !== undefined ? specAsAgreed(order) : [],
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },

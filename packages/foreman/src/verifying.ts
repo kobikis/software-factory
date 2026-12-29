@@ -9,8 +9,10 @@ import {
   holdoutPage,
   parseVerdict,
   readHoldoutPage,
+  setAsideScenarios,
   takeHoldoutScenarios,
   verifierPrompt,
+  withholdScenarioText,
   type HoldoutScenario,
   type RepoDocs,
   type ScenarioVerdict,
@@ -18,7 +20,7 @@ import {
 } from "./holdout.ts";
 import { holdoutSuitePath, readOrderSuite, type SuiteTaken } from "./holdout-suite.ts";
 import type { CommandResult, ResolveInboxItem } from "./commands.ts";
-import type { VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
+import type { SpecConflictItem, VerifierFailedItem, VerifyingEscalationItem } from "./inbox.ts";
 import type { Surface } from "./orders.ts";
 import type { HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
 import { ONBOARDING_FILES, repoIsOnboarded } from "./onboarding.ts";
@@ -36,7 +38,7 @@ import { orderTracker, sameRepo } from "./ticket-ids.ts";
 import { errorText, plural } from "./text.ts";
 
 /** What the Verifying loop needs from the Foreman it runs in. */
-export interface VerifyingDeps extends Pick<ForemanContext, "now" | "order" | "save" | "serially" | "emit" | "post" | "openInboxItem" | "closeInboxItem"> {
+export interface VerifyingDeps extends Pick<ForemanContext, "now" | "order" | "save" | "serially" | "emit" | "post" | "openInboxItem" | "closeInboxItem" | "inbox"> {
   readonly ports: ForemanPorts;
   /** Starts a Run for the Order, adds it to the Order's Runs and announces it. Undefined if it couldn't start. */
   startRun(
@@ -130,19 +132,25 @@ export function createVerifying(deps: VerifyingDeps) {
   }
 
   /**
-   * What a round checks: the Order's own scenarios, then the Holdout Suite of
-   * its Target Repos (earlier closed Orders' scenarios, the cross-repo ones
+   * What a round checks: the Order's own scenarios, less any the owner set
+   * aside by keeping the spec they contradict, then the Holdout Suite of its Target Repos (earlier closed Orders' scenarios, the cross-repo ones
    * naming any of its repos among them). A round under way checks the suite
    * as it stood when the round started; `taken` says how much of it that is.
+   * `hidden` is every scenario no fix Ticket may quote, the set-aside ones too.
    */
   async function roundScenarios(
     order: OrderView,
     round?: VerifyingRound,
-  ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly taken: SuiteTaken }> {
+  ): Promise<{ readonly scenarios: readonly HoldoutScenario[]; readonly hidden: readonly HoldoutScenario[]; readonly taken: SuiteTaken }> {
     const own = await scenariosOf(order);
-    if (own.length === 0) return { scenarios: own, taken: {} };
+    if (own.length === 0) return { scenarios: own, hidden: own, taken: {} };
+    const setAside = setAsideScenarios(order.holdout);
     const suite = await readOrderSuite((path) => ports.brainStore.read(path), order.targetRepos, round === undefined ? undefined : takenBy(order, round));
-    return { scenarios: [...own, ...suite.scenarios], taken: suite.taken };
+    return {
+      scenarios: [...own.filter((scenario) => !setAside.has(scenario.id)), ...suite.scenarios],
+      hidden: [...own, ...suite.scenarios],
+      taken: suite.taken,
+    };
   }
 
   /** The suite a round took when it started. A round started before #212 took only its one repo's suite, by count. */
@@ -158,6 +166,10 @@ export function createVerifying(deps: VerifyingDeps) {
   async function startRound(orderId: string): Promise<void> {
     const order = deps.order(orderId);
     const { scenarios, taken } = await roundScenarios(order);
+    if (scenarios.length === 0 && setAsideScenarios(order.holdout).size > 0) {
+      await toMergeGate(orderId, "The owner set aside every Holdout Scenario of this Order, so there is nothing left to verify.");
+      return;
+    }
     if (scenarios.length === 0) {
       await deps.post(order, {
         author: "Factory",
@@ -436,43 +448,28 @@ export function createVerifying(deps: VerifyingDeps) {
    * The Verifier finished: each scenario's verdict is recorded. If none
    * failed, the Order moves to the merge Gate, where the owner sees any
    * outdated one (nothing to fix, so no Ticket). Otherwise each failure becomes a fix
-   * Ticket and the Order goes back to Building.
+   * Ticket and the Order goes back to Building. One that contradicts the
+   * approved spec files nothing: the owner decides first, and the Order waits
+   * in Verifying until they have decided on each.
    */
   async function finishRound(orderId: string, runId: string, summary: string): Promise<void> {
     const order = deps.order(orderId);
     const round = order.holdout!.rounds.find((candidate) => candidate.runId === runId)!;
-    const { scenarios } = await roundScenarios(order, round);
+    const { scenarios, hidden } = await roundScenarios(order, round);
     const verdict = parseVerdict(summary, scenarios);
     if ("error" in verdict) {
       await attemptFailed(orderId, round.number, `Couldn't read the Verifier's verdict: ${verdict.error}`, { retry: true });
       return;
     }
-    const failed = verdict.verdicts.filter((candidate) => !candidate.passed && candidate.outdated !== true);
+    const conflicts = verdict.verdicts.filter((candidate) => candidate.contradictsSpec !== undefined);
+    const failed = verdict.verdicts.filter((candidate) => !candidate.passed && candidate.outdated !== true && candidate.contradictsSpec === undefined);
     const bootFailed = verdict.boot !== undefined && !verdict.boot.passed;
     // An app that never booted needs one fix, not one per scenario it kept from being checked.
     const toFix = bootFailed ? [withBootFixTitle(verdict.boot!)] : failed;
     const fixes = new Map<string, TicketView>();
     try {
       for (const failure of toFix) {
-        const { title, body, roles } = fixTicket(failure, round.number, scenarios);
-        // A multi-repo Order's fix goes to the repo the Verifier names, if it is one of the Order's not yet merged; else to the first such.
-        const open = openRepos(order);
-        const named = failure.fix?.repo;
-        const repo = open.find((candidate) => named !== undefined && sameRepo(candidate, named)) ?? open[0] ?? order.targetRepo;
-        const ticket = await orderTracker(order, repo, ports.trackerFor?.(repo) ?? ports.tracker).createTicket({
-          title,
-          body,
-          labels: [READY_FOR_AGENT, orderLabel(order.id), ...roles.map(roleLabel), HOLDOUT_FIX],
-        });
-        fixes.set(failure.scenarioId, {
-          id: ticket.id,
-          targetRepo: repo,
-          title,
-          roles,
-          blockedBy: [],
-          state: "Blocked",
-          fixesVerifyingRound: round.number,
-        });
+        fixes.set(failure.scenarioId, await fileFix(order, round.number, fixOf(order, failure, round.number, hidden)));
       }
     } catch (error) {
       await attemptFailed(orderId, round.number, `Couldn't file the fix Tickets: ${errorText(error)}`, { retry: true });
@@ -482,10 +479,10 @@ export function createVerifying(deps: VerifyingDeps) {
       await evidenceOf(runId),
       scenarios.map((scenario) => scenario.id),
     );
-    const results = verdict.verdicts.map(({ scenarioId, passed, evidence, outdated }): ScenarioResult => {
+    const results = verdict.verdicts.map(({ scenarioId, passed, evidence, outdated, contradictsSpec }): ScenarioResult => {
       const fix = fixes.get(scenarioId);
       const files = byScenario.get(scenarioId);
-      return { scenarioId, passed, evidence, ...(outdated && { outdated }), ...(fix && { fixTicketId: fix.id }), ...(files && { files }) };
+      return { scenarioId, passed, evidence, ...(outdated && { outdated }), ...(contradictsSpec !== undefined && { contradictsSpec }), ...(fix && { fixTicketId: fix.id }), ...(files && { files }) };
     });
     const bootFix = fixes.get(BOOT_ENTRY);
     const judgedRound: Partial<VerifyingRound> = {
@@ -502,35 +499,137 @@ export function createVerifying(deps: VerifyingDeps) {
     );
     const { passed, scenarioCount, outdated } = countScenarios(results);
     const outdatedToo = outdated === undefined ? "" : ` ${outdated} from earlier Orders ${outdated === 1 ? "is" : "are"} outdated: what ${outdated === 1 ? "it checks" : "they check"} was removed on purpose, the Verifier says.`;
-    if (failed.length === 0) {
-      const atGate = deps.save({ ...judged, phase: "MergeGate" });
-      await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
-      await deps.post(atGate, {
+    if (conflicts.length > 0) {
+      for (const { scenarioId, contradictsSpec, evidence, ...rest } of conflicts) {
+        await deps.openInboxItem({
+          kind: "SpecConflict",
+          orderId,
+          title: `Keep or change the spec: ${judged.request}`,
+          round: round.number,
+          scenarioId,
+          point: contradictsSpec!,
+          evidence,
+          fix: fixOf(order, { scenarioId, evidence, ...rest }, round.number, hidden),
+        });
+      }
+      const filed = fixes.size === 0 ? "" : ` Filed ${plural(fixes.size, "fix Ticket")}.`;
+      const [contradict, them] = conflicts.length === 1 ? ["contradicts", "it"] : ["contradict", "them"];
+      await deps.post(deps.order(orderId), {
         author: "Factory",
-        text: `Verifying round ${round.number}: all ${scenarioCount} Holdout Scenarios pass.${outdatedToo}`,
+        text: `Verifying round ${round.number}: ${passed} of ${scenarioCount} Holdout Scenarios pass.${outdatedToo}${filed} ${conflicts.length} ${contradict} the approved spec, so nothing was filed for ${them}: the Order waits for you in the Inbox.`,
       });
-      await deps.reachedMergeGate(orderId);
+      return;
+    }
+    if (failed.length === 0) {
+      await toMergeGate(orderId, `Verifying round ${round.number}: all ${scenarioCount} Holdout Scenarios pass.${outdatedToo}`);
       return;
     }
     const outcome = bootFailed
       ? `Verifying round ${round.number}: the app didn't pass its health check, so no Holdout Scenario was checked. Filed ${plural(fixes.size, "fix Ticket")}`
       : `Verifying round ${round.number}: ${passed} of ${scenarioCount} Holdout Scenarios pass.${outdatedToo} Filed ${plural(fixes.size, "fix Ticket")}`;
-    if (round.number % MAX_VERIFYING_ROUNDS === 0) {
-      await deps.openInboxItem({
-        kind: "VerifyingEscalation",
-        orderId,
-        title: `Verifying failed ${MAX_VERIFYING_ROUNDS} rounds in a row: ${judged.request}`,
-        failedRounds: MAX_VERIFYING_ROUNDS,
-        passed,
-        scenarioCount,
-      });
-      await deps.post(deps.order(orderId), {
-        author: "Factory",
-        text: `${outcome}. After ${MAX_VERIFYING_ROUNDS} failed rounds in a row, the Order waits for you in the Inbox.`,
-      });
+    await afterFailedRound(orderId, round.number, results, outcome);
+  }
+
+  /** A failed round's fix Tickets are filed: back to Building, or to the owner after MAX_VERIFYING_ROUNDS failed rounds in a row. */
+  async function afterFailedRound(orderId: string, number: number, results: readonly ScenarioResult[], outcome: string): Promise<void> {
+    if (number % MAX_VERIFYING_ROUNDS !== 0) {
+      await buildFixes(orderId, `${outcome} and went back to Building.`);
       return;
     }
-    await buildFixes(orderId, `${outcome} and went back to Building.`);
+    const { passed, scenarioCount } = countScenarios(results);
+    await deps.openInboxItem({
+      kind: "VerifyingEscalation",
+      orderId,
+      title: `Verifying failed ${MAX_VERIFYING_ROUNDS} rounds in a row: ${deps.order(orderId).request}`,
+      failedRounds: MAX_VERIFYING_ROUNDS,
+      passed,
+      scenarioCount,
+    });
+    await deps.post(deps.order(orderId), {
+      author: "Factory",
+      text: `${outcome}. After ${MAX_VERIFYING_ROUNDS} failed rounds in a row, the Order waits for you in the Inbox.`,
+    });
+  }
+
+  /** Nothing is left to fix: the Order is at its merge Gate, whose PR is prepared next. */
+  async function toMergeGate(orderId: string, text: string): Promise<void> {
+    const atGate = deps.save({ ...deps.order(orderId), phase: "MergeGate" });
+    await deps.emit({ type: "OrderPhaseChanged", at: deps.now(), order: atGate });
+    await deps.post(atGate, { author: "Factory", text });
+    await deps.reachedMergeGate(orderId);
+  }
+
+  /**
+   * The fix Ticket for a failed scenario, not yet filed. A multi-repo Order's
+   * fix goes to the repo the Verifier names, if it is one of the Order's not
+   * yet merged; else to the first such.
+   */
+  function fixOf(order: OrderView, failure: ScenarioVerdict, number: number, hidden: readonly HoldoutScenario[]): SpecConflictItem["fix"] {
+    const open = openRepos(order);
+    const named = failure.fix?.repo;
+    const targetRepo = open.find((candidate) => named !== undefined && sameRepo(candidate, named)) ?? open[0] ?? order.targetRepo;
+    return { ...fixTicket(failure, number, hidden), targetRepo };
+  }
+
+  /** Files a fix Ticket on its repo's tracker. The Order's Tickets get it from the caller. */
+  async function fileFix(order: OrderView, number: number, { title, body, roles, targetRepo }: SpecConflictItem["fix"]): Promise<TicketView> {
+    const ticket = await orderTracker(order, targetRepo, ports.trackerFor?.(targetRepo) ?? ports.tracker).createTicket({
+      title,
+      body,
+      labels: [READY_FOR_AGENT, orderLabel(order.id), ...roles.map(roleLabel), HOLDOUT_FIX],
+    });
+    return { id: ticket.id, targetRepo, title, roles, blockedBy: [], state: "Blocked", fixesVerifyingRound: number };
+  }
+
+  /**
+   * The owner decided which holds, the spec or the scenario that contradicts
+   * it (#354). Keep the spec sets the scenario aside; Change the spec files
+   * its fix Ticket and says so on the spec's issue, so the next reader of
+   * either sees what was agreed. Once every one of the round is decided, the
+   * Order goes on: to its merge Gate if nothing is left to fix, else to Building.
+   */
+  async function resolveSpecConflict(item: SpecConflictItem, command: ResolveInboxItem): Promise<CommandResult> {
+    const { orderId, round: number, scenarioId, point } = item;
+    const order = deps.order(orderId);
+    const changed = command.decision === "reject";
+    let fix: TicketView | undefined;
+    if (changed) {
+      const { hidden } = await roundScenarios(order, roundOf(order, number));
+      const agreed = `The owner decided that this Ticket holds over this point of the Order's approved spec, which no longer does:\n\n> ${withholdScenarioText(point, hidden).replaceAll("\n", "\n> ")}`;
+      try {
+        fix = await fileFix(order, number, { ...item.fix, body: `${item.fix.body}\n\n${agreed}` });
+      } catch (error) {
+        return { ok: false, error: `Couldn't file the fix Ticket: ${errorText(error)}` };
+      }
+      await noteOnSpec(order, `The owner changed this point of the spec while the Order was being verified:\n\n> ${withholdScenarioText(point, hidden).replaceAll("\n", "\n> ")}\n\nIt no longer holds. What holds instead is in the fix Ticket "${item.fix.title}".`);
+    }
+    await deps.closeInboxItem(item, { outcome: changed ? "Rejected" : "Approved", from: command.from });
+    const latest = deps.order(orderId);
+    const results = (roundOf(latest, number).results ?? []).map(
+      (result): ScenarioResult =>
+        result.scenarioId === scenarioId ? { ...result, specDecision: changed ? "changed" : "kept", ...(fix && { fixTicketId: fix.id }) } : result,
+    );
+    const decided = withRound({ ...latest, tickets: [...latest.tickets, ...(fix ? [fix] : [])] }, number, { results });
+    await deps.post(decided, {
+      author: "Factory",
+      text: changed ? `Changed the spec on ${scenarioId}'s point, and filed a fix Ticket for it.` : `Kept the spec: ${scenarioId} is set aside and won't be checked again.`,
+      from: command.from,
+    });
+    if (deps.inbox().some((open) => open.kind === "SpecConflict" && open.orderId === orderId)) return { ok: true, orderId };
+    const filed = decided.tickets.filter((ticket) => ticket.fixesVerifyingRound === number).length;
+    if (filed === 0) await toMergeGate(orderId, `Verifying round ${number}: nothing is left to fix.`);
+    else await afterFailedRound(orderId, number, results, `Verifying round ${number}: filed ${plural(filed, "fix Ticket")}`);
+    return { ok: true, orderId };
+  }
+
+  /** A comment on the spec's issue. Best effort: the decision counts whether or not the tracker takes it. */
+  async function noteOnSpec(order: OrderView, text: string): Promise<void> {
+    if (order.spec === undefined) return;
+    try {
+      await orderTracker(order, order.targetRepo, ports.trackerFor?.(order.targetRepo) ?? ports.tracker).comment(order.spec.ticketId, text);
+    } catch (error) {
+      console.error(`Foreman could not note the changed spec of Order ${order.id} on its issue`, error);
+    }
   }
 
   /** The evidence files the Verifier Run kept. None if the store can't list them: the verdict still counts. */
@@ -638,6 +737,7 @@ export function createVerifying(deps: VerifyingDeps) {
     runFailed,
     resolveEscalation,
     resolveVerifierFailed,
+    resolveSpecConflict,
   };
 }
 

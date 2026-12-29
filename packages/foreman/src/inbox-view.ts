@@ -89,22 +89,32 @@ export function checksSummary(checks: readonly Check[]): GlanceSummary {
   return { text: passedText(passed, checks.length, "Check"), state };
 }
 
-/** A Verifying round's results, counted: an outdated scenario is neither passed nor failed, so `scenarioCount` leaves it out. */
-export function countScenarios(results: readonly ScenarioResult[]): Pick<MergeGateItem["holdout"], "passed" | "scenarioCount" | "outdated"> {
+/** A Verifying round's results, counted: an outdated scenario, or one the owner set aside, is neither passed nor failed, so `scenarioCount` leaves it out. */
+export function countScenarios(results: readonly ScenarioResult[]): Pick<MergeGateItem["holdout"], "passed" | "scenarioCount" | "outdated" | "setAside"> {
   const outdated = results.filter((result) => result.outdated === true).length;
-  return { passed: results.filter((result) => result.passed).length, scenarioCount: results.length - outdated, ...(outdated > 0 && { outdated }) };
+  const setAside = results.filter((result) => result.specDecision === "kept").length;
+  return {
+    passed: results.filter((result) => result.passed).length,
+    scenarioCount: results.length - outdated - setAside,
+    ...(outdated > 0 && { outdated }),
+    ...(setAside > 0 && { setAside }),
+  };
 }
 
 /** How one scenario went, in a word. */
-export function scenarioVerdict(result: Pick<ScenarioResult, "passed" | "outdated">): "passed" | "failed" | "outdated" {
+export function scenarioVerdict(
+  result: Pick<ScenarioResult, "passed" | "outdated" | "contradictsSpec" | "specDecision">,
+): "passed" | "failed" | "outdated" | "contradicts the spec" | "set aside" {
   if (result.passed) return "passed";
+  if (result.specDecision === "kept") return "set aside";
+  if (result.contradictsSpec !== undefined && result.specDecision === undefined) return "contradicts the spec";
   return result.outdated === true ? "outdated" : "failed";
 }
 
 /** A merge Gate's last Verifying round: how many Holdout Scenarios pass, and how many are outdated. */
-export function holdoutSummary({ passed, scenarioCount, outdated }: Pick<MergeGateItem["holdout"], "passed" | "scenarioCount" | "outdated">): GlanceSummary {
-  const text = passedText(passed, scenarioCount, "Holdout Scenario");
-  return { text: outdated === undefined ? text : `${text}, ${outdated} outdated`, state: passed === scenarioCount ? "passed" : "failed" };
+export function holdoutSummary({ passed, scenarioCount, outdated, setAside }: Pick<MergeGateItem["holdout"], "passed" | "scenarioCount" | "outdated" | "setAside">): GlanceSummary {
+  const text = [passedText(passed, scenarioCount, "Holdout Scenario"), ...(outdated === undefined ? [] : [`${outdated} outdated`]), ...(setAside === undefined ? [] : [`${setAside} set aside`])].join(", ");
+  return { text, state: passed === scenarioCount ? "passed" : "failed" };
 }
 
 /** What the owner decides about a merge Gate's outdated scenarios; undefined when it has none. */

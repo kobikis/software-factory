@@ -1,6 +1,6 @@
 import { BRAIN_PATHS } from "./brain.ts";
 import { dossierPath } from "./dossier.ts";
-import type { OrderView } from "./orders.ts";
+import type { HoldoutView, OrderView } from "./orders.ts";
 import type { BrainPage, CompanionApp } from "./ports/index.ts";
 import { ONBOARDING_FILES } from "./onboarding.ts";
 import type { BootSteps } from "./run-recipe.ts";
@@ -150,6 +150,30 @@ export function readScenarioSections(content: string, heading: RegExp): readonly
   return scenarios;
 }
 
+/** The ids of the Order's own scenarios the owner set aside by keeping the spec they contradict: no later round checks them. */
+export function setAsideScenarios(holdout: Pick<HoldoutView, "rounds"> | undefined): ReadonlySet<string> {
+  const results = (holdout?.rounds ?? []).flatMap((round) => round.results ?? []);
+  return new Set(results.filter((result) => result.specDecision === "kept").map((result) => result.scenarioId));
+}
+
+/** The points of the Order's spec the owner changed after a scenario contradicted them, as the Verifier quoted them. */
+export function changedSpecPoints(holdout: Pick<HoldoutView, "rounds"> | undefined): readonly string[] {
+  const results = (holdout?.rounds ?? []).flatMap((round) => round.results ?? []);
+  return [...new Set(results.flatMap((result) => (result.specDecision === "changed" && result.contradictsSpec !== undefined ? [result.contradictsSpec] : [])))];
+}
+
+/** The Order's approved spec as an agent that judges work against it reads it, with the points the owner has changed since. */
+export function specAsAgreed(order: Pick<OrderView, "spec" | "holdout">): readonly string[] {
+  if (order.spec === undefined) return [];
+  const changed = changedSpecPoints(order.holdout);
+  return [
+    "<approved-spec>",
+    order.spec.body.trim(),
+    "</approved-spec>",
+    ...(changed.length === 0 ? [] : ["The owner has since changed these points of it, so they no longer hold:", ...changed.map((point) => `- ${point}`)]),
+  ];
+}
+
 /** The Brain page that holds an Order's Holdout Scenarios, one section each. */
 export function holdoutPage(order: OrderView, scenarios: readonly WrittenScenario[]): BrainPage {
   return {
@@ -208,7 +232,7 @@ export interface RepoDocs {
  * evidence files.
  */
 export function verifierPrompt(
-  order: Pick<OrderView, "request" | "targetRepo" | "integrationBranch">,
+  order: Pick<OrderView, "request" | "targetRepo" | "integrationBranch" | "spec" | "holdout">,
   scenarios: readonly HoldoutScenario[],
   round: number,
   recipe: BootSteps,
@@ -265,8 +289,28 @@ export function verifierPrompt(
           'The S scenarios come from earlier Orders. If one fails only because what it checks was removed or moved on purpose, by this Order\'s request or by an earlier change the repo records (a commit, an ADR, the docs), nothing is broken: give it "passed": false and "outdated": true instead of a "fix", with "evidence" naming what removed it. The owner decides on it. Anything else that fails is a failure with a fix, also when you can\'t tell.',
         ]
       : []),
+    ...contradictions(order),
     "The fix becomes a Ticket for Implementers, who must never see the scenarios: describe the failed behaviour in your own words and never quote a scenario.",
   ].join("\n");
+}
+
+/**
+ * How the Verifier tells a scenario that disagrees with what the owner agreed
+ * from a real failure (#354): it is given the approved spec, and names the
+ * point. Only the Order's own scenarios can, as they were written before the spec.
+ */
+function contradictions(order: Pick<OrderView, "spec" | "holdout">): readonly string[] {
+  const spec = specAsAgreed(order);
+  if (spec.length === 0) return [];
+  return [
+    "",
+    "The owner approved the spec below. The H scenarios were written before it, so one of them can expect something the spec rules out:",
+    "",
+    ...spec,
+    "",
+    'If an H scenario fails only because the app does what a point of this spec states outright, the app may be right: give it "passed": false and "contradicts_spec": "that point, word for word from the spec", with "evidence" saying what you saw, and still add the "fix" that would satisfy the scenario instead. The owner decides which of the two holds. When the spec is silent, unclear, or the app doesn\'t do what the spec says either, it is an ordinary failure with a fix.',
+    "",
+  ];
 }
 
 /** What the Verifier is told of repos the round needs that the factory couldn't start (#212). */
@@ -342,6 +386,8 @@ export interface ScenarioVerdict {
   readonly evidence: string;
   /** Set for a Holdout Suite scenario that didn't pass because what it checks was removed on purpose: nothing to fix (see `ScenarioResult.outdated`). */
   readonly outdated?: true;
+  /** Set for one of the Order's own scenarios that fails because the app does what this point of the approved spec says (see `ScenarioResult.contradictsSpec`). */
+  readonly contradictsSpec?: string;
   /** The Verifier's description of the failed behaviour, for a fix Ticket. */
   readonly fix?: { readonly title?: string; readonly body?: string; readonly roles: readonly TicketRole[]; readonly repo?: string };
 }
@@ -349,6 +395,11 @@ export interface ScenarioVerdict {
 /** Whether the id is a Holdout Suite scenario's (S1, S2, …), from an earlier Order, rather than one of the Order's own. */
 function fromSuite(scenarioId: string): boolean {
   return /^S\d+$/.test(scenarioId);
+}
+
+/** Whether the id is one of the Order's own scenarios' (H1, H2, …). */
+function fromOrder(scenarioId: string): boolean {
+  return /^H\d+$/.test(scenarioId);
 }
 
 /** Evidence for a scenario the Verifier skipped. */
@@ -363,7 +414,7 @@ export const NOT_CHECKED = "Not checked: the app didn't pass its health check.";
  * (BOOT_ENTRY). Every scenario gets a verdict, in scenario order; one the
  * Verifier skipped fails. Only a Holdout Suite scenario can be outdated, and
  * only with evidence saying what removed it: the Order's own were written for
- * this work. When booting failed, every scenario fails as not checked,
+ * this work, so only they can contradict its spec, and only by naming the point. When booting failed, every scenario fails as not checked,
  * whatever the Verifier said about it.
  */
 export function parseVerdict(
@@ -381,7 +432,7 @@ export function parseVerdict(
   const given = new Map<string, ScenarioVerdict>();
   for (const entry of parsed) {
     if (typeof entry !== "object" || entry === null) continue;
-    const { scenario, passed, evidence, fix, outdated } = entry as Record<string, unknown>;
+    const { scenario, passed, evidence, fix, outdated, contradicts_spec: point } = entry as Record<string, unknown>;
     if (typeof scenario !== "string" || typeof passed !== "boolean" || given.has(scenario)) continue;
     const said = typeof evidence === "string" ? evidence.trim() : "";
     given.set(scenario, {
@@ -389,6 +440,7 @@ export function parseVerdict(
       passed,
       evidence: said !== "" ? said : "The Verifier gave no evidence.",
       ...(!passed && outdated === true && fromSuite(scenario) && said !== "" && { outdated: true as const }),
+      ...(!passed && typeof point === "string" && point.trim() !== "" && fromOrder(scenario) && { contradictsSpec: point.trim() }),
       ...(!passed && typeof fix === "object" && fix !== null && { fix: readFix(fix as Record<string, unknown>) }),
     });
   }

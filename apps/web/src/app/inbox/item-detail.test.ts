@@ -120,6 +120,21 @@ const SAMPLES: Readonly<
     shows: ["round 2", "3 failed attempts", "No boot section."],
     controls: ["Retry", "Stop…"],
   },
+  SpecConflict: {
+    item: {
+      ...base,
+      id: "i10s",
+      kind: "SpecConflict",
+      title: "Keep or change the spec: Add a dark mode toggle",
+      round: 1,
+      scenarioId: "H2",
+      point: "The dark theme applies only to signed-in visitors.",
+      evidence: "Signed out, the toggle does nothing.",
+      fix: { title: "Dark mode when signed out", body: "It should turn the page dark.", roles: ["frontend"], targetRepo: "kobikis/turncall" },
+    },
+    shows: ["H2", "only to signed-in visitors", "Signed out, the toggle does nothing.", "Dark mode when signed out"],
+    controls: ["Keep the spec", "Change the spec…"],
+  },
   CredentialRequest: {
     item: { ...base, id: "i11", kind: "CredentialRequest", title: "Real credentials", runId: "r5", targetRepo: "kobikis/turncall", secrets: ["STRIPE_KEY"], reason: "To run the migration." },
     shows: ["Production tier", "STRIPE_KEY", "Why: To run the migration."],
