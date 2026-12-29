@@ -5,7 +5,8 @@ import type { ReadinessPart } from "./readiness-view.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import type { FixTicket } from "./holdout.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
-import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
+import type { RequestedIssue } from "./ports/agent-runner.ts";
+import type { BootResult, FiledIssue, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type { ProposedTicket } from "./tickets.ts";
 import type {
   AgentQuestion,
@@ -48,6 +49,7 @@ export type InboxItem =
   | RunFailedItem
   | CredentialRequestItem
   | McpAskItem
+  | IssueRequestItem
   | PlanLimitItem
   | ClaudeAccountItem
   | MergeGateItem
@@ -78,6 +80,7 @@ export const INBOX_KIND_LABELS: Readonly<Record<InboxItemKind, string>> = {
   RunFailed: "Run failed",
   CredentialRequest: "Real credentials",
   McpAsk: "MCP call",
+  IssueRequest: "Issues to file",
   PlanLimit: "Plan limit",
   ClaudeAccount: "Claude account",
   MergeGate: "Merge Gate",
@@ -100,6 +103,13 @@ export type DecisionItemKind = Exclude<InboxItemKind, AnswerItemKind>;
 /** Whether the owner answers this item in words (AnswerQuestion), rather than approving or rejecting it. */
 export function isAnswerItem(item: InboxItem): item is QuestionItem | SeamCheckItem {
   return item.kind === "Question" || item.kind === "SeamCheck";
+}
+
+/** An item a Ticket's Run opened and waits on: it is withdrawn when the Run is lost or its Ticket is done. */
+export type TicketRunItem = QuestionItem | CredentialRequestItem | McpAskItem | IssueRequestItem;
+
+export function isTicketRunItem(item: InboxItem): item is TicketRunItem {
+  return item.kind === "Question" || item.kind === "CredentialRequest" || item.kind === "McpAsk" || item.kind === "IssueRequest";
 }
 
 /** An Inbox item's own fields, before the Foreman gives it an id and an opening time. */
@@ -381,6 +391,24 @@ export interface CredentialRequestItem extends InboxItemBase {
   readonly secrets: readonly string[];
   /** Why the Run needs them, in the agent's words. */
   readonly reason: string;
+}
+
+/**
+ * An Implementer wants issues filed in its Ticket's Target Repo (#362), and
+ * its Run waits. Approving files them as shown and resumes the Run with their
+ * numbers; rejecting resumes it without them, with the owner's note.
+ */
+export interface IssueRequestItem extends InboxItemBase {
+  readonly kind: "IssueRequest";
+  readonly orderId: string;
+  readonly ticketId: string;
+  /** The waiting Run that the decision resumes. */
+  readonly runId: string;
+  readonly targetRepo: string;
+  /** Exactly what is posted, in order: mentions and scenario quotes are already out. */
+  readonly issues: readonly RequestedIssue[];
+  /** The first of them that are filed already, after a try that failed partway. */
+  readonly filed?: readonly FiledIssue[];
 }
 
 /**
@@ -782,6 +810,12 @@ export function specConflictText({ scenarioId, round }: Pick<SpecConflictItem, "
   return `The app does what the approved spec says, but Holdout Scenario ${scenarioId} expects otherwise, the Verifier found in round ${round}. Only one of them can hold.`;
 }
 
+/** What an issue request is, in the words every Surface shows above the issues. */
+export function issueRequestText({ targetRepo, filed }: Pick<IssueRequestItem, "targetRepo" | "filed">): string {
+  const already = filed === undefined ? "" : ` Already filed: ${filed.map((issue) => `#${issue.id} ${issue.title}`).join("; ")}.`;
+  return `The Ticket's Implementer wants these filed in ${targetRepo}. They are posted exactly as shown, from your GitHub account, and anyone who can read the repo can read them.${already}`;
+}
+
 /** The recently resolved items once `resolved` joins them: newest first, each item once, at most RECENTLY_RESOLVED_ITEMS. */
 export function withRecentlyResolved(items: readonly InboxItem[], resolved: InboxItem): InboxItem[] {
   return [resolved, ...items.filter((item) => item.id !== resolved.id)].slice(0, RECENTLY_RESOLVED_ITEMS);
@@ -806,6 +840,7 @@ export const INBOX_DECISION_LABELS: Readonly<Record<DecisionItemKind, Readonly<R
   RunFailed: { approve: "Retry", reject: "Abandon" },
   CredentialRequest: { approve: "Approve", reject: "Deny" },
   McpAsk: { approve: "Approve", reject: "Reject" },
+  IssueRequest: { approve: "File them", reject: "Don't file" },
   FailedTicket: { approve: "Retry", reject: "Take over" },
   MergeGate: { approve: "Merge", reject: "Reject" },
   PlanLimit: { approve: "Resume now", reject: "Keep waiting" },
@@ -845,6 +880,7 @@ export const INBOX_RESOLUTION: Readonly<Record<InboxItemKind, InboxControl>> = {
   RunFailed: "choose",
   CredentialRequest: "choose",
   McpAsk: "choose",
+  IssueRequest: "choose",
   PlanLimit: "choose",
   ClaudeAccount: "choose",
   MergeGate: "mergeGate",
@@ -875,6 +911,7 @@ export const INBOX_CHOICE_TEXT: Readonly<Record<InboxItemKind, string>> = {
   RunFailed: "Retry starts the step again once the Order may start Runs; Abandon abandons the Order.",
   CredentialRequest: "Approve gives the production values to the Run's next turn only; Deny stops and fails the Run.",
   McpAsk: "Approve has the factory make exactly this call, once, and resumes the Run with the result; Reject resumes it with your note, the call not made.",
+  IssueRequest: "File them opens the issues exactly as shown, where anyone who can read the repo can read them, and resumes the Run with their numbers; Don't file resumes it without them, with your note.",
   PlanLimit: "Resume now starts the paused Orders again at once; Keep waiting leaves them until the reset.",
   ClaudeAccount: "Resume lifts the hold once you have fixed the account, and every cut-off step starts again; Stop abandons the held Orders.",
   MergeGate: "Merge it into main, or reject it back to Building or Grilling with a comment.",
@@ -1057,7 +1094,7 @@ export function rejectionNeedsComment(kind: InboxItemKind): boolean {
  */
 export function rejectionComment(kind: DecisionItemKind): "required" | "optional" | "none" {
   if (rejectionNeedsComment(kind)) return "required";
-  return kind === "FailedTicket" || kind === "CredentialRequest" || kind === "McpAsk" ? "optional" : "none";
+  return kind === "FailedTicket" || kind === "CredentialRequest" || kind === "McpAsk" || kind === "IssueRequest" ? "optional" : "none";
 }
 
 /** What a Surface asks for when the owner rejects an item that takes a comment: what should change, or the optional note. */
@@ -1095,6 +1132,7 @@ export const INBOX_OUTCOME_WORDS: Readonly<Record<DecisionItemKind, { readonly A
   RunFailed: { Approved: "Retried", Rejected: "Abandoned" },
   CredentialRequest: { Approved: "Approved", Rejected: "Denied" },
   McpAsk: { Approved: "Approved", Rejected: "Rejected" },
+  IssueRequest: { Approved: "Filed", Rejected: "Not filed" },
   FailedTicket: { Approved: "Retried", Rejected: "Taken over" },
   PlanLimit: { Approved: "Resumed now", Rejected: "Left to wait for the reset" },
   ClaudeAccount: { Approved: "Resumed", Rejected: "Stopped" },

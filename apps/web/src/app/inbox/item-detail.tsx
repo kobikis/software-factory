@@ -6,6 +6,7 @@ import {
   brainChangeDestination,
   claudeAccountText,
   createRepoText,
+  issueRequestText,
   mcpAskText,
   specConflictText,
   unknownSenderText,
@@ -444,6 +445,25 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
         </div>
       );
     }
+    case "IssueRequest":
+      return (
+        <div className="flex flex-col gap-3">
+          <Para>{issueRequestText(item)}</Para>
+          <ol aria-label="Issues to file" className="m-0 flex list-none flex-col gap-3 p-0">
+            {item.issues.map((issue, index) => (
+              <li key={index}>
+                <Labelled label={issue.labels.join(", ")}>
+                  <strong>
+                    {index + 1}. {issue.title}
+                  </strong>
+                  {/* The text itself, not drawn as Markdown: an HTML comment or a link's address is posted too, so the owner must see it. */}
+                  <pre className="m-0 font-mono text-sm whitespace-pre-wrap break-words">{issue.body}</pre>
+                </Labelled>
+              </li>
+            ))}
+          </ol>
+        </div>
+      );
     case "CreateRepo":
       return (
         <Para>

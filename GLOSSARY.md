@@ -108,6 +108,10 @@ _Avoid_: Lint gate, diff lint, static review
 The fenced block an Implementer ends its pass with, giving each of its Ticket's acceptance criteria (by number) the committed test or file that proves it, with the commit. The Foreman checks it before review: a criterion without proof, or a file or commit the attempt's work didn't make, sends the work back once; a second bad map fails the attempt. Reviewers get the map, and the owner sees it on the Ticket page and in its landing comment. Not the Verifier's evidence (screenshots and logs of Holdout Scenarios).
 _Avoid_: Proof list, test matrix, traceability matrix
 
+**Issue request**:
+The new issues a Ticket's Implementer wants filed in its Target Repo, handed to the factory because no sandbox can write to GitHub. The Owner sees each one whole in the Inbox, and approving has the factory file them and give the Run their numbers.
+_Avoid_: Issue proposal (the Retro's, for the factory's own repo), ticket request
+
 **Sandbox gateway**:
 The factory's one way out of an agent sandbox's network: it forwards only to the egress allowlist, and adds the factory's own tokens to requests, so a sandbox holds placeholders, never the tokens (ADR-0012).
 _Avoid_: Credential gateway, proxy, egress proxy

@@ -58,6 +58,7 @@ describe("a Ticket's Implementer Run", () => {
     const prompt = implementerPrompt(ticket, ["backend"]);
 
     expect(prompt).toContain("No agent of the factory can write to GitHub");
+    expect(prompt).toContain("If the Ticket asks for new issues, hand them to the factory in an <issues> block");
     expect(prompt).toContain("do everything else first, then ask the owner once, with the exact commands to run");
   });
 });

@@ -48,6 +48,7 @@ import { PROPOSED_REPO_REQUEST, proposedRepoOf, takeProposedRepo, targetReposFix
 import { readOrderSuite } from "./holdout-suite.ts";
 import {
   isAnswerItem,
+  isTicketRunItem,
   withRecentlyResolved,
   isDeliveredItem,
   type DeliveredItem,
@@ -119,6 +120,7 @@ import type {
   Tracker,
 } from "./ports/index.ts";
 import { syncStep } from "./run-recipe.ts";
+import { createIssueRequests, issuesSoFar } from "./issue-requests.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
@@ -256,8 +258,8 @@ function mergeOrderRequest(order: OrderView): string[] {
 
 /** What a PM is told of work only a GitHub write could do, in the spec and in the Tickets: every sandbox's GitHub is read-only (ADR-0012). */
 const NO_GITHUB_WRITES =
-  `${GITHUB_IS_READ_ONLY} So neither a spec nor a Ticket may ask an agent for any of that, or for something that needs it first, such as the number of an issue still to be filed. ` +
-  "If later work is worth an issue, the spec lists it, with a title and a short text for each, in a `## Follow-ups for the owner to file` section, and no Ticket covers it. " +
+  `${GITHUB_IS_READ_ONLY} So neither a spec nor a Ticket may ask an agent for any of that, or for something that needs it first. ` +
+  "New issues in a Ticket's own Target Repo are the one exception: its Implementer hands them to the factory, which files them once the owner approves and gives it their numbers. So follow-ups worth an issue can be part of a Ticket: say what each is about, and keep whatever needs their numbers, such as a document that lists them, in that same Ticket. " +
   "This is only about what the agents do themselves: a Ticket for code that calls GitHub is fine.";
 
 /** What a PM is told of the Tickets it writes, whichever Run it writes them in: what no Ticket may ask for, Roles, risk, areas and touches. */
@@ -1237,7 +1239,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     } catch (error) {
       console.error("Foreman could not read which Built-in skills are disabled; the Implementer gets its full Role packs", error);
     }
-    return implementerPrompt(ticket, roles, pass, disabled, ticketName(order, ticket.id));
+    const asked = issuesSoFar(order.tickets.find((candidate) => candidate.id === ticket.id)?.issues);
+    return [implementerPrompt(ticket, roles, pass, disabled, ticketName(order, ticket.id)), ...(asked === undefined ? [] : [asked])].join("\n\n");
   }
 
   /** A later Run of a Ticket's current attempt: an Implementer pass of `implementing`, or a read-only Reviewer when none. */
@@ -1399,6 +1402,19 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     post,
     openInboxItem,
     closeInboxItem,
+    failRun,
+  });
+
+  /** Issues an Implementer wants filed, which the owner approves (#362). */
+  const issueRequests = createIssueRequests({
+    ports,
+    order: (id) => orders.get(id),
+    save,
+    post,
+    trackerOf: (repo) => ports.trackerFor?.(repo) ?? ports.tracker,
+    openInboxItem,
+    closeInboxItem,
+    updateInboxItem: (item) => updateInboxItem(item),
     failRun,
   });
 
@@ -1732,6 +1748,9 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       case "RunRequestedCredentials":
         await runSecrets.requested(order, run, event);
         return;
+      case "RunRequestedIssues":
+        await issueRequests.requested(order, run, event);
+        return;
       case "RunFailed":
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
         else if (event.account) await holdAtClaudeAccount(order, run, event.reason, event.account);
@@ -2059,7 +2078,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const current = orders.get(orderId)!;
     save({ ...current, runs: current.runs.map((run) => (working.includes(run.id) ? { ...run, status: "Stopped" } : run)) });
     const asked = [...inbox.values()].filter(
-      (item) => (item.kind === "Question" || item.kind === "CredentialRequest" || item.kind === "McpAsk") && working.includes(item.runId),
+      (item) => isTicketRunItem(item) && working.includes(item.runId),
     );
     for (const item of asked) await closeInboxItem(item, { outcome: "Withdrawn", comment: REVIEW_ENDED_REASON });
     if (asked.some((item) => item.kind === "Question")) await untagNeedsInfo(orders.get(orderId)!, ticketId);
@@ -2088,7 +2107,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       save({ ...current, runs: current.runs.map((run) => (left.some(({ id }) => id === run.id) ? { ...run, status: "Stopped" } : run)) });
     }
     for (const item of [...inbox.values()]) {
-      if (item.kind !== "Question" && item.kind !== "CredentialRequest" && item.kind !== "McpAsk") continue;
+      if (!isTicketRunItem(item)) continue;
       if (item.orderId !== orderId || !isDone(item.ticketId)) continue;
       await closeInboxItem(item, { outcome: "Withdrawn", comment: TICKET_DONE_REASON });
       if (item.kind === "Question") await untagNeedsInfo(orders.get(orderId)!, item.ticketId);
@@ -2673,7 +2692,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       );
       await emit({ type: "RunFailed", at: now(), order: failed, runId: run.id, reason });
       for (const item of [...inbox.values()]) {
-        if ((item.kind === "Question" || item.kind === "SeamCheck" || item.kind === "CredentialRequest" || item.kind === "McpAsk") && item.runId === run.id) {
+        if ((isTicketRunItem(item) || item.kind === "SeamCheck") && item.runId === run.id) {
           await closeInboxItem(item, { outcome: "Withdrawn", comment: reason });
           if (item.kind === "Question") await untagNeedsInfo(orders.get(item.orderId)!, item.ticketId);
         }
@@ -3200,6 +3219,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       // Approve never comes this way: `execute` makes the approved call outside the queue (mcpAsks.approve).
       if (command.decision === "approve") return { ok: false, error: "Press Approve again." };
       return mcpAsks.reject(item, command.from, comment);
+    },
+    IssueRequest: async (item, command, comment) => {
+      const { error } = await issueRequests.resolve(item, { approve: command.decision === "approve", from: command.from, comment });
+      return error === undefined ? { ok: true, orderId: item.orderId } : { ok: false, error };
     },
     CredentialRequest: async (item, command, comment) => {
       const { error } = await runSecrets.resolve(item, { approve: command.decision === "approve", from: command.from, comment });

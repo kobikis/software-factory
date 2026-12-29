@@ -120,6 +120,24 @@ const SAMPLES: Readonly<
     shows: ["round 2", "3 failed attempts", "No boot section."],
     controls: ["Retry", "Stop…"],
   },
+  IssueRequest: {
+    item: {
+      ...base,
+      id: "i10q",
+      kind: "IssueRequest",
+      title: "File 2 issues in kobikis/turncall for Ticket #4: Write the ADR",
+      ticketId: "4",
+      runId: "r4",
+      targetRepo: "kobikis/turncall",
+      issues: [
+        { title: "Move to the new model", body: "The old one is **deprecated**.", labels: ["enhancement"] },
+        { title: "Record to S3", body: "Skips a copy.", labels: ["needs-triage"] },
+      ],
+      filed: [{ id: "586", title: "Move to the new model", url: "https://example.com/586" }],
+    },
+    shows: ["exactly as shown", "Move to the new model", "The old one is **deprecated**.", "enhancement", "Record to S3", "Already filed: #586"],
+    controls: ["File them", "Don't file…"],
+  },
   SpecConflict: {
     item: {
       ...base,

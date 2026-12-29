@@ -74,6 +74,8 @@ function itemMove(item: InboxItem, view: OwnersView): OwnersMove {
       return decide("approve", { capUsd: view.capUsd });
     case "CredentialRequest":
       return decide("reject", { comment: "There are no real credentials here. Do the work without them." });
+    case "IssueRequest":
+      return decide("reject", { comment: "File nothing here. Do the rest of the work without them." });
     case "BrainChange":
       // It holds nothing up, and approving it would change what the Order's later Runs read.
       return decide("reject");

@@ -1,4 +1,4 @@
-import { parseReview, type AgentQuestion } from "@software-factory/foreman";
+import { parseReview, type AgentQuestion, type RequestedIssue } from "@software-factory/foreman";
 
 /** Printed by the agent when its work is completely done. */
 export const COMPLETE = "<promise>COMPLETE</promise>";
@@ -51,8 +51,19 @@ The owner approves or denies every request. If approved, your next turn has the 
  */
 export const MCP_ASK_PROTOCOL = `An MCP call that waits for the owner's approval ends your turn: when a tool answers that your call waits for the owner, stop at once and say nothing more. The factory resumes this session with the call's result once the owner approves it, or with their note if they reject it.`;
 
+/**
+ * Appended after REPLY_PROTOCOL for Implementers: how to have issues filed,
+ * which no sandbox can do itself (#362).
+ */
+export const ISSUES_PROTOCOL = `If, and only if, your task asks for new GitHub issues, the factory files them for you. Do everything else you can first, then end your turn with all of them in one block, then stop and wait:
+<issues>
+[{"title": "…", "body": "markdown", "labels": ["…"]}]
+</issues>
+The block holds a JSON array, in the order you want them filed. They go to this Target Repo, and only once the owner approves them. Use only labels the repo has, or leave "labels" out. Your next message has their numbers, or says why they weren't filed: never write a number you weren't given, and never end your work before you have the answer.`;
+
 /** What the agent's last turn means for its Run. */
 export type Reply =
+  | { readonly kind: "issues"; readonly issues: readonly RequestedIssue[] }
   | { readonly kind: "asked"; readonly questions: readonly AgentQuestion[]; readonly preamble?: string }
   | { readonly kind: "credentials"; readonly secrets: readonly string[]; readonly reason: string }
   | { readonly kind: "finished"; readonly summary?: string }
@@ -60,6 +71,7 @@ export type Reply =
 
 const QUESTIONS = /<questions>([\s\S]*?)<\/questions>/;
 const CREDENTIALS = /<credentials>([\s\S]*?)<\/credentials>/;
+const ISSUES = /<issues>([\s\S]*?)<\/issues>/;
 const BRAIN_PROPOSAL = /<brain-proposal>([\s\S]*?)<\/brain-proposal>/g;
 
 /**
@@ -89,9 +101,13 @@ export function extractBrainProposals(text: string): { readonly proposals: reado
  * with the whole text as the summary the review reads: a Reviewer is told to
  * end with its verdict, and often leaves the signal out. Plain text without
  * any of these is the agent talking to the owner and waiting, so it becomes a
- * single question.
+ * single question. From a Run that may have issues filed (`mayFileIssues`), an
+ * issues block comes before all of them: an agent that says it is done in the
+ * same breath has still not heard the numbers.
  */
-export function interpretReply(text: string): Reply {
+export function interpretReply(text: string, { mayFileIssues = false }: { readonly mayFileIssues?: boolean } = {}): Reply {
+  const issues = mayFileIssues ? ISSUES.exec(text) : null;
+  if (issues) return { kind: "issues", issues: parseIssues(issues[1]!.trim()) };
   if (text.includes(COMPLETE)) {
     const summary = text.replace(COMPLETE, "").trim();
     return summary ? { kind: "finished", summary } : { kind: "finished" };
@@ -126,6 +142,23 @@ function parseCredentials(body: string, preamble: string): Reply {
     // Not JSON: a request that names nothing, which the Foreman refuses.
   }
   return { kind: "credentials", secrets, reason: reason || preamble };
+}
+
+/** An issues block's issues. What isn't one, or isn't JSON, gives none, which the Foreman tells the agent. */
+function parseIssues(body: string): readonly RequestedIssue[] {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!Array.isArray(parsed)) return [];
+    const issues = parsed.map((item): RequestedIssue | undefined => {
+      const { title, body: text, labels } = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>;
+      if (typeof title !== "string" || typeof text !== "string") return undefined;
+      return { title, body: text, labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === "string") : [] };
+    });
+    // All or none: a list with a hole in it would be filed out of step with what the agent asked for.
+    return issues.includes(undefined) ? [] : (issues as RequestedIssue[]);
+  } catch {
+    return [];
+  }
 }
 
 function parseQuestions(body: string): readonly AgentQuestion[] {

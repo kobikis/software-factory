@@ -38,7 +38,7 @@ const THREE_TICKETS = [
 ];
 
 describe("the Ticketing Run", () => {
-  it("is told, like the grilling and spec Runs, to ask no agent for a GitHub write, which no sandbox can make", async () => {
+  it("is told, like the grilling and spec Runs, to ask no agent for a GitHub write but new issues, which the factory files", async () => {
     const { ports } = await orderInTicketing();
 
     const [grilling, spec, tickets] = ports.agentRunner.runs.map((run) => run.request.prompt);
@@ -46,7 +46,7 @@ describe("the Ticketing Run", () => {
     for (const prompt of [grilling, spec, tickets]) {
       expect(prompt).toContain("No agent of the factory can write to GitHub");
       expect(prompt).toContain("neither a spec nor a Ticket may ask an agent for any of that");
-      expect(prompt).toContain("`## Follow-ups for the owner to file` section");
+      expect(prompt).toContain("New issues in a Ticket's own Target Repo are the one exception");
     }
   });
 

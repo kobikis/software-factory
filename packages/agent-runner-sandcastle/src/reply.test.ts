@@ -42,6 +42,12 @@ describe("interpretReply", () => {
     });
   });
 
+  it("gives no issues for a block that isn't a JSON array of titles and texts", () => {
+    for (const block of ["", "none", '{"title": "A", "body": "B"}', '[{"title": "A", "body": "B"}, {"title": "C"}]']) {
+      expect(interpretReply(`<issues>${block}</issues>`, { mayFileIssues: true })).toEqual({ kind: "issues", issues: [] });
+    }
+  });
+
   it("still asks for credentials when a credentials block comes with a verdict", () => {
     const text = '<credentials>\n{"secrets": ["DB_URL"], "reason": "to read prod"}\n</credentials>\n<verdict>changes</verdict>';
 

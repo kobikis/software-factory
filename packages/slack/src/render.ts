@@ -21,6 +21,7 @@ import {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  issueRequestText,
   mcpAskText,
   specConflictText,
   decisionLabels,
@@ -380,6 +381,7 @@ function inboxHeadline(item: InboxItem): string {
     case "MonthlyCeiling":
     case "CredentialRequest":
     case "McpAsk":
+    case "IssueRequest":
     case "FailedTicket":
     case "MergeGate":
     case "PlanLimit":
@@ -509,6 +511,8 @@ function inboxDetail(item: InboxItem): string {
       const lead = `The Run asks for the production values of ${names} from ${escapeMrkdwn(item.targetRepo)}'s secret store. Approving gives them to the Run for this one turn; it must ask again for any later turn. Denying fails the Run.`;
       return truncate(`${lead}\n\n*Why:* ${escapeMrkdwn(item.reason)}`, SECTION_LIMIT);
     }
+    case "IssueRequest":
+      return escapeMrkdwn(issueRequestText(item));
     case "McpAsk": {
       // The arguments whole, never cut: an Ask call's are at most MCP_ASK_ARGUMENTS_LIMIT characters of JSON.
       const { lead, fields } = mcpAskText(item);
@@ -674,6 +678,11 @@ function rejectConfirmDialog(item: InboxItem & { readonly kind: DecisionItemKind
   };
 }
 
+/** One issue to file, whole and exactly as posted: the Foreman refuses a request too long to show (REQUESTED_ISSUES_TEXT_LIMIT). */
+function requestedIssueDetail({ title, body, labels }: Extract<InboxItem, { kind: "IssueRequest" }>["issues"][number], number: number): string {
+  return `*${number}. ${escapeMrkdwn(title)}* (${labels.map((label) => `\`${escapeMrkdwn(label)}\``).join(", ")})\n${codeBlock(body, Number.POSITIVE_INFINITY)}`;
+}
+
 /** An open Inbox item, with the buttons that resolve it. `orders` names the Orders an item about several holds. */
 export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = []): { text: string; blocks: SlackBlock[] } {
   const headline = inboxHeadline(item);
@@ -683,6 +692,7 @@ export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = 
     blocks: [
       ...section(headline),
       ...section(inboxDetail(item)),
+      ...(item.kind === "IssueRequest" ? item.issues.flatMap((issue, index) => section(requestedIssueDetail(issue, index + 1))) : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),
       ...(item.kind === "MergeGate" ? checkOutputBlocks(item.checks) : []),
       ...section(`_${prompt}_`),

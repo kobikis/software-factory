@@ -48,6 +48,7 @@ export {
   unknownSenderText,
   deliveredBranchText,
   mergeGateDeliveredText,
+  issueRequestText,
   mcpAskText,
   specConflictText,
   decisionLabels,
