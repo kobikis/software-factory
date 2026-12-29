@@ -12,6 +12,9 @@ import { duration } from "./retries.ts";
 import { CHECKS_POLL_MS, CHECKS_SETTLE_MS, CHECKS_TIMEOUT_MS, createBehindMerges } from "./behind-merges.ts";
 import { MAX_SANDBOX_FAILURES, SANDBOX_RETRY_BACKOFF_MS } from "./sandbox-failures.ts";
 import type { MergeGateView, OrderView, RepoMergeGateView, Surface, TicketView } from "./orders.ts";
+import { readDiffCheckSettings } from "./diff-checks.ts";
+import { lookHereFirst, lookHereFirstSection, type LookHere } from "./look-here-first.ts";
+import { lastVerifiedRound } from "./orders.ts";
 import type { ChangeSize, Check, FinishCheckRequest, ForemanPorts, PullRequestChecks, RepoPullRequest, TestRunResult } from "./ports/index.ts";
 import { orderLabel, roleLabel } from "./tickets.ts";
 import { errorText, plural, usd } from "./text.ts";
@@ -77,7 +80,7 @@ function titleOf(order: OrderView): string {
 
 /** The last Verifying round's verdicts, with its Verifier Run, boot verdict and evidence files. */
 function lastVerdicts(order: OrderView): MergeGateItem["holdout"] {
-  const round = [...(order.holdout?.rounds ?? [])].reverse().find((candidate) => candidate.results);
+  const round = lastVerifiedRound(order);
   const results = round?.results ?? [];
   return {
     ...countScenarios(results),
@@ -89,16 +92,17 @@ function lastVerdicts(order: OrderView): MergeGateItem["holdout"] {
 }
 
 /**
- * The PR's description: what the owner needs to review the Order as one
- * change. A multi-repo Order's PR lists the repo's own Tickets, by their
+ * The PR's description: what deserves the owner's attention first, then what
+ * they need to review the Order as one change. A multi-repo Order's PR lists the repo's own Tickets, by their
  * numbers in its tracker, and names the Order's other repos.
  */
-function pullRequestBody(order: OrderView, targetRepo: string): string {
+function pullRequestBody(order: OrderView, targetRepo: string, lookFirst: readonly LookHere[]): string {
   const { passed, scenarioCount, outdated } = lastVerdicts(order);
   const multi = hasRepoGates(order);
   const tickets = multi ? order.tickets.filter((ticket) => ticket.targetRepo === targetRepo) : order.tickets;
   const others = order.targetRepos.filter((repo) => repo !== targetRepo);
   return [
+    ...lookHereFirstSection(lookFirst),
     order.request,
     "",
     ...(order.spec ? [`Spec: ${order.spec.url}`, ""] : []),
@@ -329,7 +333,7 @@ export function createMergeGate(deps: MergeGateDeps) {
         targetRepo,
         branch,
         title: titleOf(order),
-        body: pullRequestBody(deps.order(orderId), targetRepo),
+        body: pullRequestBody(deps.order(orderId), targetRepo, await lookFirst(deps.order(orderId), targetRepo)),
         deliverAs: orderDeliveredBranch(orderId),
       });
     } catch (error) {
@@ -580,6 +584,12 @@ export function createMergeGate(deps: MergeGateDeps) {
     await open(withGate(deps.order(orderId), targetRepo, { ...gate, checks, checking: false }), targetRepo);
   }
 
+  /** "Look here first" for the repo's Gate, with the repo's own idea of a test file (its Diff check's). */
+  async function lookFirst(order: OrderView, targetRepo: string): Promise<readonly LookHere[]> {
+    const { rules } = await readDiffCheckSettings(ports.repoHost, targetRepo);
+    return lookHereFirst(order, targetRepo, rules.testFiles);
+  }
+
   /** How big the PR is, as the host says; the Gate opens without it when the host can't say. */
   async function sizeOf(targetRepo: string, pullRequest: RepoPullRequest): Promise<ChangeSize | undefined> {
     try {
@@ -608,6 +618,7 @@ export function createMergeGate(deps: MergeGateDeps) {
       ...(size && { changeSize: size }),
       checks,
       holdout: lastVerdicts(told),
+      lookHereFirst: await lookFirst(told, targetRepo),
       cost: told.cost.total,
     });
   }

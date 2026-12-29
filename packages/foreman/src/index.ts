@@ -367,3 +367,4 @@ export { isMcpConnectionName } from "./mcp-connection-name.ts";
 export { hostNameIsPublic, isPublicAddress } from "./public-address.ts";
 export { isMcpAgentRole, MCP_AGENT_ROLES, type McpAgentRole } from "./mcp-agent-roles.ts";
 export { MCP_CONNECTION_SECRET_KINDS, mcpConnectionSecretName } from "./ports/connection-secrets.ts";
+export { LOOK_HERE_KINDS, moreText, NOTHING_KNOWN, type LookHere, type LookHereKind } from "./look-here-first.ts";

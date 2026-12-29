@@ -28,6 +28,16 @@ export function blockingFindings(findings: string, verdict: ReviewVerdict): numb
   return blocking;
 }
 
+/** The findings marked as ones the Implementer may leave: each one's first line, without its mark. */
+export function nonBlockingFindings(findings: string): readonly string[] {
+  return findings.split("\n").flatMap((line) => {
+    const item = FINDING.exec(line)?.[1];
+    if (item === undefined || !/\[(?:non-blocking|nit)\]/i.test(item)) return [];
+    const text = item.replace(/\**\[(?:non-blocking|nit)\]\**:?/gi, "").trim();
+    return text === "" ? [] : [text];
+  });
+}
+
 /** How the verdict contradicts its findings, e.g. "it requested changes without a blocking finding", or undefined if it doesn't. */
 export function verdictContradiction(review: { readonly verdict: ReviewVerdict; readonly findings: string }): string | undefined {
   const blocking = blockingFindings(review.findings, review.verdict);

@@ -202,3 +202,4 @@ export {
 } from "./mcp-agent-roles.ts";
 export type { McpAccessCell, McpToolStanding } from "./mcp-agent-roles.ts";
 export { MCP_CONNECTION_NAME_LIMIT } from "./mcp-connection-name.ts";
+export { LOOK_HERE_KINDS, moreText, NOTHING_KNOWN } from "./look-here-first.ts";

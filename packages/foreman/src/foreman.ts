@@ -121,6 +121,7 @@ import type {
 } from "./ports/index.ts";
 import { syncStep } from "./run-recipe.ts";
 import { createIssueRequests, issuesSoFar } from "./issue-requests.ts";
+import { choicesIn } from "./choices.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
@@ -1325,6 +1326,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     async clean(order, runId, ticketId, branch, summary, again) {
       const proven = await evidenceChecks.implementerFinished(order, runId, ticketId, summary, again);
       if (proven === undefined) return;
+      const choices = choicesIn(proven);
+      if (choices !== undefined) await changeTicket(orders.get(order.id)!, ticketId, { choices });
       // Reviewers see the work as it would land: refreshed on the Integration Branch, or a conflict pass first.
       if (!(await landing.beforeReview(orders.get(order.id)!, ticketId, runId, branch))) return;
       await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);

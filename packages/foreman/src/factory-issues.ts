@@ -3,6 +3,7 @@ import type { ForemanContext } from "./context.ts";
 import { readOrderSuite } from "./holdout-suite.ts";
 import { readHoldoutPage, withholdScenarioText, type HoldoutScenario } from "./holdout.ts";
 import type { BrainChangeItem, InboxItem } from "./inbox.ts";
+import { withoutMentions } from "./mentions.ts";
 import { lessonPagePath, readLessonPage } from "./lessons.ts";
 import type { OrderView, RunView, Surface } from "./orders.ts";
 import { RETRO_ROLE } from "./phase-roles.ts";
@@ -41,14 +42,6 @@ export function factoryIssueRequest(factoryRepo: string | undefined, targetRepos
     `Propose at most ${FACTORY_ISSUES_PER_ORDER}, each with a title of at most ${FACTORY_ISSUE_TITLE_LIMIT} characters and a text of at most ${FACTORY_ISSUE_TEXT_LIMIT}. The owner reads each one before it is posted.`,
     "",
   ];
-}
-
-/**
- * The text with a zero-width space after every `@`, so GitHub notifies
- * nobody. An `@` written as an HTML entity becomes one too: GitHub reads it so.
- */
-export function withoutMentions(text: string): string {
-  return text.replace(/@|&#0*64;|&#x0*40;|&commat;/gi, "@​");
 }
 
 export interface FactoryIssuesDeps extends Pick<ForemanContext, "order" | "post"> {

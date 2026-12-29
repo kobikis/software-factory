@@ -1,5 +1,6 @@
 import type { ForemanContext } from "./context.ts";
-import { alreadyOpened, checkedScenarios, FACTORY_ISSUE_LABEL, FACTORY_ISSUE_TEXT_LIMIT, FACTORY_ISSUE_TITLE_LIMIT, withoutMentions } from "./factory-issues.ts";
+import { alreadyOpened, checkedScenarios, FACTORY_ISSUE_LABEL, FACTORY_ISSUE_TEXT_LIMIT, FACTORY_ISSUE_TITLE_LIMIT } from "./factory-issues.ts";
+import { withoutMentions } from "./mentions.ts";
 import { HOLDOUT_FIX, withholdScenarioText } from "./holdout.ts";
 import type { InboxItem, IssueRequestItem } from "./inbox.ts";
 import { READY_FOR_AGENT } from "./labels.ts";

@@ -41,6 +41,9 @@ describe("the review of a small Order", () => {
     expect(context.ports.agentRunner.runs.at(-1)!.request.role).toBe("verifier");
     await verifierFinishes(context);
     expect(context.order().phase).toBe("MergeGate");
+    // The owner hears at the Gate that no Role Reviewer read it.
+    const gate = context.foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    expect(gate).toMatchObject({ lookHereFirst: expect.arrayContaining([{ kind: "skipped", lines: expect.arrayContaining([expect.stringContaining("no Role Reviewer read it")]) }]) });
   });
 
   it("still brings the security Lens when the work changed sign-in files, alone, in every round", async () => {

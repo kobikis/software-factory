@@ -22,6 +22,10 @@ import {
   deliveredBranchText,
   mergeGateDeliveredText,
   issueRequestText,
+  LOOK_HERE_KINDS,
+  moreText,
+  NOTHING_KNOWN,
+  type LookHere,
   mcpAskText,
   specConflictText,
   decisionLabels,
@@ -678,6 +682,19 @@ function rejectConfirmDialog(item: InboxItem & { readonly kind: DecisionItemKind
   };
 }
 
+/** How many lines of a kind the merge Gate's message shows; the pull request and the web Inbox have up to five. */
+const LOOK_HERE_LINES = 2;
+
+/** "Look here first" in a block of its own, above the rest of the Gate, so a long list never pushes the Checks out. */
+function lookHereFirstDetail(list: readonly LookHere[]): string {
+  if (list.length === 0) return `*Look here first:* ${NOTHING_KNOWN}`;
+  const lines = list.flatMap(({ kind, lines, more = 0 }) => {
+    const rest = moreText({ kind, more: more + Math.max(0, lines.length - LOOK_HERE_LINES) });
+    return [`_${LOOK_HERE_KINDS[kind].title}_`, ...lines.slice(0, LOOK_HERE_LINES).map((line) => `• ${escapeMrkdwn(line)}`), ...(rest === undefined ? [] : [`• ${rest}`])];
+  });
+  return truncate(["*Look here first*", ...lines].join("\n"), SECTION_LIMIT);
+}
+
 /** One issue to file, whole and exactly as posted: the Foreman refuses a request too long to show (REQUESTED_ISSUES_TEXT_LIMIT). */
 function requestedIssueDetail({ title, body, labels }: Extract<InboxItem, { kind: "IssueRequest" }>["issues"][number], number: number): string {
   return `*${number}. ${escapeMrkdwn(title)}* (${labels.map((label) => `\`${escapeMrkdwn(label)}\``).join(", ")})\n${codeBlock(body, Number.POSITIVE_INFINITY)}`;
@@ -691,6 +708,7 @@ export function renderInboxItem(item: InboxItem, orders: readonly OrderView[] = 
     text: `${headline}\n${prompt}`,
     blocks: [
       ...section(headline),
+      ...(item.kind === "MergeGate" && item.lookHereFirst !== undefined ? section(lookHereFirstDetail(item.lookHereFirst)) : []),
       ...section(inboxDetail(item)),
       ...(item.kind === "IssueRequest" ? item.issues.flatMap((issue, index) => section(requestedIssueDetail(issue, index + 1))) : []),
       ...(isDeliveredItem(item) ? deliveredBlocks(item.pullRequest.delivered) : []),

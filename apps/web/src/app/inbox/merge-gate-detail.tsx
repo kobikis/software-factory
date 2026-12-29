@@ -1,7 +1,7 @@
 "use client";
 
 import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
-import { checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, outdatedScenariosText, plural, scenarioVerdict, usd } from "@software-factory/foreman/client";
+import { LOOK_HERE_KINDS, moreText, NOTHING_KNOWN, checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, outdatedScenariosText, plural, scenarioVerdict, usd } from "@software-factory/foreman/client";
 import { CheckCircle2, CircleDashed, History, Scale, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { Markdown, webLink } from "@/components/markdown";
@@ -58,6 +58,8 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
           )}
         </Tile>
       </div>
+
+      {item.lookHereFirst !== undefined && <LookHereFirst list={item.lookHereFirst} />}
 
       <ChecksCard checks={item.checks} />
 
@@ -200,5 +202,31 @@ function EvidenceGrid({ runId, files }: { runId: string | undefined; files: read
         );
       })}
     </ul>
+  );
+}
+
+/** What deserves the owner's attention first, as the pull request's description opens with (#359). */
+function LookHereFirst({ list }: { list: NonNullable<MergeGateItem["lookHereFirst"]> }) {
+  return (
+    <section aria-label="Look here first" className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-card px-4 py-3.5">
+      <h3 className="m-0 text-sm font-semibold">Look here first</h3>
+      {list.length === 0 && <p className="m-0 text-sm text-muted-foreground">{NOTHING_KNOWN}</p>}
+      {list.map((entry) => {
+        const more = moreText(entry);
+        return (
+          <div key={entry.kind} className="flex flex-col gap-1">
+            <span className="text-xs text-muted-foreground">{LOOK_HERE_KINDS[entry.kind].title}</span>
+            <ul aria-label={LOOK_HERE_KINDS[entry.kind].title} className="m-0 flex list-disc flex-col gap-1 pl-5 text-sm leading-relaxed">
+              {entry.lines.map((line, index) => (
+                <li key={index}>
+                  <Markdown source={line} renderLink={webLink} compact />
+                </li>
+              ))}
+              {more !== undefined && <li className="text-muted-foreground">{more}</li>}
+            </ul>
+          </div>
+        );
+      })}
+    </section>
   );
 }

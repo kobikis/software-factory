@@ -23,8 +23,9 @@ export interface Tracker {
   listComments(id: string): Promise<readonly TicketComment[]>;
   closeTicket(id: string): Promise<void>;
   /**
-   * Opens a pull request from `head` into `base`, or returns the open one that
-   * already exists for that pair.
+   * Opens a pull request from `head` into `base`, or gives the open one that
+   * already exists for that pair this body, if the tracker keeps one. Its
+   * title stays, as the owner may have changed it.
    */
   openPullRequest(input: NewPullRequest): Promise<PullRequest>;
 }
