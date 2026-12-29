@@ -37,7 +37,7 @@ export const LOOK_HERE_KINDS: Readonly<Record<LookHereKind, { readonly title: st
   proofs: { title: "Proved by a file that isn't a test", rest: "in the evidence maps on the Order's Tickets tab" },
   findings: { title: "Left as they are by the Reviewers", rest: "in the Tickets' comments" },
   warnings: { title: "Diff check warnings", rest: "in the Tickets' comments" },
-  skipped: { title: "Checks that were skipped", rest: "on the Order's Tickets and Runs tabs" },
+  skipped: { title: "Steps that were skipped", rest: "on the Order's Tickets and Runs tabs" },
   choices: { title: "Choices the Ticket didn't settle", rest: "in the Tickets' comments" },
 };
 

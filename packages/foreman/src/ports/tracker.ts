@@ -24,7 +24,8 @@ export interface Tracker {
   closeTicket(id: string): Promise<void>;
   /**
    * Opens a pull request from `head` into `base`, or gives the open one that
-   * already exists for that pair this title and body.
+   * already exists for that pair this body, if the tracker keeps one. Its
+   * title stays, as the owner may have changed it.
    */
   openPullRequest(input: NewPullRequest): Promise<PullRequest>;
 }

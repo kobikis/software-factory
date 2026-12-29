@@ -134,8 +134,8 @@ export class GitHubTracker implements Tracker {
     const found = existing[0];
     if (found) {
       // It says what the branch holds now, not what it held when it was opened (#359).
-      await this.#api("PATCH", `pulls/${found.number}`, { title: input.title, body: input.body });
-      return { id: String(found.number), url: found.url, head: found.headRefName, base: found.baseRefName, title: input.title };
+      await this.#api("PATCH", `pulls/${found.number}`, { body: input.body });
+      return { id: String(found.number), url: found.url, head: found.headRefName, base: found.baseRefName, title: found.title };
     }
     const created = await this.#api<RestPullRequest>("POST", "pulls", {
       title: input.title,

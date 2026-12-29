@@ -82,7 +82,7 @@ describe("GitHubRepoHost", () => {
     ]);
     expect(opened).toEqual({ number: "1", url: `https://github.com/${REPO}/pull/1` });
     expect(again).toEqual(opened);
-    expect(github.pull(1)).toMatchObject({ head: "factory/order-1/devops-1", base: "main", state: "open", title: "A new title", body: "What it holds now." });
+    expect(github.pull(1)).toMatchObject({ head: "factory/order-1/devops-1", base: "main", state: "open", title: proposal.title, body: "What it holds now." });
   });
 
   it("says why when the branch can't be pushed", async () => {
