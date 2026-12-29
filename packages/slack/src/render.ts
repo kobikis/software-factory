@@ -22,6 +22,7 @@ import {
   deliveredBranchText,
   mergeGateDeliveredText,
   mcpAskText,
+  specConflictText,
   decisionLabels,
   INBOX_OUTCOME_WORDS,
   MERGE_GATE_RETURN_LABELS,
@@ -495,10 +496,11 @@ function inboxDetail(item: InboxItem): string {
     case "SpecConflict":
       return truncate(
         [
-          `The app does what the approved spec says, but Holdout Scenario ${item.scenarioId} expects otherwise.`,
+          escapeMrkdwn(specConflictText(item)),
           `*The spec, as the Verifier quotes it:* ${escapeMrkdwn(item.point)}`,
           `*What it saw:* ${escapeMrkdwn(item.evidence)}`,
           `*Change the spec builds:* ${escapeMrkdwn(item.fix.title)}`,
+          escapeMrkdwn(item.fix.body),
         ].join("\n"),
         SECTION_LIMIT,
       );

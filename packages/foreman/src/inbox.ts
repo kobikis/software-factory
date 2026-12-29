@@ -3,6 +3,7 @@ import type { DiffLine } from "./line-diff.ts";
 import type { RepeatedFailure } from "./failure-signatures.ts";
 import type { ReadinessPart } from "./readiness-view.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
+import type { FixTicket } from "./holdout.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
 import type { BootResult, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type { ProposedTicket } from "./tickets.ts";
@@ -216,12 +217,12 @@ export interface SpecConflictItem extends InboxItemBase {
   /** The Verifying round's number. */
   readonly round: number;
   readonly scenarioId: string;
-  /** The point of the spec the scenario contradicts, as the Verifier quotes it. */
+  /** The point of the spec the scenario contradicts, as the Verifier quotes it, less any quote of a scenario. */
   readonly point: string;
   /** What the Verifier did and saw. */
   readonly evidence: string;
   /** The fix Ticket that Change the spec files, with no quote of the scenario in it. */
-  readonly fix: { readonly title: string; readonly body: string; readonly roles: readonly string[]; readonly targetRepo: string };
+  readonly fix: FixTicket;
 }
 
 /** The Order-level steps whose failed Run opens a Run failed item: the PM's three, and Onboarding. */
@@ -775,6 +776,11 @@ export interface InboxResolution {
 
 /** How many resolved items the Foreman keeps for the Surfaces to show (`resolvedInbox()`), newest first. */
 export const RECENTLY_RESOLVED_ITEMS = 20;
+
+/** What a spec conflict is, in the words every Surface shows above its point. */
+export function specConflictText({ scenarioId, round }: Pick<SpecConflictItem, "scenarioId" | "round">): string {
+  return `The app does what the approved spec says, but Holdout Scenario ${scenarioId} expects otherwise, the Verifier found in round ${round}. Only one of them can hold.`;
+}
 
 /** The recently resolved items once `resolved` joins them: newest first, each item once, at most RECENTLY_RESOLVED_ITEMS. */
 export function withRecentlyResolved(items: readonly InboxItem[], resolved: InboxItem): InboxItem[] {

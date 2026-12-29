@@ -49,6 +49,7 @@ export {
   deliveredBranchText,
   mergeGateDeliveredText,
   mcpAskText,
+  specConflictText,
   decisionLabels,
   offersConflictResolution,
   RESOLVE_CONFLICT_LABEL,

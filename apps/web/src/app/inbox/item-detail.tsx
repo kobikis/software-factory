@@ -7,6 +7,7 @@ import {
   claudeAccountText,
   createRepoText,
   mcpAskText,
+  specConflictText,
   unknownSenderText,
   inboxItemSubject,
   INBOX_KIND_LABELS,
@@ -284,10 +285,7 @@ function KindDetail({ item, order }: { item: InboxItem; order: OrderView | undef
     case "SpecConflict":
       return (
         <div className="flex flex-col gap-3">
-          <Para>
-            The app does what the approved spec says, but Holdout Scenario <strong>{item.scenarioId}</strong> expects otherwise, the Verifier found in round{" "}
-            {item.round}. Only one of them can hold.
-          </Para>
+          <Para>{specConflictText(item)}</Para>
           <Labelled label="The spec, as the Verifier quotes it">
             <Markdown source={item.point} renderLink={webLink} compact className="leading-relaxed" />
           </Labelled>

@@ -124,6 +124,41 @@ describe("a Holdout Scenario that contradicts the approved spec", () => {
     expect(order().phase).toBe("MergeGate");
   });
 
+  it("goes on to the merge Gate after a regrilling, whatever an earlier round of the same number filed", async () => {
+    const { ports, foreman, order, judge, decide } = await verifyingOrder();
+    await judge(passed("H1"), H2_FAILED, passed("H3"));
+    await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Kept.");
+    await judge(passed("H1"), passed("H2"), passed("H3"));
+    const gate = foreman.inbox().find((item) => item.kind === "MergeGate")!;
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "reject", backTo: "Grilling", comment: "Signed-in only.", from: "ui" });
+    const last = () => ports.agentRunner.runs.at(-1)!.runId;
+    await ports.agentRunner.finish(last(), `Done.\n<holdout-scenarios>${JSON.stringify(SCENARIOS)}</holdout-scenarios>`);
+    await ports.agentRunner.finish(last(), SPEC);
+    await foreman.execute({ type: "ResolveInboxItem", itemId: foreman.inbox()[0]!.id, decision: "approve", from: "ui" });
+    await ports.agentRunner.finish(last(), "```json\n" + JSON.stringify([{ ...TICKET, title: "Signed-in only" }]) + "\n```");
+    await ports.agentRunner.finishReviewed(order().tickets.at(-1)!.runId!, "Done.");
+    expect(order().holdout!.rounds).toHaveLength(1);
+
+    await judge(CONFLICT, passed("H2"), passed("H3"));
+    await decide("approve");
+
+    expect(order().phase).toBe("MergeGate");
+  });
+
+  it("never carries a scenario the Verifier quoted as the point to a Reviewer, the tracker or the owner's item", async () => {
+    const { ports, foreman, order, judge, decide } = await verifyingOrder();
+
+    await judge({ ...CONFLICT, contradicts_spec: `Signed-in only, not: ${SCENARIOS[0]}` }, passed("H2"), passed("H3"));
+    expect(foreman.inbox()[0]).toMatchObject({ point: expect.stringContaining("[withheld]") });
+    await decide("reject");
+    await ports.agentRunner.finish(order().tickets.at(-1)!.runId!, "Dark for everyone.");
+
+    const reviewer = ports.agentRunner.runs.findLast((run) => run.request.readOnly === true)!;
+    expect(reviewer.request.prompt).toContain("The owner has since changed these points");
+    expect(reviewer.request.prompt).not.toContain("sees every page turn dark");
+    expect(JSON.stringify(await ports.tracker.listComments(order().spec!.ticketId))).not.toContain("sees every page turn dark");
+  });
+
   it("waits for every one of several to be decided", async () => {
     const { foreman, order, judge, decide } = await verifyingOrder();
     await judge(CONFLICT, { ...CONFLICT, scenario: "H2" }, passed("H3"));

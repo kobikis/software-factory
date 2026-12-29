@@ -93,7 +93,7 @@ describe("a Holdout Scenario that contradicts the spec, in the Order's Slack thr
     const message = () => slack.messages().find((candidate) => candidate.text.includes("Keep or change the spec"));
     await vi.waitFor(() => expect(message()).toBeDefined());
     const said = blocksText(message()!.blocks);
-    for (const text of [point, "Light again after a reload.", "Keep the theme on reload", INBOX_CHOICE_TEXT.SpecConflict]) expect(said).toContain(text);
+    for (const text of [point, "Light again after a reload.", "Keep the theme on reload", "It is lost.", INBOX_CHOICE_TEXT.SpecConflict]) expect(said).toContain(text);
 
     await slack.receive(tryAgainClick(foreman.inbox()[0]!.id, message()!.ts));
     await vi.waitFor(() => expect(order().phase).toBe("MergeGate"));

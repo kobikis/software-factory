@@ -514,6 +514,14 @@ export function withholdScenarioText(text: string, scenarios: readonly HoldoutSc
 /** The label on every fix Ticket, so the tracker shows which Tickets Verifying filed. */
 export const HOLDOUT_FIX = "holdout-fix";
 
+/** A fix Ticket not yet filed: what it says, and the repo it goes to. */
+export interface FixTicket {
+  readonly title: string;
+  readonly body: string;
+  readonly roles: readonly string[];
+  readonly targetRepo: string;
+}
+
 /**
  * A fix Ticket for a failed scenario: the Verifier's description of the failed
  * behaviour, with any quote of a scenario withheld, so the scenarios stay hidden.
