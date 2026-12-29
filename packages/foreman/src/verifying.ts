@@ -26,7 +26,7 @@ import type { Surface } from "./orders.ts";
 import type { HoldoutView, OrderView, ScenarioResult, TicketView, VerifyingRound } from "./orders.ts";
 import { ONBOARDING_FILES, repoIsOnboarded } from "./onboarding.ts";
 import { duration, MAX_ATTEMPTS, retryBackoffMs } from "./retries.ts";
-import { bootSteps, type BootSteps } from "./run-recipe.ts";
+import { bootSteps, syncStep, type BootSteps } from "./run-recipe.ts";
 import { docsSection, type DocsSection } from "./run-recipe-docs.ts";
 import { companionBoot, companionsSection } from "./run-recipe-companions.ts";
 import { evidenceByScenario } from "./evidence.ts";
@@ -372,7 +372,8 @@ export function createVerifying(deps: VerifyingDeps) {
     }
     const secrets = await deps.companionSecrets(deps.order(order.id), repo);
     const changed = order.targetRepos.includes(repo) && order.integrationBranch !== undefined;
-    return { repo, ...(changed && { ref: order.integrationBranch! }), image: image.image, port, boot, ...(Object.keys(secrets).length > 0 && { secrets }) };
+    const sync = changed ? syncStep(companionRecipe!) : undefined;
+    return { repo, ...(changed && { ref: order.integrationBranch! }), ...(sync !== undefined && { sync }), image: image.image, port, boot, ...(Object.keys(secrets).length > 0 && { secrets }) };
   }
 
   /**

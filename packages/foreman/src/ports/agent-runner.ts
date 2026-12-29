@@ -309,6 +309,14 @@ export interface RunRequest {
    */
   readonly mergeAtStart?: string;
   /**
+   * The Target Repo's Sync step (#361), for a Run on an Order's work: before
+   * each of its turns, the runner runs `command` in the sandbox when one of
+   * the branch's `inputs` isn't the one the Repo image was built warm from,
+   * so packages the Order changed are the ones installed. A Sync that fails
+   * doesn't fail the Run. None: the Run works with what the image has.
+   */
+  readonly sync?: SyncStep;
+  /**
    * A Verifier Run's Companion repos (#203): the apps of other repos its
    * Target Repo's app needs running, from its Run Recipe's Companions
    * section. Before each of the Run's turns, the runner starts each one in a
@@ -346,6 +354,15 @@ export interface RunRequest {
   readonly plainSession?: true;
 }
 
+/** How a sandbox's packages are brought in line with its branch, from the Run Recipe's Sync and Warm inputs sections. */
+export interface SyncStep {
+  /** A shell command, run from the repo's root inside the sandbox. */
+  readonly command: string;
+  readonly timeoutSeconds: number;
+  /** The Warm inputs: repo-relative files and folders, at least one. */
+  readonly inputs: readonly string[];
+}
+
 /** A repo a Run reads but never changes, mounted read-only in its sandbox at `readOnlyRepoPath(repo)`. */
 export interface ReadOnlyRepo {
   /** The repo, as `owner/name` or a Local repo's `local/…`. */
@@ -375,6 +392,8 @@ export interface CompanionApp {
   readonly image: string;
   /** The port its app must listen on, from the Companions section. */
   readonly port: number;
+  /** Its own Sync step, run before Boot as before a Run's agent (`RunRequest.sync`): the Order may have changed its packages. None on its default branch, which its image was built from. */
+  readonly sync?: SyncStep;
   /** How its app is started, from its own Run Recipe on its default branch. */
   readonly boot: CompanionBoot;
   /**

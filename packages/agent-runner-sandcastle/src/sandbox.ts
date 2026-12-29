@@ -1,4 +1,4 @@
-import type { CompanionApp, CompanionBoot, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo } from "@software-factory/foreman";
+import type { CompanionApp, CompanionBoot, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo, SyncStep } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -214,6 +214,12 @@ export interface SandboxInvocation {
    * reported as the turn's.
    */
   readonly mergeAtStart?: string;
+  /**
+   * The Run Recipe's Sync, run in the sandbox before the agent starts when a
+   * Warm input on the branch isn't the one its image was built from (#361).
+   * Every turn's, as each turn has a sandbox of its own. It never fails the turn.
+   */
+  readonly sync?: SyncStep;
   /**
    * A Verifier's Companion repos (#203): each is started in a sandbox of its
    * own before the turn, from its branch (its default branch when it names

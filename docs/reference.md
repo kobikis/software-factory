@@ -1019,6 +1019,14 @@ RUN --mount=type=bind,source=warm.sh,target=/tmp/factory-warm.sh cd /home/agent/
 - A repo needs a `.sandcastle/Dockerfile` for Warm: without one its Runs use the Base image, which is never built per repo. The two-line short form (`ARG FACTORY_BASE_IMAGE` and `FROM ${FACTORY_BASE_IMAGE}`) is enough.
 - Use the base image, chosen on a failed build, is kept with the Dockerfile's hash, so after fixing Warm press **Rebuild** on the Target Repo page (or Retry on the item) rather than waiting for the Dockerfile to change.
 
+**Sync: when an Order changes the packages.** The image is built from the default branch's Warm inputs, so once an Order's first Ticket changes a lockfile, every later Run on that Order would start with the old packages installed. An optional `## Sync` section names the command that brings them in line, such as `uv sync --frozen` (`syncStep` in `packages/foreman/src/run-recipe.ts`; read like the Test section, with its own `Time limit:`, 5 minutes by default and 10 at most).
+
+- Which Runs: a Ticket's Implementer, Reviewers and Lenses, and the Verifier, at the start of every turn, since each turn has a new sandbox. A Companion repo the Order changes gets its own Sync before its app boots. Not the PM's or the Retro's, which read the default branch, as the image does.
+- When: only if a Warm input on the Run's branch isn't the one the image was built from. The image keeps those in `/home/agent/warm`, so the sandbox compares the files themselves (`syncCommand` in `packages/agent-runner-sandcastle/src/sync-at-start.ts`). An image without that folder is left alone.
+- Where: inside the sandbox, as `agent`, from the repo's root, before the agent starts, with no secrets. It is behind the sandbox gateway like the agent itself. Building an image from an Order's own lockfile instead would run packages no owner has approved on the image build's open network.
+- A Sync that fails or runs out of time doesn't stop the Run, whose agent may be the one to fix the lockfile. `/tmp/factory-sync.log` says which file differed, what Sync printed and whether it passed, and every such Run is told to read it.
+- The command comes from the default branch's Run Recipe, so a Ticket can't change it. It must leave the worktree clean, as a Reviewer is read-only. A repo with a Warm step but no Sync section works as before.
+
 A Python repo with Postgres: the virtualenv outside the worktree, and a migrated template database that each test run copies with `createdb -T`, which takes well under a second. Its `.sandcastle/Dockerfile` installs uv and Postgres:
 
 ```dockerfile
@@ -1055,6 +1063,12 @@ pg_ctl stop -w
 - `alembic.ini`
 - `migrations/`
 - `app/models/`
+
+## Sync
+
+```sh
+UV_PROJECT_ENVIRONMENT=/home/agent/venv uv sync --frozen
+```
 
 ## Test
 

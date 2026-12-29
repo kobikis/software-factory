@@ -171,6 +171,21 @@ describe("SandcastleAgentRunner", () => {
     expect((await sandbox.next()).invocation.mergeAtStart).toBeUndefined();
   });
 
+  it("syncs its dependencies at the start of every turn, as each has a sandbox of its own, and tells the agent", async () => {
+    const { sandbox, runner, onEvent, reported } = harness();
+    const sync = { command: "uv sync --frozen", timeoutSeconds: 240, inputs: ["uv.lock"] };
+    const { runId } = await runner.startRun({ ...PM_REQUEST, role: "backend", ticketId: "12", sync }, onEvent);
+    const first = await sandbox.next();
+    expect(first.invocation.sync).toEqual(sync);
+    expect(first.invocation.appendSystemPrompt).toMatch(/uv\.lock[^]*`uv sync --frozen`[^]*\/tmp\/factory-sync\.log/);
+    first.stream(line.init("s"), line.result({ text: "Which side wins?", sessionId: "s" })).exit();
+    await reported("RunAsked");
+
+    await runner.resumeRun(runId, "Keep both.");
+
+    expect((await sandbox.next()).invocation.sync).toEqual(sync);
+  });
+
   it("only continues a Run that finished", async () => {
     const { sandbox, runner, onEvent, reported } = harness();
     const { runId } = await runner.startRun(PM_REQUEST, onEvent);

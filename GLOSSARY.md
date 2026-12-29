@@ -124,6 +124,10 @@ _Avoid_: Custom image, project image
 A Run Recipe's optional script that builds a repo's dependencies and template data (installed packages, a migrated template database) into its Repo image, once per image build instead of in every finish check. It runs after the repo's toolchain and before the factory's last stage, and only from its listed Warm inputs, whose contents are part of the image's tag, so changing a lockfile or a migration builds the image again.
 _Avoid_: Prebuild, cache step, bootstrap
 
+**Sync**:
+A Run Recipe's optional command that brings a warm sandbox's packages in line with the Run's branch, before the agent starts, when one of its Warm inputs differs from the one the image was built from. It runs inside the sandbox, and one that fails doesn't stop the Run.
+_Avoid_: Re-warm, install step
+
 **Integration Branch**:
 The single branch in each of an Order's Target Repos where that repo's Ticket Runs land. Its merge Gate approves it into main as one change.
 _Avoid_: Feature branch, Order branch

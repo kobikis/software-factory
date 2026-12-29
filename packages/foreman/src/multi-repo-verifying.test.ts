@@ -145,6 +145,18 @@ describe("the Verifier of a multi-repo Order", () => {
     expect(companions[1]).not.toHaveProperty("ref");
   });
 
+  it("gives a Companion the Order changes its own Sync step, and one on its default branch none", async () => {
+    const context = factory({ webCompanions: `- ${API}: port 8000\n- ${AUTH}: port 9000` });
+    const packages = "\n## Warm\n\n`uv sync --frozen`\n\n## Warm inputs\n\n- `uv.lock`\n\n## Sync\n\n`uv sync --frozen`\n";
+    context.ports.repoHost.writeFile(API, RUN_RECIPE, `${serviceRecipe(8000)}\n${packages}`);
+    context.ports.repoHost.writeFile(AUTH, RUN_RECIPE, `${serviceRecipe(9000)}\n${packages}`);
+    const { verifier } = await verifying(context, [API, WEB], [CLICK_EXPORT, API_ONLY, WEB_ONLY]);
+
+    const [api, auth] = verifier()!.request.companions!;
+    expect(api!.sync).toEqual({ command: "uv sync --frozen", timeoutSeconds: 300, inputs: ["uv.lock"] });
+    expect(auth).not.toHaveProperty("sync");
+  });
+
   it("starts what any Target Repo's Run Recipe names, and works in the first repo when it is the one named", async () => {
     const context = factory();
     // Web listed first this time: still the repo the Verifier works in, as nothing names it.
