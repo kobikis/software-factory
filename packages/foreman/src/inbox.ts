@@ -5,6 +5,7 @@ import type { ReadinessPart } from "./readiness-view.ts";
 import { SENDER_CHANNEL_TITLES, type SenderChannel } from "./unknown-senders.ts";
 import type { FixTicket } from "./holdout.ts";
 import { SANDBOX_DOCKERFILE_PATH } from "./ports/sandbox-images.ts";
+import type { LookHere } from "./look-here-first.ts";
 import type { RequestedIssue } from "./ports/agent-runner.ts";
 import type { BootResult, FiledIssue, RunActivityEntry, ScenarioResult, SpecView, Surface } from "./orders.ts";
 import type { ProposedTicket } from "./tickets.ts";
@@ -326,6 +327,8 @@ export interface MergeGateItem extends InboxItemBase {
     /** The round's evidence files that aren't about one scenario, such as the boot output. */
     readonly files?: readonly EvidenceFile[];
   };
+  /** What deserves the owner's attention first (look-here-first.ts), as the PR's description opens with; empty when there is nothing. Items opened before it was kept have none. */
+  readonly lookHereFirst?: readonly LookHere[];
   /** What the Order's Runs spent in all. */
   readonly cost: Cost;
 }

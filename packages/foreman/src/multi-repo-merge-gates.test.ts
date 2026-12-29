@@ -120,6 +120,28 @@ describe("a multi-repo Order's merge Gates", () => {
   });
 });
 
+describe("a repo's own 'Look here first'", () => {
+  it("holds only that repo's Tickets, by their numbers there", async () => {
+    const { ports, order, buildAll, passVerifying, gateOf, pullRequest, approve } = await multiRepoOrder();
+    const run = ports.agentRunner;
+    const finishReviewed = run.finishReviewed.bind(run);
+    // Every Implementer names a choice.
+    run.finishReviewed = (runId, summary, work) => finishReviewed(runId, `${summary}\n\n\`\`\`choices\nCalled it ${summary}\n\`\`\``, work);
+    await buildAll();
+    await passVerifying();
+    await approve(gateOf(API));
+
+    for (const repo of [API, WEB]) {
+      const own = order().tickets.filter((ticket) => ticket.targetRepo === repo);
+      const choices = gateOf(repo) === undefined ? undefined : gateOf(repo)!.lookHereFirst!.find(({ kind }) => kind === "choices")!.lines;
+      const top = pullRequest(repo)!.body.split("Export orders as CSV\n")[0]!;
+      for (const ticket of order().tickets) expect(top.includes(`${ticket.title}: Called it`)).toBe(own.includes(ticket));
+      if (choices) expect(choices).toHaveLength(own.length);
+      expect(top).not.toContain(`${repo}#`);
+    }
+  });
+});
+
 describe("a repo's merge", () => {
   it("opens the dependent repo's Gate only once the earlier repo merged and its Checks on main passed", async () => {
     const { ports, order, gateOf, repoGate, pullRequest, approve, texts } = await atMergeGates(EXPORT_TICKETS, [API, WEB], (fake) => {

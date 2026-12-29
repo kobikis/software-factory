@@ -9,7 +9,7 @@ import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts"
 import { skillPrompt } from "./skills.ts";
 import { specAsAgreed } from "./holdout.ts";
 import { reviewingRoles } from "./small-orders.ts";
-import { FINDING_MARKS, verdictContradiction } from "./verdict-consistency.ts";
+import { FINDING_MARKS, nonBlockingFindings, verdictContradiction } from "./verdict-consistency.ts";
 import { ticketName } from "./ticket-ids.ts";
 
 /** How many times a Ticket's Reviewers may send its work back before the Ticket fails. */
@@ -430,10 +430,11 @@ export function createReviews(deps: ReviewsDeps) {
         return;
       }
       findingsOf.set(run.id, review.findings);
+      const left = review.verdict === "Passed" ? nonBlockingFindings(review.findings) : [];
       const finished = deps.save({
         ...order,
         runs: order.runs.map((candidate) =>
-          candidate.id === run.id ? { ...candidate, status: "Finished", verdict: review.verdict } : candidate,
+          candidate.id === run.id ? { ...candidate, status: "Finished", verdict: review.verdict, ...(left.length > 0 && { leftFindings: left }) } : candidate,
         ),
       });
       await deps.emit({ type: "RunFinished", at: deps.now(), order: finished, runId: run.id });

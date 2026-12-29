@@ -34,7 +34,8 @@ interface FakeIssue {
 
 interface FakePull {
   readonly number: number;
-  readonly title: string;
+  title: string;
+  body: string;
   readonly head: string;
   readonly base: string;
   state: "open" | "closed" | "merged";
@@ -335,6 +336,7 @@ export class FakeGitHub {
       const pull: FakePull = {
         number: this.#nextNumber++,
         title: String(input.title),
+        body: String(input.body ?? ""),
         head,
         base,
         state: "open",
@@ -359,6 +361,13 @@ export class FakeGitHub {
       const checks = this.#commitChecks.get(route[1]!) ?? { checkRuns: [], statuses: [] };
       if (route[2] === "check-runs?per_page=100") return ok({ total_count: checks.checkRuns.length, check_runs: checks.checkRuns });
       if (route[2] === "status") return ok({ sha: route[1], state: "pending", statuses: checks.statuses });
+    }
+    if (method === "PATCH" && route.length === 2 && route[0] === "pulls") {
+      const pull = this.#pulls.get(Number(route[1]));
+      if (!pull) return fail("gh: Not Found (HTTP 404)");
+      if (typeof input.title === "string") pull.title = input.title;
+      if (typeof input.body === "string") pull.body = input.body;
+      return ok({ number: pull.number, html_url: this.#url("pull", pull.number), title: pull.title });
     }
     if (method === "GET" && route.length === 2 && route[0] === "pulls") {
       const pull = this.#pulls.get(Number(route[1]));

@@ -1729,7 +1729,7 @@ function cannedTicketBody(what: string, criterion: string): string {
 /** What the canned Implementer of a Ticket ends with: a summary, and an evidence map proving its one criterion with its commit. */
 function cannedTicketSummary(ticketId: string, work: { readonly commits?: readonly string[] }): string {
   const sha = work.commits?.[0];
-  const summary = `Canned work on Ticket #${ticketId}.`;
+  const summary = `Canned work on Ticket #${ticketId}.\n\n\`\`\`choices\n- The canned default is on.\n\`\`\``;
   if (sha === undefined) return summary;
   return [summary, "", "```evidence-map", `1. tickets/${ticketId}.md @ ${sha} — the canned change`, "```"].join("\n");
 }

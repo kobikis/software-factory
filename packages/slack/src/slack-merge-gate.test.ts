@@ -1,6 +1,7 @@
 import { createForeman, type Foreman, type ForemanCommand } from "@software-factory/foreman";
 import { cannedCost, cannedVerdict, createFakePorts, InMemoryTracker } from "@software-factory/foreman/fakes";
 import { describe, expect, it, vi } from "vitest";
+import { renderInboxItem } from "./render.ts";
 import { createFakeSlack, blocksText } from "./fakes.ts";
 
 const THREAD = { channel: "CWORK", threadTs: "1700000000.000100" };
@@ -103,6 +104,23 @@ describe("The merge Gate in the Order's Slack thread", () => {
     const detail = blocksText(gateMessage()!.blocks);
     expect(detail).toContain("3 of 3 Holdout Scenarios pass. 1 scenario from earlier Orders checks something the Verifier says was removed on purpose. Merging retires it");
     expect(detail).toContain("*S1* outdated: Commit abc1234 removed the banner.");
+  });
+
+  it("opens with what to look at first, two lines a kind, and how many more there are", () => {
+    const item = {
+      id: "i1", openedAt: "2026-12-29T10:00:00.000Z", orderId: "o1", kind: "MergeGate" as const, title: "Merge it",
+      pullRequest: { number: "1", url: "https://example.com/1" }, checks: [], cost: { inputTokens: 0, outputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, estimatedUsd: 1 },
+      holdout: { passed: 3, scenarioCount: 3, results: [] },
+    };
+    const list = [{ kind: "findings" as const, lines: ["#7 Toggle: one", "#7 Toggle: two", "#7 Toggle: three"], more: 4 }];
+
+    const detail = blocksText(renderInboxItem({ ...item, lookHereFirst: list }).blocks);
+    expect(detail).toContain("#7 Toggle: two");
+    expect(detail).not.toContain("#7 Toggle: three");
+    expect(detail).toContain("and 5 more, in the Tickets' comments");
+    expect(detail.indexOf("Look here first")).toBeLessThan(detail.indexOf("Checks"));
+    expect(blocksText(renderInboxItem({ ...item, lookHereFirst: [] }).blocks)).toContain("Nothing the factory knows of.");
+    expect(blocksText(renderInboxItem(item).blocks)).not.toContain("Look here first");
   });
 
   it("shows the PR, its Checks, its size, the Holdout pass rate and evidence, and the Cost, with Merge and Reject buttons", async () => {

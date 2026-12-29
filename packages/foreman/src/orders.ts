@@ -448,6 +448,8 @@ export interface TicketView {
   readonly evidenceMap?: EvidenceMap;
   /** The issues it asked for (#362): those the owner had filed, and what they decided against. Its later passes are told, so none asks twice. */
   readonly issues?: TicketIssues;
+  /** The choices its Implementer says it made that the Ticket didn't settle, as it last listed them; empty when it said there were none. */
+  readonly choices?: readonly string[];
   /**
    * A conflict pass that is due but hasn't started (held while the Order may
    * not start Runs): the paths where the Ticket's branch conflicts with the
@@ -544,6 +546,8 @@ export interface RunView {
   readonly lens?: Lens;
   /** A finished Reviewer Run's verdict. */
   readonly verdict?: ReviewVerdict;
+  /** The findings a Reviewer Run that passed the work marked as ones the Implementer may leave, each one's first line, without its mark. */
+  readonly leftFindings?: readonly string[];
   /** The Run's tokens and cost estimate so far, once the agent has reported any. */
   readonly cost?: Cost;
   /** The branch a finished Run's commits landed on. */
@@ -808,4 +812,9 @@ export interface TicketIssues {
   readonly filed: readonly FiledIssue[];
   /** The titles the owner chose not to file. */
   readonly declined: readonly string[];
+}
+
+/** The Order's last Verifying round that has verdicts. */
+export function lastVerifiedRound(order: Pick<OrderView, "holdout">): VerifyingRound | undefined {
+  return order.holdout?.rounds.findLast((round) => round.results !== undefined);
 }

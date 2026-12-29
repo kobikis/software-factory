@@ -18,6 +18,10 @@ test("the merge Gate shows the PR, its Checks, the Holdout evidence and the Cost
   await expect(card.getByRole("link", { name: /^PR #\d+$/ })).toBeVisible();
   await expect(card.getByTestId("checks")).toHaveText("No Checks on this repo.");
   await expect(card.getByTestId("gate-holdout")).toHaveText("3 of 3 Holdout Scenarios passed");
+  // What to look at first, from what the factory recorded: canned work is proved by a Markdown file, and names a choice.
+  const first = card.getByRole("region", { name: "Look here first" });
+  await expect(first.getByRole("list", { name: "Proved by a file that isn't a test" }).getByRole("listitem").first()).toContainText(/#\d+ .*criterion 1 .*tickets\/\d+\.md/);
+  await expect(first.getByRole("list", { name: "Choices the Ticket didn't settle" })).toContainText("The canned default is on.");
   // How big the PR is, from the host (GitHub's additions, deletions and changed files).
   await expect(card.getByTestId("gate-change")).toHaveText(/^\+\d+ −\d+ · \d+ files?$/);
   await expect(card.getByRole("list", { name: "Holdout evidence" }).locator(":scope > li")).toHaveCount(3);
