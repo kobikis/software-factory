@@ -2,7 +2,7 @@ import type { ForemanContext } from "./context.ts";
 import { repoPageHeader, repoPagePath } from "./dossier.ts";
 import { deliveredText, isDelivered, pullRequestName } from "./delivered-branches.ts";
 import { ONBOARDING_DELIVERED_BRANCH, onboardingTestsBranch } from "./branches.ts";
-import type { InboxResolution, OnboardingItem } from "./inbox.ts";
+import type { InboxItem, InboxResolution, OnboardingItem } from "./inbox.ts";
 import { isLocalRepo } from "./target-repos.ts";
 import { ORIGIN_NAMES, type OrderView, type Surface } from "./orders.ts";
 import type { BrainPage, FinishCheckRequest, ForemanPorts, RepoPullRequest, RunEvent, SandboxImageBuild, TestRunResult } from "./ports/index.ts";
@@ -317,6 +317,8 @@ export interface OnboardingContext
    * and no merge commit, is what the default branch becomes.
    */
   testsPassed(proven: ProvenOn): void;
+  /** Replaces an open Inbox item with `item`, its newer self, on every Surface. */
+  updateInboxItem(item: InboxItem): Promise<void>;
   /** Continues the Order's finished Onboarding Run in its same session with `prompt`. False if it couldn't, and the Run failed. */
   continueRun(order: OrderView, runId: string, prompt: string): Promise<boolean>;
   /** Fails the Run with `reason`: for an Onboarding Run, its Run failed item with Retry. */
@@ -756,7 +758,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
     const order = context.order(item.orderId)!;
     // A Delivered branch is the owner's to merge: approving it (Done, or the merge seen) only closes the item.
     if (item.pullRequest && !isDelivered(item.pullRequest)) {
-      const { number } = item.pullRequest;
+      const { number, url } = item.pullRequest;
       const refusal = behindMerges.refusal(item.id);
       if (refusal !== undefined) return { error: refusal };
       const outcome = await behindMerges.merge({
@@ -764,6 +766,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         orderId: order.id,
         targetRepo: item.targetRepo,
         number,
+        url,
         ...(from && { from }),
         approveAgain: async () => {
           const latest = context.inbox().find((open): open is OnboardingItem => open.id === item.id && open.kind === "Onboarding");

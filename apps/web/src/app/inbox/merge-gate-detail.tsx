@@ -1,7 +1,7 @@
 "use client";
 
 import type { Check, EvidenceFile, InboxItem } from "@software-factory/foreman";
-import { LOOK_HERE_KINDS, moreText, NOTHING_KNOWN, checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, outdatedScenariosText, plural, scenarioVerdict, usd } from "@software-factory/foreman/client";
+import { LOOK_HERE_KINDS, moreText, NOTHING_KNOWN, checksSummary, holdoutSummary, isImageEvidence, mergeGateChangeSize, mergeGateDeliveredText, needsReviewText, outdatedScenariosText, plural, scenarioVerdict, usd } from "@software-factory/foreman/client";
 import { CheckCircle2, CircleDashed, History, Scale, XCircle } from "lucide-react";
 import type { ReactNode } from "react";
 import { Markdown, webLink } from "@/components/markdown";
@@ -34,6 +34,11 @@ export function MergeGateDetail({ item }: { item: MergeGateItem }) {
   const size = mergeGateChangeSize(item);
   return (
     <div className="flex flex-col gap-[18px]">
+      {item.needsReview && (
+        <p className="m-0 rounded-xl border border-needs-you/45 bg-card px-4 py-3 text-sm leading-relaxed break-words" data-testid="gate-needs-review">
+          <InboxWords text={needsReviewText(item.pullRequest)} />
+        </p>
+      )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Tile label="Checks">
           <span className={TONE_CLASSES[GLANCE_TONES[checks.state]].text}>{checks.text}</span>

@@ -29,6 +29,9 @@ export interface RepoHost {
    * left as it is; one that can't merge rejects. One behind its base branch,
    * on a host that requires it up to date first (GitHub's "Require branches
    * to be up to date before merging"), rejects with a PullRequestBehindError.
+   * One whose base branch takes only reviewed pull requests, and that has no
+   * approving review yet, rejects with a PullRequestNeedsReviewError, behind
+   * or not.
    * A Delivered branch always rejects: only the owner merges it.
    */
   mergePullRequest(targetRepo: string, number: string): Promise<void>;
@@ -168,6 +171,8 @@ export interface PullRequestChecks {
    */
   readonly head?: string;
   readonly checks: readonly Check[];
+  /** True when the pull request needs an approving review it doesn't have before the host merges it. */
+  readonly needsReview?: true;
 }
 
 /** One Check on a pull request's latest push, such as a CI job. */
@@ -199,4 +204,21 @@ export class PullRequestBehindError extends Error {
 /** True for a PullRequestBehindError, also one thrown by another copy of this package. */
 export function isPullRequestBehind(error: unknown): boolean {
   return error instanceof PullRequestBehindError || (error instanceof Error && error.name === "PullRequestBehindError");
+}
+
+/**
+ * The host merges the pull request only once someone has approved it. The
+ * factory opens it from the owner's own account, and GitHub lets nobody
+ * approve their own, so the owner merges it past the rule themselves.
+ */
+export class PullRequestNeedsReviewError extends Error {
+  override readonly name = "PullRequestNeedsReviewError";
+  constructor(message = "the pull request needs an approving review") {
+    super(message);
+  }
+}
+
+/** True for a PullRequestNeedsReviewError, also one thrown by another copy of this package. */
+export function isPullRequestUnreviewed(error: unknown): boolean {
+  return error instanceof PullRequestNeedsReviewError || (error instanceof Error && error.name === "PullRequestNeedsReviewError");
 }

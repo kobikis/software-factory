@@ -1,4 +1,4 @@
-import { isDeliveredItem, type DeliveredItem, type InboxItem, type MergeGateItem, type OnboardingItem } from "./inbox.ts";
+import { isDeliveredItem, type InboxItem, type MergeGateItem, type OnboardingItem } from "./inbox.ts";
 import type { DeliveredBranch, RepoHost, RepoPullRequest } from "./ports/index.ts";
 
 /**
@@ -34,8 +34,8 @@ export function deliveredText(what: string, delivered: DeliveredBranch): string 
   return `Delivered ${what} as branch ${delivered.branch} in ${delivered.folder}. Merge it yourself with \`${delivered.mergeCommand}\`.`;
 }
 
-/** The Target Repo a Delivered branch's item delivered it into. */
-export function deliveredTargetRepo(item: DeliveredItem, orderTargetRepo: (orderId: string) => string): string {
+/** The Target Repo an Onboarding or merge Gate item's pull request or Delivered branch is for. */
+export function deliveredTargetRepo(item: OnboardingItem | MergeGateItem, orderTargetRepo: (orderId: string) => string): string {
   return item.kind === "Onboarding" ? item.targetRepo : (item.targetRepo ?? orderTargetRepo(item.orderId));
 }
 
@@ -45,26 +45,34 @@ export interface MergeDetectionDeps {
   inbox(): readonly InboxItem[];
   /** The Target Repo of the Order. */
   targetRepoOf(orderId: string): string;
-  /** The owner merged a merge Gate's branch: the Gate closes as approved, and the Order goes on. */
+  /** The owner merged a merge Gate's branch or PR: the Gate closes as approved, and the Order goes on. */
   mergeGateApproved(item: MergeGateItem): Promise<unknown>;
-  /** The owner merged an Onboarding's branch: the Onboarding is resolved as approved. */
+  /** The owner merged an Onboarding's branch or PR: the Onboarding is resolved as approved. */
   onboardingResolved(item: OnboardingItem, decision: { approve: true; comment: "" }): Promise<{ error?: string }>;
+}
+
+/** An open item whose merge is the owner's own act: a Delivered branch, or a PR that needs a review the factory can't merge without. */
+type OwnersMerge = (OnboardingItem | MergeGateItem) & { readonly pullRequest: RepoPullRequest };
+
+function isOwnersMerge(item: InboxItem): item is OwnersMerge {
+  return isDeliveredItem(item) || ((item.kind === "Onboarding" || item.kind === "MergeGate") && item.needsReview === true && item.pullRequest !== undefined);
 }
 
 /**
  * Merge detection, run on the Foreman's timer: every open Onboarding or merge
- * Gate item whose Delivered branch's head is now reachable from the owner's
- * default branch closes as approved. It reads refs only.
+ * Gate item closes as approved once the owner merged its Delivered branch
+ * (its head is reachable from the owner's default branch; only refs are read)
+ * or, for a PR that needs a review, once the host says it is merged.
  */
 export function createMergeDetection(deps: MergeDetectionDeps) {
   return {
     async detect(): Promise<void> {
-      for (const item of deps.inbox().filter(isDeliveredItem)) {
+      for (const item of deps.inbox().filter(isOwnersMerge)) {
         let merged: boolean;
         try {
           merged = await deps.repoHost.isMerged(deliveredTargetRepo(item, deps.targetRepoOf), item.pullRequest.number);
         } catch (error) {
-          console.error(`Foreman could not tell whether ${item.pullRequest.delivered.branch} is merged`, error);
+          console.error(`Foreman could not tell whether ${pullRequestName(item.pullRequest)} is merged`, error);
           continue;
         }
         // Still open: the owner may have pressed Done while the check ran.
@@ -73,8 +81,8 @@ export function createMergeDetection(deps: MergeDetectionDeps) {
     },
   };
 
-  /** The owner merged the item's branch: it closes as approved, and what follows a merge runs. */
-  async function closeMerged(item: DeliveredItem): Promise<void> {
+  /** The owner merged it: the item closes as approved, and what follows a merge runs. */
+  async function closeMerged(item: OwnersMerge): Promise<void> {
     if (item.kind === "MergeGate") {
       await deps.mergeGateApproved(item);
       return;

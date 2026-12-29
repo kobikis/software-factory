@@ -50,6 +50,8 @@ interface FakePull {
   mergeCommit?: string;
   /** As `gh pr view --json mergeStateStatus` gives it: BEHIND while main moved past it on a branch that requires it up to date. */
   mergeStateStatus: string;
+  /** As `gh pr view --json reviewDecision` gives it: "" on a branch that needs no review. */
+  reviewDecision: string;
 }
 
 /** A commit's Checks as the REST API gives them: its check runs and its commit statuses. */
@@ -99,6 +101,13 @@ export class FakeGitHub {
     const pull = this.#pulls.get(number);
     if (!pull) throw new Error(`No pull request #${number}`);
     pull.mergeStateStatus = "BEHIND";
+  }
+
+  /** The base branch's rules want an approving review, which the pull request doesn't have: gh won't merge it. */
+  requireReview(number: number): void {
+    const pull = this.#pulls.get(number);
+    if (!pull) throw new Error(`No pull request #${number}`);
+    pull.reviewDecision = "REVIEW_REQUIRED";
   }
 
   /** Makes `gh pr update-branch` fail for the pull request, e.g. for a merge conflict. */
@@ -256,6 +265,9 @@ export class FakeGitHub {
     if (pull.state === "closed") return fail(`X Pull request ${this.#repo}#${number} is closed`);
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
+    if (pull.reviewDecision === "REVIEW_REQUIRED") {
+      return fail(`X Pull request ${this.#repo}#${number} is not mergeable: the base branch policy prohibits the merge.`);
+    }
     if (pull.mergeStateStatus === "BEHIND") {
       return fail(`X Pull request ${this.#repo}#${number} is not mergeable: the head branch is not up to date with the base branch.`);
     }
@@ -343,6 +355,7 @@ export class FakeGitHub {
         comments: [],
         headRefOid: "0".repeat(40),
         mergeStateStatus: "CLEAN",
+        reviewDecision: "",
         statusCheckRollup: [],
         size: { additions: 0, deletions: 0, changed_files: 0 },
       };
@@ -485,6 +498,7 @@ export class FakeGitHub {
       statusCheckRollup: pull.statusCheckRollup,
       mergeCommit: pull.mergeCommit === undefined ? null : { oid: pull.mergeCommit },
       mergeStateStatus: pull.mergeStateStatus,
+      reviewDecision: pull.reviewDecision,
     };
   }
 

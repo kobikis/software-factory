@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createForeman, DEFAULT_SETTINGS, repoPagePath, SANDBOX_DOCKERFILE, type ForemanEvent, type ForemanOptions } from "./index.ts";
+import { createForeman, DEFAULT_RECONCILE_EVERY_MS, DEFAULT_SETTINGS, repoPagePath, SANDBOX_DOCKERFILE, type ForemanEvent, type ForemanOptions } from "./index.ts";
 import {
   CANNED_OLD_FORM_DOCKERFILE,
   CANNED_REPO_BUILD_LOG,
@@ -476,6 +476,20 @@ describe("approving an Onboarding whose PR fell behind main", () => {
     });
     expect(foreman.inbox().map((open) => open.id)).toEqual([item.id]);
     expect(order(orderId).phase).toBe("Onboarding");
+  });
+
+  it("says a PR that needs a review can't be merged from here, and goes on once the owner merged it on the host", async () => {
+    const { ports, foreman, item, orderId, order } = await onboardingAwaitingApproval();
+    ports.repoHost.requireReviews(NEW_REPO);
+
+    const result = await foreman.execute({ type: "ResolveInboxItem", itemId: item.id, decision: "approve", from: "ui" });
+    expect(result).toEqual({ ok: false, error: expect.stringMatching(/^Couldn't merge the Onboarding PR #1: It needs an approving review/) });
+    expect(foreman.inbox().map((open) => open.id)).toEqual([item.id]);
+
+    ports.repoHost.ownerMerges(NEW_REPO, "1");
+    await ports.clock.advance(DEFAULT_RECONCILE_EVERY_MS);
+    expect(foreman.inbox()).toEqual([]);
+    expect(order(orderId).phase).toBe("Grilling");
   });
 
   it("refuses Approve while it waits for the Checks; Reject still rejects and stops the wait", async () => {
