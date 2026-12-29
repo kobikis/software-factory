@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStreamEvent, CreateSandboxOptions, RunOptions, RunResult, Sandbox as SandcastleSandboxHandle, SandboxProvider } from "@ai-hero/sandcastle";
 import { docker, type DockerOptions } from "@ai-hero/sandcastle/sandboxes/docker";
 import { DEFAULT_DIFF_CHECK_RULES } from "@software-factory/foreman";
+import { syncCommand } from "./sync-at-start.ts";
 import { conflictMergeCommand, factorySandboxes, sandcastleSandbox, type LockedSandboxNetwork } from "./index.ts";
 import type { AgentStreamEvent as RunnerStreamEvent, SandboxCommand, SandboxInvocation } from "./sandbox.ts";
 
@@ -446,6 +447,25 @@ describe("sandcastleSandbox", () => {
     expect(asked).toEqual([{ cwd: "/repo", commits: ["a1", "b2"] }]);
     expect(result.changedFiles).toEqual(["infra/main.tf", "src/app.ts"]);
     expect((await sandbox.invoke(invocation())).changedFiles).toBeUndefined();
+  });
+});
+
+describe("sandcastleSandbox's Sync at the start of a turn", () => {
+  const sync = { command: "uv sync", timeoutSeconds: 240, inputs: ["uv.lock"] };
+
+  it("runs in the sandbox before the agent, with time to spare past its own limit, beside a conflict pass's merge", async () => {
+    const { run, calls } = fakeRun();
+    const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, git: async () => "abc\n" });
+
+    await sandbox.invoke(invocation({ sync }));
+    await sandbox.invoke(invocation({ sync, mergeAtStart: "factory/order-1/integration" }));
+
+    const hook = { command: syncCommand(sync), timeoutMs: 270_000 };
+    expect(calls[0]!.hooks).toEqual({ sandbox: { onSandboxReady: [hook] } });
+    expect(calls[1]!.hooks).toEqual({
+      host: { onWorktreeReady: [{ command: conflictMergeCommand("factory/order-1/integration") }] },
+      sandbox: { onSandboxReady: [hook] },
+    });
   });
 });
 

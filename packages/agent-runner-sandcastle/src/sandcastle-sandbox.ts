@@ -70,6 +70,7 @@ import {
   type SandboxStepResult,
   type SandboxInvocation,
 } from "./sandbox.ts";
+import { syncHook } from "./sync-at-start.ts";
 
 export interface SandcastleSandboxOptions {
   /** The host clone of a Target Repo (`owner/name`). Sandcastle makes each Run's worktree from it. */
@@ -828,8 +829,11 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
           ...(baseBranch !== undefined && { baseBranch }),
         },
         ...(invocation.resumeSession !== undefined && { resumeSession: invocation.resumeSession }),
-        ...(invocation.mergeAtStart !== undefined && {
-          hooks: { host: { onWorktreeReady: [{ command: conflictMergeCommand(invocation.mergeAtStart) }] } },
+        ...((invocation.mergeAtStart !== undefined || invocation.sync !== undefined) && {
+          hooks: {
+            ...(invocation.mergeAtStart !== undefined && { host: { onWorktreeReady: [{ command: conflictMergeCommand(invocation.mergeAtStart) }] } }),
+            ...(invocation.sync !== undefined && { sandbox: { onSandboxReady: [syncHook(invocation.sync)] } }),
+          },
         }),
         idleTimeoutSeconds: options.idleTimeoutSeconds ?? 20 * 60,
         signal: invocation.signal,

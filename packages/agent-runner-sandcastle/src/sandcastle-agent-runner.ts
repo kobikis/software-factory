@@ -34,6 +34,7 @@ import {
   type WorkInProgress,
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, FINISH_CHECK_PROTOCOL, interpretReply, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
+import { syncProtocol } from "./sync-at-start.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult, type SandboxStepResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
@@ -566,6 +567,7 @@ export class SandcastleAgentRunner implements AgentRunner {
             : [
                 REPLY_PROTOCOL,
                 ...(run.request.finishCheck !== undefined ? [FINISH_CHECK_PROTOCOL] : []),
+                ...(run.request.sync !== undefined ? [syncProtocol(run.request.sync)] : []),
                 ...(run.request.role === CREDENTIALS_ROLE ? [CREDENTIALS_PROTOCOL] : []),
                 ...((run.request.mcpConnections ?? []).length > 0 ? [MCP_ASK_PROTOCOL] : []),
               ].join("\n\n"),
@@ -578,6 +580,7 @@ export class SandcastleAgentRunner implements AgentRunner {
         ...(resumeSession !== undefined && { resumeSession }),
         // A conflict pass's merge starts its first turn; later turns find it resolved, or still in progress in a kept worktree.
         ...(resumeSession === undefined && !startsOver && run.request.mergeAtStart !== undefined && { mergeAtStart: run.request.mergeAtStart }),
+        ...(run.request.sync !== undefined && { sync: run.request.sync }),
         // A Verifier's Companion repos come up again for each of its turns.
         ...(run.request.companions !== undefined && { companions: run.request.companions }),
         ...(run.request.readOnlyRepos !== undefined && { readOnlyRepos: run.request.readOnlyRepos }),

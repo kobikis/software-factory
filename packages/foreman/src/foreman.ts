@@ -114,9 +114,11 @@ import type {
   ReattachedRun,
   RunEvent,
   RunRequest,
+  SyncStep,
   Ticket,
   Tracker,
 } from "./ports/index.ts";
+import { syncStep } from "./run-recipe.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
@@ -829,6 +831,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // The MCP connections it may use as it starts (ADR-0023): named in its prompt and its --mcp-config; the gateway asks again on every call.
     const mcp = mcpAccessOf(order, { role: request.role, ...(request.ticketId !== undefined && { ticketId: request.ticketId }), ...pick(view) }, pmStep);
     const mcpSection = mcpPromptSection(mcp);
+    // A Run on the Order's work may start from a branch that changed the repo's packages; the PM's reads the default branch, as the image does.
+    const sync = request.ticketId !== undefined || request.role === VERIFIER_ROLE ? await syncOf(targetRepo) : undefined;
     try {
       ({ runId } = await ports.agentRunner.startRun(
         {
@@ -840,6 +844,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           ...budget.runLimits(modelRole),
           ...(delivered.length > 0 && { skills: delivered }),
           ...(mcp.length > 0 && { mcpConnections: mcp.map((connection) => connection.name) }),
+          ...(sync !== undefined && { sync }),
         },
         (event) => serially(() => onRunEvent(event)),
       ));
@@ -871,6 +876,17 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         },
       ],
     });
+  }
+
+  /** The repo's Sync step, from its Run Recipe on the default branch, so no branch can change what runs. A recipe that can't be read gives none: the Run starts all the same. */
+  async function syncOf(targetRepo: string): Promise<SyncStep | undefined> {
+    try {
+      const recipe = await ports.repoHost.readFile(targetRepo, ONBOARDING_FILES.runRecipe);
+      return recipe === undefined ? undefined : syncStep(recipe);
+    } catch (error) {
+      console.error(`Foreman could not read ${targetRepo}'s Run Recipe for its Sync step`, error);
+      return undefined;
+    }
   }
 
   /**

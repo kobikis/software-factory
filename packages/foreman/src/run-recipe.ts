@@ -1,4 +1,4 @@
-import type { FinishCheckLint, FinishCheckRequest } from "./ports/index.ts";
+import type { FinishCheckLint, FinishCheckRequest, SyncStep } from "./ports/index.ts";
 
 /**
  * How the Verifier brings a Target Repo's app up, from its Run Recipe: each
@@ -216,6 +216,24 @@ export function lintCommand(recipe: string): FinishCheckLint | undefined {
 export function lintPart(recipe: string): { lint: FinishCheckLint } | Record<string, never> {
   const lint = lintCommand(recipe);
   return lint === undefined ? {} : { lint };
+}
+
+/** The time limit when the Sync section names none. */
+export const DEFAULT_SYNC_TIME_LIMIT_SECONDS = 5 * 60;
+/** The longest Sync time limit honoured: a Run is silent until it ends, so it must be well inside the 20-minute stall. */
+export const MAX_SYNC_TIME_LIMIT_SECONDS = 10 * 60;
+
+/**
+ * The Run Recipe's Sync step (#361), read like the Test section's: the
+ * command that brings the packages its Warm step installed in line with a
+ * branch whose Warm inputs differ, with its own "Time limit:", 5 minutes by
+ * default and 10 at most. Undefined when the recipe has no Sync section, it
+ * says None, or there is no Warm step with inputs to tell a difference by.
+ */
+export function syncStep(recipe: string): SyncStep | undefined {
+  const inputs = warmStep(recipe)?.inputs ?? [];
+  const sync = timedSectionCommand(recipe, "Sync", DEFAULT_SYNC_TIME_LIMIT_SECONDS, MAX_SYNC_TIME_LIMIT_SECONDS);
+  return sync === undefined || inputs.length === 0 ? undefined : { ...sync, inputs };
 }
 
 /** A section's command with its "Time limit: N minutes" (or seconds): `fallback` without one, `max` at most. */
