@@ -322,8 +322,8 @@ function AllowedRepos({ allowed, known }: { allowed: readonly string[]; known: r
           Target Repos OpenAI may read
         </legend>
         <Hint>
-          Allowing a repo sends OpenAI its code, and the text of its high-risk Tickets, whenever one is reviewed. That can&apos;t be undone. Nothing from your Brain, your MCP connections or other repos
-          is sent.
+          Allowing a repo sends OpenAI its code and the text of its high-risk Tickets (for a fix, the Order&apos;s spec too) whenever one is reviewed. That can&apos;t be undone. Nothing from your Brain,
+          your MCP connections or other repos is sent.
         </Hint>
         {known.length === 0 ? (
           <Hint>No Target Repos yet: add one below.</Hint>

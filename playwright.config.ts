@@ -85,6 +85,8 @@ export default defineConfig({
       // A key's Check on Claude for the factory asks a fake Claude.
       FACTORY_DATA_DIR: process.env.SF_E2E_DATA_DIR,
       FACTORY_FAKE_CLAUDE_CHECK: "1",
+      // Likewise the Codex card's asks a fake OpenAI.
+      FACTORY_FAKE_OPENAI_CHECK: "1",
       // Settings → Skills fetches from a made-up GitHub (apps/web/src/server/skill-source.ts): no test contacts GitHub.
       FACTORY_FAKE_SKILL_SOURCE: "1",
       // MCP connections reach fake MCP servers in the factory's own process, with made-up DNS: no test contacts an MCP server.
