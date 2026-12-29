@@ -7,6 +7,7 @@ import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunM
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
+import { citedTestsForReviewers, type CitedTests } from "./cited-test-marks.ts";
 import { specAsAgreed } from "./holdout.ts";
 import { reviewingRoles } from "./small-orders.ts";
 import { FINDING_MARKS, nonBlockingFindings, verdictContradiction } from "./verdict-consistency.ts";
@@ -51,6 +52,7 @@ export function reviewerPrompt(
   name = `#${ticket.id}`,
   mcpCalls?: readonly RunMcpCall[],
   spec: readonly string[] = [],
+  citedTests?: CitedTests,
 ): string {
   const calls = mcpCallsForReviewers(mcpCalls);
   const perspective = isLens(role) ? `through the ${role} Lens` : `from the ${role} Role's perspective`;
@@ -74,7 +76,7 @@ export function reviewerPrompt(
         ]),
     ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
     ...(finishCheck === undefined ? [] : ["", "The Implementer's finish check, when it said it was done:", describeFinishCheck(finishCheck)]),
-    ...(evidenceMap === undefined ? [] : ["", ...evidenceMapForReviewers(evidenceMap)]),
+    ...(evidenceMap === undefined ? [] : ["", ...evidenceMapForReviewers(evidenceMap), ...citedTestsForReviewers(evidenceMap, citedTests)]),
     ...(calls.length === 0 ? [] : ["", ...calls]),
     "",
     `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
@@ -233,6 +235,7 @@ export function createReviews(deps: ReviewsDeps) {
           ticketName(order, tracked.id),
           implementer?.mcpCalls,
           !isLens(role) && order.tickets.find((ticket) => ticket.id === tracked.id)?.fixesVerifyingRound !== undefined ? specAsAgreed(order) : [],
+          order.tickets.find((ticket) => ticket.id === tracked.id)?.citedTests,
         ),
         ...(branch !== undefined && { baseBranch: branch }),
       },

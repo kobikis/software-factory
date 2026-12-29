@@ -218,6 +218,24 @@ export function lintPart(recipe: string): { lint: FinishCheckLint } | Record<str
   return lint === undefined ? {} : { lint };
 }
 
+/** The time limit when the Test (one file) section names none. */
+export const DEFAULT_ONE_FILE_TIME_LIMIT_SECONDS = 5 * 60;
+/** The longest Test (one file) time limit honoured: the review waits for it. */
+export const MAX_ONE_FILE_TIME_LIMIT_SECONDS = 10 * 60;
+
+/**
+ * The Run Recipe's command for running one named test file (#358), read like
+ * the Test section's: `{file}` is where the file's path goes, `{report}` where
+ * it writes its JUnit report. Lines before the first with `{file}` run once.
+ * Its own "Time limit:" is for all the files together, 5 minutes by default
+ * and 10 at most. Undefined without the section, one that says None, or one
+ * that lacks either place.
+ */
+export function oneFileTestCommand(recipe: string): { readonly command: string; readonly timeoutSeconds: number } | undefined {
+  const test = timedSectionCommand(recipe, "Test (one file)", DEFAULT_ONE_FILE_TIME_LIMIT_SECONDS, MAX_ONE_FILE_TIME_LIMIT_SECONDS);
+  return test !== undefined && test.command.includes("{file}") && test.command.includes("{report}") ? test : undefined;
+}
+
 /** The time limit when the Sync section names none. */
 export const DEFAULT_SYNC_TIME_LIMIT_SECONDS = 5 * 60;
 /** The longest Sync time limit honoured: a Run is silent until it ends, so it must be well inside the 20-minute stall. */

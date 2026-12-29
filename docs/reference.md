@@ -185,10 +185,11 @@ The UI's Brain browser (`/brain`) is read-only. On the left are the sections (In
 
 1. **Holdout Scenarios that didn't simply pass**, as counts: outdated, set aside by keeping the spec, or a changed point of the spec. Never a scenario's name or text.
 2. **Proved by a file that isn't a test**: a criterion whose evidence map cites no file that the repo's Diff check counts as a test.
-3. **Left as they are by the Reviewers**: the findings marked `[non-blocking]` or `[nit]` by the Reviewers that passed the work that landed (`RunView.leftFindings`), the first line of each.
-4. **Diff check warnings** of the pass that landed: rule, file and line, never what matched.
-5. **Steps that were skipped**: no Role Reviewer (a small Order's planned Ticket), the repo's tests not run before review, or a failed Readiness check you sent the Order on past.
-6. **Choices the Ticket didn't settle**: an Implementer ends with a ```` ```choices ```` block of at most five lines, or "none" (`packages/foreman/src/choices.ts`, kept as `TicketView.choices`). A pass that gives no block leaves what an earlier one said.
+3. **Tests that already passed before the change** (see "Finish check"), for a criterion that nothing else proves.
+4. **Left as they are by the Reviewers**: the findings marked `[non-blocking]` or `[nit]` by the Reviewers that passed the work that landed (`RunView.leftFindings`), the first line of each.
+5. **Diff check warnings** of the pass that landed: rule, file and line, never what matched.
+6. **Steps that were skipped**: no Role Reviewer (a small Order's planned Ticket), the repo's tests not run before review, or a failed Readiness check you sent the Order on past.
+7. **Choices the Ticket didn't settle**: an Implementer ends with a ```` ```choices ```` block of at most five lines, or "none" (`packages/foreman/src/choices.ts`, kept as `TicketView.choices`). A pass that gives no block leaves what an earlier one said.
 
 With nothing to say, the section reads "Nothing the factory knows of.", which doesn't promise that nothing is wrong. An Order sent back from its Gate comes back to the same pull request with its description written afresh, so what you typed into it yourself is replaced. Its title stays.
 
@@ -571,6 +572,29 @@ npm ci && npm test
 
 Time limit: 12 minutes
 ````
+
+**Did the cited tests fail before the change? (optional)** (#358; `packages/foreman/src/cited-test-checks.ts`). An Implementer's evidence map names a test for each acceptance criterion, but a test that also passes on the old code proves nothing about the change. So before the Reviewers start, the factory runs each cited test file against the code from before the Ticket. A `## Test (one file)` section says how, with a place for the file and one for its JUnit report:
+
+````md
+## Test (one file)
+
+```sh
+npm ci
+npx vitest run {file} --reporter=junit --outputFile={report}
+```
+
+Time limit: 10 minutes
+````
+
+For pytest: `pytest {file} --junitxml={report}`. A report from any runner will do; vitest's and pytest's are the ones tried for real. Lines before the first that names `{file}` run once, the rest once per file. The time limit is for all the files together, 5 minutes by default and 10 at most. Without the section, or without both places, the check doesn't run, and the Ticket says so.
+
+- **Where.** In a sandbox of the factory's own (`AgentRunner.runCitedTests`), with no agent, no tokens and no secrets, on a throwaway branch cut from the Ticket's. The Ticket's branch and worktree are never touched.
+- **The old code** is the commit where the Ticket's branch left the Integration Branch. Every file the Ticket changed goes back to it, but for the cited tests and what matches the repo's test paths (its Diff check's), so new fixtures stay. The repo's Sync step, if it has one, runs next, as the old code may need other packages.
+- **The marks** (`TicketView.citedTests`): `failed before` when a test in the file ran and failed there; `passed before` when all that ran passed; `couldn't tell` when the file couldn't be loaded, ran no test, or the check ran out of time or broke; `not a test` for a cited file outside the repo's test paths, which isn't run. A criterion with one test that failed before is proved.
+- **Where you see them**: beside each criterion in the Order page's Tickets tab and in the Ticket's landing comment. The Reviewers get every cited test's mark, and "Look here first" lists the criteria that only tests which already passed prove.
+- **It only warns.** A refactor, or a test that pins what was there before, rightly passes on the old code. Nothing the check finds, and no way it breaks, fails or sends back a pass: at worst the review starts after the time limit and 5 minutes more.
+- **Later passes** check only the tests that commits since the last check changed, and those nobody could tell about.
+- The tests are the agent's own code, so one written to mislead the check could. It is a hint for the Reviewers and you, not a guard.
 
 **Failed tests first (optional).** A `## Test (failed first)` section, read the same way, names a command that reruns only the tests that failed last time (for pytest, `pytest --last-failed`; for Jest or Vitest, their own option for it). After a failing run, the hook runs that command first and the full `## Test` command only once it passes, both within the Test section's one time limit. Without the section the hook runs the full command, as before. The Foreman passes it as `RunRequest.finishCheck.failedFirstCommand`, and the runner as `FACTORY_FINISH_CHECK_FAILED_FIRST_COMMAND`:
 

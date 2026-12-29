@@ -17,6 +17,8 @@ import {
   type AppStartRequest,
   type AppStartResult,
   type BrainProposal,
+  type CitedTestsRequest,
+  type CitedTestsResult,
   type Cost,
   type DiffCheckResult,
   type DiffCheckRules,
@@ -35,6 +37,7 @@ import {
 } from "@software-factory/foreman";
 import { CREDENTIALS_PROTOCOL, extractBrainProposals, FINISH_CHECK_PROTOCOL, interpretReply, ISSUES_PROTOCOL, MCP_ASK_PROTOCOL, REPLY_PROTOCOL } from "./reply.ts";
 import { syncProtocol } from "./sync-at-start.ts";
+import { CITED_TESTS_ERRORS, citedTestsResult, citedTestsScript } from "./cited-tests.ts";
 import { SandboxGatewayDown, SandboxRefused, SandboxStartFailed, SessionLost, WorkNotKept, type AgentStreamEvent, type ClaudeCredential, type Sandbox, type SandboxResult, type SandboxStepResult } from "./sandbox.ts";
 import { removeLibraryPlugin, writeLibraryPlugin } from "./library-plugin.ts";
 import { addCost, costSince, maxTotals, NO_COST, Transcript, type SessionTotals } from "./transcript.ts";
@@ -482,6 +485,32 @@ export class SandcastleAgentRunner implements AgentRunner {
     runInSandbox()
       .then(onResult)
       .catch((error: unknown) => console.error(`The tests of ${request.targetRepo} could not report`, error));
+  }
+
+  /** Runs a Ticket's cited tests on the code from before it, in the background, in a sandbox of its own: no agent, so no tokens, and no secrets. */
+  async runCitedTests(request: CitedTestsRequest, onResult: (result: CitedTestsResult) => Promise<void>): Promise<void> {
+    const runInSandbox = async (): Promise<CitedTestsResult> => {
+      if (this.#sandbox.runCommand === undefined) return { files: {}, error: "This sandbox can't run tests." };
+      try {
+        const ran = await this.#sandbox.runCommand({
+          targetRepo: request.targetRepo,
+          image: request.image,
+          branch: request.testBranch,
+          baseBranch: request.branch,
+          command: citedTestsScript(request),
+          timeoutSeconds: request.test.timeoutSeconds + (request.sync?.timeoutSeconds ?? 0),
+        });
+        const files = citedTestsResult(ran.output ?? "", request.files);
+        if (ran.timedOut === true) return { files, timedOut: true };
+        if (ran.exitCode === 0) return { files };
+        return { files, error: CITED_TESTS_ERRORS[ran.exitCode ?? -1] ?? `The cited tests' script failed (exit ${ran.exitCode}).` };
+      } catch (error) {
+        return { files: {}, error: errorText(error) };
+      }
+    };
+    runInSandbox()
+      .then(onResult)
+      .catch((error: unknown) => console.error(`The cited tests of ${request.targetRepo} could not report`, error));
   }
 
   /**

@@ -38,6 +38,8 @@ import type {
   RepoHost,
   AppStartRequest,
   AppStartResult,
+  CitedTestsRequest,
+  CitedTestsResult,
   TestRunRequest,
   TestRunResult,
   RepoFileEntry,
@@ -1362,6 +1364,19 @@ export class ScriptedAgentRunner implements AgentRunner {
     run.ended = true;
     return this.#betweenAtOnce(() => run.onResult(result));
   }
+  /** Every check of a Ticket's cited tests, in order (#358). */
+  readonly citedTestRuns: { readonly request: CitedTestsRequest; ended: boolean; readonly onResult: (result: CitedTestsResult) => Promise<void> }[] = [];
+  async runCitedTests(request: CitedTestsRequest, onResult: (result: CitedTestsResult) => Promise<void>): Promise<void> {
+    this.citedTestRuns.push({ request, ended: false, onResult });
+  }
+  /** The latest check of cited tests ends with `result`; resolves once the Foreman has handled it. */
+  finishCitedTests(result: CitedTestsResult): Promise<void> {
+    const run = this.citedTestRuns.at(-1);
+    if (run === undefined) throw new Error("No cited tests ran");
+    if (run.ended) throw new Error("These cited tests already ended");
+    run.ended = true;
+    return run.onResult(result);
+  }
   /** Results reported at once (a Readiness check's tests, an app's start) that the Foreman hasn't handled yet. */
   readonly #reporting = new Set<Promise<void>>();
   #atOnce(handled: Promise<void>): void {
@@ -2128,6 +2143,11 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     setTimeout(() => {
       this.finishTests({ outcome: "passed", output: CANNED_TEST_OUTPUT }, index).catch((error: unknown) => console.error("Canned tests failed to report", error));
     }, this.#reviewRunMs);
+  }
+  /** Canned cited tests failed on the old code, as they should, `reviewRunMs` after they start; one named `…pinned…` already passed. */
+  override async runCitedTests(request: CitedTestsRequest, onResult: (result: CitedTestsResult) => Promise<void>): Promise<void> {
+    const files = Object.fromEntries(request.files.map((file) => [file, file.includes("pinned") ? ("passed" as const) : ("failed" as const)]));
+    setTimeout(() => void onResult({ files }).catch((error: unknown) => console.error("Canned cited tests failed to report", error)), this.#reviewRunMs);
   }
   /** An MCP Ask call holds a canned Ticket Run as the real runner does: its turn ends, and it finishes once resumed. */
   override async holdRun(runId: string): Promise<void> {

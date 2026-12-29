@@ -12,6 +12,7 @@ import type { Lens, RoutedLens } from "./lenses.ts";
 import type { RepoReadiness } from "./readiness-view.ts";
 import type { SkillVersion } from "./skill-library.ts";
 import type { ProposedTicket, TicketArea, TicketRisk } from "./tickets.ts";
+import type { CitedTests } from "./cited-test-marks.ts";
 import { ticketRef } from "./ticket-ids.ts";
 
 /**
@@ -448,6 +449,8 @@ export interface TicketView {
   readonly evidenceMap?: EvidenceMap;
   /** The issues it asked for (#362): those the owner had filed, and what they decided against. Its later passes are told, so none asks twice. */
   readonly issues?: TicketIssues;
+  /** How the tests its evidence map cites did on the code from before the Ticket (#358), once checked. */
+  readonly citedTests?: CitedTests;
   /** The choices its Implementer says it made that the Ticket didn't settle, as it last listed them; empty when it said there were none. */
   readonly choices?: readonly string[];
   /**

@@ -31,6 +31,8 @@ test("the Ticket page shows each Ticket's evidence map, criterion by criterion, 
   const criterion = skeleton.getByRole("listitem").first();
   await expect(criterion).toContainText("1. A request reaches every layer and back");
   await expect(criterion).toContainText(new RegExp(`tickets/${ticketId}\\.md @ [0-9a-f]{7} — the canned change`));
+  // It cites a Markdown file, so there was no test to run on the old code.
+  await expect(criterion.getByTestId("cited-mark")).toHaveText("not a test");
 
   // The Ticket's card links to its map.
   const card = page.getByRole("listitem", { name: `Ticket #${ticketId}` });

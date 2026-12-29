@@ -122,6 +122,7 @@ import type {
 import { syncStep } from "./run-recipe.ts";
 import { createIssueRequests, issuesSoFar } from "./issue-requests.ts";
 import { choicesIn } from "./choices.ts";
+import { createCitedTestChecks } from "./cited-test-checks.ts";
 import { NEEDS_INFO, READY_FOR_AGENT, READY_FOR_HUMAN } from "./labels.ts";
 import { PM_ROLE, VERIFIER_ROLE } from "./phase-roles.ts";
 import { answerComment, questionComment, questionTitle, waitsOnlyOnQuestions } from "./questions.ts";
@@ -589,7 +590,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     emit: (event) => emit(event),
     inFlight: () => ({
       runs: [...orders.values()].reduce((count, order) => count + order.runs.filter((run) => run.status === "Running").length, 0),
-      localTests: mergeGate.imagesInUse().length,
+      localTests: mergeGate.imagesInUse().length + citedTestChecks.imagesInUse().length,
       imageBuilds: sandboxImages.buildsInFlight(),
     }),
     ...(options.exitForRestart !== undefined && { exitForRestart: options.exitForRestart }),
@@ -643,6 +644,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         order.runs.flatMap((run) => ((run.status === "Running" || run.status === "WaitingOnOwner") && run.image !== undefined ? [run.image] : [])),
       ),
       ...mergeGate.imagesInUse(),
+      ...citedTestChecks.imagesInUse(),
       ...readiness.imagesInUse(),
     ],
   });
@@ -1314,6 +1316,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     failRun,
   });
 
+  const citedTestChecks = createCitedTestChecks({
+    ...context,
+    ports,
+    testImage: (targetRepo) => sandboxImages.testImage(targetRepo),
+    changeTicket,
+  });
+
   const diffChecks = createDiffChecks({
     ...context,
     repoHost: ports.repoHost,
@@ -1330,7 +1339,10 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
       if (choices !== undefined) await changeTicket(orders.get(order.id)!, ticketId, { choices });
       // Reviewers see the work as it would land: refreshed on the Integration Branch, or a conflict pass first.
       if (!(await landing.beforeReview(orders.get(order.id)!, ticketId, runId, branch))) return;
-      await reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven);
+      // Whether the cited tests failed before the change is known before the Reviewers start; it never holds the work back.
+      await citedTestChecks.beforeReview(orders.get(order.id)!, runId, ticketId, branch, () =>
+        reviews.implementerFinished(orders.get(order.id)!, runId, ticketId, branch, proven),
+      );
     },
   });
 
@@ -2393,8 +2405,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     summary: string,
     commits: readonly CommitSummary[],
   ): Promise<void> {
-    const evidenceMap = order.tickets.find((ticket) => ticket.id === ticketId)?.evidenceMap;
-    const landing = [summary, ...(evidenceMap === undefined ? [] : [describeEvidenceMap(evidenceMap)])].filter((part) => part !== "").join("\n\n");
+    const { evidenceMap, citedTests } = order.tickets.find((ticket) => ticket.id === ticketId) ?? {};
+    const landing = [summary, ...(evidenceMap === undefined ? [] : [describeEvidenceMap(evidenceMap, citedTests)])].filter((part) => part !== "").join("\n\n");
     try {
       if (landing !== "") await ticketTracker(order, ticketId).comment(ticketId, landing);
       await ticketTracker(order, ticketId).closeTicket(ticketId);
