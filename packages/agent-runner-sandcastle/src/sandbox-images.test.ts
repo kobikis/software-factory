@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -24,7 +24,9 @@ const HOOK = "// The finish-check hook.\n";
  * arguments, environment and build context under `dir/calls`, says an image
  * exists when `dir/images` has a file for it, makes one on a build, fails a
  * build while `dir/fail-build` exists (printing 80 numbered lines), and hangs
- * while `dir/hang` does. `image ls` lists a repository's images and `image
+ * while `dir/hang` does. A build also records the Docker config folder it was
+ * given, and while `dir/leave-helper` exists fails at once but leaves a
+ * process of its own holding its output open. `image ls` lists a repository's images and `image
  * rm` removes one, unless `dir/in-use` has a file for it (a container uses
  * it). Nothing runs real Docker.
  */
@@ -54,7 +56,9 @@ function fakeDocker() {
       '  ls -A "$last" > "$dir/calls/$n.context"',
       '  cp "$last/Dockerfile" "$dir/calls/$n.dockerfile"',
       '  cp -R "$last" "$dir/calls/$n.ctx"',
+      '  if [ -n "$DOCKER_CONFIG" ]; then echo "$DOCKER_CONFIG" > "$dir/calls/$n.configdir"; mkdir "$dir/calls/$n.config"; for f in config.json contexts; do [ -e "$DOCKER_CONFIG/$f" ] && cp -RL "$DOCKER_CONFIG/$f" "$dir/calls/$n.config/$f"; done; fi',
       '  [ -f "$dir/hang" ] && exec sleep 30',
+      '  if [ -f "$dir/leave-helper" ]; then echo "ERROR: DeadlineExceeded"; sleep 20 & exit 1; fi',
       '  if [ -f "$dir/fail-build" ]; then i=1; while [ $i -le 80 ]; do echo "#$i step $i"; i=$((i+1)); done; exit 1; fi',
       '  tag=""; prev=""; for arg; do [ "$prev" = -t ] && tag=$arg; prev=$arg; done',
       '  echo "#1 building $tag"; echo "#2 DONE" >&2',
@@ -73,9 +77,13 @@ function fakeDocker() {
         const n = name.slice(0, -".args".length);
         const context = join(dir, "calls", `${n}.context`);
         const dockerfile = join(dir, "calls", `${n}.dockerfile`);
+        const configDir = join(dir, "calls", `${n}.configdir`);
         return {
           /** The build context as docker was given it, kept whole. */
           contextDir: join(dir, "calls", `${n}.ctx`),
+          /** Where the Docker config folder it was given was, and a copy of its config.json and contexts. */
+          configDir: existsSync(configDir) ? readFileSync(configDir, "utf8").trim() : undefined,
+          configCopy: join(dir, "calls", `${n}.config`),
           dockerfile: existsSync(dockerfile) ? readFileSync(dockerfile, "utf8") : undefined,
           args: readFileSync(join(dir, "calls", name), "utf8").trimEnd().split("\n"),
           env: readFileSync(join(dir, "calls", `${n}.env`), "utf8"),
@@ -88,6 +96,8 @@ function fakeDocker() {
     builds: () => calls().filter((call) => call.args[0] === "build"),
     failBuilds: () => writeFileSync(join(dir, "fail-build"), ""),
     hang: () => writeFileSync(join(dir, "hang"), ""),
+    /** A build fails, but a process it started (a login helper that never answers) keeps its output open. */
+    leaveHelper: () => writeFileSync(join(dir, "leave-helper"), ""),
     /** Makes an image with this tag exist, as another build of it would have, with `id` as its id. */
     hasImage: (tag: string, id: string) => writeFileSync(join(dir, "images", tag.replace(/[:/]/g, "_")), `${id}\n`),
     /** The tags of the images there are now. */
@@ -232,6 +242,75 @@ describe("DockerSandboxImages, the Base image", () => {
     const result = await adapter.ensureBase();
 
     expect(result).toMatchObject({ ok: false, timedOut: true, error: "The build ran past its time limit (under a minute) and was stopped." });
+  });
+
+  it("reports a failed build at once when a process docker started still holds its output open", async () => {
+    const docker = fakeDocker();
+    docker.leaveHelper();
+    const { adapter } = images(docker);
+
+    const result = await adapter.ensureBase();
+
+    expect(result).toMatchObject({ ok: false, error: "docker build exited with code 1.", logTail: "ERROR: DeadlineExceeded" });
+  }, 10_000);
+
+  describe("without the owner's Docker login helper, which waits for ever on a locked Mac", () => {
+    /** An adapter whose owner's Docker config folder holds `files`; DOCKER_CONFIG names it, or HOME does (`.docker`). */
+    function withDockerConfig(files: Record<string, string>, from: "HOME" | "DOCKER_CONFIG" = "HOME") {
+      const docker = fakeDocker();
+      const home = mkdtempSync(join(tmpdir(), "sf-docker-home-"));
+      const ownersDir = join(home, ".docker");
+      mkdirSync(join(ownersDir, "contexts"), { recursive: true });
+      writeFileSync(join(ownersDir, "contexts", "meta.json"), "the owner's context");
+      for (const [name, content] of Object.entries(files)) writeFileSync(join(ownersDir, name), content);
+      const { dockerfile, dataDir } = images(docker);
+      const env = { PATH: process.env.PATH, ...(from === "HOME" ? { HOME: home } : { HOME: "/Users/nobody", DOCKER_CONFIG: ownersDir }) };
+      const adapter = new DockerSandboxImages({ dataDir, dockerfile, docker: docker.command, agentUser: { uid: 501, gid: 20 }, env, finishCheckHook: () => HOOK });
+      return { docker, adapter, ownersDir };
+    }
+
+    it.each(["HOME", "DOCKER_CONFIG"] as const)("gives a build the owner's Docker settings but no login helper (config folder from %s)", async (from) => {
+      const config = JSON.stringify({ auths: { "ghcr.io": {} }, credsStore: "desktop", credHelpers: { "gcr.io": "gcloud" }, currentContext: "desktop-linux", proxies: { default: { httpProxy: "http://proxy:3128" } } });
+      const { docker, adapter, ownersDir } = withDockerConfig({ "config.json": config }, from);
+
+      expect(await adapter.ensureBase()).toMatchObject({ ok: true });
+
+      const [build] = docker.builds();
+      expect(build?.configDir).not.toBe(ownersDir);
+      expect(JSON.parse(readFileSync(join(build!.configCopy, "config.json"), "utf8"))).toEqual({
+        auths: { "ghcr.io": {} },
+        currentContext: "desktop-linux",
+        proxies: { default: { httpProxy: "http://proxy:3128" } },
+      });
+      expect(readFileSync(join(build!.configCopy, "contexts", "meta.json"), "utf8")).toBe("the owner's context");
+      // The owner's own folder is left as it was, and the build's is gone.
+      expect(readFileSync(join(ownersDir, "config.json"), "utf8")).toBe(config);
+      expect(readFileSync(join(ownersDir, "contexts", "meta.json"), "utf8")).toBe("the owner's context");
+      expect(existsSync(build!.configDir!)).toBe(false);
+    });
+
+    it.each([
+      ["no config.json", {}],
+      ["a config.json that isn't JSON", { "config.json": "{" }],
+      ["a helper and no logins", { "config.json": '{"credsStore":"desktop"}' }],
+    ])("names a login that is empty with %s, or docker would pick the Mac's Keychain helper itself", async (_, files) => {
+      const { docker, adapter } = withDockerConfig(files as Record<string, string>);
+
+      expect(await adapter.ensureBase()).toMatchObject({ ok: true });
+
+      expect(JSON.parse(readFileSync(join(docker.builds()[0]!.configCopy, "config.json"), "utf8"))).toEqual({ auths: { "https://index.docker.io/v1/": {} } });
+    });
+
+    it("keeps a login written in config.json itself, in a file only the factory's user can read", async () => {
+      const auths = { "ghcr.io": { auth: Buffer.from("someone:not-a-real-login").toString("base64") } };
+      const { docker, adapter } = withDockerConfig({ "config.json": JSON.stringify({ auths }) });
+
+      await adapter.ensureBase();
+
+      const copy = join(docker.builds()[0]!.configCopy, "config.json");
+      expect(JSON.parse(readFileSync(copy, "utf8"))).toEqual({ auths });
+      expect(statSync(copy).mode & 0o077).toBe(0);
+    });
   });
 
   it("reports docker that won't start as a failed build", async () => {
@@ -700,7 +779,7 @@ describe("DockerSandboxImages with repositories of its own (a Benchmark's)", () 
     const docker = fakeDocker();
     const { dockerfile, dataDir } = images(docker);
     for (const image of LIVE) docker.hasImage(image, "live");
-    const adapter = new DockerSandboxImages({ dataDir, dockerfile, docker: docker.command, agentUser: { uid: 501, gid: 20 }, finishCheckHook: () => HOOK, repositories: BENCHMARK_IMAGE_REPOSITORIES });
+    const adapter = new DockerSandboxImages({ dataDir, dockerfile, docker: docker.command, agentUser: { uid: 501, gid: 20 }, env: { PATH: process.env.PATH, HOME: "/Users/owner" }, finishCheckHook: () => HOOK, repositories: BENCHMARK_IMAGE_REPOSITORIES });
 
     const base = await adapter.ensureBase();
     const request = { targetRepo: "kobikis/example-app", dockerfile: "ARG FACTORY_BASE_IMAGE\nFROM ${FACTORY_BASE_IMAGE}\n", baseImage: base.image };
