@@ -247,7 +247,7 @@ You can change all of these in **Factory settings**, and **Pause new Runs** in t
 - **What was checked is what merges.** A Ticket's work lands only from the commit its Reviewers saw, and a pull request merges only at the commit you approved. If it changed since, the factory shows you what it is now and asks again.
 - **Agents work in locked-down containers:** no root, limited memory, and no network except through the factory's gateway, which allows only a short list of places.
 - **Agents never see your real keys.** The gateway adds the real Claude and GitHub tokens on the way out. Your keys stay in the macOS Keychain (or your settings file), never in repos, containers or logs.
-- **Agents' folders are handled with care.** When the factory runs git on an agent's work, it ignores the settings of any repo the agent left inside it, and git gets none of the factory's secrets except, to reach GitHub, the GitHub token.
+- **Agents' folders are handled with care.** When the factory checks an agent's work with git on your Mac, it never looks inside a repo the agent left there, so that repo's settings can't run anything.
 - **The web page needs your login,** even on your own Mac, because agents could otherwise reach it from their containers. It also refuses changes sent by any other web page.
 - **Pinned tools.** Claude Code and the skills plugin in the agents' containers are fixed versions, so a rebuild never brings in a new one unnoticed.
 
