@@ -1,0 +1,42 @@
+#!/bin/sh
+# The `git` Sandcastle finds first on the factory's PATH (src/sandcastle-git.ts).
+# It is the machine's own git, told to compare a repo inside a Run's worktree
+# by the commit it has checked out alone, and never to look into it.
+set -f
+here=${0%/*}
+path=
+IFS=:
+for dir in $PATH; do
+  [ "$dir" = "$here" ] || path=${path:+$path:}$dir
+done
+unset IFS
+PATH=$path
+export PATH
+
+left=$#
+command=
+while [ "$left" -gt 0 ]; do
+  arg=$1
+  shift
+  left=$((left - 1))
+  set -- "$@" "$arg"
+  [ -z "$command" ] || continue
+  case $arg in
+    -c | -C)
+      # Its value is the next argument, never the command.
+      [ "$left" -gt 0 ] || continue
+      arg=$1
+      shift
+      left=$((left - 1))
+      set -- "$@" "$arg"
+      ;;
+    -*) ;;
+    status | diff)
+      command=$arg
+      set -- "$@" --ignore-submodules=dirty
+      ;;
+    *) command=$arg ;;
+  esac
+done
+
+exec git -c diff.submodule=short -c status.submoduleSummary=false "$@"

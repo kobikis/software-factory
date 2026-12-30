@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import {
   claudeCode,
   createSandbox as sandcastleCreateSandbox,
@@ -40,6 +38,7 @@ import {
   type SyncStep,
   timeLimitWords,
 } from "@software-factory/foreman";
+import { quietGit } from "@software-factory/repo-git";
 import { secondVendorAgent } from "./codex-agent.ts";
 import { CLONE_LOCKS, type CloneLocks } from "./clone-locks.ts";
 import { keepPlainWork, SKILLS_PLUGIN_ID } from "./plain-session.ts";
@@ -72,6 +71,7 @@ import {
   type SandboxStepResult,
   type SandboxInvocation,
 } from "./sandbox.ts";
+import { useSandcastleGit } from "./sandcastle-git.ts";
 import { syncCommand, syncHook } from "./sync-at-start.ts";
 
 export interface SandcastleSandboxOptions {
@@ -155,10 +155,8 @@ const TIMED_OUT = 124;
 /** The most of git's output read at once: a pass's whole diff, for the Diff check. Past it, reading fails. */
 export const MAX_GIT_OUTPUT = 64 * 1024 * 1024;
 
-async function hostGit(cwd: string, args: readonly string[]): Promise<string> {
-  const { stdout } = await promisify(execFile)("git", [...args], { cwd, maxBuffer: MAX_GIT_OUTPUT });
-  return stdout;
-}
+/** The factory's own git on the host: never plain `git`, since agents wrote what it reads. */
+const hostGit = (cwd: string, args: readonly string[]): Promise<string> => quietGit(cwd, args, { maxBuffer: MAX_GIT_OUTPUT });
 
 /**
  * The host hook a conflict pass's worktree starts with (Sandcastle's
@@ -174,7 +172,7 @@ export function conflictMergeCommand(branch: string): string {
   return [
     "git rev-parse -q --verify MERGE_HEAD >/dev/null",
     `git -c user.name='Software Factory' -c user.email=factory@software-factory.invalid merge --no-commit --no-ff ${ref}`,
-    'test -n "$(git diff --name-only --diff-filter=U)"',
+    'test -n "$(git diff --ignore-submodules=dirty --name-only --diff-filter=U)"',
   ].join(" || ");
 }
 
@@ -208,10 +206,9 @@ async function ownCommits(
  * Sandcastle then finds no worktree to check and leaves it be.
  */
 async function removeCleanWorktree(cwd: string, worktree: string): Promise<void> {
-  const git = (dir: string, args: readonly string[]) => promisify(execFile)("git", [...args], { cwd: dir });
   try {
-    if ((await git(worktree, ["status", "--porcelain"])).stdout.trim() !== "") return;
-    await git(cwd, ["worktree", "remove", "--force", worktree]);
+    if ((await hostGit(worktree, ["status", "--porcelain"])).trim() !== "") return;
+    await hostGit(cwd, ["worktree", "remove", "--force", worktree]);
   } catch {
     // Left to Sandcastle's own check, or to the next prune.
   }
@@ -219,7 +216,7 @@ async function removeCleanWorktree(cwd: string, worktree: string): Promise<void>
 
 /** Removes a command's throwaway worktree (if kept) and branch from the host clone; whatever is already gone is fine. */
 async function discardHostBranch(cwd: string, branch: string, worktree: string | undefined): Promise<void> {
-  const git = (args: readonly string[]) => promisify(execFile)("git", [...args], { cwd }).catch(() => undefined);
+  const git = (args: readonly string[]) => hostGit(cwd, args).catch(() => undefined);
   if (worktree !== undefined) await git(["worktree", "remove", "--force", worktree]);
   await git(["worktree", "prune"]);
   await git(["branch", "-D", branch]);
@@ -296,7 +293,7 @@ export function finishCheckEnv(
 export async function gitChangedFiles(cwd: string, commits: readonly string[]): Promise<readonly string[]> {
   const files = new Set<string>();
   for (const sha of commits) {
-    const { stdout } = await promisify(execFile)("git", ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "--no-renames", sha], { cwd });
+    const stdout = await hostGit(cwd, ["diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "--no-renames", sha]);
     for (const path of stdout.split("\n")) if (path !== "") files.add(path);
   }
   return [...files];
@@ -347,7 +344,18 @@ export const FORBIDDEN_TO_READ_ONLY_RUNS = [
  * by default, which `resumeSession` needs.
  */
 export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
-  const run = options.run ?? sandcastleRun;
+  const run =
+    options.run ??
+    (async (runOptions: RunOptions) => {
+      await useSandcastleGit();
+      return sandcastleRun(runOptions);
+    });
+  const createSandbox =
+    options.createSandbox ??
+    (async (createOptions: CreateSandboxOptions) => {
+      await useSandcastleGit();
+      return sandcastleCreateSandbox(createOptions);
+    });
   const dockerProvider = options.docker ?? docker;
   const locks = options.locks ?? CLONE_LOCKS;
   const home = options.home ?? homedir();
@@ -544,7 +552,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
     try {
       let handle: SandcastleSandboxHandle;
       try {
-        handle = await (options.createSandbox ?? sandcastleCreateSandbox)({
+        handle = await createSandbox({
           branch: command.branch,
           baseBranch: command.baseBranch,
           sandbox: holdingCloneLock(sandbox.provider, lock),
@@ -683,7 +691,7 @@ export function sandcastleSandbox(options: SandcastleSandboxOptions): Sandbox {
       const sandbox = await hardenedDocker(app.image, mounts, app.runId, app.joining);
       await lock.take();
       try {
-        handle = await (options.createSandbox ?? sandcastleCreateSandbox)({
+        handle = await createSandbox({
           branch: app.branch,
           baseBranch,
           sandbox: holdingCloneLock(naming(sandbox.provider, (name) => (container = name)), lock),
@@ -1232,7 +1240,7 @@ function lockingWorktree(provider: SandboxProvider): SandboxProvider {
     async create(createOptions: { readonly worktreePath: string; readonly hostRepoPath: string }): Promise<Handle> {
       const { worktreePath, hostRepoPath } = createOptions;
       // A worktree a factory that went down left locked stays so, and one that can't be locked runs as it is.
-      const git = (args: readonly string[]) => promisify(execFile)("git", ["worktree", ...args, worktreePath], { cwd: hostRepoPath }).catch(() => undefined);
+      const git = (args: readonly string[]) => hostGit(hostRepoPath, ["worktree", ...args, worktreePath]).catch(() => undefined);
       await git(["lock", "--reason", "a Software Factory sandbox is running on it"]);
       let handle: Handle;
       try {
