@@ -1,11 +1,10 @@
-import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { branchPrefixRefusal, refuseMoved, type BranchDeletion, type CommitSummary, type FileChange, type MergeOutcome, type MergeRequest, type Repo } from "@software-factory/foreman";
-import { FACTORY_IDENTITY, FACTORY_SIGN_OFF } from "./quiet-git.ts";
+import { FACTORY_IDENTITY, FACTORY_SIGN_OFF, tryQuietGit, type GitResult } from "./quiet-git.ts";
 
-/** Runs one git command in `dir` and returns its stdout. Rejects with git's stderr when it exits non-zero. */
+/** Runs one git command in `dir`, as `tryQuietGit` does, and returns its stdout. Rejects with git's stderr when it exits non-zero. */
 export function git(dir: string, args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<string> {
   return gitResult(dir, args, env).then((result) => {
     if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed (exit ${result.code}): ${result.stderr.trim()}`);
@@ -13,23 +12,7 @@ export function git(dir: string, args: readonly string[], env: Readonly<Record<s
   });
 }
 
-function gitResult(
-  dir: string,
-  args: readonly string[],
-  env: Readonly<Record<string, string>> = {},
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "git",
-      [...args],
-      { cwd: dir, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env }, maxBuffer: 64 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        if (error && typeof error.code !== "number") reject(error);
-        else resolve({ code: typeof error?.code === "number" ? error.code : 0, stdout, stderr });
-      },
-    );
-  });
-}
+const gitResult = (dir: string, args: readonly string[], env: Readonly<Record<string, string>> = {}): Promise<GitResult> => tryQuietGit(dir, args, { env });
 
 /** Locks on each clone's worktrees, such as the agent runner's `CLONE_LOCKS`, which its Runs hold to make and remove theirs. */
 export interface CloneLock {
