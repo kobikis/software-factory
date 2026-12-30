@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -178,6 +178,9 @@ function warmProblem(warm: RepoImageWarm | undefined): string | undefined {
  */
 const BUILD_ENV_NAMES = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"] as const;
 
+/** How long docker's output may stay open once docker itself has ended: a process it started can hold it for ever. */
+const OUTPUT_GRACE_MS = 2_000;
+
 /** The Docker repositories a factory tags its images in. Cleaning up touches no others. */
 export interface SandboxImageRepositories {
   /** The Base image's: `<base>:<hash>`. */
@@ -223,8 +226,8 @@ export interface DockerSandboxImagesOptions {
 /**
  * The real SandboxImages: `docker build` with BuildKit, one build at a time,
  * each in a context folder holding only its Dockerfile, with the agent's uid
- * and gid as build args and an environment with none of the factory's
- * secrets. The Base image is `software-factory-sandbox:<hash>`, the hash of
+ * and gid as build args, an environment with none of the factory's secrets
+ * and no Docker login helper (`dockerConfigWithoutHelpers`). The Base image is `software-factory-sandbox:<hash>`, the hash of
  * its Dockerfile and the uid and gid, so an unchanged definition reuses its
  * image and a changed one builds a new one. A Target Repo's image is
  * `sandcastle:<owner>-<name>-<hash>`, the hash of its Dockerfile and the Base
@@ -428,7 +431,9 @@ export class DockerSandboxImages implements SandboxImages {
     warmInputs = false,
   ): Promise<SandboxImageBuild> {
     const context = await mkdtemp(join(tmpdir(), "sf-image-build-"));
+    let dockerConfig: string | undefined;
     try {
+      dockerConfig = await dockerConfigWithoutHelpers(this.#options.env ?? process.env);
       await writeFile(join(context, "Dockerfile"), dockerfile);
       if (warmInputs) await mkdir(join(context, "warm-inputs"));
       for (const file of files) {
@@ -451,6 +456,7 @@ export class DockerSandboxImages implements SandboxImages {
           context,
         ],
         this.#options.timeoutMs ?? SANDBOX_BUILD_TIMEOUT_MS,
+        { DOCKER_CONFIG: dockerConfig },
       );
       const log = join(this.logsDir, `${name}.log`);
       await mkdir(dirname(log), { recursive: true });
@@ -462,12 +468,17 @@ export class DockerSandboxImages implements SandboxImages {
       return { ok: false, image, error: `docker build exited with code ${ran.code}.`, logTail };
     } finally {
       await rm(context, { recursive: true, force: true });
+      if (dockerConfig !== undefined) await rm(dockerConfig, { recursive: true, force: true });
     }
   }
 
-  /** Runs docker with the build environment, stdout and stderr together; killed past `timeoutMs`. */
-  #docker(args: readonly string[], timeoutMs: number): Promise<{ code: number; output: string; timedOut: boolean; spawnError?: string }> {
-    const env = buildEnv(this.#options.env ?? process.env);
+  /**
+   * Runs docker with the build environment (and `extraEnv`), stdout and stderr
+   * together; killed past `timeoutMs`. It is over when docker ends, even if a
+   * process docker started still holds its output open.
+   */
+  #docker(args: readonly string[], timeoutMs: number, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number; output: string; timedOut: boolean; spawnError?: string }> {
+    const env = { ...buildEnv(this.#options.env ?? process.env), ...extraEnv };
     return new Promise((resolve) => {
       let output = "";
       let timedOut = false;
@@ -480,8 +491,18 @@ export class DockerSandboxImages implements SandboxImages {
         child.kill("SIGKILL");
       }, timeoutMs);
       child.on("error", (error) => (spawnError = error.message));
+      let grace: NodeJS.Timeout | undefined;
+      child.on("exit", () => {
+        clearTimeout(timer);
+        // Letting go of the output is what makes "close" come.
+        grace = setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }, OUTPUT_GRACE_MS);
+      });
       child.on("close", (code) => {
         clearTimeout(timer);
+        clearTimeout(grace);
         resolve({ code: code ?? -1, output, timedOut, ...(spawnError !== undefined && { spawnError }) });
       });
     });
@@ -496,6 +517,47 @@ export function buildEnv(env: Env): Record<string, string> {
     if (value !== undefined && value !== "") kept[name] = value;
   }
   return { ...kept, DOCKER_BUILDKIT: "1" };
+}
+
+/**
+ * A throwaway Docker config folder for one build: the owner's (`DOCKER_CONFIG`,
+ * else `~/.docker`) without its login helpers (`credsStore`, `credHelpers`).
+ * Docker asks a helper even for a public image, and on a Mac the helper reads
+ * the Keychain, so it never answers while the screen is locked. The rest stays
+ * as the owner has it: the settings, a login written in config.json itself,
+ * and links to the folder's other entries (contexts, the buildx plugin). The
+ * caller removes it.
+ */
+async function dockerConfigWithoutHelpers(env: Env): Promise<string> {
+  const owners = env.DOCKER_CONFIG || join(env.HOME || homedir(), ".docker");
+  const { credsStore: _store, credHelpers: _helpers, auths, ...settings } = await dockerSettings(join(owners, "config.json"));
+  // With no login at all, docker picks the Mac's Keychain helper by itself, so there is always one, if an empty one.
+  const logins = isRecord(auths) && Object.keys(auths).length > 0 ? auths : { "https://index.docker.io/v1/": {} };
+  const dir = await mkdtemp(join(tmpdir(), "sf-docker-config-"));
+  try {
+    await writeFile(join(dir, "config.json"), JSON.stringify({ ...settings, auths: logins }), { mode: 0o600 });
+    for (const name of await readdir(owners).catch(() => [])) {
+      if (name !== "config.json") await symlink(join(owners, name), join(dir, name));
+    }
+    return dir;
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** What a Docker config.json holds; nothing when it isn't there or can't be read, as docker takes it. */
+async function dockerSettings(path: string): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function escapeRegExp(text: string): string {
