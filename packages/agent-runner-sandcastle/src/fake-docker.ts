@@ -74,4 +74,5 @@ export const LOCKED: LockedSandboxNetwork = {
   ready: async () => {},
   holdsCredential: () => false,
   admit: () => ({ agentEnv: {}, release: () => {} }),
+  admitSecondVendor: () => undefined,
 };

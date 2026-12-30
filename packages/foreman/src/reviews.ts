@@ -3,12 +3,13 @@ import { evidenceMapForReviewers, type EvidenceMap } from "./evidence-map.ts";
 import { describeFinishCheck } from "./finish-checks.ts";
 import { isLens, reviewerName, type Lens } from "./lenses.ts";
 import { mcpCallsForReviewers } from "./mcp-run-access.ts";
-import { reviewerPending, withRun, type OrderView, type ReviewVerdict, type RunMcpCall, type RunView, type TicketView } from "./orders.ts";
+import { reviewerPending, reviewerState, withRun, type OrderView, type ReviewVerdict, type RunMcpCall, type RunView, type TicketView } from "./orders.ts";
 import type { FinishCheck, RunEvent, RunRequest, Ticket, Tracker } from "./ports/index.ts";
 import { REVIEWER_SKILL, reviewFocusOf, type ImplementerPass } from "./roles.ts";
 import { skillPrompt } from "./skills.ts";
 import { citedTestsForReviewers, type CitedTests } from "./cited-test-marks.ts";
 import { specAsAgreed } from "./holdout.ts";
+import { publicReason, SECOND_VENDOR_ROLE, SECOND_VENDOR_TRIES, secondVendorMissedText, type SecondVendorPlan, type SecondVendorRequest } from "./second-vendor.ts";
 import { reviewingRoles } from "./small-orders.ts";
 import { FINDING_MARKS, nonBlockingFindings, verdictContradiction } from "./verdict-consistency.ts";
 import { ticketName } from "./ticket-ids.ts";
@@ -62,6 +63,34 @@ export function reviewerPrompt(
     `You are the ${reviewerName(role)} of Ticket ${name}. You are read-only: don't edit files and don't commit. The Implementer's work is the current branch (HEAD); review every change since the Integration Branch ${integrationBranch}.`,
     `As the ${reviewerName(role)}, look hardest at ${reviewFocusOf(role)}.`,
     "",
+    ...reviewMaterial({ ticket, summary, finishCheck, evidenceMap, spec, citedTests }),
+    ...(calls.length === 0 ? [] : ["", ...calls]),
+    "",
+    ...VERDICT_ASKED,
+    ...(contradiction === undefined ? [] : ["", `You are asked again. Your verdict last time contradicted your findings: ${contradiction}. Give a verdict that matches your findings.`]),
+  ].join("\n");
+}
+
+/** How every Reviewer is asked to end. */
+const VERDICT_ASKED: readonly string[] = [
+  `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
+  FINDING_MARKS,
+];
+
+/** What every Reviewer of a Ticket's pass is given to judge it by. */
+interface ReviewMaterial {
+  readonly ticket: Ticket;
+  /** The Implementer's summary of its work. */
+  readonly summary: string;
+  readonly finishCheck?: FinishCheck | undefined;
+  readonly evidenceMap?: EvidenceMap | undefined;
+  /** The Order's approved spec, for a Verifier's fix Ticket. */
+  readonly spec: readonly string[];
+  readonly citedTests?: CitedTests | undefined;
+}
+
+function reviewMaterial({ ticket, summary, finishCheck, evidenceMap, spec, citedTests }: ReviewMaterial): readonly string[] {
+  return [
     "The Ticket, which is the spec for this review:",
     ticket.body,
     ...(spec.length === 0
@@ -77,13 +106,30 @@ export function reviewerPrompt(
     ...(summary === "" ? [] : ["", "The Implementer's summary of its work:", summary]),
     ...(finishCheck === undefined ? [] : ["", "The Implementer's finish check, when it said it was done:", describeFinishCheck(finishCheck)]),
     ...(evidenceMap === undefined ? [] : ["", ...evidenceMapForReviewers(evidenceMap), ...citedTestsForReviewers(evidenceMap, citedTests)]),
-    ...(calls.length === 0 ? [] : ["", ...calls]),
+  ];
+}
+
+/**
+ * The prompt for a Ticket's Second-vendor Reviewer (ADR-0024). It is not Claude
+ * Code, so it gets no slash command, and it reads the whole change rather than
+ * one Role's side of it. What the Implementer's MCP calls were is left out:
+ * that is other systems' data, and this prompt goes to another company.
+ */
+export function secondVendorPrompt(material: ReviewMaterial, integrationBranch: string, name: string): string {
+  return [
+    `You are the Second-vendor Reviewer of Ticket ${name}: ${material.ticket.title}. Another company's agent wrote this work and its own Reviewers read it too; you are here for what they are likely to miss together.`,
     "",
-    `End your final message with your verdict: ${PASS_VERDICT} if the work can land as it is, or ${CHANGES_VERDICT} with a numbered list of findings above it that the Implementer can act on. Request changes only for real problems, not for taste.`,
-    FINDING_MARKS,
-    ...(contradiction === undefined ? [] : ["", `You are asked again. Your verdict last time contradicted your findings: ${contradiction}. Give a verdict that matches your findings.`]),
+    `You are read-only: don't edit files, don't commit, and don't ask anything, since nobody answers. The Implementer's work is the current branch (HEAD). Review the whole change since the Integration Branch: \`git diff ${integrationBranch}...HEAD\`, with as much of the surrounding code as you need to judge it.`,
+    "Look for behaviour that is wrong or missing against the Ticket, broken callers, lost or leaked data, security holes, races, and tests that would pass without the change. Confirm a finding in the code before you report it, and name the file and line.",
+    "",
+    ...reviewMaterial(material),
+    "",
+    ...VERDICT_ASKED,
   ].join("\n");
 }
+
+/** Why the round has no Second-vendor Reviewer when its Run didn't start. */
+const COULD_NOT_START = "its Run couldn't start";
 
 /** A Ticket under review: the round its Reviewers are in and the work they judge. */
 export interface Review {
@@ -100,6 +146,8 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
   /** The Lenses the Implementer Run's pass goes through, beside the Ticket's Role Reviewers (see lens-routing.ts). */
   readonly lensesFor: (order: OrderView, ticketId: string, implementerRunId: string) => Promise<readonly Lens[]>;
   readonly maxRounds: number;
+  /** The Ticket's Second-vendor Reviewer as a round starts: how to start it, why it can't review, or undefined when it gets none (second-vendor.ts). */
+  readonly secondVendorFor: (ticket: TicketView) => SecondVendorPlan | undefined;
   /** No Ticket gets a Reviewer or a Lens (`ForemanOptions.withoutReviewers`). */
   readonly withoutReviewers: boolean;
   /** Starts the Runs now if the Order may start Runs, or holds them until it may (an Order cap, the monthly ceiling). */
@@ -129,6 +177,11 @@ export interface ReviewsDeps extends Pick<ForemanContext, "now" | "order" | "sav
  * reject after the last round, fails its Implementer Run: a failed attempt at
  * the Ticket, like any other.
  * Reviewers and later passes start only while the Order may start Runs.
+ *
+ * A high-risk Ticket in a repo the owner allowed also gets the Second-vendor
+ * Reviewer (ADR-0024). Its findings count like any Reviewer's, but it never
+ * fails the attempt: when it can't review it is tried once more, and then the
+ * round goes on without it and the Ticket says so.
  */
 export function createReviews(deps: ReviewsDeps) {
   /** Tickets under review, by Order and Ticket. */
@@ -168,7 +221,8 @@ export function createReviews(deps: ReviewsDeps) {
     const lenses = deps.withoutReviewers ? [] : await deps.lensesFor(order, ticketId, implementerRunId);
     order = deps.order(order.id);
     const ticket = order.tickets.find((candidate) => candidate.id === ticketId)!;
-    if (deps.withoutReviewers || (reviewingRoles(order, ticket).length === 0 && lenses.length === 0)) {
+    const secondVendor = deps.withoutReviewers ? undefined : deps.secondVendorFor(ticket);
+    if (deps.withoutReviewers || (reviewingRoles(order, ticket).length === 0 && lenses.length === 0 && secondVendor === undefined)) {
       pass.delete(key(order.id, ticketId));
       await deps.land(order, ticketId, implementerRunId, branch, summary);
       return;
@@ -208,10 +262,47 @@ export function createReviews(deps: ReviewsDeps) {
       }
       reviewerRunIds.push(runId);
     }
+    const secondVendor = deps.secondVendorFor(ticket);
+    let missed: string | undefined;
+    if (secondVendor !== undefined && "problem" in secondVendor) missed = secondVendor.problem;
+    else if (secondVendor !== undefined) {
+      const runId = await startSecondVendor(deps.order(orderId), tracked, review, secondVendor.request);
+      if (runId === undefined) missed = COULD_NOT_START;
+      else {
+        reviewerRunIds.push(runId);
+        await deps.changeTicket(deps.order(orderId), ticketId, { secondVendor: { state: "reviewing" } });
+      }
+    }
     reviews.set(key(order.id, ticketId), { ...review, reviewerRunIds });
     // The round started; until now a restart takes the Implementer's finish again, into this same round.
     pass.delete(key(order.id, ticketId));
+    if (missed !== undefined) await withoutSecondVendor(orderId, ticketId, undefined, missed);
   }
+
+  /** The round goes on without the Second-vendor Reviewer (its last Run, if it had one): the Ticket and its tracker Ticket say why, and the round ends if nobody else is at work. */
+  async function withoutSecondVendor(orderId: string, ticketId: string, runId: string | undefined, why: string): Promise<void> {
+    const reason = publicReason(why);
+    const order = await deps.changeTicket(deps.order(orderId), ticketId, { secondVendor: { state: "missed", reason } });
+    await comment(order, ticketId, `${secondVendorMissedText(reason)} The Ticket goes on with its other Reviewers.`);
+    const review = reviews.get(key(orderId, ticketId));
+    if (!review) return;
+    const left = { ...review, reviewerRunIds: review.reviewerRunIds.filter((id) => id !== runId) };
+    reviews.set(key(orderId, ticketId), left);
+    if (!roundPending(deps.order(orderId), left)) await endRound(deps.order(orderId), ticketId, left);
+  }
+
+  /** Whether the round still waits for one of its Reviewers. */
+  function roundPending(order: OrderView, review: Review): boolean {
+    return review.reviewerRunIds.some((runId) => {
+      const reviewer = order.runs.find((candidate) => candidate.id === runId);
+      // A Reviewer that failed to start its sandbox starts again (see `retryReviewer`), and so does one that
+      // finished without a verdict because its verdict contradicted its findings (see `contradicted`). A failed
+      // Second-vendor Reviewer stays in the round only until its next try takes its place, or the round goes on without it.
+      return reviewer !== undefined && (reviewerPending(reviewer) || secondVendorFailed(reviewer));
+    });
+  }
+
+  const secondVendorFailed = (run: RunView): boolean => run.secondVendor !== undefined && run.status === "Failed";
 
   /** One Role's Reviewer, or one Lens, of the review's work starts. Returns its Run's id, or undefined if it couldn't start. */
   function startReviewer(orderId: string, role: string, tracked: Ticket, review: Review, contradiction?: string): Promise<string | undefined> {
@@ -243,6 +334,31 @@ export function createReviews(deps: ReviewsDeps) {
     );
   }
 
+  /** The review's Second-vendor Reviewer starts. Returns its Run's id, or undefined if it couldn't start. */
+  function startSecondVendor(order: OrderView, tracked: Ticket, { implementerRunId, branch, summary }: Review, request: SecondVendorRequest): Promise<string | undefined> {
+    const ticket = order.tickets.find((candidate) => candidate.id === tracked.id)!;
+    const material = {
+      ticket: tracked,
+      summary,
+      finishCheck: order.runs.find((run) => run.id === implementerRunId)?.finishCheck,
+      evidenceMap: ticket.evidenceMap,
+      // A multi-repo Order's spec tells of its other repos too, which the owner may not have allowed.
+      spec: ticket.fixesVerifyingRound !== undefined && order.targetRepos.length === 1 ? specAsAgreed(order) : [],
+      citedTests: ticket.citedTests,
+    };
+    return deps.startReviewer(
+      order,
+      {
+        role: SECOND_VENDOR_ROLE,
+        ticketId: tracked.id,
+        prompt: secondVendorPrompt(material, order.integrationBranch ?? "the default branch", ticketName(order, tracked.id)),
+        secondVendor: request,
+        ...(branch !== undefined && { baseBranch: branch }),
+      },
+      { role: SECOND_VENDOR_ROLE, ticketId: tracked.id, reviewer: true, secondVendor: request.vendor },
+    );
+  }
+
   /** The attempt's work can't land: its Implementer Run fails, which ends the review (see `forget`). */
   async function failAttempt(order: OrderView, ticketId: string, implementerRunId: string, reason: string): Promise<void> {
     forget(order.id, ticketId);
@@ -261,7 +377,9 @@ export function createReviews(deps: ReviewsDeps) {
   /**
    * The same Role's Reviewer starts again in the Reviewer Run's place, for the
    * same round, unless the attempt's review ended meanwhile; with
-   * `contradiction`, because its verdict contradicted its findings.
+   * `contradiction`, because its verdict contradicted its findings. The
+   * Second-vendor Reviewer starts as the owner's Settings have it now, and
+   * when it can't, the round goes on without it.
    */
   async function startReviewerAgain(orderId: string, ticketId: string, previousRunId: string, contradiction?: string): Promise<void> {
     const current = () => reviews.get(key(orderId, ticketId));
@@ -270,9 +388,17 @@ export function createReviews(deps: ReviewsDeps) {
     await deps.startWhenAllowed(deps.order(orderId), async () => {
       const review = current();
       if (!review?.reviewerRunIds.includes(previousRunId) || !inReview()) return;
-      const role = deps.order(orderId).runs.find((run) => run.id === previousRunId)!.role;
+      const { role, secondVendor } = deps.order(orderId).runs.find((run) => run.id === previousRunId)!;
       const tracked = await published(deps.order(orderId), ticketId);
-      const runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
+      let runId: string | undefined;
+      if (secondVendor !== undefined) {
+        const plan = deps.secondVendorFor(deps.order(orderId).tickets.find((candidate) => candidate.id === ticketId)!) ?? { problem: "it is no longer allowed to read this Target Repo" };
+        runId = tracked && "request" in plan ? await startSecondVendor(deps.order(orderId), tracked, review, plan.request) : undefined;
+        if (runId === undefined) {
+          await withoutSecondVendor(orderId, ticketId, previousRunId, "problem" in plan ? plan.problem : COULD_NOT_START);
+          return;
+        }
+      } else runId = tracked && (await startReviewer(orderId, role, tracked, review, contradiction));
       if (!runId) {
         await failAttempt(deps.order(orderId), ticketId, review.implementerRunId, `Couldn't start the ${reviewerName(role)} of Ticket ${ticketName(deps.order(orderId), ticketId)} again.`);
         return;
@@ -380,7 +506,7 @@ export function createReviews(deps: ReviewsDeps) {
     /**
      * After a restart: the step a review round was due to take, held or about
      * to start when the factory went down, is taken again. A contradicted
-     * Reviewer is asked again; a round whose Reviewers have all given their
+     * Reviewer is asked again, and one whose sandbox failed starts again; a round whose Reviewers have all given their
      * verdicts ends (the work lands, or its findings go to a new Implementer
      * pass). Reviewers still at work, or starting again, carry on as they are.
      */
@@ -389,7 +515,8 @@ export function createReviews(deps: ReviewsDeps) {
       if (!review) return;
       const order = deps.order(orderId);
       const reviewers = review.reviewerRunIds.map((runId) => order.runs.find((run) => run.id === runId));
-      const askAgain = reviewers.filter((run) => run?.status === "Finished" && run.verdict === undefined);
+      // One whose sandbox failed to start waited out a backoff that went with the factory.
+      const askAgain = reviewers.filter((run) => run !== undefined && (reviewerState(run) === "starting again" || secondVendorFailed(run)));
       for (const run of askAgain) await startReviewerAgain(orderId, ticketId, run!.id, askingAgain.get(run!.id)?.[1]);
       if (askAgain.length === 0 && reviewers.every((run) => run !== undefined && run.status === "Finished")) await endRound(order, ticketId, review);
     },
@@ -401,6 +528,24 @@ export function createReviews(deps: ReviewsDeps) {
      */
     async retryReviewer(orderId: string, ticketId: string, failedRunId: string) {
       await startReviewerAgain(orderId, ticketId, failedRunId);
+    },
+
+    /**
+     * The Second-vendor Reviewer couldn't review: its Run failed, stalled,
+     * reached its budget or gave no usable verdict. That never fails the
+     * attempt. It is tried once more for the same pass, unless a retry can't
+     * help; then the round goes on without it.
+     */
+    async secondVendorFailed(order: OrderView, run: RunView, reason: string, { retry = true }: { readonly retry?: boolean } = {}): Promise<void> {
+      const failed = deps.save(withRun(order, run.id, { status: "Failed", failure: reason }));
+      await deps.emit({ type: "RunFailed", at: deps.now(), order: failed, runId: run.id, reason });
+      const ticketId = run.ticketId!;
+      const review = reviews.get(key(order.id, ticketId));
+      if (!review?.reviewerRunIds.includes(run.id)) return;
+      const since = failed.runs.findIndex((candidate) => candidate.id === review.implementerRunId);
+      const tries = failed.runs.slice(since + 1).filter((candidate) => candidate.ticketId === ticketId && secondVendorFailed(candidate)).length;
+      if (retry && tries < SECOND_VENDOR_TRIES) await startReviewerAgain(order.id, ticketId, run.id);
+      else await withoutSecondVendor(order.id, ticketId, run.id, reason);
     },
 
     /** A Ticket's Implementer finished: its Reviewers start. */
@@ -428,6 +573,10 @@ export function createReviews(deps: ReviewsDeps) {
         return;
       }
       const contradiction = verdictContradiction(review);
+      if (contradiction !== undefined && run.secondVendor !== undefined) {
+        await deps.failRun(run.id, `The ${reviewerName(run.role)}'s verdict contradicted its findings: ${contradiction}.`);
+        return;
+      }
       if (contradiction !== undefined) {
         await contradicted(order, run, contradiction);
         return;
@@ -454,14 +603,9 @@ export function createReviews(deps: ReviewsDeps) {
       if (!current?.reviewerRunIds.includes(run.id)) return;
       const ticket = finished.tickets.find((candidate) => candidate.id === ticketId);
       if (!ticket || ticket.state === "Failed" || ticket.state === "Stopped" || ticket.state === "Done") return;
+      if (run.secondVendor !== undefined) await deps.changeTicket(deps.order(order.id), ticketId, { secondVendor: { state: "reviewed" } });
       const latest = deps.order(order.id);
-      const pending = current.reviewerRunIds.some((runId) => {
-        const reviewer = latest.runs.find((candidate) => candidate.id === runId);
-        // A Reviewer that failed to start its sandbox starts again (see `retryReviewer`), and so does one that
-        // finished without a verdict because its verdict contradicted its findings (see `contradicted`).
-        return reviewer !== undefined && reviewerPending(reviewer);
-      });
-      if (!pending) await endRound(latest, ticketId, current);
+      if (!roundPending(latest, current)) await endRound(latest, ticketId, current);
     },
   };
 }

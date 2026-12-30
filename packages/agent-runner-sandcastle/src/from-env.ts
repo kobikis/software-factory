@@ -3,7 +3,7 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { isLocalRepo, type StateStore } from "@software-factory/foreman";
+import { isLocalRepo, NO_SECOND_VENDOR_KEY, type StateStore } from "@software-factory/foreman";
 import { DirectoryEvidenceStore } from "./directory-evidence-store.ts";
 import { dockerCpus, factorySandboxes } from "./factory-sandboxes.ts";
 import { SandcastleAgentRunner } from "./sandcastle-agent-runner.ts";
@@ -210,7 +210,7 @@ export interface SandboxNetworkSettings {
  * agent gets them. Open, the agent gets the Claude credential as before, and a
  * warning is logged.
  */
-export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | undefined>>, user: AgentUser = hostAgentUser(), mcp?: GatewayMcp): SandboxNetworkSettings {
+export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | undefined>>, user: AgentUser = hostAgentUser(), mcp?: GatewayMcp, openAiApiKey?: () => string | undefined): SandboxNetworkSettings {
   const egress = sandboxEgressFromEnv(env);
   const config = sandcastleConfigFromEnv(env);
   const brainMcpUpstream = env.FACTORY_BRAIN_MCP_URL || `http://127.0.0.1:${env.FACTORY_PORT || "3000"}/api/mcp`;
@@ -236,6 +236,7 @@ export function sandboxNetworkFromEnv(env: Readonly<Record<string, string | unde
     },
     brainMcpUrl: brainMcpUpstream,
     ...(mcp !== undefined && { mcp }),
+    ...(openAiApiKey !== undefined && { openAiApiKey }),
     // The relay needs only Node: plain node:22-bookworm, never a sandbox image, so a new image never needs a restart.
     relayImage: RELAY_IMAGE,
     agentUser: user,
@@ -259,6 +260,7 @@ export function evidenceStoreFromEnv(env: Readonly<Record<string, string | undef
  * Its sandbox containers are marked as this factory's (by its clones
  * folder), removed when the factory is told to stop, and those an earlier
  * process left are stopped at the next start (factory-sandboxes.ts).
+ * `openAiApiKey` gives the Second-vendor Reviewer's key when one starts.
  */
 export function sandcastleAgentRunnerFromEnv(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -268,11 +270,12 @@ export function sandcastleAgentRunnerFromEnv(
   localRepoClones?: LocalRepoClones,
   claudeCredential: () => ClaudeCredential | undefined = () => claudeCredentialFromEnv(env),
   mcp?: GatewayMcp,
+  openAiApiKey?: () => string | undefined,
 ): SandcastleAgentRunner {
   const config = sandcastleConfigFromEnv(env);
   // Read only for the real runner, so a bad value stops it from starting but nothing else.
   const limits = sandboxLimitsFromEnv(env);
-  const { network, agentEnv, brainMcpUrl, mcpGateway } = sandboxNetworkFromEnv(env, hostAgentUser(), mcp);
+  const { network, agentEnv, brainMcpUrl, mcpGateway } = sandboxNetworkFromEnv(env, hostAgentUser(), mcp, openAiApiKey);
   return new SandcastleAgentRunner({
     models: config.models,
     claudeCredential,
@@ -280,6 +283,11 @@ export function sandcastleAgentRunnerFromEnv(
     skillsDir: config.skillsDir,
     // Its Runs reach their MCP connections when the factory wired the gateway to the Foreman (ADR-0023).
     reachesMcpConnections: mcp !== undefined,
+    // Only the locked network's gateway adds the second vendor's key (ADR-0024), as it is when one starts.
+    secondVendorProblem: () => {
+      if (network === undefined) return "it runs only behind the locked sandbox network, and FACTORY_SANDBOX_EGRESS is open";
+      return openAiApiKey?.() ? undefined : NO_SECOND_VENDOR_KEY;
+    },
     ...(store !== undefined && { store }),
     sandbox: sandcastleSandbox({
       repoDir: localClones(config.reposDir, realHost, localRepoClones),

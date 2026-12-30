@@ -4,11 +4,12 @@ import type { ConnectionView, SettingsPageName } from "@software-factory/foreman
 import { CONNECTION_SETTINGS_PAGES } from "@software-factory/foreman/client";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useForemanOrders } from "@/hooks/use-foreman";
+import { CodexCard } from "./codex-card";
 import { FactoryClaudeCard } from "./factory-claude-card";
 import { SlackCard } from "./slack-card";
 
-/** The connections the factory has a card for: Claude for the factory (Factory settings) and Slack (General settings). */
-const CARDS = ["factory-claude", "slack"] as const satisfies readonly ConnectionView["name"][];
+/** The connections the factory has a card for: Claude for the factory and Codex (Factory settings), and Slack (General settings). */
+const CARDS = ["factory-claude", "codex", "slack"] as const satisfies readonly ConnectionView["name"][];
 
 type CardName = (typeof CARDS)[number];
 
@@ -43,6 +44,8 @@ function ConnectionFor({ connection }: { connection: ConnectionView & { readonly
   switch (connection.name) {
     case "factory-claude":
       return <FactoryClaudeCard connection={connection} />;
+    case "codex":
+      return <CodexCard connection={connection} />;
     case "slack":
       return <SlackCard connection={connection} />;
   }

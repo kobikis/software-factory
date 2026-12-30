@@ -757,6 +757,7 @@ describe("a Run's MCP connections on the locked network (ADR-0023)", () => {
       ready: async () => {},
       holdsCredential: () => false,
       admit: () => ({ agentEnv: { FACTORY_GATEWAY_TOKEN: "sf-gateway-turn-locked-1" }, release: () => void released++ }),
+      admitSecondVendor: () => undefined,
     };
     const sandbox = sandcastleSandbox({ repoDir: async () => "/repo", run, network });
 

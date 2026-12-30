@@ -8,12 +8,14 @@ import { clockTime, listed } from "./text.ts";
  */
 export const CONNECTION_TITLES: Readonly<Record<ConnectionName, string>> = {
   "factory-claude": "Claude for the factory",
+  codex: "Codex, the second vendor",
   slack: "Slack",
 };
 
 /** What each connection is for, in one sentence. */
 export const CONNECTION_PURPOSES: Readonly<Record<ConnectionName, string>> = {
   "factory-claude": "The Anthropic API key the factory's coding agents and its Supervisor run on, billed to your Claude Console account. Only the sandbox gateway and the Supervisor get it: no sandbox.",
+  codex: "The OpenAI API key a Second-vendor Reviewer runs on: one extra review of high-risk Tickets by a model from another company. Only the sandbox gateway gets it: no sandbox.",
   slack: "Start Orders, answer the factory and decide Inbox items from Slack, and hear from the factory in its channel.",
 };
 
@@ -53,6 +55,17 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
       if (credential === "api-key" && !fromEnv) add("Key check", keyCheckedAt === undefined ? "Not checked yet" : `${keyWorks ? "Worked" : "Refused"} on ${dayAndTime(keyCheckedAt, timeZone)}`);
       break;
     }
+    case "codex": {
+      const { keyCheckedAt, keyWorks } = connection.details;
+      if (connection.state === "not-connected") break;
+      if (connection.state === "from-env") {
+        add("Credential", "An OpenAI API key, from the env file");
+        break;
+      }
+      add("Credential", "An OpenAI API key, kept in the Keychain");
+      add("Key check", keyCheckedAt === undefined ? "Not checked yet" : `${keyWorks ? "Worked" : "Refused"} on ${dayAndTime(keyCheckedAt, timeZone)}`);
+      break;
+    }
     case "slack": {
       const { workspace, bot, channel, fake, owner, ownerName, ownerFromEnv } = connection.details;
       add("Workspace", fake ? "The fake Slack the end-to-end tests use" : workspace);
@@ -70,6 +83,12 @@ export function connectionDetailRows(connection: ConnectionView, { timeZone }: {
 
 /** Anthropic's legal and compliance page: who may use which Claude credential (README "Quick start"). */
 export const ANTHROPIC_LEGAL_URL = "https://code.claude.com/docs/en/legal-and-compliance";
+
+/** Where an OpenAI API key is made. */
+export const OPENAI_KEYS_URL = "https://platform.openai.com/api-keys";
+
+/** Where OpenAI lists its models and what their tokens cost. */
+export const OPENAI_PRICING_URL = "https://developers.openai.com/api/docs/pricing";
 
 /** Where an Anthropic API key is made: the Claude Console's API keys page. */
 export const CLAUDE_CONSOLE_KEYS_URL = "https://platform.claude.com/settings/keys";
@@ -130,6 +149,8 @@ function summaryParts(connection: ConnectionView): string[] {
       const { credential } = connection.details;
       return credential === undefined ? [] : [credential === "api-key" ? "on an Anthropic API key" : "on a Claude subscription token"];
     }
+    case "codex":
+      return [];
     case "slack": {
       const { channel } = connection.details;
       return channel === undefined ? [] : [`posting in ${channel}`];

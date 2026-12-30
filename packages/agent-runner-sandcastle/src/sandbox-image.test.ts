@@ -86,7 +86,7 @@ describe("the factory's last stage and the Base image", () => {
     const lastInstall = Math.max(...lines.flatMap((line, index) => (/claude\.ai\/install\.sh|claude plugin install|apt-get install|npm install -g/.test(line) ? [index] : [])));
     const pathSet = lines.findLastIndex((line) => /^ENV PATH=/.test(line));
 
-    expect(recorded).toEqual(["claude", "node", "setpriv", "tini"]);
+    expect(recorded).toEqual(["claude", "codex", "node", "setpriv", "tini"]);
     expect(record).toBeGreaterThan(lastInstall);
     expect(record).toBeGreaterThan(pathSet);
     // As root, so the agent can't change the record, then back to the agent.

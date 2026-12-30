@@ -1,6 +1,6 @@
 import { READY_FOR_HUMAN } from "./labels.ts";
 import type { FailedTicketItem } from "./inbox.ts";
-import type { RunView, StreamedActivity, TicketView } from "./orders.ts";
+import { failedItsAttempt, type RunView, type StreamedActivity, type TicketView } from "./orders.ts";
 import type { Clock, Timer } from "./ports/index.ts";
 import { FAILURE_KIND_WORDS, repeatedFailureText, timesInARow, type FailureSignature, type RepeatedFailure } from "./failure-signatures.ts";
 
@@ -84,7 +84,7 @@ export function repeatedStopText(ticketId: string, repeated: RepeatedFailure, na
 export function failedAttempts(runs: readonly RunView[], ticketId: string): FailedTicketItem["attempts"] {
   const firstFailures = new Map<number, RunView>();
   for (const run of runs) {
-    if (run.ticketId !== ticketId || run.status !== "Failed") continue;
+    if (run.ticketId !== ticketId || !failedItsAttempt(run)) continue;
     if (!firstFailures.has(run.attempt ?? 1)) firstFailures.set(run.attempt ?? 1, run);
   }
   return [...firstFailures.values()]

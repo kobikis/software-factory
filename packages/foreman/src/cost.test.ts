@@ -423,6 +423,8 @@ describe("Settings", () => {
     const { foreman } = await factory();
 
     expect(foreman.settings()).toEqual({
+      // Off for every repo, with no model picked (ADR-0024).
+      secondVendor: { model: "", prices: { input: 0, cachedInput: 0, cacheWrite: 0, output: 0 }, repos: [] },
       runBudgetUsd: 5,
       orderCapUsd: 20,
       monthlyCeilingUsd: 300,

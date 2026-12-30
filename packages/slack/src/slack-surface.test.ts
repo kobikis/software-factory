@@ -654,10 +654,12 @@ describe("the Order's conversation in its Slack thread", () => {
     expect(reply).toContain("*Connections*");
     expect(reply).toContain("Slack: Connected as @factory in Acme, posting in #factory");
     expect(reply).toContain("Claude for the factory: Set in the env file, on an Anthropic API key");
+    expect(reply).toContain("Codex, the second vendor: Not connected");
+    expect(reply).toContain("Second-vendor Reviewer: off");
     expect(reply).not.toContain("Assistant");
     expect(reply).not.toContain("Telegram");
     // Each connection on its own settings page.
-    expect(reply).toContain("Connect or disconnect them in the factory UI: Claude for the factory on `/settings/factory`; Slack on `/settings`.");
+    expect(reply).toContain("Connect or disconnect them in the factory UI: Claude for the factory and Codex, the second vendor on `/settings/factory`; Slack on `/settings`.");
   });
 
   it("refuses to abandon outside an Order's thread", async () => {

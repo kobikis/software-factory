@@ -63,6 +63,16 @@ ignore-scripts=true
 SANDBOX_NPMRC
 # --- End of supply-chain guards ---
 
+# OpenAI's Codex, for the Second-vendor Reviewer (ADR-0024). `codex` on PATH is its native program, not npm's wrapper
+# around it, so the SHA-256 recorded below covers what runs. A new version changes what it sends: try it against the
+# sandbox gateway's rules (packages/agent-runner-sandcastle/src/openai-requests.ts) before raising this one.
+RUN npm install -g @openai/codex@0.180.0 \
+  && native="$(find /usr/local/lib/node_modules/@openai -path '*/vendor/*/bin/codex' -type f)" \
+  && test -x "$native" \
+  && ln -sf "$native" /usr/local/bin/codex \
+  && codex --version \
+  && rm -rf /root/.npm
+
 # This repo's own toolchain (language runtimes, system packages) goes here.
 
 # --- Sandbox hardening: keep this block after every root install ---
@@ -101,7 +111,7 @@ RUN claude plugin marketplace add mattpocock/skills \
 # the last install. The factory's last stage checks every repo's image against this record (ADR-0018), so a repo's
 # .sandcastle/Dockerfile can't replace one or put another first on PATH.
 USER root
-RUN for name in claude node setpriv tini; do \
+RUN for name in claude codex node setpriv tini; do \
     path="$(command -v "$name")" || { echo "$name is not on PATH" >&2; exit 1; }; \
     echo "$name $path $(sha256sum < "$path" | cut -d ' ' -f 1)"; \
   done > /opt/factory/commands

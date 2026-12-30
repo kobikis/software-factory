@@ -56,7 +56,7 @@ function bundledFinishCheckHook(): string {
  */
 export const FACTORY_RESET_ENV = ["NODE_OPTIONS", "LD_PRELOAD", "LD_AUDIT", "BASH_ENV"] as const;
 
-/** Where the Base image records the commands the factory starts (claude, node, setpriv, tini): `<name> <path> <sha256>` a line. */
+/** Where the Base image records the commands the factory starts (claude, codex, node, setpriv, tini): `<name> <path> <sha256>` a line. */
 export const BASE_COMMANDS_RECORD = "/opt/factory/commands";
 
 /**
@@ -68,7 +68,7 @@ export const BASE_COMMANDS_RECORD = "/opt/factory/commands";
  * the Base image (mounted for that one step, never copied in) that: the
  * finish-check hook and the managed settings, and their folders, are the
  * Base image's (by hash, owner and mode); there is no `/etc/ld.so.preload`;
- * `claude`, `node`, `setpriv` and `tini` are where PATH found them in the
+ * `claude`, `codex`, `node`, `setpriv` and `tini` are where PATH found them in the
  * Base image, with the same SHA-256 (its BASE_COMMANDS_RECORD); and `agent`
  * is still the factory's uid and gid. Then it ends as that user. Any of
  * these failing fails the build, as any failed build does.

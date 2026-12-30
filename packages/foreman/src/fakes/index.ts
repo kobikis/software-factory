@@ -1280,11 +1280,17 @@ export class ScriptedAgentRunner implements AgentRunner {
   readonly #prefix: string;
   /** Whether its Runs reach MCP connections, as the real runner's do. Off unless a test (or the end-to-end server's fake MCP) says so. */
   readonly reachesMcpConnections: boolean;
+  readonly #secondVendorProblem: () => string | undefined;
+  /** Why it can't start a Second-vendor Reviewer now, as a test (or the end-to-end server) says. By default it can. */
+  secondVendorProblem(): string | undefined {
+    return this.#secondVendorProblem();
+  }
 
   /** Runs are named `<runIdPrefix>-1`, `-2`, …; a runner after a restart needs a prefix of its own. */
-  constructor(options: { readonly runIdPrefix?: string; readonly reachesMcpConnections?: boolean } = {}) {
+  constructor(options: { readonly runIdPrefix?: string; readonly reachesMcpConnections?: boolean; readonly secondVendorProblem?: () => string | undefined } = {}) {
     this.#prefix = options.runIdPrefix ?? "run";
     this.reachesMcpConnections = options.reachesMcpConnections === true;
+    this.#secondVendorProblem = options.secondVendorProblem ?? (() => undefined);
   }
 
   async startRun(request: RunRequest, onEvent: (event: RunEvent) => Promise<void>): Promise<RunHandle> {
@@ -1945,6 +1951,8 @@ export function cannedCost(usd: number): Cost {
 }
 
 export interface CannedAgentRunnerOptions {
+  /** Why a Second-vendor Reviewer can't start now, if it can't (`AgentRunner.secondVendorProblem`). Default: it can. */
+  readonly secondVendorProblem?: () => string | undefined;
   readonly rounds?: readonly CannedRound[];
   /** How long each Ticket Run works before it finishes. Defaults to 1 second, so the UI shows it Running. */
   readonly ticketRunMs?: number;
@@ -2054,8 +2062,9 @@ export class CannedAgentRunner extends ScriptedAgentRunner {
     runIdPrefix,
     refusals = [],
     mcp,
+    secondVendorProblem,
   }: CannedAgentRunnerOptions = {}) {
-    super({ ...(runIdPrefix !== undefined && { runIdPrefix }), reachesMcpConnections: mcp !== undefined });
+    super({ ...(runIdPrefix !== undefined && { runIdPrefix }), reachesMcpConnections: mcp !== undefined, ...(secondVendorProblem !== undefined && { secondVendorProblem }) });
     this.#refusals = [...refusals];
     this.#mcp = mcp;
     this.#evidenceStore = evidenceStore;

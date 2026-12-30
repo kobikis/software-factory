@@ -297,7 +297,7 @@ describe("DockerSandboxImages, a Target Repo's image", () => {
     expect(added).toContain('  && test -z "$(find / -xdev -perm /6000 -type f)"');
     // Checked against the Base image it was built on, mounted for the one step and never copied in.
     expect(instructions[6]).toBe(`RUN --mount=type=bind,from=${base},source=/,target=/tmp/factory-base \\`);
-    // claude, node, setpriv and tini: where PATH finds them now, and their SHA-256, as the Base image recorded them.
+    // claude, codex, node, setpriv and tini: where PATH finds them now, and their SHA-256, as the Base image recorded them.
     expect(built).toContain("done < /tmp/factory-base/opt/factory/commands");
     expect(built).toContain('[ "$(command -v "$name")" = "$path" ]');
     expect(built).toContain("test ! -e /etc/ld.so.preload");

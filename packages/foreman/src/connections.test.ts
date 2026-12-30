@@ -17,11 +17,12 @@ async function factory() {
 }
 
 describe("Connections", () => {
-  it("starts with Claude for the factory and Slack, none connected: the Assistant's connections moved with it to kobikis/qbot", async () => {
+  it("starts with Claude for the factory, Codex and Slack, none connected: the Assistant's connections moved with it to kobikis/qbot", async () => {
     const { foreman } = await factory();
 
     expect(foreman.connections()).toEqual([
       { name: "factory-claude", state: "not-connected", details: {} },
+      { name: "codex", state: "not-connected", details: {} },
       { name: "slack", state: "not-connected", details: {} },
     ]);
   });
@@ -129,7 +130,7 @@ describe("Connections", () => {
       expect.stringMatching(/no connection called "github"/),
       expect.stringMatching(/connected, not-connected, needs-attention or from-env/),
       expect.stringMatching(/Slack has no detail called "token"/),
-      expect.stringMatching(/no connection called "telegram"; they are factory-claude, slack\./),
+      expect.stringMatching(/no connection called "telegram"; they are factory-claude, codex, slack\./),
       expect.stringMatching(/Only a connection set in the env file names env variables/),
     ]);
     expect(events).toEqual([]);

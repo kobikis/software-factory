@@ -1,6 +1,7 @@
 import type { DiffCheckResult, DiffCheckRules } from "../diff-check.ts";
 import type { LessonArea, LessonAudience, UnknownLessonTags } from "../lesson-tags.ts";
 import type { DeliveredSkill } from "../skill-library.ts";
+import type { SecondVendorRequest } from "../second-vendor.ts";
 
 /** One MCP call as a Run's activity and its view keep it: never a token or the result. */
 export interface McpCallOutcome {
@@ -124,6 +125,13 @@ export interface AgentRunner {
    * server.
    */
   readonly reachesMcpConnections?: boolean;
+  /**
+   * Why it can't start a Second-vendor Reviewer's Run (`RunRequest.secondVendor`,
+   * ADR-0024) as things are now, or undefined when it can: the real runner
+   * needs the locked sandbox network, whose gateway adds the vendor's key,
+   * and that key. A runner without this method can't.
+   */
+  secondVendorProblem?(): string | undefined;
 }
 
 /** One run of a Target Repo's tests outside any agent's Run. */
@@ -394,6 +402,15 @@ export interface RunRequest {
    * loads a plugin or MCP server all the same. The Foreman never asks for one.
    */
   readonly plainSession?: true;
+  /**
+   * A Second-vendor Reviewer's Run (ADR-0024): another company's agent on
+   * `model`, not Claude Code. It gets the vendor's API key through the
+   * sandbox gateway and none of the factory's other credentials, nor the
+   * Brain, Skills, MCP connections or secrets, since whatever it reads
+   * goes to that company. It never asks: its last words are its review. Its
+   * Cost is its tokens at `prices`, which also stop it at `budgetUsd`.
+   */
+  readonly secondVendor?: SecondVendorRequest;
 }
 
 /** How a sandbox's packages are brought in line with its branch, from the Run Recipe's Sync and Warm inputs sections. */

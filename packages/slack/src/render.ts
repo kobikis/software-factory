@@ -261,6 +261,7 @@ export function renderSettings(settings: Settings, uiUrl?: string, connections: 
     `Models: ${Object.entries(settings.models)
       .map(([role, model]) => `${role} ${escapeMrkdwn(model)}`)
       .join(", ")}`,
+    `Second-vendor Reviewer: ${settings.secondVendor.repos.length === 0 ? "off" : escapeMrkdwn(`${settings.secondVendor.model || "no model yet"} on ${settings.secondVendor.repos.join(", ")}`)}`,
     `Coding Hours: ${hours.days.join(", ")} ${hours.start}–${hours.end} (${escapeMrkdwn(hours.timeZone)})`,
     ...agentModeLines(settings, running).map(escapeMrkdwn),
     `Change them in ${where}.`,

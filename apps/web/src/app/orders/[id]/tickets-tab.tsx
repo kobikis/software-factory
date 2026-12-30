@@ -6,6 +6,7 @@ import {
   criterionMark,
   lensVerdicts,
   plural,
+  secondVendorVerdict,
   ticketAttempts,
   ticketName,
   ticketRating,
@@ -65,6 +66,7 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
   const commits = ticket.commits?.length ?? 0;
   const { risk, areas } = ticketRating(ticket);
   const lenses = lensVerdicts(order, ticket);
+  const secondVendor = secondVendorVerdict(order, ticket);
   const sequence = ticketSequence(ticket, (id) => ticketName(order, id));
   return (
     <li aria-label={`Ticket #${ticket.id}`} className={cn("flex flex-col gap-2 rounded-[10px] border bg-card p-3", OUTLINED.has(ticket.state) ? tone.border : "border-border-subtle")}>
@@ -98,6 +100,18 @@ function TicketCard({ order, ticket }: { order: OrderView; ticket: TicketView })
             </div>
           ))}
         </dl>
+      )}
+      {secondVendor !== undefined && (
+        <p data-testid="ticket-second-vendor" className="m-0 text-xs">
+          {"missed" in secondVendor ? (
+            <span className={TONE_CLASSES.needsYou.text}>{secondVendor.missed}</span>
+          ) : (
+            <span className="flex justify-between gap-2">
+              <span className="font-medium">Second vendor (Codex)</span>
+              <span className={TONE_CLASSES[LENS_VERDICT_TONES[secondVendor.verdict]].text}>{secondVendor.verdict}</span>
+            </span>
+          )}
+        </p>
       )}
       <span className="flex flex-wrap gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         {attempts > 0 && <span>Attempt {attempts}</span>}

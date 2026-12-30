@@ -8,6 +8,7 @@ import {
   sandboxImageProblem,
   FileStateStore,
   isLocalRepo,
+  NO_SECOND_VENDOR_KEY,
   ONBOARDING_FILES,
   SqliteEventLog,
   defaultCodingHours,
@@ -60,6 +61,7 @@ import { skillSourceFromEnv } from "./skill-source";
 import { brainMcpToken } from "./brain-mcp-token";
 import { localOrGitHubRepoDocs, localOrGitHubRepoHost } from "./local-repos";
 import { connectionEnv } from "./connection-env";
+import { OPENAI_KEY_VARIABLE } from "./connections";
 import { sandboxImagesFromEnv } from "./sandbox-images";
 import { realAgents } from "./factory-agents";
 import { factoryClaudeAccountCheckFromEnv } from "./factory-claude-account-check";
@@ -170,6 +172,8 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
           localRepoClones,
           claude,
           gatewayMcp(),
+          // Read when a Second-vendor Reviewer starts, so a key saved on the Codex card needs no restart (ADR-0024).
+          () => connectionEnv()[OPENAI_KEY_VARIABLE],
         ),
     });
     // Once at start: with no credential yet, or a setup on the subscription token, which keeps working.
@@ -192,6 +196,8 @@ function agentRunnerAndRepo(local: GitLocalRepos): { agentRunner: AgentRunner; s
       // Canned Runs die with the server, so the ones started after a restart need names of their own.
       runIdPrefix: `run-${randomUUID().slice(0, 8)}`,
       refusals: cannedRefusals(process.env.FACTORY_FAKE_CLAUDE_REFUSALS),
+      // A canned second vendor needs the Codex card's key, as the real one does.
+      secondVendorProblem: () => (connectionEnv()[OPENAI_KEY_VARIABLE] ? undefined : NO_SECOND_VENDOR_KEY),
       // Test-only: with the fake MCP servers, canned Runs reach their connections through the gateway's MCP route,
       // as real ones do, so the end-to-end tests see a Run's connections and calls. Otherwise canned Runs get none.
       ...(fakeMcpOn() && { mcp: async (runId: string, connection: string, message: Readonly<Record<string, unknown>>) => (await answerMcpMessage(gatewayMcp(), runId, connection, message)).body }),

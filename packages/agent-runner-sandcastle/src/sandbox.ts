@@ -1,4 +1,4 @@
-import type { CompanionApp, CompanionBoot, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo, SyncStep } from "@software-factory/foreman";
+import type { CompanionApp, CompanionBoot, Cost, DiffCheckRules, FinishCheckRequest, ReadOnlyRepo, SecondVendorRequest, SyncStep } from "@software-factory/foreman";
 
 /**
  * One `claude --print` invocation inside a sandbox: the boundary between the
@@ -246,6 +246,15 @@ export interface SandboxInvocation {
    * the invocation rejects with `WorkNotKept`.
    */
   readonly plain?: true;
+  /**
+   * A Second-vendor Reviewer's turn (`RunRequest.secondVendor`): the vendor's
+   * agent instead of Claude Code, with its key added by the locked network's
+   * gateway and nothing else of the factory's. `onCost` gets what the turn has
+   * spent so far after each of its requests, however the turn ends, and the
+   * gateway refuses its next one once that reaches `maxBudgetUsd`. Refused
+   * without a locked network.
+   */
+  readonly secondVendor?: SecondVendorRequest & { readonly onCost: (cost: Cost) => void };
   /** Continue this captured Claude Code session instead of starting a new one. */
   readonly resumeSession?: string;
   /** Aborting kills the agent process. */

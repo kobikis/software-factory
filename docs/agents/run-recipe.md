@@ -16,7 +16,7 @@ npm run allowed-install-scripts
 export SF_STATE="$(mktemp -d)"
 export FACTORY_BRAIN_PATH="$SF_STATE/brain" FACTORY_DATA_DIR="$SF_STATE/state"
 export FACTORY_CONNECTION_SECRETS=memory FACTORY_FAKE_SLACK=1
-export FACTORY_FAKE_DOCKER=unreachable FACTORY_FAKE_CLAUDE_CHECK=1 FACTORY_CODING_HOURS=off
+export FACTORY_FAKE_DOCKER=unreachable FACTORY_FAKE_CLAUDE_CHECK=1 FACTORY_FAKE_OPENAI_CHECK=1 FACTORY_CODING_HOURS=off
 npm run build --workspace @software-factory/web
 npm run start --workspace @software-factory/web -- --port 3000 > "$SF_STATE/server.log" 2>&1 &
 ```

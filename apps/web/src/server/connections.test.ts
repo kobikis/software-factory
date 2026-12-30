@@ -67,7 +67,7 @@ describe("where each connection's values come from", () => {
 
     const resolved = await resolveConnections(env, watched);
 
-    expect(Object.keys(resolved).sort()).toEqual(["factory-claude", "fakeSlack", "slack", "slackOwner"]);
+    expect(Object.keys(resolved).sort()).toEqual(["codex", "factory-claude", "fakeSlack", "slack", "slackOwner"]);
     expect(read.filter((name) => /^(assistant|github-assistant|telegram|mcp|google-assistant)-/.test(name))).toEqual([]);
     // The env file's own values pass through untouched; nothing from the Keychain is added for the Assistant.
     expect(effectiveEnv(env, resolved)).toEqual({ PATH: "/usr/bin", ASSISTANT_RUNTIME: "agent-sdk", SLACK_OWNER_USER_ID: undefined });

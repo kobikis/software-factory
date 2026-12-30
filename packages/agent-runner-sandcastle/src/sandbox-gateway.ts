@@ -4,6 +4,7 @@ import { request as httpsRequest } from "node:https";
 import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { isMcpConnectionName } from "@software-factory/foreman";
 import { isClaudeCodeCall, NOT_A_CLAUDE_CODE_CALL, reachesOtherServers } from "./anthropic-requests.ts";
+import { isCodexCall, NOT_A_CODEX_CALL, openAiRequestProblem, usageReader } from "./openai-requests.ts";
 import { answerMcpMessage, type GatewayMcp } from "./mcp-route.ts";
 import { isGitHubHost, tlsServerName } from "./sealed-gateway.ts";
 
@@ -56,7 +57,24 @@ export type TurnClaudeCredential = Pick<GatewayCredentials, "anthropicApiKey" | 
 export type TurnKey = TurnClaudeCredential & {
   /** The Run the turn is for. Only a key with one reaches `/mcp/<name>`. */
   readonly runId?: string;
+  /** Set for a Second-vendor Reviewer's turn: the only thing its key opens besides the hosts anyone may read. */
+  readonly openAi?: OpenAiTurn;
 };
+
+/**
+ * A Second-vendor Reviewer's turn (ADR-0024): what its key opens on
+ * `/openai/`. It carries no Claude credential, and gets none of the factory's
+ * GitHub token either: what that token can read isn't this company's to see.
+ */
+export interface OpenAiTurn {
+  readonly apiKey: string;
+  /** The only model it may ask for, whose prices the owner gave. */
+  readonly model: string;
+  /** Each answer's `usage`, as OpenAI reports it. */
+  readonly onUsage: (usage: unknown) => void;
+  /** Whether it has spent its budget: its next request is refused. */
+  readonly spent: () => boolean;
+}
 
 /** Which of the factory's credentials a route adds. */
 type Credential = "anthropic" | "github";
@@ -159,6 +177,18 @@ const MCP_ROUTE = "mcp";
 
 /** The most of one MCP message the gateway reads. */
 const MAX_MCP_MESSAGE = 4 * 1024 * 1024;
+
+/**
+ * The route a Second-vendor Reviewer's Codex reaches OpenAI by. No egress
+ * allowlist names it: a turn's key opens it, which the Foreman gives only in a
+ * Target Repo the owner allowed. An allowlist that names api.openai.com, for a
+ * repo's own app, opens a tunnel there as for any host, with no key added.
+ */
+const OPENAI_ROUTE = "openai";
+const OPENAI_HOST = "api.openai.com";
+
+/** The most of one request to OpenAI the gateway reads. */
+const MAX_OPENAI_REQUEST = 32 * 1024 * 1024;
 
 /** Where the gateway's logs name a request that went to no host: an unknown route on the gateway itself. */
 const GATEWAY_ITSELF = "(gateway)";
@@ -307,6 +337,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
   function credentialsFor(key: string): GatewayCredentials {
     const turn = key === options.key ? undefined : options.turnKeys?.get(key);
     if (turn === undefined) return options.credentials;
+    if (turn.openAi !== undefined) return {};
     return {
       ...(turn.anthropicApiKey !== undefined && { anthropicApiKey: turn.anthropicApiKey }),
       ...(turn.claudeOAuthToken !== undefined && { claudeOAuthToken: turn.claudeOAuthToken }),
@@ -334,6 +365,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     if (name === BRAIN_ROUTE && options.brainMcpUrl !== undefined && (path === "/" || path.startsWith("/?"))) {
       return forward(req, res, "brain-mcp", options.brainMcpUrl + path.slice(1), { keepAuthorization: true });
     }
+    if (name === OPENAI_ROUTE) return openAiRoute(req, res, path);
     if (name === MCP_ROUTE && options.mcp !== undefined) return mcpRoute(req, res, options.mcp, rest);
     const route = Object.hasOwn(ROUTES, name) ? ROUTES[name] : undefined;
     if (route === undefined) return refuse(res, 404, GATEWAY_ITSELF, "no such route");
@@ -360,6 +392,33 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     const why = (sealed ? reachesOtherServers(json, { webSearch: false }) : undefined) ?? (await route.refuses(req.method ?? "GET", path, readBody, json));
     if (why !== undefined) return refuse(res, 403, route.host, why);
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
+  }
+
+  /**
+   * `/openai/v1/responses`: a Second-vendor Reviewer's model request, with the
+   * OpenAI API key added. Its answer is read for its usage as it passes, so
+   * what the turn spent is known, and held to its budget, while it works.
+   */
+  async function openAiRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    if (sealed) return refuse(res, 403, OPENAI_HOST, "a Benchmark's sandboxes don't reach a second vendor");
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+    const key = bearer === undefined ? undefined : [...(options.turnKeys?.keys() ?? [])].find((candidate) => sameSecret(bearer, candidate));
+    const turn = key === undefined ? undefined : options.turnKeys?.get(key)?.openAi;
+    if (turn === undefined) return refuse(res, 401, OPENAI_HOST, "the request doesn't carry a Second-vendor Reviewer's key");
+    if (!isCodexCall(req.method ?? "GET", path)) return refuse(res, 403, OPENAI_HOST, NOT_A_CODEX_CALL);
+    if (turn.spent()) return refuse(res, 403, OPENAI_HOST, "the Run has spent its budget");
+    const checked = await jsonRequest(req, MAX_OPENAI_REQUEST);
+    if ("refused" in checked) return refuse(res, 403, OPENAI_HOST, checked.refused);
+    const problem = openAiRequestProblem(checked.json, turn.model);
+    if (problem !== undefined) return refuse(res, 403, OPENAI_HOST, problem);
+    // The owner's prices are the standard tier's.
+    const body = Buffer.from(JSON.stringify({ ...checked.json, service_tier: "default" }));
+    return forward(req, res, OPENAI_HOST, `${upstream(OPENAI_HOST)}${path}`, {
+      // Uncompressed, so its usage can be read as it passes.
+      added: { authorization: `Bearer ${turn.apiKey}`, "accept-encoding": "identity" },
+      body,
+      onChunk: usageReader(turn.onUsage),
+    });
   }
 
   /**
@@ -407,7 +466,7 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
     res: ServerResponse,
     host: string,
     target: string,
-    how: { added?: OutgoingHttpHeaders; body?: Buffer | undefined; keepAuthorization?: boolean; rewriteFrom?: string; rewriteTo?: string },
+    how: { added?: OutgoingHttpHeaders; body?: Buffer | undefined; keepAuthorization?: boolean; rewriteFrom?: string; rewriteTo?: string; onChunk?: (chunk: Buffer) => void },
   ): Promise<void> {
     return new Promise((resolve) => {
       const targetUrl = new URL(target);
@@ -419,13 +478,16 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
         headers[header] = value;
       }
       // A routed host's own name, even when tests stand in a fake upstream.
-      Object.assign(headers, how.added, { host: routedHosts.has(host) ? host : targetUrl.host });
+      Object.assign(headers, how.added, { host: routedHosts.has(host) || host === OPENAI_HOST ? host : targetUrl.host });
       if (how.body !== undefined) headers["content-length"] = String(how.body.length);
       const send = targetUrl.protocol === "https:" ? httpsRequest : httpRequest;
       const out = send(targetUrl, { method: req.method, headers }, (answer) => {
         log({ host, outcome: "forwarded" });
         res.writeHead(answer.statusCode ?? 502, answerHeaders(answer.headers, how.rewriteFrom, how.rewriteTo));
+        if (how.onChunk !== undefined) answer.on("data", how.onChunk);
         answer.pipe(res);
+        // Read to its end even once the sandbox hung up, which ends the pipe: OpenAI finishes the answer, and charges for it.
+        if (how.onChunk !== undefined) res.on("close", () => answer.resume());
         answer.on("end", resolve);
         answer.on("error", () => (res.destroy(), resolve()));
       });

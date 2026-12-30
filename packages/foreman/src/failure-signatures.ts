@@ -1,5 +1,5 @@
 import { diffCheckFailed } from "./diff-check.ts";
-import type { RunView } from "./orders.ts";
+import { failedItsAttempt, type RunView } from "./orders.ts";
 
 /**
  * What kind of failure ended an attempt (spec #175, change 2): a conflict
@@ -65,7 +65,7 @@ export function sameSignature(a: FailureSignature, b: FailureSignature): boolean
  * failed it (the first to fail), if it has one.
  */
 export function previousAttemptSignature(runs: readonly RunView[], ticketId: string, attempt: number): FailureSignature | undefined {
-  const failed = runs.filter((run) => run.ticketId === ticketId && run.status === "Failed" && (run.attempt ?? 1) < attempt);
+  const failed = runs.filter((run) => run.ticketId === ticketId && failedItsAttempt(run) && (run.attempt ?? 1) < attempt);
   const previous = Math.max(0, ...failed.map((run) => run.attempt ?? 1));
   return failed.find((run) => (run.attempt ?? 1) === previous)?.failureSignature;
 }

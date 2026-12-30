@@ -145,6 +145,7 @@ import {
 import { createDiffChecks, targetReposDiffCheckSettings, type TargetRepoDiffCheckSettings } from "./diff-checks.ts";
 import { createLensRouting } from "./lens-routing.ts";
 import { createReviews, DEFAULT_MAX_REVIEW_ROUNDS } from "./reviews.ts";
+import { secondVendorPlan } from "./second-vendor.ts";
 import { createSandboxFailures, nextAttempt } from "./sandbox-failures.ts";
 import { failureSignature, previousAttemptSignature, sameSignature, type RepeatedFailure } from "./failure-signatures.ts";
 import { createSandboxGateway } from "./sandbox-gateway.ts";
@@ -824,9 +825,11 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     // Every Run reads the Brain lessons aimed at it, and no others.
     const ticket = request.ticketId === undefined ? undefined : order.tickets.find((candidate) => candidate.id === request.ticketId);
     const reader = lessonReader({ ...view, role: request.role }, ticket);
-    const lessons = selectLessons(await readBrainLessons(ports.brainStore), reader);
+    // Except a Second-vendor Reviewer: what it reads goes to another company, which the owner allowed for the repo's code, not for the Brain.
+    const isSecondVendor = request.secondVendor !== undefined;
+    const lessons = isSecondVendor ? [] : selectLessons(await readBrainLessons(ports.brainStore), reader);
     // And the enabled Skills from the Skill Library aimed at it, the same way, at the versions they have now: available, never in its prompt.
-    const delivered = await deliveredSkills(reader.audiences);
+    const delivered = isSecondVendor ? [] : await deliveredSkills(reader.audiences);
     if (delivered instanceof Error) return unreadableLibrary(order, request.role, view, delivered);
     // A Ticket's Runs work in its Target Repo; the Order's other Runs in its first, unless they name another (an Onboarding Run's).
     const targetRepo = request.targetRepo ?? ticketRepo(order, request.ticketId);
@@ -834,7 +837,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const image = await sandboxImages.imageForRun(targetRepo);
     if (image === undefined) return withoutImage(order, targetRepo, request.role, view);
     // The MCP connections it may use as it starts (ADR-0023): named in its prompt and its --mcp-config; the gateway asks again on every call.
-    const mcp = mcpAccessOf(order, { role: request.role, ...(request.ticketId !== undefined && { ticketId: request.ticketId }), ...pick(view) }, pmStep);
+    const mcp = isSecondVendor ? [] : mcpAccessOf(order, { role: request.role, ...(request.ticketId !== undefined && { ticketId: request.ticketId }), ...pick(view) }, pmStep);
     const mcpSection = mcpPromptSection(mcp);
     // A Run on the Order's work may start from a branch that changed the repo's packages; the PM's reads the default branch, as the image does.
     const sync = request.ticketId !== undefined || request.role === VERIFIER_ROLE ? await syncOf(targetRepo) : undefined;
@@ -847,6 +850,7 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
           targetRepo,
           image,
           ...budget.runLimits(modelRole),
+          ...(request.secondVendor !== undefined && { model: request.secondVendor.model }),
           ...(delivered.length > 0 && { skills: delivered }),
           ...(mcp.length > 0 && { mcpConnections: mcp.map((connection) => connection.name) }),
           ...(sync !== undefined && { sync }),
@@ -1285,6 +1289,12 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     ...context,
     ticketTracker,
     lensesFor: (order, ticketId, implementerRunId) => lensRouting.lensesFor(order, ticketId, implementerRunId),
+    secondVendorFor: (ticket) =>
+      secondVendorPlan(
+        ticket,
+        budget.settings().secondVendor,
+        ports.agentRunner.secondVendorProblem === undefined ? "this factory's agent runner has no second vendor" : ports.agentRunner.secondVendorProblem(),
+      ),
     maxRounds: options.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
     withoutReviewers: options.withoutReviewers === true,
     startWhenAllowed: (order, start) => budget.startWhenAllowed(order, start),
@@ -1771,7 +1781,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
         if (event.planLimit) await pauseAtPlanLimit(order, run, event.reason, event.planLimit);
         else if (event.account) await holdAtClaudeAccount(order, run, event.reason, event.account);
         else if (event.sandbox) await sandboxFailures.failed(order, run, event.reason);
-        else if (event.gatewayDown) await sandboxGateway.down(order, run, event.reason);
+        // A second vendor's Run waits for nobody: it is tried again or let go, like any it couldn't do (ADR-0024).
+        else if (event.gatewayDown && run.secondVendor === undefined) await sandboxGateway.down(order, run, event.reason);
         else await failRun(run.id, event.reason, event.retry === false ? { retry: false } : {});
         return;
       case "RunCostUpdated":
@@ -1957,6 +1968,13 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const order = orders.get(runOrders.get(runId) ?? "");
     if (!order) return;
     const before = order.runs.find((candidate) => candidate.id === runId);
+    // A second vendor that can't review never fails the Ticket's attempt (ADR-0024).
+    if (before?.secondVendor !== undefined) {
+      // One that spent its budget would only spend as much once more.
+      const spent = (before.cost?.estimatedUsd ?? 0) >= budget.settings().runBudgetUsd;
+      await reviews.secondVendorFailed(order, before, reason, { retry: options.retry !== false && !spent });
+      return;
+    }
     const signature =
       before?.ticketId === undefined ? undefined : (options.signature ?? failureSignature(before, reason));
     const failed = save(
@@ -2802,6 +2820,8 @@ export function createForeman(ports: ForemanPorts, options: ForemanOptions = {})
     const runs = order.runs.filter((run) => run.ticketId === ticket.id);
     if (runs.some((run) => run.status === "Running" || run.status === "WaitingOnOwner")) return undefined;
     const latest = runs.at(-1);
+    // The Second-vendor Reviewer's next try was held or about to start.
+    if (latest?.secondVendor !== undefined && latest.status === "Failed") return reviews.inProgress(order.id, ticket.id) ? { kind: "review" } : undefined;
     if (latest?.status !== "Finished") return undefined;
     if (latest.reviewer === true) return reviews.inProgress(order.id, ticket.id) ? { kind: "review" } : undefined;
     const pass = passSummaries.get(`${order.id}#${ticket.id}`);

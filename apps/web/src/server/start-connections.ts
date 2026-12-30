@@ -18,8 +18,8 @@ export interface FactoryStart {
   readonly foreman: () => Foreman;
   /** Attaches the Slack Surface with the env's Slack values; `describe` asks Slack who it is, for the card. */
   readonly attachSlack: (foreman: Foreman, env: Env, options: { readonly describe: boolean }) => Promise<SlackAttachment>;
-  /** The connections' server sides that report their own state: Claude for the factory. */
-  readonly connectors: (foreman: Foreman) => { readonly factoryClaude?: ReportsState };
+  /** The connections' server sides that report their own state: Claude for the factory, and Codex. */
+  readonly connectors: (foreman: Foreman) => { readonly factoryClaude?: ReportsState; readonly codex?: ReportsState };
   /** The fake Slack's factory channel, with FACTORY_FAKE_SLACK=1. */
   readonly fakeSlackChannel?: string;
 }
@@ -38,8 +38,9 @@ export async function startFactory(start: FactoryStart): Promise<Foreman> {
   start.setConnectionEnv(env);
   const foreman = start.foreman();
   await foreman.ready();
-  const { factoryClaude } = start.connectors(foreman);
+  const { factoryClaude, codex } = start.connectors(foreman);
   await factoryClaude?.report("start");
+  await codex?.report("start");
   const slack = await start.attachSlack(foreman, env, { describe: resolved.slack.source === "keychain" });
   await recordConnection(
     foreman,

@@ -2,7 +2,7 @@ import { isMcpConnectionName, MCP_CONNECTION_NAME_PATTERN } from "../mcp-connect
 
 /**
  * The connection secrets the factory knows by name: the factory's own
- * Anthropic API key (its coding agents and Supervisor), and Slack's two
+ * Anthropic API key (its coding agents and Supervisor), the Second-vendor Reviewer's OpenAI API key, and Slack's two
  * tokens, factory channel and owner. A name is lowercase words joined by
  * dashes; later connections add theirs here. MCP connections each have
  * their own names (`mcpConnectionSecretName`). The Assistant's (Telegram,
@@ -12,6 +12,8 @@ import { isMcpConnectionName, MCP_CONNECTION_NAME_PATTERN } from "../mcp-connect
 export const CONNECTION_SECRET_NAMES = [
   // The factory's own Anthropic API key, from the Claude for the factory card: only the sandbox gateway and the Supervisor get it.
   "factory-anthropic-api-key",
+  // The OpenAI API key of the Second-vendor Reviewer (ADR-0024), from the Codex card: only the sandbox gateway gets it.
+  "factory-openai-api-key",
   "slack-bot",
   "slack-app",
   "slack-channel",
