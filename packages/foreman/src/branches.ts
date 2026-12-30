@@ -105,3 +105,8 @@ export function lessonDeliveredBranch(itemId: string): string {
 export function deliveredBranchFor(branch: string): string {
   return `factory/${branch.replace(/^factory\//, "").replaceAll("/", "-")}`;
 }
+
+/** Throws when `branch`, at `tip`, was to be at another commit. */
+export function refuseMoved(branch: string, tip: string, at: string | undefined): void {
+  if (at !== undefined && tip !== at) throw new Error(`${branch} is at ${tip.slice(0, 12)}, not at ${at.slice(0, 12)} as when it was reviewed`);
+}

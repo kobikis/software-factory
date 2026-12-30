@@ -105,7 +105,7 @@ interface Route {
    */
   readonly jsonUpTo?: number;
   /** Why the request is refused, or undefined to forward it. `json` is the parsed body of a `jsonUpTo` route, when it has one. */
-  readonly refuses: (method: string, path: string, body: () => Promise<string | undefined>, json?: Readonly<Record<string, unknown>>) => Promise<string | undefined>;
+  readonly refuses: (method: string, path: string, json?: Readonly<Record<string, unknown>>) => Promise<string | undefined>;
 }
 
 const READS = new Set(["GET", "HEAD"]);
@@ -117,7 +117,7 @@ const ROUTES: Readonly<Record<string, Route>> = {
     credential: "anthropic",
     // Anthropic's own limit for a Messages request.
     jsonUpTo: 32 * 1024 * 1024,
-    async refuses(method, path, _body, json) {
+    async refuses(method, path, json) {
       if (!isClaudeCodeCall(method, path)) return NOT_A_CLAUDE_CODE_CALL;
       return reachesOtherServers(json, { webSearch: true });
     },
@@ -139,14 +139,12 @@ const ROUTES: Readonly<Record<string, Route>> = {
     host: "api.github.com",
     credential: "github",
     anonymousWithoutKey: true,
-    async refuses(method, path, body) {
+    jsonUpTo: 1_000_000,
+    async refuses(method, path, json) {
       if (READS.has(method)) return undefined;
-      if (method === "POST" && path.split("?", 1)[0] === "/graphql") {
-        const text = await body();
-        if (text === undefined) return "the GraphQL request is too large";
-        return /mutation/i.test(text) ? "GraphQL mutations are refused" : undefined;
-      }
-      return "only reads are allowed";
+      if (method !== "POST" || path !== "/graphql") return "only reads are allowed";
+      if (typeof json?.query !== "string") return "a GraphQL request needs its query";
+      return /mutation/i.test(json.query) ? "GraphQL mutations are refused" : undefined;
     },
   },
   npm: { host: "registry.npmjs.org", refuses: async (method) => (READS.has(method) ? undefined : "only reads are allowed") },
@@ -192,9 +190,6 @@ const MAX_OPENAI_REQUEST = 32 * 1024 * 1024;
 
 /** Where the gateway's logs name a request that went to no host: an unknown route on the gateway itself. */
 const GATEWAY_ITSELF = "(gateway)";
-
-/** The most of a GraphQL request body the gateway reads to check it holds no mutation. */
-const MAX_INSPECTED_BODY = 1_000_000;
 
 /** Why a sealed gateway refuses GitHub. */
 const GITHUB_BLOCKED = "GitHub is blocked for a Benchmark";
@@ -384,12 +379,10 @@ export async function startSandboxGateway(options: SandboxGatewayOptions): Promi
       const checked = await jsonRequest(req, route.jsonUpTo);
       if ("refused" in checked) return refuse(res, 403, route.host, checked.refused);
       ({ body, json } = checked);
+      // Read upstream as what was checked, whatever the sandbox called it.
+      if (json !== undefined) added = { ...added, "content-type": "application/json" };
     }
-    const readBody = async () => {
-      body ??= await readUpTo(req, MAX_INSPECTED_BODY);
-      return body === undefined ? undefined : body.toString("utf8");
-    };
-    const why = (sealed ? reachesOtherServers(json, { webSearch: false }) : undefined) ?? (await route.refuses(req.method ?? "GET", path, readBody, json));
+    const why = (sealed ? reachesOtherServers(json, { webSearch: false }) : undefined) ?? (await route.refuses(req.method ?? "GET", path, json));
     if (why !== undefined) return refuse(res, 403, route.host, why);
     return forward(req, res, route.host, `${upstream(route.host)}${path}`, { added, body, rewriteFrom: `https://${route.host}/`, rewriteTo: `/${name}/` });
   }

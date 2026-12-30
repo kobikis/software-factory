@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy } from "@/server/owner-auth";
+import { isCrossOriginWrite, isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy } from "@/server/owner-auth";
 
 /**
  * The owner's login in front of every page and `/api/*` route (README
@@ -9,12 +9,14 @@ import { isOwnerSession, onRequestedHost, OWNER_SESSION_COOKIE, ownerAuthPolicy 
  * (with the test-only fake Google's consent page when it is on). An MCP
  * connection's OAuth callback is open too: the authorization server's
  * redirect back is cross-site, so it carries no SameSite=Strict session, and
- * the callback checks its own attempt.
+ * the callback checks its own attempt. A page of another origin changes
+ * nothing here, logged in or not, on any path.
  */
 const OPEN_PATHS = new Set(["/api/mcp", "/login", "/api/login", "/api/auth/google/start", "/api/auth/google/callback", "/api/connections/mcp/callback"]);
 
 export function proxy(request: NextRequest): NextResponse {
   const path = request.nextUrl.pathname;
+  if (isCrossOriginWrite(request)) return NextResponse.json({ ok: false, error: "Send this from the factory's own pages." }, { status: 403 });
   if (OPEN_PATHS.has(path)) return NextResponse.next();
 
   const policy = ownerAuthPolicy(process.env);

@@ -80,13 +80,13 @@ import type { DiffCheckResult } from "../diff-check.ts";
 import { checkDiff } from "../diff-check-patterns.ts";
 import type { ForemanEvent } from "../events.ts";
 import { eventRecord } from "../ports/event-log.ts";
-import { PullRequestBehindError, PullRequestNeedsReviewError } from "../ports/repo-host.ts";
+import { PullRequestBehindError, PullRequestMovedError, PullRequestNeedsReviewError } from "../ports/repo-host.ts";
 import { assertConnectionSecretName, assertConnectionSecretValue, type ConnectionSecretName, type ConnectionSecrets } from "../ports/connection-secrets.ts";
 import { evidenceContentType, evidencePathSegments, isEvidenceRunId } from "../evidence.ts";
 import { ONBOARDING_FILES } from "../onboarding.ts";
 import { isLocalRepo } from "../target-repos.ts";
 import { crossRepoTicket } from "../ticket-ids.ts";
-import { branchPrefixRefusal, deliveredBranchFor, isReadinessBranch } from "../branches.ts";
+import { branchPrefixRefusal, deliveredBranchFor, isReadinessBranch, refuseMoved } from "../branches.ts";
 import { PASS_VERDICT } from "../reviews.ts";
 import {
   assertBrainChange,
@@ -335,8 +335,8 @@ export class InMemoryRepo implements Repo {
     return this.#merge(targetRepo, { from: this.defaultBranch, into, message });
   }
 
-  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome> {
-    this.#tip(targetRepo, branch);
+  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string, at?: string): Promise<MergeOutcome> {
+    refuseMoved(branch, this.#tip(targetRepo, branch), at);
     return this.#merge(targetRepo, { from: onto, into: branch, message });
   }
 
@@ -373,6 +373,7 @@ export class InMemoryRepo implements Repo {
     const repo = this.#repo(targetRepo);
     const into = this.#tip(targetRepo, request.into);
     const from = this.#tip(targetRepo, request.from);
+    refuseMoved(request.from, from, request.at);
     if (this.#ancestors(targetRepo, into).has(from)) return { merged: true, commit: into, commits: [] };
     const ours = this.#changes(targetRepo, into, from);
     const theirs = this.#changes(targetRepo, from, into);
@@ -969,11 +970,13 @@ export class InMemoryRepoHost implements RepoHost {
     this.#setHead(input.targetRepo, number, this.#tipOf(input.targetRepo, input.branch));
     return { number, url };
   }
-  async mergePullRequest(targetRepo: string, number: string): Promise<void> {
+  async mergePullRequest(targetRepo: string, number: string, head?: string): Promise<void> {
     const pr = this.#require(targetRepo, number);
     if (pr.delivered) throw new Error(`The factory never merges into ${targetRepo}: the owner merges Delivered branches themselves (${number}).`);
     if (pr.state === "merged") return;
     if (pr.state === "closed") throw new Error(`Pull request #${number} is closed`);
+    const at = this.#heads.get(`${targetRepo}#${number}`);
+    if (head !== undefined && at !== undefined && at !== head) throw new PullRequestMovedError();
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) throw new Error(refusal);
     if (this.#needsReview(targetRepo, number)) throw new PullRequestNeedsReviewError();

@@ -167,7 +167,7 @@ export { FileStateStore } from "./adapters/file-state-store.ts";
 export { clockTime, errorText, listed, plural, timeLimitWords, tokenBreakdown, tokenCount, usd } from "./text.ts";
 export { SqliteEventLog } from "./adapters/sqlite-event-log.ts";
 export { eventRecord } from "./ports/event-log.ts";
-export { isPullRequestBehind, isPullRequestUnreviewed, PullRequestBehindError, PullRequestNeedsReviewError } from "./ports/repo-host.ts";
+export { isPullRequestBehind, isPullRequestMoved, isPullRequestUnreviewed, PullRequestBehindError, PullRequestMovedError, PullRequestNeedsReviewError } from "./ports/repo-host.ts";
 export { BASE_IMAGE_REPOSITORY, isShortFormDockerfile, ONBOARDING_IMAGE_REPOSITORY, REPO_IMAGE_REPOSITORY, repoImageSlug, SANDBOX_DOCKERFILE_PATH, SANDBOX_BUILD_LOG_LINES, SANDBOX_BUILD_TIMEOUT_MS, shortFormProblem } from "./ports/sandbox-images.ts";
 export {
   assertConnectionSecretName,
@@ -198,7 +198,7 @@ export { ONBOARDING_FILES, ONBOARDING_ROLE, REQUIRED_ONBOARDING_FILES, SANDBOX_D
 export { SANDBOX_NPM_GUARDS, SANDBOX_NPM_VERSION, SANDBOX_NPMRC, SANDBOX_NPMRC_PATH } from "./sandbox-npm.ts";
 export { isLocalRepo, LOCAL_REPO_PREFIX, type TargetRepoChoice } from "./target-repos.ts";
 export { READ_ONLY_REPOS_DIR, readOnlyRepoPath } from "./read-only-repos.ts";
-export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, isReadinessBranch, orderBranchPrefix, runBranch } from "./branches.ts";
+export { branchPrefixRefusal, deliveredBranchFor, integrationBranchOf, isReadinessBranch, orderBranchPrefix, refuseMoved, runBranch } from "./branches.ts";
 export { bootSteps, requiredSecrets, testCommand } from "./run-recipe.ts";
 export { oneFileTestCommand, syncStep, warmInputPath, warmStep } from "./run-recipe.ts";
 export { criterionMark, passedBefore, type CitedTestMark, type CitedTests } from "./cited-test-marks.ts";

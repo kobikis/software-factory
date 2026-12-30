@@ -46,6 +46,15 @@ test("the MCP server's token can't send commands or read events", async ({ baseU
   await api.dispose();
 });
 
+test("even with the owner's login, another origin's page changes nothing, and commands are JSON only", async ({ page }) => {
+  const post = (headers: Record<string, string>) =>
+    page.request.post("/api/commands", { headers, data: JSON.stringify({ type: "AbandonOrder", orderId: "no-such-order", from: "ui" }) });
+  expect((await post({ "content-type": "application/json", "sec-fetch-site": "same-site" })).status()).toBe(403);
+  expect((await post({ "content-type": "application/json", origin: "http://127.0.0.1:1" })).status()).toBe(403);
+  expect((await post({ "content-type": "text/plain" })).status()).toBe(415);
+  expect((await post({ "content-type": "application/json" })).status()).toBe(422);
+});
+
 test("the owner's session is an HttpOnly, SameSite=Strict cookie", async ({ context }) => {
   const [cookie] = await context.cookies();
   expect(cookie).toMatchObject({ name: "sf_owner", httpOnly: true, sameSite: "Strict" });

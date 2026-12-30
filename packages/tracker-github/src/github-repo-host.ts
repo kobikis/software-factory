@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { PullRequestBehindError, PullRequestNeedsReviewError, type ChangeSize, type Check, type CheckState, type NewRepo, type ProposedBranch, type PullRequestChecks, type RepoFileEntry, type RepoHost, type RepoPullRequest } from "@software-factory/foreman";
+import { PullRequestBehindError, PullRequestMovedError, PullRequestNeedsReviewError, type ChangeSize, type Check, type CheckState, type NewRepo, type ProposedBranch, type PullRequestChecks, type RepoFileEntry, type RepoHost, type RepoPullRequest } from "@software-factory/foreman";
 import { GhError, runGh, type GhExec, type GhResult } from "./gh.ts";
 import { GitHubTracker } from "./github-tracker.ts";
 
@@ -128,25 +128,28 @@ export class GitHubRepoHost implements RepoHost {
    * up to date, for when GitHub hadn't worked the merge state out yet. A PR
    * whose rules want a review it doesn't have rejects with
    * PullRequestNeedsReviewError, also without trying: gh would refuse it.
+   * With `head`, GitHub merges the PR only while its branch is there.
    */
-  async mergePullRequest(targetRepo: string, number: string): Promise<void> {
+  async mergePullRequest(targetRepo: string, number: string, head?: string): Promise<void> {
     const repo = checkRepo(targetRepo);
-    const { state, mergeStateStatus, reviewDecision } = await this.#json<{ state: string; mergeStateStatus?: string; reviewDecision?: string }>([
+    const { state, mergeStateStatus, reviewDecision, headRefOid } = await this.#json<{ state: string; headRefOid?: string; mergeStateStatus?: string; reviewDecision?: string }>([
       "pr",
       "view",
       prNumber(number),
       "--repo",
       repo,
       "--json",
-      "state,mergeStateStatus,reviewDecision",
+      "state,headRefOid,mergeStateStatus,reviewDecision",
     ]);
     if (state === "MERGED") return;
+    if (head !== undefined && headRefOid !== undefined && headRefOid !== head) throw new PullRequestMovedError(`PR #${number} of ${repo} is at ${headRefOid}, not at ${head}`);
     if (reviewDecision === "REVIEW_REQUIRED") throw new PullRequestNeedsReviewError(`PR #${number} of ${repo} needs an approving review`);
     if (mergeStateStatus === "BEHIND") throw new PullRequestBehindError(`PR #${number} of ${repo} is not up to date with the base branch`);
-    const args = ["pr", "merge", prNumber(number), "--repo", repo, "--merge"];
+    const args = ["pr", "merge", prNumber(number), "--repo", repo, "--merge", ...(head === undefined ? [] : ["--match-head-commit", head])];
     const result = await this.#gh(args);
     if (result.code === 0) return;
     const error = new GhError(args, result);
+    if (/head branch was modified/i.test(error.message)) throw new PullRequestMovedError(error.message);
     if (/not up to date with the base branch/i.test(error.message)) throw new PullRequestBehindError(error.message);
     throw error;
   }

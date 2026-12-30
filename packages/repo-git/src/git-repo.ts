@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { branchPrefixRefusal, type BranchDeletion, type CommitSummary, type FileChange, type MergeOutcome, type MergeRequest, type Repo } from "@software-factory/foreman";
+import { branchPrefixRefusal, refuseMoved, type BranchDeletion, type CommitSummary, type FileChange, type MergeOutcome, type MergeRequest, type Repo } from "@software-factory/foreman";
 import { FACTORY_IDENTITY, FACTORY_SIGN_OFF } from "./quiet-git.ts";
 
 /** Runs one git command in `dir` and returns its stdout. Rejects with git's stderr when it exits non-zero. */
@@ -78,6 +78,7 @@ export class GitRepo implements Repo {
     refuseDefault(request.into, (await defaultBranch(dir)).name);
     const from = await tip(dir, request.from);
     if (!from) throw new Error(`There is no branch ${request.from} in ${targetRepo}`);
+    refuseMoved(request.from, from, request.at);
     return mergeInto(dir, targetRepo, request.into, from, request.message);
   }
 
@@ -88,12 +89,12 @@ export class GitRepo implements Repo {
     return mergeInto(dir, targetRepo, into, await latest(dir, main), message);
   }
 
-  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome> {
+  async refreshBranch(targetRepo: string, branch: string, onto: string, message: string, at?: string): Promise<MergeOutcome> {
     const dir = await this.#repoDir(targetRepo);
     refuseDefault(branch, (await defaultBranch(dir)).name);
     const from = await tip(dir, onto);
     if (!from) throw new Error(`There is no branch ${onto} in ${targetRepo}`);
-    return mergeInto(dir, targetRepo, branch, from, message);
+    return mergeInto(dir, targetRepo, branch, from, message, at);
   }
 
   async log(targetRepo: string, branch: string, base?: string): Promise<readonly CommitSummary[]> {
@@ -217,11 +218,12 @@ async function deleteBranchesIn(dir: string, prefix: string): Promise<BranchDele
 
 /**
  * Lands commit `from` on `branch` with one merge commit. The merge is computed
- * with merge-tree, so nothing checked out is touched.
+ * with merge-tree, so nothing checked out is touched. With `at`, `branch` must be at that commit.
  */
-async function mergeInto(dir: string, targetRepo: string, branch: string, from: string, message: string): Promise<MergeOutcome> {
+async function mergeInto(dir: string, targetRepo: string, branch: string, from: string, message: string, at?: string): Promise<MergeOutcome> {
   const into = await tip(dir, branch);
   if (!into) throw new Error(`There is no branch ${branch} in ${targetRepo}`);
+  refuseMoved(branch, into, at);
   const alreadyLanded = await gitResult(dir, ["merge-base", "--is-ancestor", from, into]);
   if (alreadyLanded.code === 0) return { merged: true, commit: into, commits: [] };
 

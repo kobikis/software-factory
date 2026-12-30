@@ -16,12 +16,14 @@ export type Landing =
  * Ticket's Target Repo. A
  * Run that left no branch has nothing to land. A conflict comes back with its
  * paths, for a conflict pass; any other git failure as the reason the Run fails.
+ * With `at`, only that commit lands: a branch at any other is such a failure.
  */
 export async function landTicketRun(
   repo: Repo,
   order: OrderView,
   ticket: TicketView,
   branch: string | undefined,
+  at?: string,
 ): Promise<Landing> {
   const into = order.integrationBranch;
   if (branch === undefined || into === undefined) return { landed: true, commits: [] };
@@ -30,6 +32,7 @@ export async function landTicketRun(
       from: branch,
       into,
       message: `Merge Ticket ${ticketName(order, ticket.id)}: ${ticket.title}\n\nFrom ${branch}.`,
+      ...(at !== undefined && { at }),
     });
     if (outcome.merged) return { landed: true, commits: outcome.commits };
     return {

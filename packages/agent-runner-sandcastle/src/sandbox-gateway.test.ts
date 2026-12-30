@@ -430,6 +430,25 @@ describe("GitHub through the gateway: fetches and reads with the factory's token
     ]);
   });
 
+  it("reads a GraphQL request as JSON, and forwards exactly what it read", async () => {
+    const upstreams = await fakeUpstreams(["api.github.com"]);
+    const { gateway: started } = await gateway({ upstream: upstreams.upstream });
+    const post = (body: string, headers = {}) => send(started.port, "POST", "/github-api/graphql", { authorization: `Bearer ${KEY}`, ...headers }, body);
+
+    const refused = [
+      await post('{"query":"\\u006dutation { a }"}'),
+      await post('[{"query":"query { a }"}]'),
+      await post('{"id":"stored"}'),
+      await post("query=a"),
+      await post('{"query":"query { a }"}', { "content-encoding": "gzip" }),
+    ];
+    expect(refused.map((reply) => reply.status)).toEqual([403, 403, 403, 403, 403]);
+    expect(upstreams.received).toEqual([]);
+
+    expect((await post('{ "query": "query { a }", "query": "query { b }" }', { "content-type": "text/plain" })).status).toBe(200);
+    expect(upstreams.received.map((r) => [r.body, r.headers["content-type"]])).toEqual([['{"query":"query { b }"}', "application/json"]]);
+  });
+
   it("goes out anonymously when the factory has no GitHub token", async () => {
     const upstreams = await fakeUpstreams(["github.com"]);
     const { gateway: started } = await gateway({ upstream: upstreams.upstream, credentials: { claudeOAuthToken: CLAUDE_TOKEN } });

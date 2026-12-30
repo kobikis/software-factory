@@ -463,6 +463,8 @@ export interface TicketView {
    * the pass starts. Kept in the checkpoint, so a restart starts it.
    */
   readonly conflict?: PendingConflict;
+  /** The commit its latest Implementer pass went to review at, which alone may land. Another pass's says nothing about this one. */
+  readonly reviewed?: { readonly implementerRunId: string; readonly commit: string };
 }
 
 /** A Ticket's conflict pass, due to start (see landing.ts). */

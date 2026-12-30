@@ -96,15 +96,19 @@ ARG AGENT_GID=1000
 RUN groupmod -o -g $AGENT_GID node && usermod -o -u $AGENT_UID -g $AGENT_GID -d /home/agent -m -l agent node
 USER ${AGENT_UID}:${AGENT_GID}
 
-# Install Claude Code CLI
-RUN curl -fsSL https://claude.ai/install.sh | bash
+# Install Claude Code CLI, one exact version: raise it here, on purpose, e.g. for a new model.
+RUN curl -fsSL https://claude.ai/install.sh | bash -s 2.1.358
 
 # Add Claude to PATH
 ENV PATH="/home/agent/.local/bin:$PATH"
 
 # Matt Pocock's skills: every factory Run starts with a /mattpocock-skills:<skill> prompt.
-# Installed for the agent user, so Claude Code loads the plugin in every session.
-RUN claude plugin marketplace add mattpocock/skills \
+# Installed for the agent user, so Claude Code loads the plugin in every session. One exact commit (1.3.2): raise it here.
+RUN git init --quiet /home/agent/.skills-marketplace \
+  && cd /home/agent/.skills-marketplace \
+  && git fetch --quiet --depth 1 https://github.com/mattpocock/skills 558baad362af1352fb24c7998d758ba15ed8d581 \
+  && git checkout --quiet --detach FETCH_HEAD \
+  && claude plugin marketplace add /home/agent/.skills-marketplace \
   && claude plugin install mattpocock-skills@mattpocock
 
 # The commands the factory starts in every sandbox, where PATH finds them and their SHA-256, recorded as root after

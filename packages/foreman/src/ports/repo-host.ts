@@ -32,9 +32,12 @@ export interface RepoHost {
    * One whose base branch takes only reviewed pull requests, and that has no
    * approving review yet, rejects with a PullRequestNeedsReviewError, behind
    * or not.
+   * With `head`, only that commit is merged: a pull request whose branch is at
+   * another one by now rejects with a PullRequestMovedError, whatever else
+   * would stop it.
    * A Delivered branch always rejects: only the owner merges it.
    */
-  mergePullRequest(targetRepo: string, number: string): Promise<void>;
+  mergePullRequest(targetRepo: string, number: string, head?: string): Promise<void>;
   /**
    * Brings the pull request's branch up to date with the default branch, as
    * GitHub's "Update branch" does: the default branch is merged into it, so
@@ -221,4 +224,17 @@ export class PullRequestNeedsReviewError extends Error {
 /** True for a PullRequestNeedsReviewError, also one thrown by another copy of this package. */
 export function isPullRequestUnreviewed(error: unknown): boolean {
   return error instanceof PullRequestNeedsReviewError || (error instanceof Error && error.name === "PullRequestNeedsReviewError");
+}
+
+/** The pull request's branch is at another commit than the one that was to be merged. */
+export class PullRequestMovedError extends Error {
+  override readonly name = "PullRequestMovedError";
+  constructor(message = "the pull request has changed since") {
+    super(message);
+  }
+}
+
+/** True for a PullRequestMovedError, also one thrown by another copy of this package. */
+export function isPullRequestMoved(error: unknown): boolean {
+  return error instanceof PullRequestMovedError || (error instanceof Error && error.name === "PullRequestMovedError");
 }

@@ -133,7 +133,9 @@ describe("the factory's sandbox base image", () => {
     const plugin = lines.findIndex((line) => line.includes(`claude plugin install ${SKILLS_PLUGIN}@mattpocock`));
     const user = lines.findIndex((line) => line.startsWith("USER "));
 
-    expect(BASE).toContain("claude plugin marketplace add mattpocock/skills");
+    // Both at one exact version, so a build never brings in something nobody chose.
+    expect(BASE).toMatch(/claude\.ai\/install\.sh \| bash -s \d+\.\d+\.\d+\n/);
+    expect(BASE).toMatch(/fetch .*https:\/\/github\.com\/mattpocock\/skills [0-9a-f]{40} /);
     expect(user).toBeGreaterThan(-1);
     expect(claude).toBeGreaterThan(user);
     expect(plugin).toBeGreaterThan(claude);
