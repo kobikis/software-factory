@@ -362,6 +362,49 @@ describe("A merge Gate whose PR needs a review", () => {
   });
 });
 
+describe("Approving a merge Gate whose PR changed since it opened", () => {
+  it("merges nothing, shows the PR as it is now, and merges that once the owner approves again", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.reportHeads(REPO);
+    const { orderId, order } = await ticketedOrder(context, "Add a dark mode toggle");
+    await buildRunningTickets(context, orderId);
+    await passVerifying(context, orderId);
+    await ports.clock.advance(CHECKS_SETTLE_MS + CHECKS_POLL_MS);
+    const gate = gateOf(context, orderId)!;
+    const approve = () => foreman.execute({ type: "ResolveInboxItem", itemId: gate.id, decision: "approve", from: "ui" });
+    const was = order().mergeGate!.head!;
+    ports.repoHost.setChecks(REPO, "1", [{ name: "test", state: "passed" }], "abcdef0123");
+
+    expect(await approve()).toEqual({
+      ok: false,
+      error: `Couldn't merge PR #1: it has changed since you were asked, from ${was.slice(0, 7)} to abcdef0. Look at it, then Approve again.`,
+    });
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("open");
+    expect(gateOf(context, orderId)).toMatchObject({ id: gate.id, checks: [{ name: "test", state: "passed" }] });
+
+    expect(await approve()).toEqual({ ok: true, orderId });
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+  });
+
+  it("merges a PR the factory itself brought up to date with one Approve", async () => {
+    const context = factory();
+    const { ports, foreman } = context;
+    ports.repoHost.reportHeads(REPO);
+    const { orderId, order } = await ticketedOrder(context, "Add a dark mode toggle");
+    await buildRunningTickets(context, orderId);
+    await passVerifying(context, orderId);
+    await ports.clock.advance(CHECKS_SETTLE_MS + CHECKS_POLL_MS);
+    ports.repoHost.fallBehind(REPO, "1");
+
+    await foreman.execute({ type: "ResolveInboxItem", itemId: gateOf(context, orderId)!.id, decision: "approve", from: "ui" });
+    await ports.clock.advance(CHECKS_SETTLE_MS + CHECKS_POLL_MS);
+
+    expect(ports.repoHost.pullRequests[0]!.state).toBe("merged");
+    expect(order().phase).toBe("Retro");
+  });
+});
+
 describe("Approving a merge Gate whose PR fell behind main", () => {
   /** An Order at its open Gate on a repo with CI, its PR now behind main. */
   async function behindAtGate() {

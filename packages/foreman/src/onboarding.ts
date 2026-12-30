@@ -520,8 +520,10 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
    */
   async function propose(order: OrderView, proposal: { readonly branch: string; readonly check: OnboardingCheck } | undefined, summary: string): Promise<void> {
     let pullRequest: RepoPullRequest | undefined;
+    let head: string | undefined;
     if (proposal !== undefined) {
       try {
+        head = await ports.repo.tip(repoOf(order), proposal.branch);
         pullRequest = await ports.repoHost.proposeBranch({
           targetRepo: repoOf(order),
           branch: proposal.branch,
@@ -555,6 +557,7 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
       targetRepo: repoOf(order),
       summary,
       ...(pullRequest && { pullRequest }),
+      ...(pullRequest && !isDelivered(pullRequest) && head !== undefined && { head }),
     });
   }
 
@@ -768,6 +771,11 @@ export function createOnboarding(context: OnboardingContext): Onboarding {
         number,
         url,
         ...(from && { from }),
+        ...(item.head !== undefined && { head: item.head }),
+        headMoved: async (head) => {
+          const open = context.inbox().find((candidate): candidate is OnboardingItem => candidate.id === item.id && candidate.kind === "Onboarding");
+          if (open) await context.updateInboxItem({ ...open, head });
+        },
         approveAgain: async () => {
           const latest = context.inbox().find((open): open is OnboardingItem => open.id === item.id && open.kind === "Onboarding");
           return latest && (await approved(latest, from)).error;

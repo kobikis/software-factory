@@ -1,7 +1,7 @@
 import { inboxTextString, needsReviewText, type InboxItem } from "./inbox.ts";
 import type { OrderView, Surface } from "./orders.ts";
 import type { Check, ForemanPorts, PullRequestChecks, RepoPullRequest } from "./ports/index.ts";
-import { isPullRequestBehind, isPullRequestUnreviewed } from "./ports/repo-host.ts";
+import { isPullRequestBehind, isPullRequestMoved, isPullRequestUnreviewed } from "./ports/repo-host.ts";
 import { hasRepoGates } from "./repo-gates.ts";
 import { duration } from "./retries.ts";
 import { errorText, plural } from "./text.ts";
@@ -41,6 +41,10 @@ export interface ApprovedMerge {
   /** The PR's number on the host. */
   readonly number: string;
   readonly url: RepoPullRequest["url"];
+  /** The commit the owner approves, when the factory knows it: the PR merges only while its branch is there. */
+  readonly head?: string;
+  /** The PR's branch is at `head` now, with these Checks: what the owner approves from here on. */
+  headMoved(head: string, checks: readonly Check[]): Promise<void>;
   /** The Surface the owner approved on; approving again once the Checks pass is from it too. */
   readonly from?: Surface;
   /**
@@ -99,13 +103,21 @@ export function createBehindMerges(deps: BehindMergesDeps) {
     if (order) await deps.post(order, { author: "Factory", text: about(order, merge.targetRepo, text), ...(from && { from }) });
   }
 
-  /** The head the PR's Checks are read on now, when the host says; nothing when it can't say. */
-  async function headOf(targetRepo: string, number: string): Promise<string | undefined> {
+  /** The PR's Checks and the head they are read on now, when the host says; nothing when it can't say. */
+  async function readNow(targetRepo: string, number: string): Promise<PullRequestChecks | undefined> {
     try {
-      return (await ports.repoHost.checks(targetRepo, number)).head;
+      return await ports.repoHost.checks(targetRepo, number);
     } catch {
       return undefined;
     }
+  }
+
+  /** The PR isn't what the owner approved any more: its item shows what it is now, for them to look at and approve again. */
+  async function moved(merge: ApprovedMerge, now: PullRequestChecks | undefined): Promise<{ readonly error: string }> {
+    if (now?.head === undefined) return { error: "it has changed since you were asked. Look at it, then Approve again." };
+    await merge.headMoved(now.head, now.checks);
+    const from = merge.head === undefined ? "" : ` from ${merge.head.slice(0, 7)}`;
+    return { error: `it has changed since you were asked,${from} to ${now.head.slice(0, 7)}. Look at it, then Approve again.` };
   }
 
   /** The PR needs a review: its item says so from now on, which has the factory watch for the owner merging it on the host. */
@@ -123,9 +135,10 @@ export function createBehindMerges(deps: BehindMergesDeps) {
   async function merge(merge: ApprovedMerge): Promise<MergeOutcome> {
     const updates = resumed.get(merge.itemId) ?? 0;
     try {
-      await ports.repoHost.mergePullRequest(merge.targetRepo, merge.number);
+      await ports.repoHost.mergePullRequest(merge.targetRepo, merge.number, merge.head);
       return { merged: true };
     } catch (error) {
+      if (isPullRequestMoved(error)) return moved(merge, await readNow(merge.targetRepo, merge.number));
       if (isPullRequestUnreviewed(error)) return { error: await needsReview(merge) };
       if (!isPullRequestBehind(error)) return { error: errorText(error) };
     }
@@ -134,7 +147,9 @@ export function createBehindMerges(deps: BehindMergesDeps) {
         error: `it was behind main again after the factory brought it up to date ${plural(updates, "time")}, so the factory stopped trying.`,
       };
     }
-    const before = await headOf(merge.targetRepo, merge.number);
+    const now = await readNow(merge.targetRepo, merge.number);
+    const before = now?.head;
+    if (merge.head !== undefined && before !== undefined && before !== merge.head) return moved(merge, now);
     try {
       await ports.repoHost.updatePullRequestBranch(merge.targetRepo, merge.number);
     } catch (error) {
@@ -184,6 +199,8 @@ export function createBehindMerges(deps: BehindMergesDeps) {
       return;
     }
     waits.delete(itemId);
+    // The factory's own update moved it, so what the owner approved is the PR as it is now.
+    if (onNewHead && read?.head !== undefined && read.head !== merge.head) await merge.headMoved(read.head, checks);
     const failed = checks.filter((check) => check.state === "failed");
     if (waiting || failed.length > 0) {
       await say(merge, notPassed(merge.number, waiting, waiting ? pendingOf(checks) : failed));

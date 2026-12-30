@@ -62,15 +62,27 @@ export function createLanding(deps: LandingDeps) {
     return deps.changeTicket({ ...order, tickets }, ticketId, change);
   }
 
+  async function tipOf(targetRepo: string, branch: string): Promise<{ readonly commit?: string }> {
+    const commit = await deps.repo.tip(targetRepo, branch).catch(() => undefined);
+    return commit === undefined ? {} : { commit };
+  }
+
   /**
-   * Refreshes the branch; true when the work may go on, false when a conflict
+   * Refreshes the branch; ready when the work may go on, not when a conflict
    * pass is due or the attempt failed. A refresh that fails (not a conflict)
    * fails the attempt when `strict`; otherwise the work goes on unrefreshed,
-   * and landing tries again.
+   * and landing tries again. `commit` is where the branch is then, when known.
+   * With `at`, a branch at any other commit fails.
    */
-  async function refresh(order: OrderView, ticketId: string, implementerRunId: string, branch: string | undefined, strict: boolean): Promise<boolean> {
+  async function refresh(
+    order: OrderView,
+    ticketId: string,
+    implementerRunId: string,
+    branch: string | undefined,
+    { strict, at }: { readonly strict: boolean; readonly at?: string },
+  ): Promise<{ readonly ready: boolean; readonly commit?: string }> {
     const into = order.integrationBranch;
-    if (branch === undefined || into === undefined) return true;
+    if (branch === undefined || into === undefined) return { ready: true };
     const ticket = ticketOf(order, ticketId);
     let outcome;
     try {
@@ -79,19 +91,20 @@ export function createLanding(deps: LandingDeps) {
         branch,
         into,
         `Merge the Integration Branch into Ticket ${ticketName(order, ticket.id)}'s branch\n\nFrom ${into}, before ${ticket.title} lands.`,
+        at,
       );
     } catch (error) {
       const reason = `Couldn't merge the Integration Branch ${into} into ${branch}: ${errorText(error)}`;
       if (!strict) {
         console.error(`Foreman reviews Ticket ${ticketId}'s work unrefreshed. ${reason}`);
-        return true;
+        return { ready: true, ...(await tipOf(ticket.targetRepo, branch)) };
       }
       await deps.failRun(implementerRunId, reason);
-      return false;
+      return { ready: false };
     }
-    if (outcome.merged) return true;
+    if (outcome.merged) return { ready: true, commit: outcome.commit };
     await conflictFound(deps.order(order.id), ticketId, implementerRunId, outcome.conflicts);
-    return false;
+    return { ready: false };
   }
 
   /**
@@ -205,20 +218,27 @@ export function createLanding(deps: LandingDeps) {
      * A Ticket's pass is about to be reviewed: its branch is refreshed first.
      * True when its Reviewers may start (also when the refresh itself failed:
      * landing refreshes again); false when a conflict pass is due instead.
+     * The commit they review is kept on the Ticket: only it may land.
      */
-    beforeReview(order: OrderView, ticketId: string, implementerRunId: string, branch: string | undefined): Promise<boolean> {
-      return refresh(order, ticketId, implementerRunId, branch, false);
+    async beforeReview(order: OrderView, ticketId: string, implementerRunId: string, branch: string | undefined): Promise<boolean> {
+      const { ready, commit } = await refresh(order, ticketId, implementerRunId, branch, { strict: false });
+      if (ready && commit !== undefined) await deps.changeTicket(deps.order(order.id), ticketId, { reviewed: { implementerRunId, commit } });
+      return ready;
     },
 
     /**
      * The Ticket's Reviewers passed: its branch is refreshed, then lands, and
      * the Ticket is done. A conflict gets a conflict pass; any other failure
-     * fails its Implementer Run.
+     * fails its Implementer Run, as does a branch that isn't at the commit
+     * they reviewed: something other than the factory moved it.
      */
     async land(order: OrderView, ticketId: string, implementerRunId: string, branch: string | undefined, summary: string): Promise<void> {
-      if (!(await refresh(order, ticketId, implementerRunId, branch, true))) return;
+      const reviewed = ticketOf(deps.order(order.id), ticketId).reviewed;
+      const at = reviewed?.implementerRunId === implementerRunId ? reviewed.commit : undefined;
+      const { ready, commit } = await refresh(order, ticketId, implementerRunId, branch, { strict: true, ...(at !== undefined && { at }) });
+      if (!ready) return;
       const current = deps.order(order.id);
-      const landing = await landTicketRun(deps.repo, current, ticketOf(current, ticketId), branch);
+      const landing = await landTicketRun(deps.repo, current, ticketOf(current, ticketId), branch, commit);
       if (landing.landed) await deps.complete(deps.order(order.id), ticketId, summary, landing.commits);
       else if (landing.conflicts !== undefined) await conflictFound(current, ticketId, implementerRunId, landing.conflicts);
       else await deps.failRun(implementerRunId, landing.reason);

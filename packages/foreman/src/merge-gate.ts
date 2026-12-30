@@ -468,6 +468,16 @@ export function createMergeGate(deps: MergeGateDeps) {
     return updated;
   }
 
+  /** The PR's branch moved to `head` while the Gate was open: the Gate and its open item are about that commit from now on. */
+  async function headMoved(orderId: string, targetRepo: string, head: string, checks: readonly Check[]): Promise<void> {
+    const order = deps.order(orderId);
+    const gate = mergeGateIn(order, targetRepo);
+    if (!gate) return;
+    withGate(order, targetRepo, { ...gate, head, checks });
+    const item = openItemOf(orderId, targetRepo);
+    if (item) await deps.updateInboxItem({ ...item, checks });
+  }
+
   /** After a restart, local tests that were running died with the runner: they run again. */
   async function rerunLocalTests(orderId: string, targetRepo: string, item: MergeGateItem): Promise<void> {
     const key = keyOf(orderId, targetRepo);
@@ -742,6 +752,7 @@ export function createMergeGate(deps: MergeGateDeps) {
     if (!delivered) {
       // One behind main is brought up to date first and merges once its Checks pass; the item stays open meanwhile.
       const { number, url } = item.pullRequest;
+      const gate = mergeGateIn(order, targetRepo);
       const refusal = behindMerges.refusal(item.id);
       if (refusal !== undefined) return { ok: false, error: refusal };
       const outcome = await behindMerges.merge({
@@ -751,6 +762,8 @@ export function createMergeGate(deps: MergeGateDeps) {
         number,
         url,
         ...(from && { from }),
+        ...(gate?.head !== undefined && { head: gate.head }),
+        headMoved: (head, checks) => headMoved(order.id, targetRepo, head, checks),
         approveAgain: async () => {
           const latest = deps.inbox().find((open): open is MergeGateItem => open.id === item.id && open.kind === "MergeGate");
           if (latest === undefined) return undefined;

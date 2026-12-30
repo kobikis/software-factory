@@ -15,7 +15,7 @@ export function localOrGitHubRepoHost(github: RepoHost, local: RepoHost): RepoHo
     canCreateRepoIn: async (owner) => owner !== "local" && github.canCreateRepoIn(owner),
     createRepo: (input) => of(input.targetRepo).createRepo(input),
     proposeBranch: (input) => of(input.targetRepo).proposeBranch(input),
-    mergePullRequest: (targetRepo, number) => of(targetRepo).mergePullRequest(targetRepo, number),
+    mergePullRequest: (targetRepo, number, head) => of(targetRepo).mergePullRequest(targetRepo, number, head),
     updatePullRequestBranch: (targetRepo, number) => of(targetRepo).updatePullRequestBranch(targetRepo, number),
     isMerged: (targetRepo, number) => of(targetRepo).isMerged(targetRepo, number),
     checks: (targetRepo, number) => of(targetRepo).checks(targetRepo, number),

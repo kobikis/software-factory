@@ -220,6 +220,21 @@ export function repoContract(
       expect(await merge(repo, targetRepo, ticket)).toMatchObject({ merged: true, commits: [{ sha: own, subject: "Persist the choice" }] });
     });
 
+    it("refreshes and lands a branch only from the commit asked for, and changes nothing otherwise", { timeout }, async () => {
+      const { repo, targetRepo, commit } = await makeSubject();
+      const ticket = "factory/order-1/ticket-1";
+      await repo.createBranch(targetRepo, integration);
+      const reviewed = await commit(ticket, "Reviewed", { "a.ts": "1\n" }, integration);
+      const later = await commit(ticket, "Added later", { "a.ts": "2\n" }, integration);
+
+      await expect(repo.refreshBranch(targetRepo, ticket, integration, "Merge", reviewed)).rejects.toThrow(/as when it was reviewed/);
+      await expect(repo.merge(targetRepo, { from: ticket, into: integration, message: "Merge", at: reviewed })).rejects.toThrow(/as when it was reviewed/);
+      expect(await repo.log(targetRepo, integration)).toEqual([]);
+
+      expect(await repo.refreshBranch(targetRepo, ticket, integration, "Merge", later)).toMatchObject({ merged: true, commit: later });
+      expect(await repo.merge(targetRepo, { from: ticket, into: integration, message: "Merge", at: later })).toMatchObject({ merged: true });
+    });
+
     it("makes no commit refreshing a branch that already has everything of the Integration Branch", { timeout }, async () => {
       const { repo, targetRepo, commit } = await makeSubject();
       const ticket = "factory/order-1/ticket-1";

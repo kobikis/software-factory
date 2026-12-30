@@ -263,6 +263,8 @@ export class FakeGitHub {
     if (!pull) return fail("GraphQL: Could not resolve to a PullRequest with the number of 0. (repository.pullRequest)");
     if (pull.state === "merged") return fail(`X Pull request ${this.#repo}#${number} was already merged`);
     if (pull.state === "closed") return fail(`X Pull request ${this.#repo}#${number} is closed`);
+    const matching = command.flag("match-head-commit");
+    if (matching !== undefined && matching !== pull.headRefOid) return fail("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)");
     const refusal = this.#unmergeable.get(number);
     if (refusal !== undefined) return fail(`X Pull request ${this.#repo}#${number} is not mergeable: ${refusal}`);
     if (pull.reviewDecision === "REVIEW_REQUIRED") {

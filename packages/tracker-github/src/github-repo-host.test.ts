@@ -1,4 +1,4 @@
-import { PullRequestBehindError, PullRequestNeedsReviewError } from "@software-factory/foreman";
+import { PullRequestBehindError, PullRequestMovedError, PullRequestNeedsReviewError } from "@software-factory/foreman";
 import { describe, expect, it } from "vitest";
 import { GitHubRepoHost, type GitExec } from "./index.ts";
 import { FakeGitHub } from "./fake-github.ts";
@@ -106,6 +106,30 @@ describe("GitHubRepoHost", () => {
     await host.mergePullRequest(REPO, "1");
 
     expect(github.pull(1)?.state).toBe("merged");
+  });
+
+  it("merges only the commit it is given, and says so when the PR is at another", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    const approved = github.pull(1)!.headRefOid;
+    const calls: (readonly string[])[] = [];
+    const recording = new GitHubRepoHost({ gh: (args, options) => (calls.push(args), github.gh(args, options)), repoDir: async () => CLONE });
+
+    await expect(recording.mergePullRequest(REPO, "1", "f".repeat(40))).rejects.toBeInstanceOf(PullRequestMovedError);
+    expect(calls.map((args) => args[1])).toEqual(["view"]);
+    expect(github.pull(1)?.state).toBe("open");
+
+    await recording.mergePullRequest(REPO, "1", approved);
+    expect(calls.at(-1)).toEqual(["pr", "merge", "1", "--repo", REPO, "--merge", "--match-head-commit", approved]);
+    expect(github.pull(1)?.state).toBe("merged");
+  });
+
+  it("says a PR changed when only GitHub's merge notices", async () => {
+    const { github, host } = setup();
+    await host.proposeBranch({ targetRepo: REPO, branch: "factory/x", title: "t", body: "b" });
+    github.refuseMerge(1, "Head branch was modified. Review and try the merge again.");
+
+    await expect(host.mergePullRequest(REPO, "1", github.pull(1)!.headRefOid)).rejects.toBeInstanceOf(PullRequestMovedError);
   });
 
   it("says whether a PR is merged", async () => {

@@ -85,6 +85,20 @@ describe("refreshing a Ticket's branch on the Integration Branch", () => {
   });
 });
 
+describe("landing what was reviewed", () => {
+  it("never lands a branch something moved while its Reviewers worked: the attempt fails, saying so", async () => {
+    const { ports, events, ticket, integration, branchOf, implement, passReviews } = await building();
+    const { runId } = await implement("Theme tokens", { "src/theme.ts": "dark\n" });
+    await ports.repo.commit(TARGET_REPO, branchOf("Theme tokens"), "Not reviewed", { "src/theme.ts": "other\n" });
+
+    await passReviews("Theme tokens");
+
+    expect(events.find((event) => event.type === "RunFailed")).toMatchObject({ runId, reason: expect.stringMatching(/as when it was reviewed/) });
+    expect(ticket("Theme tokens").state).not.toBe("Done");
+    expect(await ports.repo.log(TARGET_REPO, integration())).toEqual([]);
+  });
+});
+
 describe("a conflict pass", () => {
   it("starts when the branch conflicts with what landed, with the merge in progress and the conflicted files and Tickets in its prompt", async () => {
     const { events, order, ticket, integration, commitWork, implement, reviewersOf, passReviews, request } = await building();

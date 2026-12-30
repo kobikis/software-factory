@@ -373,6 +373,8 @@ export interface OnboardingItem extends InboxItemBase {
   readonly targetRepo: string;
   /** The Onboarding PR. None when the repo already had everything, so approving only confirms it. */
   readonly pullRequest?: RepoPullRequest;
+  /** The commit the PR was opened at, when the factory's clone says: approving merges that one only. */
+  readonly head?: string;
   /** True once approving it showed that the PR needs an approving review before the host merges it. */
   readonly needsReview?: true;
   /** What the Onboarding Run said it found and wrote. */

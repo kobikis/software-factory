@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ownerSessionValue } from "@software-factory/foreman/owner-session";
-import { hasBearerToken, isOwnerSession, onRequestedHost, ownerAuthPolicy, returnPath } from "./owner-auth";
+import { hasBearerToken, isCrossOriginWrite, isOwnerSession, onRequestedHost, ownerAuthPolicy, returnPath } from "./owner-auth";
 
 const TOKEN = "a".repeat(64);
 
@@ -120,5 +120,26 @@ describe("returnPath: where a login may send the owner afterwards", () => {
     expect(returnPath(undefined)).toBe("/");
     expect(returnPath(null)).toBe("/");
     expect(returnPath(42)).toBe("/");
+  });
+});
+
+describe("isCrossOriginWrite: another page asking the browser to change something here", () => {
+  const request = (method: string, headers: Record<string, string>) => new Request("http://localhost:3000/api/commands", { method, headers: { host: "127.0.0.1:3000", ...headers } });
+
+  it("is a write the browser says came from anywhere but this origin, another port of this machine included", () => {
+    expect(isCrossOriginWrite(request("POST", { "sec-fetch-site": "same-site" }))).toBe(true);
+    expect(isCrossOriginWrite(request("DELETE", { "sec-fetch-site": "cross-site" }))).toBe(true);
+    expect(isCrossOriginWrite(request("POST", { "sec-fetch-site": "same-origin", origin: "http://127.0.0.1:3000" }))).toBe(false);
+  });
+
+  it("goes by the Origin when the browser says nothing else", () => {
+    expect(isCrossOriginWrite(request("POST", { origin: "http://127.0.0.1:8080" }))).toBe(true);
+    expect(isCrossOriginWrite(request("POST", { origin: "null" }))).toBe(true);
+    expect(isCrossOriginWrite(request("POST", { origin: "http://127.0.0.1:3000" }))).toBe(false);
+  });
+
+  it("is never a read, nor what isn't sent by a browser", () => {
+    expect(isCrossOriginWrite(request("GET", { "sec-fetch-site": "cross-site" }))).toBe(false);
+    expect(isCrossOriginWrite(request("POST", {}))).toBe(false);
   });
 });

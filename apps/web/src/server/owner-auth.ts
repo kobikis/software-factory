@@ -95,6 +95,24 @@ export function onRequestedHost(path: string, request: Request): URL {
   return new URL(path, host ? `${url.protocol}//${host}` : url);
 }
 
+const READS: readonly string[] = ["GET", "HEAD", "OPTIONS"];
+
+/**
+ * Whether the request would change something and a browser sent it for a page
+ * of another origin. Another port on this machine is another origin, though
+ * its pages count as the same site and so carry the owner's session cookie.
+ * Browsers say where a request comes from (`Sec-Fetch-Site`, or on plain http
+ * beyond loopback only `Origin`); a client that says neither is no browser.
+ */
+export function isCrossOriginWrite(request: Request): boolean {
+  if (READS.includes(request.method)) return false;
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null) return site !== "same-origin" && site !== "none";
+  const origin = request.headers.get("origin");
+  if (origin === null) return false;
+  return !URL.canParse(origin) || new URL(origin).host !== request.headers.get("host");
+}
+
 const RETURN_PATH_BASE = "http://factory.invalid";
 
 /**

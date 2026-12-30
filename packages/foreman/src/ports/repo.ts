@@ -31,9 +31,10 @@ export interface Repo {
    * is its tip, `commits` empty). A conflict changes nothing and names the
    * files, for a conflict pass to resolve. `commits` lists `onto`'s commits
    * the branch didn't have, merge commits left out. Refuses the default
-   * branch as `branch`, and a `branch` or `onto` that doesn't exist.
+   * branch as `branch`, and a `branch` or `onto` that doesn't exist. With
+   * `at`, refuses a `branch` whose tip is any other commit.
    */
-  refreshBranch(targetRepo: string, branch: string, onto: string, message: string): Promise<MergeOutcome>;
+  refreshBranch(targetRepo: string, branch: string, onto: string, message: string, at?: string): Promise<MergeOutcome>;
   /**
    * The commits on `branch` that aren't on `base` (the default branch if not
    * given), oldest first, merge commits left out: git's `base..branch`. Empty
@@ -97,6 +98,8 @@ export interface MergeRequest {
   readonly into: string;
   /** The merge commit's message. */
   readonly message: string;
+  /** The commit `from` must be at, e.g. the one its Reviewers passed: a merge from any other is refused. */
+  readonly at?: string;
 }
 
 export type MergeOutcome =
